@@ -12,7 +12,9 @@ export interface FireJob {
 
 export type FireResult =
   | { readonly kind: "REGISTERED" | "WAITLISTED"; readonly lv: string }
-  | { readonly kind: "NEVER_OPENED" | "GAVE_UP" | "LAYOUT" | "LOGGED_OUT" };
+  | { readonly kind: "NEVER_OPENED" | "GAVE_UP" | "LAYOUT" | "LOGGED_OUT" }
+  /** Die Klicksperre (oder der In-Page-Klick) hat verweigert: sofort und laut abbrechen, nie wiederholen (L2, L5). */
+  | { readonly kind: "CLICK_REFUSED"; readonly lv: string; readonly reason: string };
 
 export interface FireReport {
   readonly result: FireResult;
@@ -118,6 +120,11 @@ export async function runFireLoop(
         if (target) {
           tries.set(target.lv, (tries.get(target.lv) ?? 0) + 1);
           const after = await page.clickAndWait({ snapshotId: snapshot.snapshotId, ...target });
+          if (!after.ok && after.error.code === "invalid-state") {
+            const reason = after.error.details ?? "invalid-state";
+            logger?.log("fire.click-refused", { lv: target.lv, action: target.action, reason });
+            return report({ kind: "CLICK_REFUSED", lv: target.lv, reason });
+          }
           clicks += 1;
           logger?.log("fire.click", { lv: target.lv, action: target.action, ok: after.ok });
           if (after.ok && after.value.kind === "GROUPS") {

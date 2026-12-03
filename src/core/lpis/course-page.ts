@@ -70,22 +70,50 @@ export function createCourseReader() {
     return (guess - (shown - guess)) / 1000;
   }
 
-  /** Bedienelement einer Zeile: Absende-Button eines Formulars oder Aktionslink. */
-  function control(row: InspectElement): { element: InspectElement; action: ButtonAction; enabled: boolean } | null {
+  type Control = { element: InspectElement; action: ButtonAction; enabled: boolean; button: NonNullable<GroupRow["button"]> };
+  const attribute = (element: InspectElement | null, name: string) => element?.getAttribute(name) ?? null;
+  // Absende-Element: <input type=submit> oder <button> mit type submit bzw. ohne type (HTML-Standard).
+  const isSubmit = (element: InspectElement) =>
+    (element.localName === "input" && (element.getAttribute("type") ?? "").toLowerCase() === "submit") ||
+    (element.localName === "button" && ["", "submit"].includes((element.getAttribute("type") ?? "").toLowerCase()));
+
+  /**
+   * Bedienelement einer Zeile: Absende-Button eines Formulars oder Aktionslink. Alle Felder, die die Klicksperre
+   * auf Verbotstokens prüft (D-033 b), werden mitgeliefert: value, name, id, Formularziel, Formularname, href.
+   */
+  function control(row: InspectElement): Control | null {
     const action = cell(row, "action");
     if (!action) {
       return null;
     }
     const form = find(action, (element) => element.localName === "form");
     if (form) {
-      const submit = find(form, (element) => element.localName === "input" && element.getAttribute("type") === "submit");
-      const prefix = /^([A-Z]+)_/.exec(form.getAttribute("name") ?? "")?.[1] ?? "";
-      const kind = prefixes[prefix] ?? labels[(submit?.getAttribute("value") ?? "").trim()];
-      return submit && kind ? { element: submit, action: kind, enabled: !submit.hasAttribute("disabled") } : null;
+      const submit = find(form, isSubmit);
+      if (!submit) {
+        return null;
+      }
+      const value = attribute(submit, "value");
+      const label = text(submit) || (value ?? "");
+      const prefix = /^([A-Z]+)_/.exec(attribute(form, "name") ?? "")?.[1] ?? "";
+      const kind = prefixes[prefix] ?? labels[label.trim().toLowerCase()] ?? labels[(value ?? "").trim().toLowerCase()];
+      if (!kind) {
+        return null;
+      }
+      const enabled = !submit.hasAttribute("disabled");
+      return {
+        element: submit, action: kind, enabled,
+        button: {
+          action: kind, label, enabled, value, name: attribute(submit, "name"), id: attribute(submit, "id"),
+          formAction: attribute(submit, "formaction") ?? attribute(form, "action"), formName: attribute(form, "name"),
+        },
+      };
     }
     const link = find(action, (element) => element.localName === "a" && element.hasAttribute("href"));
-    const kind = link ? labels[text(link)] : undefined;
-    return link && kind ? { element: link, action: kind, enabled: true } : null;
+    const label = link ? text(link) : "";
+    const kind = labels[label.toLowerCase()];
+    return link && kind
+      ? { element: link, action: kind, enabled: true, button: { action: kind, label, enabled: true, id: attribute(link, "id"), href: attribute(link, "href") } }
+      : null;
   }
 
   function rows(root: InspectNode): InspectElement[] {
@@ -113,12 +141,7 @@ export function createCourseReader() {
       }
       const capacity = find(row, (element) => classes(element).some((name) => name.startsWith("capacity_entry")));
       const free = capacity ? /(\d+)\s*\/\s*\d+/.exec(text(capacity))?.[1] : undefined;
-      const found = control(row);
-      rowsByLv[lv] = {
-        lv,
-        free: free === undefined ? null : Number(free),
-        button: found ? { action: found.action, label: text(found.element) || (found.element.getAttribute("value") ?? ""), enabled: found.enabled } : null,
-      };
+      rowsByLv[lv] = { lv, free: free === undefined ? null : Number(free), button: control(row)?.button ?? null };
       const stamp = find(row, (element) => classes(element).includes("timestamp"));
       const opening = stamp && /^ab /.test(text(stamp)) ? viennaToUnix(text(stamp)) : null;
       opensAt ??= opening;

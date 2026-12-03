@@ -114,6 +114,25 @@ describe("Feuer-Schleife", () => {
     }
   });
 
+  test("verweigerte Klickfreigabe bricht sofort und laut ab, ohne Wiederholung (D-033 c, L5)", async () => {
+    const clock = new JumpClock(1000);
+    const events: { event: string; data: unknown }[] = [];
+    const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
+      () => ({ ok: false, error: { code: "invalid-state", details: "forbidden-action" } }));
+    const report = await runFireLoop(job, page, clock, undefined, { log: (event, data) => events.push({ event, data }) });
+    expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "forbidden-action" });
+    expect(report).toMatchObject({ loads: 1, clicks: 0 });
+    expect(log.clicks).toHaveLength(1);
+    expect(events.map(({ event }) => event)).toEqual(["fire.load", "fire.click-refused", "fire.finished"]);
+    expect(events[1]?.data).toEqual({ lv: "9001", action: "register", reason: "forbidden-action" });
+  });
+
+  test("verweigerter Klick ohne Detail meldet invalid-state", async () => {
+    const clock = new JumpClock(1000);
+    const { page } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }), () => ({ ok: false, error: { code: "invalid-state" } }));
+    expect((await runFireLoop(job, page, clock)).result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "invalid-state" });
+  });
+
   test("eigene Wartefunktion für das präzise Warten wird genutzt", async () => {
     const clock = new JumpClock(1000);
     const waits: number[] = [];

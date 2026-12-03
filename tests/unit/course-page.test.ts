@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { courseClickScript, courseScanScript, createCourseReader } from "../../src/core/lpis/course-page.js";
+import { checkClick } from "../../src/core/lpis/click-guard.js";
+import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import { el, root, text, type FakeElement } from "../gemeinsam/dom-nodes.js";
 
 const reader = createCourseReader();
@@ -52,13 +54,15 @@ describe("Kursseite lesen", () => {
     expect(scan.alert).toBe("Testanmeldung erfolgreich.");
     expect(scan.opensAt).toBe(Date.UTC(2026, 11, 3, 15, 30) / 1000);
     expect(Object.keys(scan.rowsByLv)).toEqual(["9001", "9002", "9003", "9004", "9005", "9006", "9007", "9008", "9009"]);
-    expect(scan.rowsByLv["9001"]).toEqual({ lv: "9001", free: 19, button: { action: "register", label: "anmelden", enabled: true } });
+    expect(scan.rowsByLv["9001"]).toEqual({ lv: "9001", free: 19, button: {
+      action: "register", label: "anmelden", enabled: true, value: "anmelden", name: "action", id: null, formAction: null, formName: "LVA_9001",
+    } });
     expect(scan.rowsByLv["9002"]?.button?.action).toBe("waitlist");
     expect(scan.rowsByLv["9003"]?.button?.action).toBe("unregister");
     expect(scan.rowsByLv["9004"]?.button?.action).toBe("leave-waitlist");
-    expect(scan.rowsByLv["9005"]?.button).toEqual({ action: "register", label: "anmelden", enabled: false });
-    expect(scan.rowsByLv["9006"]).toEqual({ lv: "9006", free: null, button: { action: "waitlist", label: "eintragen", enabled: true } });
-    expect(scan.rowsByLv["9007"]?.button).toEqual({ action: "register", label: "anmelden", enabled: true });
+    expect(scan.rowsByLv["9005"]?.button).toMatchObject({ action: "register", label: "anmelden", enabled: false });
+    expect(scan.rowsByLv["9006"]).toMatchObject({ lv: "9006", free: null, button: { action: "waitlist", label: "eintragen", enabled: true, formName: "XYZ_9006" } });
+    expect(scan.rowsByLv["9007"]?.button).toEqual({ action: "register", label: "anmelden", enabled: true, id: null, href: "DLVO?SPP=1&LV=9007" });
     expect(scan.rowsByLv["9008"]?.button).toBeNull();
     expect(scan.rowsByLv["9009"]?.button).toBeNull();
   });
@@ -104,5 +108,60 @@ describe("Echter Klick (L1/L2)", () => {
   test("In-Page-Skripte sind selbstenthalten", () => {
     expect(courseScanScript()).toMatch(/^\(function createCourseReader\(\)[\s\S]*\)\(\)\.scan\(document\)$/);
     expect(courseClickScript("9001", "register")).toMatch(/\.click\(document, "9001", "register"\)$/);
+  });
+});
+
+describe("Zusammenspiel mit der Klicksperre (D-033, L2)", () => {
+  const snapshot = (lvRow: FakeElement): PageSnapshot => {
+    const scan = reader.scan(root(el("table", { class: "b3k-data" }, [lvRow])));
+    if (scan.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+    return { ...scan, snapshotId: 1 };
+  };
+  const formWith = (name: string, submit: FakeElement, action = "DLVO?SPP=900001") => el("form", { name, method: "post", action }, [submit]);
+
+  test("normales Anmeldeformular wird freigegeben", () => {
+    const current = snapshot(row("9001", "3 / 25", formWith("LVA_9001", el("input", { type: "submit", name: "action", value: "anmelden" }))));
+    expect(checkClick(current, null, { snapshotId: 1, lv: "9001", action: "register" }).ok).toBe(true);
+  });
+
+  test("S27: <button> mit Label anmelden, value abmelden im LVDEL-Formular wird erkannt und gesperrt", () => {
+    const button = el("button", { type: "submit", name: "action", value: "abmelden" }, [text("anmelden")]);
+    const current = snapshot(row("9001", "24 / 25", formWith("LVDEL_9001", button)));
+    expect(current.kind === "GROUPS" && current.rowsByLv["9001"]?.button).toEqual({
+      action: "unregister", label: "anmelden", enabled: true, value: "abmelden", name: "action", id: null,
+      formAction: "DLVO?SPP=900001", formName: "LVDEL_9001",
+    });
+    expect(checkClick(current, null, { snapshotId: 1, lv: "9001", action: "register" })).toEqual({
+      ok: false, error: { code: "invalid-state", details: "forbidden-action" },
+    });
+  });
+
+  test("Verbotstoken im formaction des Buttons oder im Formularziel erreicht die Sperre", () => {
+    for (const [submitAttributes, formAction] of [
+      [{ formaction: "/kdcs/x?WLDEL_9001=1" }, "DLVO"],
+      [{}, "/kdcs/x?do=%61bmelden"],
+    ] as const) {
+      const submit = el("button", { name: "action", value: "anmelden", ...submitAttributes }, [text("anmelden")]);
+      const current = snapshot(row("9001", "3 / 25", formWith("LVA_9001", submit, formAction)));
+      expect(checkClick(current, null, { snapshotId: 1, lv: "9001", action: "register" })).toEqual({
+        ok: false, error: { code: "invalid-state", details: "forbidden-action" },
+      });
+    }
+  });
+
+  test("Verbotstoken in href oder id eines Aktionslinks erreicht die Sperre", () => {
+    for (const attributes of [{ href: "DLVO?WLDEL=9001" }, { href: "DLVO?LV=9001", id: "abmelden_9001" }] as Record<string, string>[]) {
+      const current = snapshot(row("9001", "3 / 25", el("a", attributes, [text("anmelden")])));
+      expect(checkClick(current, null, { snapshotId: 1, lv: "9001", action: "register" })).toEqual({
+        ok: false, error: { code: "invalid-state", details: "forbidden-action" },
+      });
+    }
+  });
+
+  test("<button type=button> ist kein Absende-Element; <button> ohne type schon", () => {
+    const plain = snapshot(row("9001", "3 / 25", formWith("LVA_9001", el("button", { type: "button" }, [text("anmelden")]))));
+    expect(plain.kind === "GROUPS" && plain.rowsByLv["9001"]?.button).toBeNull();
+    const implicit = snapshot(row("9001", "3 / 25", formWith("LVA_9001", el("button", {}, [text("anmelden")]))));
+    expect(implicit.kind === "GROUPS" && implicit.rowsByLv["9001"]?.button?.action).toBe("register");
   });
 });
