@@ -1,0 +1,123 @@
+import { clockConfig } from "../config.js";
+import type { Clock, HttpDateSample, Logger, NtpSample, TimeTransport } from "../ports.js";
+import { combineClockSamples, driftExceeded, fireAt, httpDateBounds, type ClockSync } from "./clock-math.js";
+
+export interface MeasuredSync extends ClockSync {
+  /** Zeitpunkt der Messung auf der Engine-Uhr. */
+  readonly measuredAt: number;
+}
+
+/**
+ * Uhrabgleich nach 04 §4: Grundstichproben im Abstand von ~60 ms, danach Sekundenkanten-Messung
+ * (Bisektion der Mittelpunkt-Schranke) und NTP; Drift-Check gegen die vorige Messung.
+ */
+export class ClockService {
+  private last: MeasuredSync | null = null;
+
+  constructor(
+    private readonly clock: Clock,
+    private readonly transport: TimeTransport,
+    private readonly ntpServers: readonly string[] = [],
+    private readonly logger?: Logger,
+  ) {}
+
+  get latest(): MeasuredSync | null {
+    return this.last;
+  }
+
+  /** Letzte Messung, wenn sie jünger als `maxSyncAge` ist, sonst eine neue. */
+  async current(): Promise<MeasuredSync> {
+    const last = this.last;
+    if (last && this.clock.now() - last.measuredAt < clockConfig.maxSyncAge) {
+      return last;
+    }
+    return this.measure();
+  }
+
+  async measure(): Promise<MeasuredSync> {
+    const httpSamples: HttpDateSample[] = [];
+    const take = async () => {
+      const result = await this.transport.measureHttpDate();
+      if (result.ok) {
+        httpSamples.push(result.value);
+      }
+    };
+
+    let next = this.clock.now();
+    for (let index = 0; index < clockConfig.httpSamples; index++) {
+      await this.clock.sleepUntil(next);
+      next = this.clock.now() + clockConfig.httpSpacing;
+      await take();
+    }
+
+    for (let index = 0; index < clockConfig.edgeSamples; index++) {
+      const bounds = httpDateBounds(httpSamples, "midpoint").bounds;
+      if (!bounds || (bounds.hi - bounds.lo) / 2 <= clockConfig.edgeTargetHalfWidth) {
+        break;
+      }
+      // Sendezeit so wählen, dass der Server-Stempel bei der Schätzmitte genau auf eine Sekundenkante fällt.
+      const center = (bounds.lo + bounds.hi) / 2;
+      const halfTrip = median(httpSamples.map(({ t0, t1 }) => t1 - t0)) / 2;
+      const earliest = this.clock.now() + halfTrip + 0.01;
+      const edge = Math.ceil(earliest + center);
+      await this.clock.sleepUntil(edge - center - halfTrip);
+      await take();
+    }
+
+    const ntpSamples: NtpSample[] = [];
+    for (let attempt = 0; attempt < clockConfig.ntpAttempts && this.ntpServers.length > 0; attempt++) {
+      const server = this.ntpServers[attempt % this.ntpServers.length];
+      const result = server === undefined ? null : await this.transport.measureNtp(server);
+      if (result?.ok) {
+        ntpSamples.push(result.value);
+      }
+    }
+
+    const sync = combineClockSamples(httpSamples, ntpSamples);
+    const previous = this.last;
+    const drift = previous !== null && driftExceeded(previous, sync);
+    const measured: MeasuredSync = {
+      ...sync,
+      warnings: drift ? [...sync.warnings, "clock-drift"] : sync.warnings,
+      measuredAt: this.clock.now(),
+    };
+    this.last = measured;
+    this.logger?.log("clock.measured", {
+      offset: measured.offset,
+      uncertainty: measured.uncertainty,
+      trip: measured.trip,
+      source: measured.source,
+      warnings: measured.warnings.join(","),
+      httpSamples: httpSamples.length,
+      ntpSamples: ntpSamples.length,
+    });
+    return measured;
+  }
+
+  fireAt(opensAt: number, sync: ClockSync): number {
+    return fireAt(opensAt, sync);
+  }
+
+  /**
+   * Präzises Warten (04 §4.3): grob schlafen bis `deadline − spinLead`, dann aktiv auf der monotonen Uhr warten.
+   * Gibt die tatsächliche Verspätung in Sekunden zurück.
+   */
+  async waitPrecisely(deadline: number): Promise<number> {
+    if (!Number.isFinite(deadline)) {
+      throw new RangeError("Invalid deadline");
+    }
+    await this.clock.sleepUntil(deadline - clockConfig.spinLead);
+    let now = this.clock.now();
+    while (now < deadline) {
+      now = this.clock.now();
+    }
+    return now - deadline;
+  }
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((left, right) => left - right);
+  const upper = sorted[Math.floor(sorted.length / 2)];
+  const lower = sorted[Math.ceil(sorted.length / 2) - 1];
+  return upper === undefined || lower === undefined ? clockConfig.defaultTrip : (lower + upper) / 2;
+}
