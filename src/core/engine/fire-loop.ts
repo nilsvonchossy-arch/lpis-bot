@@ -112,6 +112,12 @@ export async function runFireLoop(
         return report({ kind: "LAYOUT" });
       }
       if (snapshot.kind === "GROUPS") {
+        // B1/L5: Ein mehrdeutiger Button einer Wunschgruppe ist weder Erfolg noch Klickziel; laut abbrechen.
+        const unclear = job.groups.find((lv) => snapshot.rowsByLv[lv]?.button?.ambiguous === true);
+        if (unclear !== undefined) {
+          logger?.log("fire.ambiguous", { lv: unclear });
+          return report({ kind: "CLICK_REFUSED", lv: unclear, reason: "ambiguous-button" });
+        }
         const done = settled(snapshot.rowsByLv, job.groups);
         if (done) {
           return report(done);

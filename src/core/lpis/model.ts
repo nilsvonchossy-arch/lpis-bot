@@ -21,6 +21,11 @@ export interface GroupRow {
     readonly formAction?: string | null;
     /** Name des zugehörigen Formulars, z. B. mit WLDEL-Präfix. */
     readonly formName?: string | null;
+    /**
+     * Präfix, Wert, Beschriftung und Ziel widersprechen sich (B1). `action` ist dann die verbotene Aktion, falls eine
+     * Quelle eine nennt (deny wins); geklickt wird nie, die Feuer-Schleife meldet laut (L2, L5).
+     */
+    readonly ambiguous?: boolean;
   } | null;
 }
 

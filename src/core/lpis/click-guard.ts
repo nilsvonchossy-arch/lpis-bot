@@ -24,7 +24,8 @@ const allowedButtonText = new Map<string, ClickAction>([
   ["eintragen", "waitlist"],
   ["warteliste", "waitlist"],
 ]);
-const forbiddenToken = /abmeld|austrag|wldel/u;
+// LVDEL und WLDEL sind die LPIS-Präfixe der Abmelde- und Austrageformulare (K1-3).
+const forbiddenToken = /abmeld|austrag|wldel|lvdel/u;
 const namedSpace = /&(?:amp;)*(?:nbsp(?:;|(?![\da-z=]))|(?:nonbreakingspace|tab|newline|ensp|emsp(?:1[34])?|numsp|puncsp|thinsp|thinspace|hairsp|verythinspace|mediumspace|thickspace|negative(?:verythin|thin|medium|thick)space|zerowidthspace|shy|zwnj|zwj|lrm|rlm);)/giu;
 
 function normalizeText(value: string | null | undefined): string {
@@ -37,14 +38,24 @@ function normalizeText(value: string | null | undefined): string {
       return point > 0x10ffff ? "\ufffd" : String.fromCodePoint(point);
     })
     .replace(namedSpace, "")
-    .normalize("NFKC")
+    // Kompatibilitätszerlegung, dann Kombinationszeichen entfernen: „abme\u0301lden“ → „abmelden“ (K1-4).
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
     .toLowerCase()
     .replace(/[\p{White_Space}\p{Default_Ignorable_Code_Point}]/gu, "");
 }
 
+/** %-Dekodierung bis zum Fixpunkt (K1-4: „%2561bmelden“ → „%61bmelden“ → „abmelden“), höchstens 8 Runden. */
 function normalizeRoute(value: string | null | undefined): string {
-  return normalizeText(value?.replace(/%([0-7][\da-f])/giu, (_encoded, hex: string) =>
-    String.fromCharCode(Number.parseInt(hex, 16))));
+  let decoded = value ?? "";
+  for (let round = 0; round < 8; round++) {
+    const next = decoded.replace(/%([0-7][\da-f])/giu, (_encoded, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    if (next === decoded) {
+      break;
+    }
+    decoded = next;
+  }
+  return normalizeText(decoded);
 }
 
 /**
@@ -76,8 +87,16 @@ export function checkClick(
     normalizeRoute(button?.formAction),
     normalizeRoute(button?.href),
   ];
-  if (observedFields.some((text) => forbiddenToken.test(text))) {
+  // Deny wins (B1): Verbotstoken in einem Feld oder ein verbotener Aktionscode sperren vor allen anderen Prüfungen;
+  // Laufzeitprüfung zusätzlich zum Typ, weil die Werte aus dem DOM stammen.
+  if (observedFields.some((text) => forbiddenToken.test(text)) ||
+    (button && !(clickActions as readonly string[]).includes(button.action)) ||
+    !(clickActions as readonly string[]).includes(target.action)) {
     return refuse("forbidden-action");
+  }
+  // Der Leser hat widersprüchliche Quellen gefunden (Präfix, Wert, Beschriftung, Ziel): nie klicken.
+  if (button?.ambiguous === true) {
+    return refuse("ambiguous-button-text");
   }
   if (current.snapshotId !== target.snapshotId) {
     return refuse("stale-snapshot");
@@ -90,11 +109,6 @@ export function checkClick(
   }
   if (!button) {
     return refuse("no-button");
-  }
-  // Laufzeitprüfung zusätzlich zum Typ, weil die Werte aus dem DOM stammen.
-  if (!(clickActions as readonly string[]).includes(button.action) ||
-    !(clickActions as readonly string[]).includes(target.action)) {
-    return refuse("forbidden-action");
   }
   if (button.action !== target.action) {
     return refuse("action-mismatch");

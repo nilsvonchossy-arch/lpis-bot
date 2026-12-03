@@ -77,6 +77,42 @@ export function createCourseReader() {
     (element.localName === "input" && (element.getAttribute("type") ?? "").toLowerCase() === "submit") ||
     (element.localName === "button" && ["", "submit"].includes((element.getAttribute("type") ?? "").toLowerCase()));
 
+  /** Verbotstoken in einem Attribut (L2): Präfixe und Wortstämme, auch %-kodiert oder mit Kombinationszeichen. */
+  function forbiddenIn(value: string | null): ButtonAction | null {
+    let decoded = value ?? "";
+    for (let round = 0; round < 8; round++) {
+      let next = decoded;
+      try {
+        next = decodeURIComponent(decoded);
+      } catch {
+        next = decoded;
+      }
+      if (next === decoded) {
+        break;
+      }
+      decoded = next;
+    }
+    const plain = decoded.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z]/g, "");
+    if (/wldel|austrag/.test(plain)) {
+      return "leave-waitlist";
+    }
+    return /lvdel|abmeld/.test(plain) ? "unregister" : null;
+  }
+
+  /**
+   * Aktion aus allen Quellen (B1): Präfix des Formulars, Wert, Beschriftung bzw. Linktext und Verbotstokens in
+   * name, id, Formularziel, Formularname und href. Nennt eine Quelle eine verbotene Aktion, gilt sie (deny wins);
+   * widersprechen sich die Quellen, ist der Button mehrdeutig.
+   */
+  function decide(sources: readonly (ButtonAction | null | undefined)[]): { action: ButtonAction; ambiguous: boolean } | null {
+    const found = sources.filter((source): source is ButtonAction => typeof source === "string");
+    const distinct = Array.from(new Set(found));
+    const forbidden = distinct.find((action) => action === "unregister" || action === "leave-waitlist");
+    const action = forbidden ?? distinct[0];
+    return action === undefined ? null : { action, ambiguous: distinct.length > 1 };
+  }
+  const word = (value: string | null) => labels[(value ?? "").trim().toLowerCase()];
+
   /**
    * Bedienelement einer Zeile: Absende-Button eines Formulars oder Aktionslink. Alle Felder, die die Klicksperre
    * auf Verbotstokens prüft (D-033 b), werden mitgeliefert: value, name, id, Formularziel, Formularname, href.
@@ -94,27 +130,48 @@ export function createCourseReader() {
       }
       const value = attribute(submit, "value");
       const label = text(submit) || (value ?? "");
-      const prefix = /^([A-Z]+)_/.exec(attribute(form, "name") ?? "")?.[1] ?? "";
-      const kind = prefixes[prefix] ?? labels[label.trim().toLowerCase()] ?? labels[(value ?? "").trim().toLowerCase()];
-      if (!kind) {
+      const formName = attribute(form, "name");
+      const formAction = attribute(submit, "formaction") ?? attribute(form, "action");
+      const name = attribute(submit, "name");
+      const id = attribute(submit, "id");
+      const prefix = /^([A-Z]+)_/.exec(formName ?? "")?.[1] ?? "";
+      const decision = decide([
+        prefixes[prefix], word(value), word(label),
+        forbiddenIn(formName), forbiddenIn(formAction), forbiddenIn(name), forbiddenIn(id), forbiddenIn(value), forbiddenIn(label),
+      ]);
+      if (!decision) {
         return null;
       }
       const enabled = !submit.hasAttribute("disabled");
       return {
-        element: submit, action: kind, enabled,
+        element: submit, action: decision.action, enabled,
         button: {
-          action: kind, label, enabled, value, name: attribute(submit, "name"), id: attribute(submit, "id"),
-          formAction: attribute(submit, "formaction") ?? attribute(form, "action"), formName: attribute(form, "name"),
+          action: decision.action, label, enabled, value, name, id, formAction, formName,
+          ...(decision.ambiguous ? { ambiguous: true } : {}),
         },
       };
     }
     const link = find(action, (element) => element.localName === "a" && element.hasAttribute("href"));
-    const label = link ? text(link) : "";
-    const kind = labels[label.toLowerCase()];
-    return link && kind
-      ? { element: link, action: kind, enabled: true, button: { action: kind, label, enabled: true, id: attribute(link, "id"), href: attribute(link, "href") } }
+    if (!link) {
+      return null;
+    }
+    const label = text(link);
+    const href = attribute(link, "href");
+    const id = attribute(link, "id");
+    const decision = decide([word(label), forbiddenIn(href), forbiddenIn(id), forbiddenIn(label)]);
+    return decision
+      ? {
+        element: link, action: decision.action, enabled: true,
+        button: { action: decision.action, label, enabled: true, id, href, ...(decision.ambiguous ? { ambiguous: true } : {}) },
+      }
       : null;
   }
+
+  /** Alle Felder, die die letzte Klickentscheidung im Dokument mit dem geprüften Snapshot vergleicht (B1). */
+  const fields = ["action", "label", "enabled", "value", "name", "id", "formAction", "formName", "href", "ambiguous"] as const;
+  const sameButton = (live: GroupRow["button"], expected: GroupRow["button"]) =>
+    live !== null && expected !== null &&
+    fields.every((field) => (live[field] ?? null) === (expected[field] ?? null));
 
   function rows(root: InspectNode): InspectElement[] {
     const table = find(root, (element) => element.localName === "table" && classes(element).includes("b3k-data"));
@@ -169,7 +226,7 @@ export function createCourseReader() {
    * Echter DOM-Klick auf das aktive Bedienelement der Zeile (L1); nie Abmelden/Austragen (L2). Prüfung und Klick
    * laufen im selben synchronen Durchlauf, damit sich das Dokument dazwischen nicht ändern kann.
    */
-  function click(root: InspectNode, lv: string, wanted: ClickAction, token: string): ClickOutcome {
+  function click(root: InspectNode, lv: string, wanted: ClickAction, token: string, expected: GroupRow["button"]): ClickOutcome {
     if (tokenOf(root) !== token) {
       return "stale-snapshot";
     }
@@ -178,8 +235,12 @@ export function createCourseReader() {
     }
     const row = rows(root).find((candidate) => lvOf(candidate) === lv);
     const found = row ? control(row) : null;
-    if (!found || found.action !== wanted || !found.enabled) {
+    // Letzte Entscheidung auf den tatsächlichen DOM-Feldern: genau der geprüfte Button, eindeutig, erlaubt, aktiv.
+    if (!found || found.button.ambiguous || found.action !== wanted || !found.enabled) {
       return "refused";
+    }
+    if (!sameButton(found.button, expected)) {
+      return "changed";
     }
     (found.element as ClickableElement).click();
     return "clicked";
@@ -189,7 +250,7 @@ export function createCourseReader() {
 }
 
 /** Ergebnis des In-Page-Klicks; nur `clicked` hat einen Klick ausgelöst. */
-export type ClickOutcome = "clicked" | "stale-snapshot" | "refused";
+export type ClickOutcome = "clicked" | "stale-snapshot" | "changed" | "refused";
 
 /** In-Page-Skript: Token setzen bzw. lesen und das aktuelle Dokument scannen. */
 export function courseScanScript(candidateToken: string): string {
@@ -198,6 +259,7 @@ export function courseScanScript(candidateToken: string): string {
 }
 
 /** In-Page-Skript: echter Klick nur im Dokument mit `token`; liefert ein `ClickOutcome`. */
-export function courseClickScript(lv: string, action: ClickAction, token: string): string {
-  return `(${createCourseReader.toString()})().click(document, ${JSON.stringify(lv)}, ${JSON.stringify(action)}, ${JSON.stringify(token)})`;
+export function courseClickScript(lv: string, action: ClickAction, token: string, expected: GroupRow["button"]): string {
+  return `(${createCourseReader.toString()})().click(document, ${JSON.stringify(lv)}, ${JSON.stringify(action)}, ` +
+    `${JSON.stringify(token)}, ${JSON.stringify(expected)})`;
 }

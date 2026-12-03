@@ -142,6 +142,19 @@ describe("Feuer-Schleife", () => {
     expect(log.clicks.map(({ snapshotId }) => snapshotId)).toEqual([1, 2]);
   });
 
+  test("B1: mehrdeutiger Abmeldebutton (S27) gilt nicht als angemeldet und wird nicht geklickt", async () => {
+    const clock = new JumpClock(1000);
+    const ambiguous: PageSnapshot = {
+      kind: "GROUPS", snapshotId: 1, opensAt: null, alert: null,
+      rowsByLv: { "9001": { lv: "9001", free: 24, button: { action: "unregister", label: "anmelden", enabled: true, ambiguous: true } } },
+    };
+    const { page, log } = adapter(clock, () => ({ ok: true, value: ambiguous }), () => ({ ok: false, error: { code: "io" } }));
+    const report = await runFireLoop({ ...job, groups: ["9001"] }, page, clock);
+    expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "ambiguous-button" });
+    expect(log.clicks).toEqual([]);
+    expect(report.loads).toBe(1);
+  });
+
   test("verweigerter Klick ohne Detail meldet invalid-state", async () => {
     const clock = new JumpClock(1000);
     const { page } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }), () => ({ ok: false, error: { code: "invalid-state" } }));

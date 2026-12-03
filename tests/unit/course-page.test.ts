@@ -6,6 +6,12 @@ import { el, root, text, type FakeElement } from "../gemeinsam/dom-nodes.js";
 
 const reader = createCourseReader();
 
+/** Button der Zeile laut Scan, wie ihn der Adapter nach checkClick an den Klick weitergibt. */
+function buttonOf(doc: Parameters<typeof reader.scan>[0], lv: string) {
+  const scan = reader.scan(doc);
+  return scan.kind === "GROUPS" ? scan.rowsByLv[lv]?.button ?? null : null;
+}
+
 function form(prefix: string, lv: string, value: string, disabled = false): { form: FakeElement; submit: FakeElement } {
   const submit = el("input", { type: "submit", name: "action", value, ...(disabled ? { disabled: "" } : {}) });
   return { form: el("form", { name: `${prefix}_${lv}` }, [el("input", { type: "hidden", name: "seed", value: "x" }), submit]), submit };
@@ -87,10 +93,10 @@ describe("Echter Klick (L1/L2)", () => {
   const token = reader.stamp(page, "doc-1");
 
   test("klickt nur aktive Anmelde- und Warteliste-Bedienelemente", () => {
-    expect(reader.click(page, "9001", "register", token)).toBe("clicked");
+    expect(reader.click(page, "9001", "register", token, buttonOf(page, "9001"))).toBe("clicked");
     expect(register.submit.clicks).toBe(1);
-    expect(reader.click(page, "9002", "waitlist", token)).toBe("clicked");
-    expect(reader.click(page, "9007", "register", token)).toBe("clicked");
+    expect(reader.click(page, "9002", "waitlist", token, buttonOf(page, "9002"))).toBe("clicked");
+    expect(reader.click(page, "9007", "register", token, buttonOf(page, "9007"))).toBe("clicked");
     expect(link.clicks).toBe(1);
   });
 
@@ -98,7 +104,7 @@ describe("Echter Klick (L1/L2)", () => {
     ["9003", "register"], ["9004", "waitlist"], ["9005", "register"], ["9002", "register"], ["9999", "register"],
     ["9008", "register"], ["9003", "unregister"],
   ] as const)("verweigert LV %s mit Aktion %s", (lv, action) => {
-    expect(reader.click(page, lv, action as "register", token)).toBe("refused");
+    expect(reader.click(page, lv, action as "register", token, buttonOf(page, lv))).toBe("refused");
   });
 
   test("Abmelden und Austragen werden nie geklickt", () => {
@@ -109,7 +115,7 @@ describe("Echter Klick (L1/L2)", () => {
 
   test("In-Page-Skripte sind selbstenthalten", () => {
     expect(courseScanScript("t")).toMatch(/^\(\(\) => \{ const reader = \(function createCourseReader\(\)[\s\S]*reader\.stamp\(document, "t"\)[\s\S]*\}\)\(\)$/);
-    expect(courseClickScript("9001", "register", "t")).toMatch(/\.click\(document, "9001", "register", "t"\)$/);
+    expect(courseClickScript("9001", "register", "t", null)).toMatch(/\.click\(document, "9001", "register", "t", null\)$/);
   });
 });
 
@@ -131,12 +137,12 @@ describe("Dokument-Identität (B2, L1)", () => {
     const old = fresh();
     const token = reader.stamp(old.doc, "scan-1");
     const next = fresh(); // eigenständig navigiert: neues Dokument mit gleicher Zeile, ohne Token
-    expect(reader.click(next.doc, "9001", "register", token)).toBe("stale-snapshot");
+    expect(reader.click(next.doc, "9001", "register", token, buttonOf(next.doc, "9001"))).toBe("stale-snapshot");
     expect(next.submit.clicks).toBe(0);
     reader.stamp(next.doc, "scan-2");
-    expect(reader.click(next.doc, "9001", "register", token)).toBe("stale-snapshot");
+    expect(reader.click(next.doc, "9001", "register", token, buttonOf(next.doc, "9001"))).toBe("stale-snapshot");
     expect(next.submit.clicks).toBe(0);
-    expect(reader.click(old.doc, "9001", "register", token)).toBe("clicked");
+    expect(reader.click(old.doc, "9001", "register", token, buttonOf(old.doc, "9001"))).toBe("clicked");
   });
 });
 
@@ -158,7 +164,7 @@ describe("Zusammenspiel mit der Klicksperre (D-033, L2)", () => {
     const current = snapshot(row("9001", "24 / 25", formWith("LVDEL_9001", button)));
     expect(current.kind === "GROUPS" && current.rowsByLv["9001"]?.button).toEqual({
       action: "unregister", label: "anmelden", enabled: true, value: "abmelden", name: "action", id: null,
-      formAction: "DLVO?SPP=900001", formName: "LVDEL_9001",
+      formAction: "DLVO?SPP=900001", formName: "LVDEL_9001", ambiguous: true,
     });
     expect(checkClick(current, null, { snapshotId: 1, lv: "9001", action: "register" })).toEqual({
       ok: false, error: { code: "invalid-state", details: "forbidden-action" },
@@ -192,5 +198,54 @@ describe("Zusammenspiel mit der Klicksperre (D-033, L2)", () => {
     expect(plain.kind === "GROUPS" && plain.rowsByLv["9001"]?.button).toBeNull();
     const implicit = snapshot(row("9001", "3 / 25", formWith("LVA_9001", el("button", {}, [text("anmelden")]))));
     expect(implicit.kind === "GROUPS" && implicit.rowsByLv["9001"]?.button?.action).toBe("register");
+  });
+});
+
+describe("Aktion aus allen Quellen, deny wins (B1, L2)", () => {
+  const cellWith = (control: FakeElement) => root(el("table", { class: "b3k-data" }, [row("9001", "3 / 25", control)]));
+  const formWith = (name: string, submit: FakeElement, action = "DLVO?SPP=900001") => el("form", { name, action }, [submit]);
+
+  test.each([
+    ["LVA-Präfix, aber Wert abmelden", formWith("LVA_9001", el("input", { type: "submit", name: "action", value: "abmelden" })), "unregister"],
+    ["WLADD-Präfix, aber Beschriftung austragen", formWith("WLADD_9001", el("button", { value: "eintragen" }, [text("austragen")])), "leave-waitlist"],
+    ["LVA-Präfix, Formularziel mit WLDEL", formWith("LVA_9001", el("input", { type: "submit", value: "anmelden" }), "/kdcs/x?WLDEL_9001=1"), "leave-waitlist"],
+    ["LVA-Präfix, name mit LVDEL", formWith("LVA_9001", el("input", { type: "submit", name: "LVDEL_9001", value: "anmelden" })), "unregister"],
+    ["Link mit Text anmelden, href mit doppelt kodiertem abmelden", el("a", { href: "DLVO?do=%2561bmelden" }, [text("anmelden")]), "unregister"],
+    ["Link mit Text anmelden, id mit Kombinationszeichen", el("a", { href: "DLVO?LV=9001", id: "abme\u0301lden" }, [text("anmelden")]), "unregister"],
+  ] as const)("%s → verbotene Aktion, mehrdeutig, kein Klick", (_name, control, action) => {
+    const doc = cellWith(control);
+    const button = buttonOf(doc, "9001");
+    expect(button).toMatchObject({ action, ambiguous: true });
+    const token = reader.stamp(doc, "d");
+    expect(reader.click(doc, "9001", "register", token, button)).toBe("refused");
+    expect(reader.click(doc, "9001", "waitlist", token, button)).toBe("refused");
+  });
+
+  test("Anmelde-Präfix mit Wartelisten-Wert ist mehrdeutig und wird nicht geklickt", () => {
+    const submit = el("input", { type: "submit", value: "eintragen" });
+    const doc = cellWith(formWith("LVA_9001", submit));
+    const button = buttonOf(doc, "9001");
+    expect(button).toMatchObject({ action: "register", ambiguous: true });
+    expect(reader.click(doc, "9001", "register", reader.stamp(doc, "d"), button)).toBe("refused");
+    expect(submit.clicks).toBe(0);
+  });
+
+  test("übereinstimmende Quellen sind eindeutig", () => {
+    const button = buttonOf(cellWith(formWith("LVA_9001", el("input", { type: "submit", value: "anmelden" }))), "9001");
+    expect(button?.action).toBe("register");
+    expect(button).not.toHaveProperty("ambiguous");
+  });
+
+  test("letzte Entscheidung: weicht ein DOM-Feld vom geprüften Snapshot ab, wird nicht geklickt", () => {
+    const submit = el("input", { type: "submit", name: "action", value: "anmelden" });
+    const doc = cellWith(formWith("LVA_9001", submit));
+    const token = reader.stamp(doc, "d");
+    const checked = buttonOf(doc, "9001");
+    for (const changed of [{ ...checked, formAction: "/kdcs/anders" }, { ...checked, id: "neu" }, { ...checked, label: "Anmelden" }, null]) {
+      expect(reader.click(doc, "9001", "register", token, changed as typeof checked)).toBe("changed");
+    }
+    expect(submit.clicks).toBe(0);
+    expect(reader.click(doc, "9001", "register", token, checked)).toBe("clicked");
+    expect(submit.clicks).toBe(1);
   });
 });

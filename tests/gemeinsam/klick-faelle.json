@@ -206,5 +206,15 @@
     "snapshotId": 7,
     "lastClickedSnapshotId": null,
     "refusal": "ambiguous-button-text"
-  }
+  },
+  {"name": "K1-3: Formularname mit LVDEL-Präfix trotz Register-Code und Label anmelden", "button": {"action": "register", "label": "anmelden", "enabled": true, "formName": "LVDEL_9001"}, "targetAction": "register", "snapshotId": 7, "lastClickedSnapshotId": null, "refusal": "forbidden-action"},
+  {"name": "K1-3: ID mit LVDEL-Präfix trotz Register-Code und Label anmelden", "button": {"action": "register", "label": "anmelden", "enabled": true, "id": "LVDEL_9001"}, "targetAction": "register", "snapshotId": 7, "lastClickedSnapshotId": null, "refusal": "forbidden-action"},
+  {"name": "K1-3: LVDEL im Formularziel in Kleinbuchstaben", "button": {"action": "register", "label": "anmelden", "enabled": true, "formAction": "/kdcs/x?lvdel_9001=1"}, "targetAction": "register", "snapshotId": 7, "lastClickedSnapshotId": null, "refusal": "forbidden-action"},
+  {"name": "K1-4: doppelt %-kodiertes abmelden im href", "button": {"action": "register", "label": "anmelden", "enabled": true, "href": "/fake/%2561bmelden?LV=9001"}, "targetAction": "register", "snapshotId": 7, "lastClickedSnapshotId": null, "refusal": "forbidden-action"},
+  {"name": "K1-4: dreifach %-kodiertes WLDEL im Formularziel", "button": {"action": "register", "label": "anmelden", "enabled": true, "formAction": "/fake/%25252557LDEL"}, "targetAction": "register", "snapshotId": 7, "lastClickedSnapshotId": null, "refusal": "forbidden-action"},
+  {"name": "K1-4: Kombinationszeichen im href (abmélden)", "button": {"action": "register", "label": "anmelden", "enabled": true, "href": "/fake/abmélden"}, "targetAction": "register", "snapshotId": 7, "lastClickedSnapshotId": null, "refusal": "forbidden-action"},
+  {"name": "K1-4: Kombinationszeichen im Namen (abméld) trotz Label anmelden", "button": {"action": "register", "label": "anmelden", "enabled": true, "name": "abméld_9001"}, "targetAction": "register", "snapshotId": 7, "lastClickedSnapshotId": null, "refusal": "forbidden-action"},
+  {"name": "B1: vom Leser als mehrdeutig markierter Button wird nie geklickt", "button": {"action": "register", "label": "anmelden", "enabled": true, "value": "anmelden", "ambiguous": true}, "targetAction": "register", "snapshotId": 7, "lastClickedSnapshotId": null, "refusal": "ambiguous-button-text"},
+  {"name": "B1: verbotener Aktionscode hat Vorrang vor altem Snapshot", "button": {"action": "leave-waitlist", "label": "eintragen", "enabled": true}, "targetAction": "register", "snapshotId": 6, "lastClickedSnapshotId": null, "refusal": "forbidden-action"},
+  {"name": "B1: Mehrdeutigkeit hat Vorrang vor verbrauchtem Snapshot", "button": {"action": "register", "label": "anmelden", "enabled": true, "ambiguous": true}, "targetAction": "register", "snapshotId": 7, "lastClickedSnapshotId": 7, "refusal": "ambiguous-button-text"}
 ]

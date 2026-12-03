@@ -52,7 +52,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
       }
       this.lastClicked = target.snapshotId;
       const navigation = this.page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
-      const outcome: ClickOutcome = await this.page.evaluate(courseClickScript(target.lv, target.action, token));
+      const outcome: ClickOutcome = await this.page.evaluate(courseClickScript(target.lv, target.action, token, allowed.value.button));
       if (outcome !== "clicked") {
         navigation.catch(() => undefined);
         // Das Dokument hat sich seit dem Scan geändert (eigenständige Navigation): Snapshot entwerten (B2, L1).
@@ -60,7 +60,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
           this.current = null;
           this.currentToken = null;
         }
-        return { ok: false, error: { code: "invalid-state", details: outcome === "stale-snapshot" ? "stale-snapshot" : "click-refused-in-page" } };
+        const details = outcome === "stale-snapshot" ? "stale-snapshot" : outcome === "changed" ? "button-changed" : "click-refused-in-page";
+        return { ok: false, error: { code: "invalid-state", details } };
       }
       await navigation;
       return this.read();
