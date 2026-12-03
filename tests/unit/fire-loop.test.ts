@@ -130,6 +130,19 @@ describe("Feuer-Schleife", () => {
     expect(nextLoadAt(job.fireAt, job.fireAt + 20, job.fireAt + 20, acLoadLimit)).toBe(job.fireAt + 22);
   });
 
+  test("B6: Laden beginnt vor 120 s und endet danach → kein Klick mehr, GAVE_UP", async () => {
+    const clock = new JumpClock(1000, 0);
+    const deadline = job.fireAt + 120;
+    const { page, log } = adapter(clock,
+      // Aktiv, aber voll (Regel none: kein Ziel); ein Platz wird erst nach der Frist frei.
+      (i) => ({ ok: true, value: groups(i + 1, { "9001": ["register", true, clock.time > deadline ? 5 : 0] }) }),
+      () => ({ ok: false, error: { code: "io" } }), { loadTime: 2.5 });
+    const report = await runFireLoop({ ...job, groups: ["9001"], waitlist: "none" }, page, clock);
+    expect(report.result).toEqual({ kind: "GAVE_UP" });
+    expect(log.clicks).toEqual([]);
+    expect(Math.max(...log.loadTimes)).toBeLessThan(deadline);
+  });
+
   test("B4/S12: Warteseite 20 s wird auf dem geladenen Dokument abgewartet, kein Zusatz-Reload", async () => {
     const clock = new JumpClock(1000, 0);
     const busyUntil = job.fireAt + 20;

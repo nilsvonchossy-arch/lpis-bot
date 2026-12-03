@@ -162,6 +162,11 @@ export async function runFireLoop(
         ? { kind: "NEVER_OPENED" }
         : null;
     }
+    // B6 (AC-08): Die Frist gilt auch unmittelbar vor dem Klick, nicht nur vor dem Laden.
+    if (clock.now() >= deadline) {
+      logger?.log("fire.deadline-before-click", { lv: target.lv });
+      return { kind: "GAVE_UP" };
+    }
     tries.set(target.lv, (tries.get(target.lv) ?? 0) + 1);
     const after = await page.clickAndWait({ snapshotId: snapshot.snapshotId, ...target });
     if (!after.ok && after.error.code === "invalid-state" && after.error.details === "stale-snapshot") {
