@@ -1,0 +1,317 @@
+/**
+ * Auftrags-Zustandsautomat nach 04 §3.2, §5, §9.1 (LB-11). Reine Übergangsfunktion: Zustand + Ereignis →
+ * Zustand + Effekte, ohne Zeitgeber und I/O. Effekte sind Befehle an Scheduler, JobRunner, Tab und Notifier;
+ * ausgeführt werden sie vom Aufrufer. Jede Ablehnung ist ein Fehlerergebnis, das der Aufrufer protokolliert und
+ * meldet (L5). Terminalzustände sind endgültig.
+ */
+
+export type JobOutcome =
+  | "REGISTERED"
+  | "WAITLISTED"
+  | "ALREADY_REGISTERED"
+  | "NEVER_OPENED"
+  | "GAVE_UP"
+  | "UNCLEAR";
+
+export type ActivePhase = "ARMED" | "PREFLIGHT" | "HOLDING" | "FINAL_SYNC" | "FIRING";
+
+export type JobPhase =
+  | "DRAFT"
+  | "READY"
+  | ActivePhase
+  | "NEEDS_ATTENTION"
+  /** Öffnung während einer Ausfallzeit verstrichen (§9.1); „Jetzt anmelden“ nur auf Nutzerwunsch. */
+  | "MISSED"
+  | JobOutcome;
+
+export const jobOutcomes: readonly JobOutcome[] = [
+  "REGISTERED", "WAITLISTED", "ALREADY_REGISTERED", "NEVER_OPENED", "GAVE_UP", "UNCLEAR",
+];
+
+export const jobPhases: readonly JobPhase[] = [
+  "DRAFT", "READY", "ARMED", "PREFLIGHT", "HOLDING", "FINAL_SYNC", "FIRING", "NEEDS_ATTENTION", "MISSED", ...jobOutcomes,
+];
+
+/** Gründe für NEEDS_ATTENTION (04 §3.2, §5, §9, §9.1). */
+export type AttentionReason =
+  | "login"
+  | "lv-missing"
+  | "layout"
+  | "opening-changed"
+  | "lpis-status"
+  | "clock"
+  | "network"
+  | "exception";
+
+export type ValidationProblem = "plan-point-missing" | "no-groups" | "no-opening" | "plan-point-conflict";
+
+export interface JobState {
+  readonly phase: JobPhase;
+  /** Öffnung in LPIS-Serverzeit (Unix-Sekunden); null, wenn keine bekannt ist. */
+  readonly opensAt: number | null;
+  /** „Jetzt anmelden“ (AC-26): PREFLIGHT führt direkt nach FIRING. */
+  readonly immediate: boolean;
+  readonly attention: { readonly reason: AttentionReason; readonly from: ActivePhase; readonly details: string | null } | null;
+  readonly outcome: {
+    readonly lv: string | null;
+    readonly position: { readonly position: number; readonly total: number } | null;
+    readonly alert: string | null;
+  } | null;
+}
+
+export interface ValidationInput {
+  readonly planPointFound: boolean;
+  readonly groups: number;
+  readonly opensAt: number | null;
+  /** Anmeldung schon offen (kein „ab …“-Zeitstempel, Button aktiv). */
+  readonly openNow: boolean;
+  /** Andere aktive Aufträge desselben Planpunkts (L6), siehe `planPointConflicts`. */
+  readonly conflicts: readonly string[];
+}
+
+export type JobEvent =
+  | { readonly type: "validate"; readonly check: ValidationInput }
+  | { readonly type: "edit" }
+  | { readonly type: "arm"; readonly conflicts: readonly string[] }
+  | { readonly type: "disarm" }
+  | { readonly type: "preflightDue" }
+  | { readonly type: "preflightOk" }
+  | { readonly type: "finalSyncDue" }
+  | { readonly type: "fireDue" }
+  | { readonly type: "fireNow"; readonly opensAt: number | null; readonly buttonActive: boolean; readonly conflicts: readonly string[] }
+  | { readonly type: "problem"; readonly reason: AttentionReason; readonly details?: string | null }
+  | { readonly type: "resume" }
+  | { readonly type: "tabCrashed" }
+  | {
+    readonly type: "finished";
+    readonly outcome: JobOutcome;
+    readonly lv?: string | null;
+    readonly position?: { readonly position: number; readonly total: number } | null;
+    readonly alert?: string | null;
+  }
+  | { readonly type: "stop" };
+
+export type JobEventType = JobEvent["type"];
+
+export type NotifyLevel = "info" | "result" | "alarm";
+
+export type JobEffect =
+  | { readonly type: "start-schedule" }
+  | { readonly type: "cancel-schedule" }
+  | { readonly type: "run-preflight" }
+  | { readonly type: "start-keepalive" }
+  | { readonly type: "run-final-sync" }
+  | { readonly type: "fire" }
+  | { readonly type: "stop-firing" }
+  | { readonly type: "recreate-tab" }
+  | { readonly type: "archive" }
+  | { readonly type: "notify"; readonly level: NotifyLevel; readonly code: string };
+
+export type JobRejection =
+  | { readonly code: "invalid-transition"; readonly phase: JobPhase; readonly event: JobEventType }
+  | { readonly code: "guard-failed"; readonly phase: JobPhase; readonly event: JobEventType; readonly problems: readonly ValidationProblem[] };
+
+export type JobTransition =
+  | { readonly ok: true; readonly state: JobState; readonly effects: readonly JobEffect[] }
+  | { readonly ok: false; readonly error: JobRejection };
+
+/**
+ * Erlaubte Übergänge je Zustand (Ereignis → Folgezustand). Ein Paar außerhalb dieser Tabelle wird abgelehnt.
+ * `*` steht für einen vom Ereignis abhängigen Folgezustand.
+ */
+export const jobTransitionTable: Readonly<Record<JobPhase, Partial<Record<JobEventType, string>>>> = {
+  DRAFT: { validate: "READY" },
+  READY: { edit: "DRAFT", arm: "ARMED", fireNow: "PREFLIGHT" },
+  ARMED: { disarm: "READY", preflightDue: "PREFLIGHT", fireNow: "PREFLIGHT", problem: "NEEDS_ATTENTION" },
+  PREFLIGHT: { disarm: "READY", preflightOk: "HOLDING | FIRING (immediate)", problem: "NEEDS_ATTENTION", tabCrashed: "PREFLIGHT" },
+  HOLDING: { disarm: "READY", finalSyncDue: "FINAL_SYNC", problem: "NEEDS_ATTENTION", tabCrashed: "HOLDING" },
+  FINAL_SYNC: { disarm: "READY", fireDue: "FIRING", problem: "NEEDS_ATTENTION", tabCrashed: "FINAL_SYNC" },
+  FIRING: { finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "FIRING", stop: "GAVE_UP" },
+  NEEDS_ATTENTION: { resume: "PREFLIGHT | FIRING", disarm: "READY" },
+  MISSED: { fireNow: "PREFLIGHT", disarm: "READY" },
+  REGISTERED: {},
+  WAITLISTED: {},
+  ALREADY_REGISTERED: {},
+  NEVER_OPENED: {},
+  GAVE_UP: {},
+  UNCLEAR: {},
+};
+
+export const initialJobState: JobState = { phase: "DRAFT", opensAt: null, immediate: false, attention: null, outcome: null };
+
+export function isTerminal(phase: JobPhase): phase is JobOutcome {
+  return (jobOutcomes as readonly string[]).includes(phase);
+}
+
+/** Aufträge, die einen Planpunkt belegen: alles außer Entwurf und Terminalzuständen (L6, 04 §12). */
+export function occupiesPlanPoint(phase: JobPhase): boolean {
+  return phase !== "DRAFT" && !isTerminal(phase);
+}
+
+/** Kennungen anderer Aufträge desselben Planpunkts, die ihn belegen (L6). */
+export function planPointConflicts(
+  jobs: readonly { readonly id: string; readonly sppId: string; readonly phase: JobPhase }[],
+  candidate: { readonly id: string; readonly sppId: string },
+): string[] {
+  return jobs
+    .filter((job) => job.id !== candidate.id && job.sppId === candidate.sppId && occupiesPlanPoint(job.phase))
+    .map((job) => job.id);
+}
+
+/** Eindeutige Prüfung der Voraussetzungen für READY (04 §3.2). */
+export function validationProblems(check: ValidationInput): ValidationProblem[] {
+  const problems: ValidationProblem[] = [];
+  if (!check.planPointFound) {
+    problems.push("plan-point-missing");
+  }
+  if (!Number.isSafeInteger(check.groups) || check.groups < 1) {
+    problems.push("no-groups");
+  }
+  if (!check.openNow && (check.opensAt === null || !Number.isFinite(check.opensAt))) {
+    problems.push("no-opening");
+  }
+  if (check.conflicts.length > 0) {
+    problems.push("plan-point-conflict");
+  }
+  return problems;
+}
+
+const notify = (level: NotifyLevel, code: string): JobEffect => ({ type: "notify", level, code });
+const outcomeLevel: Readonly<Record<JobOutcome, NotifyLevel>> = {
+  REGISTERED: "result",
+  WAITLISTED: "result",
+  ALREADY_REGISTERED: "result",
+  // Kein Platz und unklarer Ausgang: laut melden (L5).
+  NEVER_OPENED: "alarm",
+  GAVE_UP: "alarm",
+  UNCLEAR: "alarm",
+};
+
+function isActive(phase: JobPhase): phase is ActivePhase {
+  return phase === "ARMED" || phase === "PREFLIGHT" || phase === "HOLDING" || phase === "FINAL_SYNC" || phase === "FIRING";
+}
+
+/** Zustand + Ereignis → Zustand + Effekte. Nie Zeitgeber, nie I/O. */
+export function transitionJob(state: JobState, event: JobEvent): JobTransition {
+  const ok = (next: Partial<JobState>, effects: readonly JobEffect[] = []): JobTransition =>
+    ({ ok: true, state: { ...state, ...next }, effects });
+  const invalid = (): JobTransition =>
+    ({ ok: false, error: { code: "invalid-transition", phase: state.phase, event: event.type } });
+  const guard = (problems: readonly ValidationProblem[]): JobTransition =>
+    ({ ok: false, error: { code: "guard-failed", phase: state.phase, event: event.type, problems } });
+
+  if (jobTransitionTable[state.phase][event.type] === undefined) {
+    return invalid();
+  }
+
+  switch (event.type) {
+    case "validate": {
+      const problems = validationProblems(event.check);
+      return problems.length > 0 ? guard(problems) : ok({ phase: "READY", opensAt: event.check.opensAt });
+    }
+    case "edit":
+      return ok({ phase: "DRAFT" });
+    case "arm":
+      if (state.opensAt === null) {
+        return guard(["no-opening"]);
+      }
+      // L6 erneut prüfen: Zwischen Validierung und Scharfschalten kann ein anderer Auftrag dazugekommen sein.
+      if (event.conflicts.length > 0) {
+        return guard(["plan-point-conflict"]);
+      }
+      return ok({ phase: "ARMED", immediate: false }, [{ type: "start-schedule" }]);
+    case "disarm":
+      return ok({ phase: "READY", immediate: false, attention: null }, [{ type: "cancel-schedule" }, notify("info", "job.disarmed")]);
+    case "preflightDue":
+      return ok({ phase: "PREFLIGHT" }, [{ type: "run-preflight" }]);
+    case "fireNow": {
+      // AC-26: nur bei offener Anmeldung (kein „ab …“-Zeitstempel) und aktivem Button.
+      const problems: ValidationProblem[] = [];
+      if (event.opensAt !== null || !event.buttonActive) {
+        problems.push("no-opening");
+      }
+      if (event.conflicts.length > 0) {
+        problems.push("plan-point-conflict");
+      }
+      if (problems.length > 0) {
+        return guard(problems);
+      }
+      const effects: JobEffect[] = state.phase === "ARMED" ? [{ type: "cancel-schedule" }] : [];
+      return ok({ phase: "PREFLIGHT", immediate: true, opensAt: null, attention: null }, [...effects, { type: "run-preflight" }]);
+    }
+    case "preflightOk":
+      return state.immediate
+        ? ok({ phase: "FIRING" }, [{ type: "fire" }])
+        : ok({ phase: "HOLDING" }, [{ type: "start-keepalive" }]);
+    case "finalSyncDue":
+      return ok({ phase: "FINAL_SYNC" }, [{ type: "run-final-sync" }]);
+    case "fireDue":
+      return ok({ phase: "FIRING" }, [{ type: "fire" }]);
+    case "problem": {
+      // Laut Tabelle nur aus aktiven Zuständen erreichbar.
+      const from = state.phase as ActivePhase;
+      const effects: JobEffect[] = state.phase === "FIRING" ? [{ type: "stop-firing" }] : [];
+      return ok(
+        { phase: "NEEDS_ATTENTION", attention: { reason: event.reason, from, details: event.details ?? null } },
+        [...effects, notify("alarm", `job.attention.${event.reason}`)],
+      );
+    }
+    case "resume": {
+      const from = state.attention?.from;
+      if (from === "FIRING") {
+        return ok({ phase: "FIRING", attention: null }, [{ type: "fire" }]);
+      }
+      // Vor dem Feuern: Preflight neu (frische Session, URLs neu auflösen, 04 §9).
+      return ok({ phase: "PREFLIGHT", attention: null }, [{ type: "run-preflight" }]);
+    }
+    case "tabCrashed":
+      // AC-29: Tab neu erzeugen, Seite neu laden, Zustand fortsetzen.
+      return ok({}, [{ type: "recreate-tab" }, notify("info", "job.tab-recreated")]);
+    case "finished":
+      return ok(
+        {
+          phase: event.outcome,
+          outcome: { lv: event.lv ?? null, position: event.position ?? null, alert: event.alert ?? null },
+        },
+        [notify(outcomeLevel[event.outcome], `job.outcome.${event.outcome}`), { type: "archive" }],
+      );
+    case "stop":
+      return ok(
+        { phase: "GAVE_UP", outcome: { lv: null, position: null, alert: null } },
+        [{ type: "stop-firing" }, notify("alarm", "job.stopped-by-user"), { type: "archive" }],
+      );
+  }
+}
+
+/**
+ * Wiederaufnahme nach Neustart (04 §9.1) aus dem persistierten Zustand. `now` und `opensAt` in LPIS-Serverzeit.
+ * - Scharf und Öffnung in der Zukunft → ARMED, Zeitplan neu, Meldung „wieder scharf“.
+ * - Öffnung verstrichen oder Absturz während FIRING → MISSED mit Alarm; „Jetzt anmelden“ nur auf Nutzerwunsch.
+ * - NEEDS_ATTENTION bleibt und wird erneut gemeldet; Entwurf, READY, MISSED und Terminalzustände bleiben unverändert.
+ */
+export function restoreJob(persisted: JobState, now: number): { readonly state: JobState; readonly effects: readonly JobEffect[] } {
+  if (!Number.isFinite(now)) {
+    throw new RangeError("Invalid restore time");
+  }
+  const { phase } = persisted;
+  if (phase === "NEEDS_ATTENTION") {
+    return { state: persisted, effects: [notify("alarm", `job.attention.${persisted.attention?.reason ?? "exception"}`)] };
+  }
+  if (!isActive(phase)) {
+    return { state: persisted, effects: [] };
+  }
+  const missed = (code: string) => ({
+    state: { ...persisted, phase: "MISSED" as const, immediate: false, attention: null },
+    effects: [notify("alarm", code)],
+  });
+  if (phase === "FIRING") {
+    return missed("job.interrupted-while-firing");
+  }
+  if (persisted.immediate || persisted.opensAt === null || persisted.opensAt <= now) {
+    return missed("job.missed");
+  }
+  return {
+    state: { ...persisted, phase: "ARMED", attention: null },
+    effects: [{ type: "start-schedule" }, notify("info", "job.rearmed-after-restart")],
+  };
+}
