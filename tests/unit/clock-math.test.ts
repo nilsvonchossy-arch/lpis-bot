@@ -125,3 +125,36 @@ describe("Feuerzeitpunkt", () => {
     expect(() => fireAt(opensAt, sync)).toThrow(RangeError);
   });
 });
+
+describe("Harte Schranke bleibt Leitplanke (D-037 Auflage 1)", () => {
+  test("der Web-Offset liegt bei 5000 Zufallsmengen immer in [lo, hi]; geklemmt wird nur mit Warnung", () => {
+    let seed = 20261204;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    let clamped = 0;
+    for (let round = 0; round < 5000; round++) {
+      const samples = Array.from({ length: 3 + Math.floor(random() * 5) }, () => {
+        const t0 = 100 + random() * 3;
+        return { t0, t1: t0 + random() * 0.4, server: 100 + Math.floor(random() * 4) };
+      });
+      const result = combineClockSamples(samples, []);
+      const hard = httpDateBounds(samples).bounds;
+      if (result.source !== "web" || !hard) {
+        continue;
+      }
+      expect(result.offset).toBeGreaterThanOrEqual(hard.lo);
+      expect(result.offset).toBeLessThanOrEqual(hard.hi);
+      if (result.warnings.includes("web-clamped")) {
+        clamped += 1;
+      }
+    }
+    expect(clamped).toBeGreaterThan(0);
+  });
+
+  test("web-clamped ist für Nutzer sichtbar, aber kein Alarm", () => {
+    expect(visibleClockWarnings({ warnings: ["web-clamped"] })).toEqual(["web-clamped"]);
+    expect(clockNeedsAlarm({ warnings: ["web-clamped"] })).toBe(false);
+  });
+});

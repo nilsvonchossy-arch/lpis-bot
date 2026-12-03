@@ -27,6 +27,8 @@ export type ClockWarning =
   | "web-unavailable"
   /** Einzelne HTTP-Stichproben widersprechen der Mehrheit und wurden verworfen. */
   | "web-outliers"
+  /** Die Mittelpunkt-Schätzung lag außerhalb der harten Schranken und wurde auf sie geklemmt (D-037 Auflage 1). */
+  | "web-clamped"
   /** HTTP-Stichproben widersprechen sich ohne Mehrheit. */
   | "web-inconsistent"
   /** Die HTTP-Schranken sind breiter als die gedeckelte Unsicherheit; der Klick kann zu früh kommen. */
@@ -50,6 +52,7 @@ export const clockWarningLevels: Readonly<Record<ClockWarning, "alarm" | "notice
   "web-imprecise": "alarm",
   "clock-drift": "alarm",
   "web-outliers": "notice",
+  "web-clamped": "notice",
   "ntp-rejected": "notice",
   "web-unavailable": "log",
   "ntp-clamped": "log",
@@ -225,12 +228,20 @@ export function combineClockSamples(
     const midpoint = httpDateBounds(httpSamples, "midpoint").bounds;
     const estimate = midpoint ?? bounds;
     const halfWidth = (estimate.hi - estimate.lo) / 2;
-    const uncertainty = midpoint ? halfWidth + clockConfig.webAsymmetryMargin : halfWidth;
+    const center = estimate.lo + halfWidth;
+    // Auflage D-037 (1): Die harte Schranke bleibt Leitplanke. Liegt die Schätzung außerhalb, wird geklemmt,
+    // gewarnt und die Unsicherheit mindestens auf den Klemmabstand gesetzt (wie D-023 a).
+    const offset = Math.min(Math.max(center, bounds.lo), bounds.hi);
+    const estimated = midpoint ? halfWidth + clockConfig.webAsymmetryMargin : halfWidth;
+    const uncertainty = Math.max(estimated, Math.abs(center - offset));
+    if (offset !== center) {
+      warnings.push("web-clamped");
+    }
     if (uncertainty > clockConfig.maxWebUncertainty) {
       warnings.push("web-imprecise");
     }
     return {
-      offset: estimate.lo + halfWidth,
+      offset,
       uncertainty: Math.min(uncertainty, clockConfig.maxWebUncertainty),
       trip,
       source: "web",

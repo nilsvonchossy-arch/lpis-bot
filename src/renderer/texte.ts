@@ -6,6 +6,7 @@ export const texts = {
       "web-inconsistent": "Die LPIS-Serverzeit war widersprüchlich. Der Abgleich ist unsicher, bitte Netzwerk prüfen.",
       "web-imprecise": "Die LPIS-Serverzeit ließ sich nur ungenau bestimmen. Der Klick kann zu früh kommen.",
       "clock-drift": "Die PC-Uhr ist instabil: Sie hat sich zwischen zwei Messungen deutlich verstellt.",
+      "web-clamped": "Die Schätzung der LPIS-Serverzeit lag außerhalb der sicheren Grenzen und wurde angepasst. Der Klick kommt eher etwas später.",
       "web-outliers": "Einzelne Zeitmessungen bei LPIS wichen ab und wurden verworfen.",
       "ntp-rejected": "Der Zeitserver widerspricht der LPIS-Serverzeit. Es gilt die LPIS-Serverzeit.",
       "web-unavailable": "LPIS-Serverzeit nicht messbar, es gilt der Zeitserver.",

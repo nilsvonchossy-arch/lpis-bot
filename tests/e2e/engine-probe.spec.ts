@@ -3,6 +3,7 @@ import { chromium, expect, test } from "@playwright/test";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
 import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapter.js";
+import { clockProbeFor, probeUrl } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
@@ -69,9 +70,9 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           const clock = new EngineClock({ timeOrigin: performance.timeOrigin + pcErrorMs, now: () => performance.now() });
           const ntpOffsetMs = base.app?.ntpOffsetMs === undefined ? 0 : base.app.ntpOffsetMs;
           const transport: TimeTransport = {
-            async measureHttpDate() {
+            async measureHttpDate(probe) {
               const t0 = clock.now();
-              const response = await fetch(`${fake.baseUrl}/`, { method: "HEAD", headers: { "x-fake-job": `clock-${run}` } });
+              const response = await fetch(probeUrl(probe), { method: probe.method, headers: { "x-fake-job": `clock-${run}` } });
               const t1 = clock.now();
               const date = response.headers.get("date");
               return date ? { ok: true, value: { t0, t1, server: Date.parse(date) / 1000 } } : { ok: false, error: { code: "io" } };
@@ -85,9 +86,9 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
               return { ok: true, value: { offset, rtt: 0.02 } };
             },
           };
-          const service = new ClockService(clock, transport, ["zeitserver.fake"]);
+          const service = new ClockService(clock, transport, clockProbeFor(course), ["zeitserver.fake"]);
           const sync = await service.measure();
-          const fireAt = service.fireAt(fake.opensAtMs / 1000, sync);
+          const fireAt = service.fireAt(fake.opensAtMs / 1000, sync, course);
           const before = fake.getRequests().length;
           let spinLate: number | null = null;
           const report = await runFireLoop(

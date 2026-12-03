@@ -1,6 +1,7 @@
 import { clockConfig } from "../config.js";
 import type { Clock, HttpDateSample, Logger, NtpSample, TimeTransport } from "../ports.js";
 import { combineClockSamples, driftExceeded, fireAt, httpDateBounds, type ClockSync } from "./clock-math.js";
+import { probeMatches, type ClockProbe } from "./clock-probe.js";
 
 export interface MeasuredSync extends ClockSync {
   /** Zeitpunkt der Messung auf der Engine-Uhr. */
@@ -17,6 +18,8 @@ export class ClockService {
   constructor(
     private readonly clock: Clock,
     private readonly transport: TimeTransport,
+    /** Messziel; `fireAt` verlangt eine Kurs-URL mit demselben Ursprung (D-037 Auflage 2). */
+    readonly probe: ClockProbe,
     private readonly ntpServers: readonly string[] = [],
     private readonly logger?: Logger,
   ) {}
@@ -37,7 +40,7 @@ export class ClockService {
   async measure(): Promise<MeasuredSync> {
     const httpSamples: HttpDateSample[] = [];
     const take = async () => {
-      const result = await this.transport.measureHttpDate();
+      const result = await this.transport.measureHttpDate(this.probe);
       if (result.ok) {
         httpSamples.push(result.value);
       }
@@ -58,7 +61,7 @@ export class ClockService {
       // Sendezeit so wählen, dass der Server-Stempel bei der Schätzmitte genau auf eine Sekundenkante fällt.
       const center = (bounds.lo + bounds.hi) / 2;
       const halfTrip = median(httpSamples.map(({ t0, t1 }) => t1 - t0)) / 2;
-      const earliest = this.clock.now() + halfTrip + 0.01;
+      const earliest = this.clock.now() + halfTrip + clockConfig.edgeLead;
       const edge = Math.ceil(earliest + center);
       await this.clock.sleepUntil(edge - center - halfTrip);
       await take();
@@ -94,7 +97,14 @@ export class ClockService {
     return measured;
   }
 
-  fireAt(opensAt: number, sync: Pick<ClockSync, "offset" | "trip" | "uncertainty">): number {
+  /**
+   * Feuerzeitpunkt für den Reload von `fireUrl`. Die Messung gilt nur für dieselbe Gegenstelle: Ein anderer Host
+   * hätte eine andere Uhr und Laufzeit (D-037 Auflage 2), daher RangeError.
+   */
+  fireAt(opensAt: number, sync: Pick<ClockSync, "offset" | "trip" | "uncertainty">, fireUrl: string): number {
+    if (!probeMatches(this.probe, fireUrl)) {
+      throw new RangeError("Clock was measured against a different host");
+    }
     return fireAt(opensAt, sync);
   }
 

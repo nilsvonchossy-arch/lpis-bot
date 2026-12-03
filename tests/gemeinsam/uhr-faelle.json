@@ -71,6 +71,17 @@
       "expected": { "source": "ntp", "webStatus": "unavailable", "offset": 2, "uncertainty": 0.017, "trip": 0.05, "warnings": ["web-unavailable"] }
     },
     {
+      "name": "Mittelpunkt-Schätzung außerhalb der harten Schranken wird auf sie geklemmt, Unsicherheit mindestens Klemmabstand (D-037 Auflage 1)",
+      "httpSamples": [
+        { "t0": 101.875, "t1": 102.25, "server": 101 },
+        { "t0": 101, "t1": 101.375, "server": 101 },
+        { "t0": 101.625, "t1": 102, "server": 102 },
+        { "t0": 102.75, "t1": 103.25, "server": 103 }
+      ],
+      "ntpSamples": [],
+      "expected": { "source": "web", "webStatus": "consistent", "offset": 0.125, "uncertainty": 0.375, "trip": 0.375, "warnings": ["web-clamped"] }
+    },
+    {
       "name": "NTP an der oberen Toleranzgrenze wird auf die Serverschranke begrenzt, Unsicherheit mindestens Klemmabstand, Median aus vier RTT",
       "httpSamples": [
         { "t0": 101.75, "t1": 101.875, "server": 101 },

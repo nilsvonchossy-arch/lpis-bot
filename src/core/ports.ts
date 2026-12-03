@@ -1,3 +1,4 @@
+import type { ClockProbe } from "./clock/clock-probe.js";
 import type { ClickTarget, PageSnapshot } from "./lpis/model.js";
 
 export type Result<T, E = PortError> =
@@ -57,7 +58,8 @@ export interface NtpSample {
 }
 
 export interface TimeTransport {
-  measureHttpDate(): Promise<Result<HttpDateSample>>;
+  /** Eine Date-Stichprobe genau gegen `probe` (D-037 Auflage 2: derselbe Host und dieselbe Anfrageart wie der Reload). */
+  measureHttpDate(probe: ClockProbe): Promise<Result<HttpDateSample>>;
   measureNtp(server: string): Promise<Result<NtpSample>>;
 }
 
