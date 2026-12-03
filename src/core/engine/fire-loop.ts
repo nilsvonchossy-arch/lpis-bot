@@ -1,3 +1,4 @@
+import type { ClockWarning } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
 import type { GroupRow, PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger, PageAdapter, Result } from "../ports.js";
@@ -8,6 +9,8 @@ export interface FireJob {
   readonly groups: readonly string[];
   readonly fireAt: number;
   readonly waitlist: "firstChoice" | "none";
+  /** Warnungen der Uhrmessung, aus der fireAt stammt (B8); landen unverändert im Bericht. */
+  readonly clockWarnings?: readonly ClockWarning[];
 }
 
 export type FireResult =
@@ -22,6 +25,8 @@ export interface FireReport {
   readonly clicks: number;
   /** Tatsächlicher Start des ersten Reloads relativ zu fireAt (Sekunden). */
   readonly firstLoadLate: number | null;
+  /** Uhrwarnungen des Laufs (B8), damit sie mit dem Ergebnis angezeigt werden können. */
+  readonly clockWarnings: readonly ClockWarning[];
 }
 
 /** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
@@ -120,7 +125,7 @@ export async function runFireLoop(
   let firstLoadLate: number | null = null;
   const report = (result: FireResult): FireReport => {
     logger?.log("fire.finished", { kind: result.kind, loads, clicks });
-    return { result, loads, clicks, firstLoadLate };
+    return { result, loads, clicks, firstLoadLate, clockWarnings: job.clockWarnings ?? [] };
   };
 
   /** Warteseite: dasselbe Dokument erneut lesen (kein Netz), bis die Tabelle steht oder `busyTimeout` abläuft. */

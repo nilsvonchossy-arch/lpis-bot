@@ -1,3 +1,4 @@
+import type { ClockWarning } from "./clock/clock-math.js";
 import type { ClockProbe } from "./clock/clock-probe.js";
 import type { ClickTarget, PageSnapshot } from "./lpis/model.js";
 
@@ -80,4 +81,21 @@ export interface Logger {
     event: string,
     fields?: Readonly<Record<string, string | number | boolean | null>>,
   ): void;
+}
+
+/**
+ * Ereignisse der Engine nach außen (B8, D-023 Auflage b). Die UI (T2) zeigt `visible` an und alarmiert bei `alarm`;
+ * `warnings` enthält alle Codes einschließlich der nur protokollierten. Jede Uhrmessung meldet sich, auch ohne
+ * Warnung, damit eine frühere Anzeige zurückgesetzt werden kann.
+ */
+export type EngineNotice = {
+  readonly kind: "clock-warnings";
+  readonly measuredAt: number;
+  readonly warnings: readonly ClockWarning[];
+  readonly visible: readonly ClockWarning[];
+  readonly alarm: boolean;
+};
+
+export interface EngineEventSink {
+  report(notice: EngineNotice): void;
 }

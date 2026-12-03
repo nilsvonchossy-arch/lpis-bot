@@ -1,6 +1,6 @@
 import { clockConfig } from "../config.js";
-import type { Clock, HttpDateSample, Logger, NtpSample, TimeTransport } from "../ports.js";
-import { combineClockSamples, driftExceeded, fireAt, httpDateBounds, type ClockSync } from "./clock-math.js";
+import type { Clock, EngineEventSink, HttpDateSample, Logger, NtpSample, TimeTransport } from "../ports.js";
+import { clockNeedsAlarm, combineClockSamples, driftExceeded, fireAt, httpDateBounds, visibleClockWarnings, type ClockSync } from "./clock-math.js";
 import { probeMatches, type ClockProbe } from "./clock-probe.js";
 
 export interface MeasuredSync extends ClockSync {
@@ -22,6 +22,8 @@ export class ClockService {
     readonly probe: ClockProbe,
     private readonly ntpServers: readonly string[] = [],
     private readonly logger?: Logger,
+    /** Empfänger der Uhrwarnungen (B8); die UI-Anzeige folgt in T2. */
+    private readonly sink?: EngineEventSink,
   ) {}
 
   get latest(): MeasuredSync | null {
@@ -94,7 +96,23 @@ export class ClockService {
       httpSamples: httpSamples.length,
       ntpSamples: ntpSamples.length,
     });
+    this.publish(measured);
     return measured;
+  }
+
+  /** Gibt die Warnungen jeder Messung nach außen; ein Fehler im Empfänger bricht die Messung nicht ab. */
+  private publish(measured: MeasuredSync): void {
+    try {
+      this.sink?.report({
+        kind: "clock-warnings",
+        measuredAt: measured.measuredAt,
+        warnings: measured.warnings,
+        visible: visibleClockWarnings(measured),
+        alarm: clockNeedsAlarm(measured),
+      });
+    } catch (error) {
+      this.logger?.log("clock.sink-failed", { error: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   /**

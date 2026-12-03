@@ -92,7 +92,7 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           const before = fake.getRequests().length;
           let spinLate: number | null = null;
           const report = await runFireLoop(
-            { url: course, groups: ["9001", "9002"], fireAt, waitlist: "firstChoice" },
+            { url: course, groups: ["9001", "9002"], fireAt, waitlist: "firstChoice", clockWarnings: sync.warnings },
             adapter,
             clock,
             async (deadline) => {

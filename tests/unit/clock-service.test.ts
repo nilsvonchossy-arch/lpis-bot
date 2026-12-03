@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { clockProbeFor, probeUrl, type ClockProbe } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { clockConfig } from "../../src/core/config.js";
-import type { Logger, TimeTransport } from "../../src/core/ports.js";
+import type { EngineNotice, Logger, TimeTransport } from "../../src/core/ports.js";
 
 const courseUrl = "https://lpis.fake.test/kdcs/abc/DLVO?SPP=900001";
 const probe = clockProbeFor(courseUrl);
@@ -139,5 +139,42 @@ describe("Präzises Warten (K-8)", () => {
   test("weist ungültige Fristen zurück", async () => {
     const clock = new JumpClock();
     await expect(new ClockService(clock, transport(clock, { offset: 0, rtt: 0 }), probe).waitPrecisely(NaN)).rejects.toThrow(RangeError);
+  });
+});
+
+describe("Warnungen nach außen (B8, D-023 Auflage b)", () => {
+  test("jede Messung meldet alle Warnungen, die sichtbaren und den Alarmstatus an den Empfänger", async () => {
+    const clock = new JumpClock();
+    const notices: EngineNotice[] = [];
+    const service = new ClockService(clock, transport(clock, { offset: 0, rtt: 0.05, failHttp: true }), probe, [], undefined, { report: (notice) => notices.push(notice) });
+    const sync = await service.measure();
+    expect(notices).toEqual([{ kind: "clock-warnings", measuredAt: sync.measuredAt, warnings: ["web-unavailable", "local-fallback"], visible: ["local-fallback"], alarm: true }]);
+  });
+
+  test("auch ohne Warnung wird gemeldet (Anzeige zurücksetzen); Warnungen stehen zusätzlich im Ergebnis", async () => {
+    const clock = new JumpClock();
+    const notices: EngineNotice[] = [];
+    const service = new ClockService(clock, transport(clock, { offset: 0.2, rtt: 0.04 }), probe, [], undefined, { report: (notice) => notices.push(notice) });
+    const sync = await service.measure();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ warnings: sync.warnings, alarm: false });
+  });
+
+  test("ein Fehler im Empfänger bricht die Messung nicht ab und wird protokolliert", async () => {
+    const clock = new JumpClock();
+    const events: string[] = [];
+    const service = new ClockService(clock, transport(clock, { offset: 0, rtt: 0.04 }), probe, [], { log: (event) => events.push(event) },
+      { report: () => { throw new Error("UI weg"); } });
+    await expect(service.measure()).resolves.toMatchObject({ source: "web" });
+    expect(events).toEqual(["clock.measured", "clock.sink-failed"]);
+  });
+
+  test("ein Fehler ohne Error-Objekt wird ebenfalls protokolliert", async () => {
+    const clock = new JumpClock();
+    const data: unknown[] = [];
+    const service = new ClockService(clock, transport(clock, { offset: 0, rtt: 0.04 }), probe, [], { log: (_event, value) => data.push(value) },
+      { report: () => { throw "kaputt"; } });
+    await service.measure();
+    expect(data.at(-1)).toEqual({ error: "kaputt" });
   });
 });

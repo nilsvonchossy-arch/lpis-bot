@@ -143,6 +143,18 @@ describe("Feuer-Schleife", () => {
     expect(Math.max(...log.loadTimes)).toBeLessThan(deadline);
   });
 
+  test("B8: Uhrwarnungen des Auftrags stehen unverändert im Bericht", async () => {
+    const clock = new JumpClock(1000);
+    const { page } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
+      (target) => ({ ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) }));
+    const report = await runFireLoop({ ...job, clockWarnings: ["web-outliers", "web-clamped"] }, page, clock);
+    expect(report.clockWarnings).toEqual(["web-outliers", "web-clamped"]);
+    const other = new JumpClock(1000);
+    const second = adapter(other, (i) => ({ ok: true, value: open(i + 1) }),
+      (target) => ({ ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) }));
+    expect((await runFireLoop(job, second.page, other)).clockWarnings).toEqual([]);
+  });
+
   test("B4/S12: Warteseite 20 s wird auf dem geladenen Dokument abgewartet, kein Zusatz-Reload", async () => {
     const clock = new JumpClock(1000, 0);
     const busyUntil = job.fireAt + 20;
