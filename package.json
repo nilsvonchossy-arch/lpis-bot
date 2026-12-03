@@ -1,0 +1,38 @@
+{
+  "name": "lpis-bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Platzhirsch Desktop-App",
+  "main": "dist/main/main.cjs",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.electron.json && vite build",
+    "start": "electron .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run && npm run check:no-any",
+    "test:imports": "vitest run tests/unit/core-imports.test.mjs",
+    "test:coverage": "vitest run --coverage",
+    "test:electron": "playwright test tests/e2e/electron-smoke.spec.ts",
+    "check:no-any": "node scripts/check-core.mjs"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "electron": "42.11.18",
+    "electron-builder": "26.18.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.8",
+    "vitest": "5.1.1"
+  }
+}

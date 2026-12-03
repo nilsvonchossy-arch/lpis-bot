@@ -1,0 +1,29 @@
+appId: app.platzhirsch.desktop
+productName: Platzhirsch
+asar: true
+directories:
+  output: release
+files:
+  - dist/**/*
+artifactName: "${productName}-${version}-${arch}.${ext}"
+publish: null
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableCookieEncryption: true
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
+win:
+  target:
+    - target: nsis
+      arch: x64
+nsis:
+  perMachine: false
+mac:
+  category: public.app-category.utilities
+  identity: "-"
+  notarize: false
+  target:
+    - target: dmg
+      arch: arm64
