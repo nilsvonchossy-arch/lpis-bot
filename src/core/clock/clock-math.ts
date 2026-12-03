@@ -36,10 +36,24 @@ export type ClockWarning =
   /** NTP lag knapp außerhalb der Serverschranken und wurde auf sie begrenzt. */
   | "ntp-clamped"
   /** Kein Abgleich möglich, es gilt die PC-Uhr. */
-  | "local-fallback";
+  | "local-fallback"
+  /** Der Offset hat sich zwischen zwei Messungen um mehr als die Drift-Schwelle geändert („PC-Uhr instabil“). */
+  | "clock-drift";
 
-/** Warnungen, die laut gemeldet werden müssen (L5). */
-const alarmWarnings: ReadonlySet<ClockWarning> = new Set(["local-fallback", "web-inconsistent", "web-imprecise"]);
+/**
+ * Sichtbarkeit je Warnung (L5, Auflage D-023 b): `alarm` laut (Ton, Benachrichtigung), `notice` sichtbar im
+ * Dashboard, `log` nur in der Timeline. Texte liegen unter `texts.clock.warnings[code]` (P-004).
+ */
+export const clockWarningLevels: Readonly<Record<ClockWarning, "alarm" | "notice" | "log">> = {
+  "local-fallback": "alarm",
+  "web-inconsistent": "alarm",
+  "web-imprecise": "alarm",
+  "clock-drift": "alarm",
+  "web-outliers": "notice",
+  "ntp-rejected": "notice",
+  "web-unavailable": "log",
+  "ntp-clamped": "log",
+};
 
 export interface ClockSync {
   /** LPIS-Zeit = Engine-Uhr + Offset, jeweils in Sekunden. */
@@ -55,14 +69,22 @@ interface Interval extends OffsetBounds {
   readonly trip: number;
 }
 
-function validIntervals(samples: readonly HttpDateSample[]): Interval[] {
+/**
+ * `hard`: harte Schranken (der Server stempelt irgendwann in [t0, t1]).
+ * `midpoint`: Annahme symmetrischer Wege wie in `fireAt` (Stempel bei (t0 + t1) / 2); Breite je Stichprobe 1 s,
+ * unabhängig von der RTT. Liegt immer innerhalb der harten Schranke derselben Stichprobe.
+ */
+function validIntervals(samples: readonly HttpDateSample[], kind: "hard" | "midpoint" = "hard"): Interval[] {
   const intervals: Interval[] = [];
   for (const { t0, t1, server } of samples) {
     const trip = t1 - t0;
     if (!Number.isFinite(trip) || trip < 0 || !Number.isInteger(server)) {
       continue;
     }
-    intervals.push({ lo: server - t1, hi: server + 1 - t0, trip });
+    const middle = t0 + trip / 2;
+    intervals.push(kind === "hard"
+      ? { lo: server - t1, hi: server + 1 - t0, trip }
+      : { lo: server - middle, hi: server + 1 - middle, trip });
   }
   return intervals;
 }
@@ -102,9 +124,9 @@ function bestOverlap(intervals: readonly OffsetBounds[]): { readonly count: numb
   return { count: best, bounds: only && more.length === 0 ? only : null };
 }
 
-/** Schneidet die Einzelintervalle für den Server-Offset. */
-export function httpDateBounds(samples: readonly HttpDateSample[]): HttpDateBounds {
-  const intervals = validIntervals(samples);
+/** Schneidet die Einzelintervalle für den Server-Offset (harte Schranken, Standard) oder die Mittelpunkt-Intervalle. */
+export function httpDateBounds(samples: readonly HttpDateSample[], kind: "hard" | "midpoint" = "hard"): HttpDateBounds {
+  const intervals = validIntervals(samples, kind);
   const trips = intervals.map(({ trip }) => trip);
 
   if (intervals.length === 0) {
@@ -187,7 +209,8 @@ export function combineClockSamples(
       const offset = Math.min(Math.max(ntp.offset, bounds.lo), bounds.hi);
       return {
         offset,
-        uncertainty: ntp.rtt / 2 + clockConfig.ntpUncertaintyMargin,
+        // Auflage D-023 a: mindestens der Klemmabstand, damit nie zu früh gefeuert wird.
+        uncertainty: Math.max(ntp.rtt / 2 + clockConfig.ntpUncertaintyMargin, Math.abs(ntp.offset - offset)),
         trip,
         source: "ntp",
         webStatus,
@@ -198,13 +221,17 @@ export function combineClockSamples(
   }
 
   if (bounds) {
-    const halfWidth = (bounds.hi - bounds.lo) / 2;
-    if (halfWidth > clockConfig.maxWebUncertainty) {
+    // Mittelpunkt-Schätzung, wenn sie sich (mit Mehrheit) schneidet; sonst die harte Schranke.
+    const midpoint = httpDateBounds(httpSamples, "midpoint").bounds;
+    const estimate = midpoint ?? bounds;
+    const halfWidth = (estimate.hi - estimate.lo) / 2;
+    const uncertainty = midpoint ? halfWidth + clockConfig.webAsymmetryMargin : halfWidth;
+    if (uncertainty > clockConfig.maxWebUncertainty) {
       warnings.push("web-imprecise");
     }
     return {
-      offset: bounds.lo + halfWidth,
-      uncertainty: Math.min(halfWidth, clockConfig.maxWebUncertainty),
+      offset: estimate.lo + halfWidth,
+      uncertainty: Math.min(uncertainty, clockConfig.maxWebUncertainty),
       trip,
       source: "web",
       webStatus,
@@ -224,7 +251,12 @@ export function combineClockSamples(
 
 /** true, wenn der Abgleich laut gemeldet werden muss (L5), etwa beim Fallback auf die PC-Uhr. */
 export function clockNeedsAlarm(sync: Pick<ClockSync, "warnings">): boolean {
-  return sync.warnings.some((warning) => alarmWarnings.has(warning));
+  return sync.warnings.some((warning) => clockWarningLevels[warning] === "alarm");
+}
+
+/** Warnungen, die Nutzer sehen müssen (`alarm` und `notice`), in fester Reihenfolge. */
+export function visibleClockWarnings(sync: Pick<ClockSync, "warnings">): readonly ClockWarning[] {
+  return sync.warnings.filter((warning) => clockWarningLevels[warning] !== "log");
 }
 
 /** Drift-Check (04 §4.2): true, wenn sich der Offset zwischen zwei Messungen um mehr als die Schwelle ändert. */

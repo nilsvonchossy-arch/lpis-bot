@@ -8,6 +8,20 @@ export const clockConfig = {
   safetyMargin: 0.02,
   /** Offset-Änderung zwischen zwei Messungen, ab der „PC-Uhr instabil“ gewarnt wird. */
   driftWarnThreshold: 0.25,
+  /** Zuschlag auf die Mittelpunkt-Schätzung der Serveruhr für unsymmetrische Wege. */
+  webAsymmetryMargin: 0.005,
+  /** HTTP-Date-Messung: Grundstichproben und Abstand (04 §10: 12–16 à ~60 ms). */
+  httpSamples: 12,
+  httpSpacing: 0.06,
+  /** Sekundenkanten-Messung (04 §4.2 SOLL): höchstens so viele Zusatzstichproben, Ziel-Halbbreite. */
+  edgeSamples: 8,
+  edgeTargetHalfWidth: 0.002,
+  /** NTP-Versuche insgesamt (04 §4.2). */
+  ntpAttempts: 4,
+  /** Präzises Warten: ab fireAt minus diesem Wert aktiv auf der monotonen Uhr warten (04 §4.3: 30–50 ms). */
+  spinLead: 0.04,
+  /** Ergebnisse jünger als dieser Wert dürfen wiederverwendet werden (04 §4.2). */
+  maxSyncAge: 30,
 } as const;
 
 /** Lauf- und Retry-Parameter der Engine in Sekunden (04 §10). Nur hier ändern (P-004). */

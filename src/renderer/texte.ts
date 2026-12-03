@@ -1,5 +1,17 @@
 export const texts = {
   title: "Platzhirsch",
+  clock: {
+    warnings: {
+      "local-fallback": "Uhrabgleich fehlgeschlagen: Es gilt die PC-Uhr. Die Anmeldung kann bis zu einer halben Sekunde daneben liegen.",
+      "web-inconsistent": "Die LPIS-Serverzeit war widersprüchlich. Der Abgleich ist unsicher, bitte Netzwerk prüfen.",
+      "web-imprecise": "Die LPIS-Serverzeit ließ sich nur ungenau bestimmen. Der Klick kann zu früh kommen.",
+      "clock-drift": "Die PC-Uhr ist instabil: Sie hat sich zwischen zwei Messungen deutlich verstellt.",
+      "web-outliers": "Einzelne Zeitmessungen bei LPIS wichen ab und wurden verworfen.",
+      "ntp-rejected": "Der Zeitserver widerspricht der LPIS-Serverzeit. Es gilt die LPIS-Serverzeit.",
+      "web-unavailable": "LPIS-Serverzeit nicht messbar, es gilt der Zeitserver.",
+      "ntp-clamped": "Zeitserver-Wert an die LPIS-Serverzeit angeglichen.",
+    },
+  },
   greeting: "Hallo, Platzhirsch!",
   exploration: {
     title: "LPIS-Erkundung",
