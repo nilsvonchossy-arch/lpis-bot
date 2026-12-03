@@ -93,10 +93,9 @@ export function setup(scenario: Scenario = testScenario, wait?: (milliseconds: n
     random: () => 0.5,
     sleep: async (ms) => {
       delays.push(ms);
-      if (wait) {
-        await wait(ms);
-      }
-      time += ms;
+      const wakeAt = time + ms;
+      await wait?.(ms);
+      time = Math.max(time, wakeAt);
     },
   });
   const http = createServer(fake.handleRequest);

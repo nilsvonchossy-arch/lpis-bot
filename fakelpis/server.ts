@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
-import { createGentlenessCounter } from "./gentleness.js";
+import { createGentlenessCounter, type RequestTiming } from "./gentleness.js";
 import { courseMarkup, document, pageEnd, studyPlanPage, waitingPageStart, type CourseRow, type FormAction, type FormGrant } from "./pages.js";
 import { nextOpeningMs, remainingSeats, requestDelayMs, standardScenario, type PlanPoint, type Scenario } from "./scenario.js";
 
@@ -18,7 +18,7 @@ type Rejection =
   | "waitlist-unavailable"
   | "simulated-rejection";
 
-export interface RequestRecord {
+export interface RequestRecord extends RequestTiming {
   readonly method: string;
   readonly path: string;
   readonly sessionId: string | null;
@@ -42,7 +42,7 @@ interface Reply {
   readonly body?: string;
   readonly location?: string;
   readonly disconnect?: true;
-  readonly queue?: { readonly readyAtMs: number; readonly render: () => string };
+  readonly queue?: { readonly readyAtMs: number; readonly render: (atMs: number) => string };
 }
 
 interface FakeLpisOptions {
@@ -122,7 +122,7 @@ export function createFakeLpis({
   random = Math.random,
 }: FakeLpisOptions = {}) {
   const serverNowMs = () => nowMs() + scenario.serverClockOffsetMs;
-  const opensAtMs = nextOpeningMs(serverNowMs(), scenario.opensInSec);
+  const opensAtMs = nextOpeningMs(serverNowMs(), scenario.opensInSec, scenario.openingAlignment);
   const gentleness = createGentlenessCounter();
   const requests: RequestRecord[] = [];
   const registrations = new Map<string, Registration>();
@@ -324,7 +324,7 @@ export function createFakeLpis({
         if (scenario.faults.queueInResponse) {
           return { status: 200, queue: {
             readyAtMs: opensAtMs + scenario.faults.busyPageSec * 1000,
-            render: () => active === session ? showCourses(active, planPoint, serverNowMs() - opensAtMs) : "<p>Testsitzung gewechselt.</p>",
+            render: (atMs) => active === session ? showCourses(active, planPoint, atMs - opensAtMs) : "<p>Testsitzung gewechselt.</p>",
           } };
         }
         return { status: 200, body: document("<p>Bitte warten …</p>") };
@@ -335,6 +335,14 @@ export function createFakeLpis({
   }
 
   async function respond(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const sentAtMs = serverNowMs();
+    const oneWayMs = requestDelayMs(scenario.latency, sentAtMs - opensAtMs, random) / 2;
+    if (oneWayMs > 0) {
+      await sleep(oneWayMs);
+    }
+    if (response.destroyed) {
+      return;
+    }
     const arrivedAtMs = serverNowMs();
     const url = new URL(request.url ?? "/", `http://${loopback}`);
     const sessionId = /^\/kdcs\/fake\/([^/]+)\//.exec(url.pathname)?.[1] ?? null;
@@ -349,6 +357,8 @@ export function createFakeLpis({
       sessionId,
       arrivedAtMs,
       relativeToOpeningMs: arrivedAtMs - opensAtMs,
+      completedAtMs: null,
+      inFlightAtArrival: null,
       ...(jobId && { jobId }),
       ...(tabId && { tabId }),
       ...(keepalive && { keepalive }),
@@ -356,21 +366,22 @@ export function createFakeLpis({
     requests.push(entry);
     const point = url.searchParams.get("SPP");
     const trackedJob = jobId ?? point ?? tabId;
-    if (sessionId && trackedJob) {
-      const end = gentleness.start({
+    const end = sessionId && trackedJob
+      ? gentleness.start({
         sessionId, jobId: trackedJob, tabId: tabId ?? JSON.stringify([sessionId, trackedJob]), arrivedAtMs,
         relativeToOpeningMs: entry.relativeToOpeningMs,
         pageLoad: entry.method === "GET" && (url.pathname.endsWith("/DLVO") || url.pathname.endsWith("/GP") || url.pathname === sessionPath(sessionId)),
         keepalive,
-      });
-      response.once("finish", end);
-      response.once("close", end);
-    }
+      }, entry)
+      : (completedAtMs: number) => { entry.completedAtMs ??= completedAtMs; };
+    const complete = () => end(serverNowMs());
+    response.once("finish", complete);
+    response.once("close", complete);
 
     const reply = await route(request, url, sessionId, entry);
-    const delay = requestDelayMs(scenario.latency, entry.relativeToOpeningMs, random);
-    if (delay > 0) {
-      await sleep(delay);
+    const responseAtMs = serverNowMs();
+    if (oneWayMs > 0) {
+      await sleep(oneWayMs);
     }
     if (response.destroyed) {
       return;
@@ -378,17 +389,18 @@ export function createFakeLpis({
     if (reply.disconnect) {
       response.destroy();
     } else if (reply.queue) {
-      setReplyHeaders(response, reply, serverNowMs());
+      setReplyHeaders(response, reply, responseAtMs);
       response.write(waitingPageStart);
-      const remaining = reply.queue.readyAtMs - serverNowMs();
+      const renderAtMs = Math.max(responseAtMs, reply.queue.readyAtMs);
+      const remaining = renderAtMs + oneWayMs - serverNowMs();
       if (remaining > 0) {
         await sleep(remaining);
       }
       if (!response.destroyed) {
-        response.end(reply.queue.render() + pageEnd);
+        response.end(reply.queue.render(renderAtMs) + pageEnd);
       }
     } else {
-      writeReply(response, reply, serverNowMs(), entry.method === "HEAD");
+      writeReply(response, reply, responseAtMs, entry.method === "HEAD");
     }
   }
 

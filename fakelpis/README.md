@@ -4,6 +4,8 @@
 
 Die JSON-Dateien ergänzen `scenarios/standard.json`. Abschnitte für Latenz, Session und Störungen werden zusammengeführt. Eine eigene Planpunktliste ersetzt die Standardliste. Die Zeitwerte in `fillCurve` beziehen sich in Sekunden auf die echte Öffnung. Jeder Punkt setzt die Zahl der durch andere belegten Plätze. Sinkende Werte simulieren frei werdende Plätze. Alle Kurse, Anmeldungen und Texte sind synthetisch.
 
+Die Öffnung fällt standardmäßig auf die volle Serverminute. Für kurze Messläufe kann das Szenario zum Beispiel `{ ...loadScenario("S01"), opensInSec: 3, openingAlignment: "exact" }` verwenden. `opensAtMs` liegt dann exakt drei Sekunden nach dem Start auf der verschobenen Serveruhr.
+
 `app` und `expectedApp` beschreiben Eingaben und Sollverhalten für spätere App- und Engine-Tests. Die Servertests belegen die HTTP-Eigenschaften, die diese Fälle benötigen. Sie prüfen weder Zeitmessung und Disposition der Engine noch Betriebssystemalarme oder App-Neustarts.
 
 ## Sanftheitszähler
@@ -12,7 +14,9 @@ Die JSON-Dateien ergänzen `scenarios/standard.json`. Abschnitte für Latenz, Se
 - Synthetische Clients können `x-fake-job` und `x-fake-tab` setzen. Verwende pro Auftrag und pro Tab dieselbe Kennung über Sessionwechsel hinweg. Ohne Kennungen wird der Planpunkt als Auftrag und die Kombination aus Session und Auftrag als Tab verwendet. GET-Keepalives werden über `x-fake-purpose: keepalive` gekennzeichnet. Die Mindestlücke ist 120 Sekunden je Auftrag.
 - `getGentleness()` liefert pro Auftrag und Session `pageLoadsFirst10s`, `minKeepaliveGapMs` und `maxConcurrentRequests`. `jobPageLoadsFirst10s` und `jobMinKeepaliveGapMs` fassen dieselben Werte pro Auftrag über Sessions zusammen. `passed` berücksichtigt diese Auftragssummen und die Zustandsdauer der Requests im Tab bis `finish` oder `close`. Auch ein POST oder HEAD kann eine Parallelitätsverletzung auslösen.
 
-Die S12-Warteseite liefert Wartetext und anschließende Tabelle in einer HTTP-Antwort. Die Zeitstempel im Zähler stammen aus dem Empfang der Anfrage vor künstlicher Latenz und Wartedauer.
+Die konfigurierte Latenz ist die gesamte RTT. Der Server wählt sie anhand der Zeit zu Beginn des simulierten Hinwegs. `arrivedAtMs` und `relativeToOpeningMs` werden nach der Hälfte der RTT erfasst. Der `Date`-Header stammt aus der Zeit vor dem simulierten Rückweg. `getRequests()` meldet zusätzlich `inFlightAtArrival` einschließlich des angekommenen Requests. Bei fehlender Auftrags- oder Tab-Zuordnung steht dort `null`. `completedAtMs` bleibt bis `finish` oder `close` auf `null`.
+
+Die S12-Warteseite liefert Wartetext und anschließende Tabelle in einer HTTP-Antwort. Der TCP-Loopback-Test verlangt einen funktionierenden Bind. In einer Sandbox, die den Bind mit `EPERM` verweigert, erlaubt `FAKELPIS_ALLOW_SKIP_TCP=1 npm test` das Überspringen dieses Tests.
 
 ## Szenarien und Servertests
 

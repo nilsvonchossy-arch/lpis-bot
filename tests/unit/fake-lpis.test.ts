@@ -6,6 +6,7 @@ test("die Öffnung liegt auf der nächsten vollen Serverminute", () => {
   expect(nextOpeningMs(60_350, 20)).toBe(120_000);
   expect(nextOpeningMs(120_000, 0)).toBe(120_000);
   expect(nextOpeningMs(119_999, 0.002)).toBe(180_000);
+  expect(nextOpeningMs(60_350, 3.125, "exact")).toBe(63_475);
 });
 
 test("die Latenzspitze beginnt an der Öffnung und endet am Rand des Fensters", () => {

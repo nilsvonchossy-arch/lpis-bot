@@ -110,7 +110,7 @@ test("Warteliste und Austrageformular sind sichtbar, Abmeldung und Austragen wer
   expect(fake.getRequests().filter(({ rejection }) => rejection === "forbidden-action")).toHaveLength(2);
 });
 
-test("der Zähler erfasst die Ankunft vor der Antwortlatenz relativ zur Öffnung", async () => {
+test("der Zähler erfasst Hinweg, Ankunft und Abschluss mit getrennten Latenzhälften", async () => {
   const fake = setup({ ...testScenario, latency: { normalMs: [10, 10], atOpeningMs: [30, 30], spikeSec: 2 } });
   const base = await login(fake);
   const path = courses(base);
@@ -121,11 +121,41 @@ test("der Zähler erfasst die Ankunft vor der Antwortlatenz relativ zur Öffnung
   const after = await fake.request(path);
   expect(before.body).toContain('value="anmelden" disabled');
   expect(after.body).toContain('value="anmelden">');
-  expect(fake.delays.slice(-2)).toEqual([10, 30]);
+  expect(fake.delays.slice(-4)).toEqual([5, 5, 15, 15]);
   expect(fake.getRequests().slice(-2)).toEqual([
-    { method: "GET", path, sessionId: base.split("/")[3], arrivedAtMs: fake.opensAtMs - 12.125, relativeToOpeningMs: -12.125 },
-    { method: "GET", path, sessionId: base.split("/")[3], arrivedAtMs: fake.opensAtMs + 17.375, relativeToOpeningMs: 17.375 },
+    {
+      method: "GET", path, sessionId: base.split("/")[3], arrivedAtMs: fake.opensAtMs - 7.125,
+      relativeToOpeningMs: -7.125, completedAtMs: fake.opensAtMs - 2.125, inFlightAtArrival: 1,
+    },
+    {
+      method: "GET", path, sessionId: base.split("/")[3], arrivedAtMs: fake.opensAtMs + 32.375,
+      relativeToOpeningMs: 32.375, completedAtMs: fake.opensAtMs + 47.375, inFlightAtArrival: 1,
+    },
   ]);
+});
+
+test("ein Reload vor der Öffnung erreicht mit halber RTT die offene Seite", async () => {
+  const latency = { normalMs: [100, 100], atOpeningMs: [100, 100], spikeSec: 6 };
+  const fake = setup({ ...testScenario, latency });
+  const path = courses(await login(fake));
+  fake.moveTo(-30);
+  const page = await fake.request(path);
+  expect(page.body).toContain('value="anmelden">');
+  expect(fake.getRequests().at(-1)).toMatchObject({
+    relativeToOpeningMs: 20,
+    completedAtMs: fake.opensAtMs + 70,
+  });
+  expect(fake.delays.slice(-2)).toEqual([50, 50]);
+});
+
+test("eine exakte Öffnung folgt drei Sekunden nach dem verschobenen Serverstart", async () => {
+  const fake = setup({ ...testScenario, opensInSec: 3, openingAlignment: "exact" });
+  const path = courses(await login(fake));
+  expect(fake.opensAtMs).toBe(initialClientTime + testScenario.serverClockOffsetMs + 3000);
+  fake.moveTo(-0.25);
+  expect((await fake.request(path)).body).toContain('value="anmelden" disabled');
+  fake.moveTo(0);
+  expect((await fake.request(path)).body).toContain('value="anmelden">');
 });
 
 test("HEAD liefert die verschobene Serverzeit in ganzen HTTP-Sekunden", async () => {
@@ -162,6 +192,9 @@ test("ein simuliertes Verbindungsende gibt den Tab für den nächsten Request fr
   fake.moveTo(0);
   expect((await fake.request(path, "GET", "", meta)).status).toBe(0);
   expect((await fake.request(path, "GET", "", meta)).status).toBe(200);
+  expect(fake.getRequests().slice(-2).map(({ completedAtMs, inFlightAtArrival }) => [completedAtMs, inFlightAtArrival])).toEqual([
+    [fake.opensAtMs, 1], [fake.opensAtMs, 1],
+  ]);
   expect(fake.getGentleness()).toMatchObject([{ pageLoadsFirst10s: 2, maxConcurrentRequests: 1, passed: true }]);
 });
 
@@ -178,6 +211,37 @@ test("die HTTP-Auswertung erfasst Keepalives, parallele Requests und einen HEAD 
     jobId: "job-a", pageLoadsFirst10s: 1, minKeepaliveGapMs: 120_000, maxConcurrentRequests: 2, passed: false,
   }]);
   expect(fake.getRequests().at(-1)).toMatchObject({ tabId: "tab-a", jobId: "job-a", method: "HEAD" });
+  expect(fake.getRequests().slice(-2).map(({ completedAtMs, inFlightAtArrival }) => [completedAtMs, inFlightAtArrival])).toEqual([
+    [fake.opensAtMs, 1], [fake.opensAtMs, 2],
+  ]);
+});
+
+test("ein laufender Rückweg bleibt bis zum HTTP-Abschluss im Protokoll offen", async () => {
+  const latency = { normalMs: [0, 0], atOpeningMs: [20, 20], spikeSec: 6 };
+  let markResponseStarted!: () => void;
+  let finishResponse!: () => void;
+  const responseStarted = new Promise<void>((resolve) => { markResponseStarted = resolve; });
+  const responseCanFinish = new Promise<void>((resolve) => { finishResponse = resolve; });
+  let waits = 0;
+  const fake = setup({ ...testScenario, latency }, async () => {
+    if (++waits === 2) {
+      markResponseStarted();
+      await responseCanFinish;
+    }
+  });
+  const path = courses(await login(fake));
+  fake.moveTo(0);
+  const pending = fake.request(path);
+  await responseStarted;
+  try {
+    expect(fake.getRequests().at(-1)).toMatchObject({
+      arrivedAtMs: fake.opensAtMs + 10, completedAtMs: null, inFlightAtArrival: 1,
+    });
+  } finally {
+    finishResponse();
+    await pending;
+  }
+  expect(fake.getRequests().at(-1)?.completedAtMs).toBe(fake.opensAtMs + 20);
 });
 
 test("der Server übergibt ausschließlich Loopback und einen freien Port an Node", async () => {
@@ -196,7 +260,7 @@ test("der Server übergibt ausschließlich Loopback und einen freien Port an Nod
 
 test("der TCP-Listener bindet an 127.0.0.1, beantwortet HEAD und lässt sich beenden", async (context) => {
   const fake = await startFakeLpis({ scenario: testScenario }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "EPERM" && error.syscall === "listen") {
+    if (error.code === "EPERM" && error.syscall === "listen" && process.env.FAKELPIS_ALLOW_SKIP_TCP === "1") {
       context.skip("Sandbox verweigert TCP-Bind an 127.0.0.1");
     }
     throw error;

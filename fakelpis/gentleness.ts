@@ -12,6 +12,11 @@ interface Activity {
   readonly keepalive: boolean;
 }
 
+export interface RequestTiming {
+  inFlightAtArrival: number | null;
+  completedAtMs: number | null;
+}
+
 interface Budget {
   pageLoadsFirst10s: number;
   lastKeepaliveMs: number | null;
@@ -33,7 +38,7 @@ export function createGentlenessCounter() {
   const jobs = new Map<string, Budget>();
   const tabs = new Map<string, Map<symbol, Totals>>();
 
-  function start(activity: Activity): () => void {
+  function start(activity: Activity, timing: RequestTiming = { inFlightAtArrival: null, completedAtMs: null }): (completedAtMs?: number) => void {
     const { sessionId, jobId, tabId, arrivedAtMs, relativeToOpeningMs } = activity;
     const key = JSON.stringify([sessionId, jobId]);
     let group = totals.get(key);
@@ -60,12 +65,17 @@ export function createGentlenessCounter() {
     const request = Symbol();
     active.set(request, group);
     tabs.set(tabId, active);
+    timing.inFlightAtArrival = active.size;
     for (const affected of active.values()) {
-      affected.maxConcurrentRequests = Math.max(affected.maxConcurrentRequests, active.size);
+      affected.maxConcurrentRequests = Math.max(affected.maxConcurrentRequests, timing.inFlightAtArrival);
     }
 
-    return () => {
-      if (active.delete(request) && active.size === 0) {
+    return (completedAtMs = arrivedAtMs) => {
+      if (!active.delete(request)) {
+        return;
+      }
+      timing.completedAtMs = completedAtMs;
+      if (active.size === 0) {
         tabs.delete(tabId);
       }
     };

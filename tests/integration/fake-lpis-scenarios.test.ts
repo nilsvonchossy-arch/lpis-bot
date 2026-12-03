@@ -17,7 +17,7 @@ const checks = {
     const page = await fake.request(path);
     const reply = await submit(fake, path, page.body, "9001");
     expect(reply.body).toContain('name="LVDEL_9001"');
-    expect(fake.getRequests().at(-2)?.relativeToOpeningMs).toBe(20);
+    expect(fake.getRequests().at(-2)?.relativeToOpeningMs).toBe(50);
   },
   async S02(fake, scenario) {
     const path = courses(await login(fake));
@@ -28,7 +28,7 @@ const checks = {
       fake.moveTo(relative);
       const page = await fake.request(path);
       expect(page.body).toContain('value="anmelden">');
-      expect(fake.getRequests().at(-1)?.arrivedAtMs).toBe(fake.opensAtMs + relative);
+      expect(fake.getRequests().at(-1)?.arrivedAtMs).toBe(fake.opensAtMs + relative + 30);
       expect(new Date(page.headers.date).getTime()).toBe(fake.opensAtMs);
       expect(new Date(fake.opensAtMs + relative + offset).toUTCString()).not.toBe(page.headers.date);
     }
@@ -40,7 +40,7 @@ const checks = {
     const time = await fake.request("/", "HEAD");
     expect(time.body).toBe("");
     expect(time.headers.date).toBe(new Date(fake.opensAtMs).toUTCString());
-    expect(fake.getRequests().at(-1)?.relativeToOpeningMs).toBe(100.25);
+    expect(fake.getRequests().at(-1)?.relativeToOpeningMs).toBe(130.25);
     expect((await fake.request(path)).body).toContain('value="anmelden">');
   },
   async S04(fake, scenario) {
@@ -49,15 +49,16 @@ const checks = {
     expect(scenario.app?.ntpOffsetMs).toBe(0);
     fake.moveTo(950);
     const page = await fake.request(path);
-    expect(fake.getRequests().at(-1)?.arrivedAtMs).toBe(fake.opensAtMs + 950);
-    expect(new Date(page.headers.date).getTime()).toBe(fake.opensAtMs + 1000);
+    expect(fake.getRequests().at(-1)).toMatchObject({ arrivedAtMs: fake.opensAtMs + 980, completedAtMs: fake.opensAtMs + 1010 });
+    expect(new Date(page.headers.date).getTime()).toBe(fake.opensAtMs);
   },
   async S05(fake) {
     const path = courses(await login(fake));
-    fake.moveTo(399);
+    fake.moveTo(300);
     expect(parseForm((await fake.request(path)).body, "9001").get("action")).toBe("anmelden");
-    fake.moveTo(400);
+    fake.moveTo(370);
     const page = await fake.request(path);
+    expect(fake.getRequests().at(-1)?.relativeToOpeningMs).toBe(400);
     expect(parseForm(page.body, "9001").get("action")).toBe("eintragen");
     expect((await submit(fake, path, page.body, "9002")).body).toContain('name="LVDEL_9002"');
   },
@@ -81,10 +82,10 @@ const checks = {
     const path = courses(await login(fake));
     fake.moveTo(0);
     expect(parseForm((await fake.request(path)).body, "9001").get("action")).toBe("eintragen");
-    fake.moveTo(119_999);
+    fake.moveTo(119_990);
     expect(parseForm((await fake.request(path)).body, "9001").get("action")).toBe("eintragen");
     expect(fake.getRequests().some(({ method }) => method === "POST")).toBe(false);
-    fake.moveTo(120_000);
+    fake.moveTo(120_010);
     const open = await fake.request(path);
     expect((await submit(fake, path, open.body, "9001")).body).toContain('name="LVDEL_9001"');
   },
@@ -143,9 +144,11 @@ const checks = {
     const before = fake.delays.length;
     const page = await fake.request(path);
     expect(page.body).toContain('value="anmelden">');
-    expect(fake.delays.slice(before)).toEqual([8000]);
-    expect(fake.getRequests().at(-1)?.relativeToOpeningMs).toBe(0);
-    expect(new Date(page.headers.date).getTime()).toBe(fake.opensAtMs + 8000);
+    expect(fake.delays.slice(before)).toEqual([4000, 4000]);
+    expect(fake.getRequests().at(-1)).toMatchObject({
+      relativeToOpeningMs: 4000, completedAtMs: fake.opensAtMs + 8000, inFlightAtArrival: 1,
+    });
+    expect(new Date(page.headers.date).getTime()).toBe(fake.opensAtMs + 4000);
     expect(fake.getGentleness()[0].maxConcurrentRequests).toBe(1);
   },
   async S14(fake) {
@@ -199,7 +202,7 @@ const checks = {
     const headers = paths.map((_, index) => ({ "x-fake-job": `job-${index}`, "x-fake-tab": `tab-${index}` }));
     const pages = await Promise.all(paths.map((path, index) => fake.request(path, "GET", "", headers[index])));
     expect(paths).toHaveLength(5);
-    expect(fake.getRequests().slice(-5).every((entry) => entry.relativeToOpeningMs === 0)).toBe(true);
+    expect(fake.getRequests().slice(-5).map((entry) => entry.relativeToOpeningMs)).toEqual([30, 30, 30, 30, 30]);
     const receipts = await Promise.all(paths.map((path, index) => {
       const lv = scenario.planPoints[index].groups[0].lv;
       return fake.request(path, "POST", parseForm(pages[index].body, lv).toString(), headers[index]);
@@ -238,7 +241,7 @@ const checks = {
     fake.moveTo(scenario.app!.standbyMs! - 5000);
     const page = await fake.request(path);
     expect(page.body).toContain('value="anmelden">');
-    expect(fake.getRequests().at(-1)?.relativeToOpeningMs).toBe(595_000);
+    expect(fake.getRequests().at(-1)?.relativeToOpeningMs).toBe(595_007.5);
   },
   async S23(fake) {
     const path = courses(await login(fake));
@@ -278,7 +281,7 @@ const checks = {
     fake.moveTo(marks![1]);
     expect((await fake.request(path)).body).toContain('value="anmelden">');
     expect(fake.getRequests().filter(({ path: target }) => target === path).map(({ relativeToOpeningMs }) => relativeToOpeningMs))
-      .toEqual(marks);
+      .toEqual([-4992.5, 5030]);
     expect(fake.getRequests().every(({ method }) => method !== "POST")).toBe(true);
   },
 } satisfies Record<string, ScenarioCheck>;

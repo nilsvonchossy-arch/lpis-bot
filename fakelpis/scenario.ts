@@ -23,6 +23,7 @@ export interface Scenario {
   readonly name: string;
   readonly serverClockOffsetMs: number;
   readonly opensInSec: number;
+  readonly openingAlignment?: "minute" | "exact";
   readonly latency: {
     readonly normalMs: readonly number[];
     readonly atOpeningMs: readonly number[];
@@ -99,8 +100,13 @@ export function loadScenario(id: string): MatrixScenario {
 
 const millisecondsPerMinute = 60_000;
 
-export function nextOpeningMs(serverNowMs: number, opensInSec: number): number {
-  return Math.ceil((serverNowMs + opensInSec * 1000) / millisecondsPerMinute) * millisecondsPerMinute;
+export function nextOpeningMs(
+  serverNowMs: number,
+  opensInSec: number,
+  alignment: Scenario["openingAlignment"] = "minute",
+): number {
+  const target = serverNowMs + opensInSec * 1000;
+  return alignment === "exact" ? target : Math.ceil(target / millisecondsPerMinute) * millisecondsPerMinute;
 }
 
 export function requestDelayMs(
