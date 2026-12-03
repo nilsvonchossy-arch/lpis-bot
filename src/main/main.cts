@@ -1,5 +1,8 @@
 import { join } from "node:path";
 import { app, BrowserWindow, session } from "electron";
+import { attachExploration } from "./exploration-electron.cjs";
+
+const exploration = process.argv.includes("--erkundung");
 
 function openWindow(): void {
   const window = new BrowserWindow({
@@ -10,11 +13,16 @@ function openWindow(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      additionalArguments: exploration ? ["--platzhirsch-erkundung"] : [],
     },
   });
 
   window.webContents.on("will-frame-navigate", (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+
+  if (exploration) {
+    attachExploration(window);
+  }
 
   void window.loadFile(join(__dirname, "../renderer/index.html")).catch((error: unknown) => {
     console.error(error);

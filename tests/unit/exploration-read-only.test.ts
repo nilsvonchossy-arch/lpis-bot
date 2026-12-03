@@ -1,0 +1,135 @@
+import { readFileSync } from "node:fs";
+import { Script } from "node:vm";
+import { expect, test } from "vitest";
+import { inspectionScript, type Inspection } from "../../src/core/lpis/exploration-dom.js";
+import {
+  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, lpisEntry, readOnlyUrl,
+} from "../../src/main/exploration-policy.js";
+import { probeIdleSession, probeSession, runReadOnlyTour, type ReadRequest, type ReadResponse } from "../../src/main/exploration-tour.js";
+
+const root = "https://lpis.wu.ac.at/kdcs/DEMO-INSTANZ/DEMO-SESSION/";
+const fixture = readFileSync(new URL("../fixtures/lpis/synthetisch/studienplan.html", import.meta.url), "utf8");
+const study: Inspection = { studyPlan: true, html: fixture, links: [] };
+
+test.each([
+  ["course", "DLVO?ASPP=12;SPP=900001"],
+  ["exam", "GP?SPP=900002"],
+  ["number-entry", "Nummerneingabe"],
+] as const)("erlaubt die Ansichtsroute für %s", (page, href) => {
+  expect(readOnlyUrl(root, href, page)).toBe(root + href);
+});
+
+test.each([
+  "javascript:document.forms[0].submit()",
+  "https://example.invalid/kdcs/DEMO-INSTANZ/DEMO-SESSION/DLVO?SPP=1",
+  "https://lpis.wu.ac.at.example.invalid/kdcs/DEMO-INSTANZ/DEMO-SESSION/DLVO?SPP=1",
+  "http://lpis.wu.ac.at/kdcs/DEMO-INSTANZ/DEMO-SESSION/DLVO?SPP=1",
+  "https://demo@lpis.wu.ac.at/kdcs/DEMO-INSTANZ/DEMO-SESSION/DLVO?SPP=1",
+  "../ANDERE-SESSION/DLVO?SPP=1",
+  "DLVO?SPP=1;action=anmelden",
+  "DLVO?SPP=1&SPP=2",
+  "DLVO?SPP=1&%41CTION=WLDEL",
+  "DLVO?SPP=1#formular",
+  "WLDEL?SPP=1",
+  "DLVO?LV=9001",
+])("blockiert gefährliche oder nicht belegte Ansichtslinks: %s", (href) => {
+  expect(readOnlyUrl(root, href, "course")).toBeUndefined();
+});
+
+test("blockiert LPIS-POST und fremde Hosts auch im sichtbaren Login-Fenster", () => {
+  expect(canLoadLoginRequest(root, "POST", "mainFrame")).toBe(false);
+  expect(canLoadLoginRequest(root + "WLDEL?SPP=1", "GET", "mainFrame")).toBe(false);
+  expect(canLoadLoginRequest("https://example.invalid/", "GET", "script")).toBe(false);
+  expect(canNavigateLogin("https://login.microsoftonline.com.example.invalid/")).toBe(false);
+  expect(canLoadLoginRequest("https://login.microsoftonline.com/test", "POST", "mainFrame")).toBe(true);
+  expect(getSessionRoot(root)).toBe(root);
+  expect(getSessionRoot(root + "DLVO?SPP=1")).toBeUndefined();
+});
+
+test("kürzt den User-Agent auf die vorhandene Chromium-Version", () => {
+  const prefix = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)";
+  const userAgent = `${prefix} Platzhirsch/0.1.0 Chrome/148.0.7778.10 Electron/42.0.0 Safari/537.36`;
+  expect(chromeUserAgent(userAgent)).toBe(`${prefix} Chrome/148.0.7778.10 Safari/537.36`);
+});
+
+test("behandelt Skript- und Formularmarkup als Text im Template", () => {
+  const html = '<script>throw new Error("active")</script><form action="/submit"></form>';
+  const source = inspectionScript(html);
+  const template = {
+    innerHTML: "",
+    content: { querySelectorAll: () => [], querySelector: () => null },
+  };
+  const output = { childElementCount: 0 };
+  const document = { createElement: (tag: string) => tag === "template" ? template : output };
+  expect(new Script(source).runInNewContext({ document })).toEqual({ html: null, studyPlan: false, links: [] });
+  expect(template.innerHTML).toBe(html);
+});
+
+test("der Rundgang sendet nur zugelassene GETs ohne Body und folgt keinem Redirect", async () => {
+  const requests: ReadRequest[] = [];
+  const inspected: string[] = [];
+  const result = await runReadOnlyTour(root, ["Beispiel Person"], {
+    async request(request) {
+      requests.push(request);
+      if (request.url.endsWith("SPP=900003")) {
+        return { status: 303, location: root + "WLDEL?SPP=900003" };
+      }
+      return { status: 200, html: request.url === root ? fixture : "<p>Beispiel Person h00000001</p>" };
+    },
+    async inspect(html) {
+      inspected.push(html);
+      return html === fixture ? { ...study, links: [
+        { page: "course", href: "DLVO?SPP=900001" },
+        { page: "course", href: "DLVO?SPP=900001" },
+        { page: "course", href: "DLVO?SPP=900002" },
+        { page: "course", href: "DLVO?SPP=900003" },
+        { page: "course", href: "DLVO?SPP=900004" },
+        { page: "exam", href: "GP?SPP=900001;action=anmelden" },
+        { page: "number-entry", href: "Nummerneingabe" },
+      ] } : { html, links: [], studyPlan: false };
+    },
+  });
+  expect(requests).toEqual(["", "DLVO?SPP=900001", "DLVO?SPP=900002", "DLVO?SPP=900003", "Nummerneingabe"]
+    .map((path) => ({ url: root + path, method: "GET", redirect: "manual" })));
+  expect(inspected).toHaveLength(4);
+  expect(result.pages).toContainEqual({ page: "exam", result: "blocked" });
+  expect(result.pages).toContainEqual({ page: "course", result: "unavailable" });
+  expect(result.snapshots).toHaveLength(4);
+  expect(result.snapshots[1].html).toBe("<p>NAME MATRIKELNUMMER</p>");
+});
+
+test("beobachtet einen stillen Re-Login anhand reiner GET-Redirects", async () => {
+  const authentication = "https://login.microsoftonline.com/demo";
+  const routes = new Map<string, ReadResponse>([
+    [lpisEntry, { status: 302, location: authentication }],
+    [authentication, { status: 303, location: root }],
+    [root, { status: 200, html: fixture }],
+  ]);
+  const visited: string[] = [];
+  const result = await probeSession({
+    async request({ url, method }) {
+      expect(method).toBe("GET");
+      visited.push(url);
+      return routes.get(url) ?? { status: 404 };
+    },
+    async inspect(html) {
+      expect(html).toBe(fixture);
+      return study;
+    },
+  });
+  expect(visited).toEqual([lpisEntry, authentication, root]);
+  expect(result).toEqual({ result: "silent", root });
+});
+
+test("prüft die bisherige Session ohne erneuten Login", async () => {
+  const requests: ReadRequest[] = [];
+  const result = await probeIdleSession(root, {
+    async request(request) {
+      requests.push(request);
+      return { status: 302, location: "https://login.microsoftonline.com/demo" };
+    },
+    async inspect() { throw new Error("Unexpected HTML"); },
+  });
+  expect(requests).toEqual([{ url: root, method: "GET", redirect: "manual" }]);
+  expect(result).toBe("expired");
+});

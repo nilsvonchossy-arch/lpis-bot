@@ -9,7 +9,7 @@
     "node": ">=26"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.electron.json && vite build",
+    "build": "vite build && tsc -p tsconfig.electron.json",
     "start": "electron .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run && npm run check:no-any",
