@@ -1,0 +1,27 @@
+{
+  "name": "synthetischer-standardlauf",
+  "serverClockOffsetMs": 350,
+  "opensInSec": 20,
+  "latency": {
+    "normalMs": [10, 20],
+    "atOpeningMs": [20, 100],
+    "spikeSec": 6
+  },
+  "session": { "ttlSec": 1800, "mode": "silent" },
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt",
+      "groups": [
+        { "lv": "9001", "capacity": 25, "free": 25, "fillCurve": [[0, 0], [3, 10]], "waitlist": true },
+        { "lv": "9002", "capacity": 25, "free": 0, "fillCurve": [], "waitlist": true }
+      ]
+    }
+  ],
+  "faults": {
+    "rejectFirstClicks": {},
+    "dialogOnRegister": false,
+    "busyPageSec": 0
+  }
+}
