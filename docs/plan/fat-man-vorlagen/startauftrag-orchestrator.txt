@@ -1,0 +1,9 @@
+Neues Projekt lpis-bot. Lies zuerst docs/plan/00_START_HIER.md und danach alle Dateien in docs/plan/ (Reihenfolge steht dort). Der Plan ist eine Orientierung, keine Fessel: Technische Details entscheidest du mit dem Team (Stufe 1, decisions.md); Leitplanken L1-L6, Nicht-Ziele und Grundform sind Stufe 2 (nur Nils).
+
+Deine ersten Schritte:
+1. Skill goal-engine: Nimm docs/plan/fat-man-vorlagen/zielvertrag-v001.entwurf.json als Ausgangspunkt, prüfe ihn gegen den Plan, schärfe Kriterien wo nötig (nicht abschwächen) und lege ihn als docs/agenten/zielvertrag-v001.json mit status "draft" an. Zeige Nils die Kurzfassung (Ziele, Pflicht-AC, Meilensteine, Grenzen) und frage ausdrücklich nach Freigabe.
+2. Schlage Nils die Projektregeln aus docs/plan/fat-man-vorlagen/projektregeln.md für CLAUDE.md vor (P-001 bis P-010).
+3. Hol Nils' Freigabe für die Paketliste (docs/plan/03_Architektur_und_Tech_Stack.md, Abschnitt 7.1) und für die Entscheidungen D-001 bis D-003 (docs/plan/10_Entscheidungen_und_offene_Fragen.md) - gesammelt in einer Karte, eine Frage nach der anderen.
+4. Erst nach diesen Freigaben: M1 (T0-1 Baukette, T0-2 Erkundungs-Build, T0-3 Engine-Probe) planen und mit dem Taskmanager vergeben. T0-3 kann sofort parallel laufen, weil es nur gegen einen lokalen Fake-LPIS arbeitet.
+
+Wichtig: Kein Kontakt mit dem echten LPIS (die Sandbox sperrt es ohnehin). Alles, was echtes LPIS braucht, wird als genaue Schritt-für-Schritt-Anleitung für Nils vorbereitet.
