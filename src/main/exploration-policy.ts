@@ -1,19 +1,16 @@
 import type { ExplorationPage } from "../shared/exploration.js";
+import { isMicrosoftAssetHost, isMicrosoftLoginHost } from "../shared/navigation-allowlist.js";
 
 export const lpisEntry = "https://lpis.wu.ac.at/lpis";
 
 const { origin: lpisOrigin, hostname: lpisHost } = new URL(lpisEntry);
-const authHosts = new Set(["bach-id.wu.ac.at", "login.microsoftonline.com", "login.microsoft.com", "login.live.com"]);
+const isAuthHost = (host: string) => host === "bach-id.wu.ac.at" || isMicrosoftLoginHost(host);
 const entryHosts = new Set(["short.wu.ac.at", "bach.wu.ac.at"]);
-const assetHosts = new Set([
-  "aadcdn.msauth.net", "aadcdn.msftauth.net", "aadcdn.msauthimages.net", "aadcdn.msftauthimages.net",
-  "logincdn.msauth.net", "logincdn.msftauth.net",
-]);
 const loginResourceTypes = new Set(["stylesheet", "script", "image", "font"]);
 const sessionPath = /^\/kdcs\/[a-z\d_-]+\/[a-z\d_-]+\/$/i;
 
 export function isKnownExplorationHost(host: string): boolean {
-  return host === lpisHost || entryHosts.has(host) || authHosts.has(host) || assetHosts.has(host);
+  return host === lpisHost || entryHosts.has(host) || isAuthHost(host) || isMicrosoftAssetHost(host);
 }
 
 function httpsUrl(value: string, base?: string): URL | undefined {
@@ -43,7 +40,7 @@ export function canNavigateLogin(value: string): boolean {
   if (url.origin === lpisOrigin) {
     return isLpisLoginPath(url);
   }
-  return entryHosts.has(url.hostname) || authHosts.has(url.hostname);
+  return entryHosts.has(url.hostname) || isAuthHost(url.hostname);
 }
 
 function isLpisLoginPath(url: URL): boolean {
@@ -61,10 +58,10 @@ export function canLoadLoginRequest(value: string, method: string, resourceType:
       (resourceType === "image" && url.pathname === "/favicon.ico" && !url.search)
     );
   }
-  if (entryHosts.has(url.hostname) || authHosts.has(url.hostname)) {
-    return method === "GET" || (method === "POST" && authHosts.has(url.hostname));
+  if (entryHosts.has(url.hostname) || isAuthHost(url.hostname)) {
+    return method === "GET" || (method === "POST" && isAuthHost(url.hostname));
   }
-  return method === "GET" && loginResourceTypes.has(resourceType) && assetHosts.has(url.hostname);
+  return method === "GET" && loginResourceTypes.has(resourceType) && isMicrosoftAssetHost(url.hostname);
 }
 
 export function chromeUserAgent(userAgent: string): string {
