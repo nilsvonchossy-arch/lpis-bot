@@ -10,6 +10,7 @@ Lies beim Start ausdrücklich:
 Regelstand: Grundregeln der Bibliothek (in deiner Rollenanweisung) plus projektspezifische Regeln unten. Bestätige gelesene Versionen; fehlt etwas, melde es konkret.
 
 ## Projektspezifische Regeln
+- **P-000 Kontingent (Leitstand, 2026-12-03):** Keine neuen Aufträge an Rollen eines Kontos ab 90 % im 5-Stunden-Fenster; Stufe 2 ab 90 % im 5-Stunden-Fenster oder ab 85 % im Wochenfenster auf allen Konten mit Rollen. Ersetzt die Schwellen aus Grundregel 16 für dieses Projekt. Laufende Arbeit wird nicht abgebrochen.
 - **P-001 Kein echtes LPIS.** Keine Rolle sendet Anfragen an `lpis.wu.ac.at`, `*.wu.ac.at`, Microsoft-Login oder `timeserver.wu.ac.at` (die Sandbox verhindert es ohnehin). Entwicklung und Tests nur gegen `fakelpis/`, Fake-Uhr und Fixtures in `tests/fixtures/lpis/`. Live-Läufe macht ausschließlich Nils.
 - **P-002 Leitplanken sind Pflicht.** L1 echter Klick auf frisch geladener Seite (keine selbst gebauten Requests, kein Direktschuss) · L2 nie abmelden/austragen/`WLDEL` · L3 sanft (ein Request je Versuch und Tab, Burst nur 2 s, Backoff, Obergrenzen) · L4 kein Passwortzugriff · L5 laut scheitern · L6 ein Auftrag je Planpunkt. Der Prüfer prüft L1–L6 bei jeder Engine-Änderung ausdrücklich.
 - **P-003 Keine personenbezogenen Daten im Repo.** Fixtures nur anonymisiert (Name, Matrikelnummer, E-Mail, Session-Pfad ersetzt); der Prüfer kontrolliert jede neue Fixture. Keine echten Namen in Screenshots (nur Demo-Daten).
