@@ -15,9 +15,14 @@
     "expected": {"kind": "ALREADY_REGISTERED"}
   },
   {
-    "name": "Wartelistenmeldung hat Vorrang vor bereits und dem Abmeldebutton",
+    "name": "K7-2: Wartelistenmeldung mit Abmeldebutton bleibt unklar",
     "observation": {"alert": "Sie sind bereits auf der Warteliste.", "button": {"action": "unregister", "enabled": true}, "status": null, "pageChanged": true, "waitlistPositionTitle": "Wartelistenposition: 2 / 3"},
-    "expected": {"kind": "WAITLISTED", "position": {"position": 2, "total": 3}}
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "K7-2: Wartelistenstatus mit Abmeldebutton und ohne Alert bleibt unklar",
+    "observation": {"alert": null, "button": {"action": "unregister", "enabled": true}, "status": "Wartelisteneintrag", "pageChanged": false},
+    "expected": {"kind": "UNCLEAR"}
   },
   {
     "name": "Englische Wartelistenmeldung hat Vorrang vor already",
@@ -75,9 +80,24 @@
     "expected": {"kind": "ALREADY_REGISTERED"}
   },
   {
-    "name": "Englischer Alert zur bestehenden Anmeldung",
-    "observation": {"alert": "You are already enrolled.", "button": null, "status": null, "pageChanged": true},
+    "name": "Englischer Alert mit Abmeldebutton der Zielzeile",
+    "observation": {"alert": "You are already enrolled.", "button": {"action": "unregister", "enabled": true}, "status": null, "pageChanged": true},
     "expected": {"kind": "ALREADY_REGISTERED"}
+  },
+  {
+    "name": "K7-1: Anmeldung in anderer Gruppe bei aktivem Anmeldebutton der Zielzeile",
+    "observation": {"alert": "Sie sind bereits für eine andere Gruppe dieses Planpunkts angemeldet.", "button": {"action": "register", "enabled": true}, "status": "Anmeldung", "pageChanged": false},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "K7-1: Anmeldung in anderer Gruppe mit Hinweis auf die offene Warteliste der Zielgruppe",
+    "observation": {"alert": "You are already registered for another group. The waiting list is open.", "button": {"action": "waitlist", "enabled": true}, "status": null, "pageChanged": false},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "K7-3: Seitenweiter Alert ohne bestätigenden Button in der Zielzeile",
+    "observation": {"alert": "You are already enrolled.", "button": null, "status": null, "pageChanged": true},
+    "expected": {"kind": "UNCLEAR"}
   },
   {
     "name": "Unveränderte Zeile mit aktivem Anmeldebutton",

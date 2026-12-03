@@ -2,6 +2,7 @@ import type { GroupRow } from "./model.js";
 
 type ObservedButton = Pick<NonNullable<GroupRow["button"]>, "action" | "enabled">;
 
+/** Button, Status und Position müssen aus der Zielzeile der gewünschten LV stammen. */
 export interface ClassificationObservation {
   readonly alert: string | null;
   readonly button: ObservedButton | null;
@@ -75,18 +76,24 @@ export function classify(
   const { alert, button, status, pageChanged, waitlistPositionTitle, waitlistPositionText } = observation;
   const message = (alert ?? "").trim().replace(/\s+/gu, " ");
   const failed = matches(message, patterns.failureAlert);
+  const alreadyRegisteredAlert = !failed && matches(message, patterns.alreadyRegisteredAlert);
+  const hasSeat = button?.action === "unregister";
+  const activeSignup = button?.enabled && (button.action === "register" || button.action === "waitlist");
   const waitingRow = button?.action === "leave-waitlist" || matches((status ?? "").trim(), patterns.waitlistStatus);
 
+  if (alreadyRegisteredAlert && activeSignup) {
+    return { kind: "UNCLEAR", alert };
+  }
   if (waitingRow || (!failed && matches(message, patterns.waitlistAlert))) {
+    if (hasSeat) {
+      return { kind: "UNCLEAR", alert };
+    }
     return { kind: "WAITLISTED", alert, position: parsePosition(waitlistPositionText) ?? parsePosition(waitlistPositionTitle) };
   }
-  if (!failed && matches(message, patterns.alreadyRegisteredAlert)) {
-    return { kind: "ALREADY_REGISTERED", alert };
+  if (!failed && hasSeat) {
+    return { kind: alreadyRegisteredAlert || !pageChanged ? "ALREADY_REGISTERED" : "REGISTERED", alert };
   }
-  if (!failed && button?.action === "unregister") {
-    return { kind: pageChanged ? "REGISTERED" : "ALREADY_REGISTERED", alert };
-  }
-  if (!message && !pageChanged && button?.enabled && (button.action === "register" || button.action === "waitlist")) {
+  if (!message && !pageChanged && activeSignup) {
     return { kind: "NOT_REGISTERED_RETRY", alert };
   }
   return { kind: "UNCLEAR", alert };
