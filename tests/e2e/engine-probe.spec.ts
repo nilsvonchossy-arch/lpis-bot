@@ -10,21 +10,58 @@ import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import type { TimeTransport } from "../../src/core/ports.js";
 
 /**
- * Engine-Probe T0-3 / AC-06 (LB-03b). Nur mit ENGINE_PROBE=1. Echter Loopback zum Fake-LPIS, Server und Client
- * im selben Prozess; die Ankunft misst der Server (`relativeToOpeningMs`).
- * ENGINE_PROBE_RUNS: Läufe je Szenario (Standard 10 → 40 über S01–S04).
+ * Engine-Probe T0-3 / AC-06 (LB-03b, LB-03c). Nur mit ENGINE_PROBE=1. Echter Loopback zum Fake-LPIS, Server und
+ * Client im selben Prozess; die Ankunft misst der Server (`relativeToOpeningMs`).
+ * ENGINE_PROBE_SERIES: c (Standard S01–S04), a70/a30 (Hinweganteil bei RTT 200 ms), b30 (Hinweg +30 ms ab der
+ * Öffnung), p (Verarbeitungszeit 0–15 ms vor dem Date-Stempel). ENGINE_PROBE_RUNS: Läufe je Szenario (c) bzw. je Serie.
  */
+const series = process.env.ENGINE_PROBE_SERIES ?? "c";
 const runsPerScenario = Number(process.env.ENGINE_PROBE_RUNS ?? 10);
 const scenarios = ["S01", "S02", "S03", "S04"] as const;
 const rtts = [20, 50, 100, 150, 200];
 const pcErrors = [2000, -2000, 1500, -1200, 700, -400, 0, 1999, -1999, 250];
 const output = process.env.ENGINE_PROBE_OUT ?? "evidence-entwurf/engine-probe-runs.json";
 
+interface Plan {
+  readonly scenario: (typeof scenarios)[number];
+  readonly index: number;
+  readonly rtt: number;
+  readonly forwardShare: number;
+  readonly forwardExtraMsAfterOpening: number;
+  readonly processing: number | readonly [number, number];
+}
+
+function plans(): Plan[] {
+  const list: Plan[] = [];
+  if (series === "c") {
+    for (let index = 0; index < runsPerScenario; index++) {
+      for (const scenario of scenarios) {
+        list.push({ scenario, index, rtt: rtts[list.length % rtts.length] ?? 100, forwardShare: 0.5, forwardExtraMsAfterOpening: 0, processing: 0 });
+      }
+    }
+    return list;
+  }
+  for (let index = 0; index < runsPerScenario; index++) {
+    const fixed = series === "a70" || series === "a30";
+    list.push({
+      scenario: "S01", index, rtt: fixed ? 200 : rtts[index % rtts.length] ?? 100,
+      forwardShare: series === "a70" ? 0.7 : series === "a30" ? 0.3 : 0.5,
+      forwardExtraMsAfterOpening: series === "b30" ? 30 : 0,
+      processing: series === "p" ? [0, 15] : 0,
+    });
+  }
+  return list;
+}
+
 interface Row {
+  series: string;
   run: number;
   scenario: string;
   pcErrorMs: number;
   rttMs: number;
+  forwardShare: number;
+  forwardMs: number | null;
+  processingMs: number | null;
   source: string;
   warnings: string;
   uncertaintyMs: number;
@@ -47,17 +84,24 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
   const rows: Row[] = [];
   let run = 0;
   try {
-    for (let index = 0; index < runsPerScenario; index++) {
-      for (const id of scenarios) {
+    for (const plan of plans()) {
+      {
         run += 1;
+        const { scenario: id, index, rtt } = plan;
         const base = loadScenario(id);
-        const rtt = rtts[(run - 1) % rtts.length] ?? 100;
         const configured = base.app?.pcClockOffsetsMs;
         const pcErrorMs = configured?.[index % configured.length] ?? pcErrors[index % pcErrors.length] ?? 0;
-        // RTT je Lauf konstant (±3 ms Streuung), auch zur Öffnung; Spitzen prüfen andere Szenarien.
-        const latency = { normalMs: [rtt - 3, rtt + 3], atOpeningMs: [rtt - 3, rtt + 3], spikeSec: 6 };
-        const fake = await startFakeLpis({ scenario: { ...base, latency, opensInSec: 18, openingAlignment: "exact" } });
-        console.log(`Lauf ${run} ${id}: Fake-LPIS ${fake.address}:${fake.port} (PID ${process.pid}), PC ${pcErrorMs} ms, RTT ${rtt} ms`);
+        // RTT je Lauf konstant (±3 ms Streuung, Serie a exakt), auch zur Öffnung; Spitzen prüfen andere Szenarien.
+        const spread = series === "a70" || series === "a30" ? 0 : 3;
+        const latency = {
+          normalMs: [rtt - spread, rtt + spread], atOpeningMs: [rtt - spread, rtt + spread], spikeSec: 6,
+          forwardShare: plan.forwardShare, forwardExtraMsAfterOpening: plan.forwardExtraMsAfterOpening,
+        };
+        const fake = await startFakeLpis({
+          scenario: { ...base, latency, opensInSec: 18, openingAlignment: "exact" },
+          processingMsBeforeDate: plan.processing,
+        });
+        console.log(`Lauf ${run} ${series}/${id}: Fake-LPIS ${fake.address}:${fake.port} (PID ${process.pid}), PC ${pcErrorMs} ms, RTT ${rtt} ms`);
         const context = await browser.newContext({ extraHTTPHeaders: { "x-fake-job": `job-${run}`, "x-fake-tab": `tab-${run}` } });
         try {
           const page = await context.newPage();
@@ -102,14 +146,17 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           const requests = fake.getRequests().slice(before);
           const reload = requests.find((entry) => entry.method === "GET" && entry.path.includes("DLVO"));
           const arrival = reload ? reload.relativeToOpeningMs : null;
-          const upper = id === "S03" ? 150 : 60;
+          // Serie b30: Erwartung nur „später, nie vor 0“ (D-037 Auflage 4 b); S03 hat laut Szenario 0–150 ms.
+          const upper = series === "b30" ? Infinity : id === "S03" ? 150 : 60;
           const gentleness = fake.getGentleness();
           rows.push({
-            run, scenario: id, pcErrorMs, rttMs: rtt, source: sync.source, warnings: sync.warnings.join(",") || "–",
+            series, run, scenario: id, pcErrorMs, rttMs: rtt, forwardShare: plan.forwardShare,
+            forwardMs: reload ? Math.round(reload.forwardMs * 10) / 10 : null,
+            processingMs: reload ? Math.round(reload.processingMs * 10) / 10 : null, source: sync.source, warnings: sync.warnings.join(",") || "–",
             uncertaintyMs: Math.round(sync.uncertainty * 10_000) / 10,
             arrivalMs: arrival === null ? null : Math.round(arrival * 10) / 10,
             inWindow: arrival !== null && arrival >= 0 && arrival <= upper,
-            window: `0–${upper}`,
+            window: upper === Infinity ? "≥ 0" : `0–${upper}`,
             inFlightAtArrival: reload?.inFlightAtArrival ?? null,
             result: report.result.kind, loads: report.loads, clicks: report.clicks,
             gentle: gentleness.every((entry) => entry.passed),
