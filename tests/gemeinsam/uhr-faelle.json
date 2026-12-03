@@ -1,0 +1,147 @@
+{
+  "httpDate": [
+    {
+      "name": "Drei Messungen verengen die Schranken",
+      "samples": [
+        { "t0": 100.25, "t1": 100.5, "server": 100 },
+        { "t0": 100.75, "t1": 101, "server": 101 },
+        { "t0": 101.75, "t1": 101.875, "server": 101 }
+      ],
+      "expected": { "status": "consistent", "bounds": { "lo": 0, "hi": 0.25 }, "trips": [0.25, 0.25, 0.125] }
+    },
+    {
+      "name": "Schranken berühren sich",
+      "samples": [
+        { "t0": 100, "t1": 100, "server": 100 },
+        { "t0": 101, "t1": 101, "server": 100 }
+      ],
+      "expected": { "status": "consistent", "bounds": { "lo": 0, "hi": 0 }, "trips": [0, 0] }
+    },
+    {
+      "name": "Schranken widersprechen einander",
+      "samples": [
+        { "t0": 100, "t1": 100.125, "server": 100 },
+        { "t0": 100.25, "t1": 100.5, "server": 102 }
+      ],
+      "expected": { "status": "inconsistent", "bounds": null, "trips": [0.125, 0.25] }
+    },
+    {
+      "name": "Ungültige Stichproben werden übersprungen",
+      "samples": [
+        { "t0": 100.25, "t1": 100, "server": 100 },
+        { "t0": 100.25, "t1": 100.5, "server": 100.25 },
+        { "t0": 102.5, "t1": 102.625, "server": 100 }
+      ],
+      "expected": { "status": "consistent", "bounds": { "lo": -2.625, "hi": -1.5 }, "trips": [0.125] }
+    },
+    {
+      "name": "HTTP-Stichproben fehlen",
+      "samples": [],
+      "expected": { "status": "unavailable", "bounds": null, "trips": [] }
+    }
+  ],
+  "clockSync": [
+    {
+      "name": "NTP ohne HTTP, kleinste RTT und bei Gleichstand erste Stichprobe",
+      "httpSamples": [],
+      "ntpSamples": [
+        { "offset": 1.8, "rtt": 0.08 },
+        { "offset": 2, "rtt": 0.024 },
+        { "offset": 2.2, "rtt": 0.024 }
+      ],
+      "expected": { "source": "ntp", "webStatus": "unavailable", "offset": 2, "uncertainty": 0.017, "trip": 0.05 }
+    },
+    {
+      "name": "Obere NTP-Toleranzgrenze zählt mit, Median aus vier RTT",
+      "httpSamples": [
+        { "t0": 101.75, "t1": 101.875, "server": 101 },
+        { "t0": 100.75, "t1": 101, "server": 101 },
+        { "t0": 100.375, "t1": 100.875, "server": 100 },
+        { "t0": 101.375, "t1": 101.75, "server": 101 }
+      ],
+      "ntpSamples": [{ "offset": 0.35, "rtt": 0.02 }],
+      "expected": { "source": "ntp", "webStatus": "consistent", "offset": 0.35, "uncertainty": 0.015, "trip": 0.3125 }
+    },
+    {
+      "name": "Untere NTP-Toleranzgrenze zählt mit, Median aus drei RTT",
+      "httpSamples": [
+        { "t0": 100.75, "t1": 101, "server": 101 },
+        { "t0": 101.25, "t1": 101.75, "server": 101 },
+        { "t0": 101.75, "t1": 101.875, "server": 101 }
+      ],
+      "ntpSamples": [{ "offset": -0.1, "rtt": 0.02 }],
+      "expected": { "source": "ntp", "webStatus": "consistent", "offset": -0.1, "uncertainty": 0.015, "trip": 0.25 }
+    },
+    {
+      "name": "Die schnellste NTP-Stichprobe widerspricht der Serveruhr",
+      "httpSamples": [
+        { "t0": 100.75, "t1": 101, "server": 101 },
+        { "t0": 101.75, "t1": 101.875, "server": 101 }
+      ],
+      "ntpSamples": [
+        { "offset": 0.351, "rtt": 0.02 },
+        { "offset": 0.125, "rtt": 0.04 }
+      ],
+      "expected": { "source": "web", "webStatus": "consistent", "offset": 0.125, "uncertainty": 0.125, "trip": 0.1875 }
+    },
+    {
+      "name": "NTP unterhalb der unteren Toleranzgrenze",
+      "httpSamples": [
+        { "t0": 100.75, "t1": 101, "server": 101 },
+        { "t0": 101.75, "t1": 101.875, "server": 101 }
+      ],
+      "ntpSamples": [{ "offset": -0.101, "rtt": 0.02 }],
+      "expected": { "source": "web", "webStatus": "consistent", "offset": 0.125, "uncertainty": 0.125, "trip": 0.1875 }
+    },
+    {
+      "name": "Nur HTTP mit gedeckelter Unsicherheit und negativem Offset",
+      "httpSamples": [{ "t0": 102.5, "t1": 102.625, "server": 100 }],
+      "ntpSamples": [],
+      "expected": { "source": "web", "webStatus": "consistent", "offset": -2.0625, "uncertainty": 0.5, "trip": 0.125 }
+    },
+    {
+      "name": "NTP mit widersprüchlichen HTTP-Schranken und erhaltener HTTP-RTT",
+      "httpSamples": [
+        { "t0": 100, "t1": 100.125, "server": 100 },
+        { "t0": 100.25, "t1": 100.5, "server": 102 }
+      ],
+      "ntpSamples": [{ "offset": 0.125, "rtt": 0.04 }],
+      "expected": { "source": "ntp", "webStatus": "inconsistent", "offset": 0.125, "uncertainty": 0.025, "trip": 0.1875 }
+    },
+    {
+      "name": "PC-Uhr bei widersprüchlichem HTTP und fehlendem NTP",
+      "httpSamples": [
+        { "t0": 100, "t1": 100.125, "server": 100 },
+        { "t0": 100.25, "t1": 100.5, "server": 102 }
+      ],
+      "ntpSamples": [],
+      "expected": { "source": "local", "webStatus": "inconsistent", "offset": 0, "uncertainty": 0.5, "trip": 0.1875 }
+    },
+    {
+      "name": "PC-Uhr wenn beide Quellen fehlen",
+      "httpSamples": [],
+      "ntpSamples": [],
+      "expected": { "source": "local", "webStatus": "unavailable", "offset": 0, "uncertainty": 0.5, "trip": 0.05 }
+    }
+  ],
+  "fireAt": [
+    {
+      "name": "Serveruhr zwei Sekunden voraus bei 40 ms RTT",
+      "opensAt": 1760000000,
+      "sync": { "offset": 2, "trip": 0.04, "uncertainty": 0.015 },
+      "expected": 1759999998.015
+    },
+    {
+      "name": "Serveruhr zwei Sekunden zurück bei 200 ms RTT",
+      "opensAt": 1760000000,
+      "sync": { "offset": -2, "trip": 0.2, "uncertainty": 0.025 },
+      "expected": 1760000001.945
+    },
+    {
+      "name": "Ohne Offset, RTT und Unsicherheit wirkt allein die Sicherheitsmarge",
+      "opensAt": 1760000000,
+      "sync": { "offset": 0, "trip": 0, "uncertainty": 0 },
+      "expected": 1760000000.02
+    }
+  ]
+}

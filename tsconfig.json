@@ -4,6 +4,7 @@
     "noEmit": true,
     "target": "ES2023",
     "module": "NodeNext",
+    "resolveJsonModule": true,
     "jsx": "react-jsx",
     "types": ["node", "vite/client"],
     "skipLibCheck": true
