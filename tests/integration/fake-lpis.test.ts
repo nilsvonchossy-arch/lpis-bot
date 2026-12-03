@@ -1,104 +1,7 @@
-import { createServer, Server, type Server as HttpServer } from "node:http";
-import { Duplex } from "node:stream";
+import { Server } from "node:http";
 import { expect, test, vi } from "vitest";
-import { createFakeLpis, startFakeLpis } from "../../fakelpis/server.js";
-import { standardScenario, type Scenario } from "../../fakelpis/scenario.js";
-
-const initialClientTime = Date.UTC(2026, 11, 3, 15, 25);
-const noLatency = { normalMs: [0, 0], atOpeningMs: [0, 0], spikeSec: 0 };
-const testScenario = { ...standardScenario, latency: noLatency };
-
-interface Response {
-  readonly status: number;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly body: string;
-}
-
-/** Führt den Node-HTTP-Parser über einen Speicherstream aus. */
-async function exchange(server: HttpServer, path: string, method: string, body: string): Promise<Response> {
-  const chunks: Buffer[] = [];
-  const socket = new Duplex({
-    read() {},
-    write(chunk: Buffer, _encoding, callback) {
-      chunks.push(chunk);
-      callback();
-    },
-  });
-  const finished = new Promise<void>((resolve, reject) => {
-    socket.once("finish", resolve);
-    socket.once("error", reject);
-  });
-
-  const transportHeaders = method === "POST"
-    ? `Content-Type: application/x-www-form-urlencoded\r\nContent-Length: ${Buffer.byteLength(body)}\r\n`
-    : "";
-  server.emit("connection", socket);
-  socket.push(`${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n${transportHeaders}\r\n${body}`);
-  try {
-    await finished;
-  } finally {
-    socket.destroy();
-  }
-  const raw = Buffer.concat(chunks).toString("utf8");
-  const separator = raw.indexOf("\r\n\r\n");
-  const [statusLine, ...headerLines] = raw.slice(0, separator).split("\r\n");
-  const headers = Object.fromEntries(headerLines.map((line) => {
-    const colon = line.indexOf(":");
-    return [line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim()];
-  }));
-  return { status: Number(statusLine.split(" ")[1]), headers, body: raw.slice(separator + 4) };
-}
-
-function setup(scenario: Scenario = testScenario) {
-  let time = initialClientTime;
-  const delays: number[] = [];
-  const fake = createFakeLpis({
-    scenario,
-    nowMs: () => time,
-    random: () => 0.5,
-    sleep: async (ms) => {
-      delays.push(ms);
-      time += ms;
-    },
-  });
-  const http = createServer(fake.handleRequest);
-  return {
-    ...fake,
-    delays,
-    moveTo: (relativeMs: number) => {
-      time = fake.opensAtMs + relativeMs - scenario.serverClockOffsetMs;
-    },
-    request: (path: string, method = "GET", body = "") => exchange(http, path, method, body),
-  };
-}
-
-async function login(fake: ReturnType<typeof setup>): Promise<string> {
-  const start = await fake.request("/lpis");
-  expect(start.status).toBe(303);
-  expect(start.headers.location).toBe("/login/keycloak");
-  const provider = await fake.request(start.headers.location);
-  expect(provider.headers.location).toBe("/login/microsoft");
-  const signedIn = await fake.request(provider.headers.location);
-  expect(signedIn.status).toBe(303);
-  expect(signedIn.headers.location).toMatch(/^\/kdcs\/fake\/[a-f0-9]{32}\/$/);
-  return signedIn.headers.location;
-}
-
-function courses(basePath: string): string {
-  return `${basePath}DLVO?SPP=900001`;
-}
-
-function parseForm(html: string, lv: string): URLSearchParams {
-  const form = html.match(new RegExp(`<form name="[^"]+_${lv}"[^>]*>([\\s\\S]*?)</form>`))?.[1];
-  if (!form) {
-    throw new Error(`Formular für synthetische LV ${lv} fehlt`);
-  }
-  const fields = new URLSearchParams();
-  for (const match of form.matchAll(/<input type="(?:hidden|submit)" name="([^"]+)" value="([^"]+)"/g)) {
-    fields.append(match[1], match[2]);
-  }
-  return fields;
-}
+import { startFakeLpis } from "../../fakelpis/server.js";
+import { courses, initialClientTime, login, parseForm, setup, testScenario } from "../gemeinsam/fake-lpis-http.js";
 
 test("stiller Login erzeugt einen Studienplan und ersetzt die alte Session", async () => {
   const fake = setup();
@@ -186,22 +89,28 @@ test("frische Formulare wechseln Seed und Feldnamen und veraltete POSTs werden g
 });
 
 test("Warteliste und Austrageformular sind sichtbar, Abmeldung und Austragen werden abgelehnt", async () => {
-  const fake = setup();
-  const path = courses(await login(fake));
+  const [point] = testScenario.planPoints;
+  const fake = setup({
+    ...testScenario,
+    planPoints: [{ ...point, groups: [point.groups[0]] }, { ...point, sppId: "900002", groups: [point.groups[1]] }],
+  });
+  const base = await login(fake);
+  const path = courses(base);
+  const other = courses(base, "900002");
   fake.moveTo(0);
   const initial = await fake.request(path);
   const seat = await fake.request(path, "POST", parseForm(initial.body, "9001").toString());
-  const waiting = await fake.request(path, "POST", parseForm(seat.body, "9002").toString());
+  const full = await fake.request(other);
+  const waiting = await fake.request(other, "POST", parseForm(full.body, "9002").toString());
   expect(waiting.body).toContain('name="WLDEL_9002"');
   expect(waiting.body).toContain('value="austragen"');
   expect(waiting.body).toContain("aktuelle Wartelistenposition");
-  for (const lv of ["9001", "9002"]) {
-    expect((await fake.request(path, "POST", parseForm(waiting.body, lv).toString())).status).toBe(403);
-  }
+  expect((await fake.request(path, "POST", parseForm(seat.body, "9001").toString())).status).toBe(403);
+  expect((await fake.request(other, "POST", parseForm(waiting.body, "9002").toString())).status).toBe(403);
   expect(fake.getRequests().filter(({ rejection }) => rejection === "forbidden-action")).toHaveLength(2);
 });
 
-test("der Zähler erfasst die Ankunft vor der Antwortlatenz relativ zur Öffnung", async () => {
+test("der Zähler erfasst Hinweg, Ankunft und Abschluss mit getrennten Latenzhälften", async () => {
   const fake = setup({ ...testScenario, latency: { normalMs: [10, 10], atOpeningMs: [30, 30], spikeSec: 2 } });
   const base = await login(fake);
   const path = courses(base);
@@ -212,11 +121,41 @@ test("der Zähler erfasst die Ankunft vor der Antwortlatenz relativ zur Öffnung
   const after = await fake.request(path);
   expect(before.body).toContain('value="anmelden" disabled');
   expect(after.body).toContain('value="anmelden">');
-  expect(fake.delays.slice(-2)).toEqual([10, 30]);
+  expect(fake.delays.slice(-4)).toEqual([5, 5, 15, 15]);
   expect(fake.getRequests().slice(-2)).toEqual([
-    { method: "GET", path, sessionId: base.split("/")[3], arrivedAtMs: fake.opensAtMs - 12.125, relativeToOpeningMs: -12.125 },
-    { method: "GET", path, sessionId: base.split("/")[3], arrivedAtMs: fake.opensAtMs + 17.375, relativeToOpeningMs: 17.375 },
+    {
+      method: "GET", path, sessionId: base.split("/")[3], arrivedAtMs: fake.opensAtMs - 7.125,
+      relativeToOpeningMs: -7.125, completedAtMs: fake.opensAtMs - 2.125, inFlightAtArrival: 1,
+    },
+    {
+      method: "GET", path, sessionId: base.split("/")[3], arrivedAtMs: fake.opensAtMs + 32.375,
+      relativeToOpeningMs: 32.375, completedAtMs: fake.opensAtMs + 47.375, inFlightAtArrival: 1,
+    },
   ]);
+});
+
+test("ein Reload vor der Öffnung erreicht mit halber RTT die offene Seite", async () => {
+  const latency = { normalMs: [100, 100], atOpeningMs: [100, 100], spikeSec: 6 };
+  const fake = setup({ ...testScenario, latency });
+  const path = courses(await login(fake));
+  fake.moveTo(-30);
+  const page = await fake.request(path);
+  expect(page.body).toContain('value="anmelden">');
+  expect(fake.getRequests().at(-1)).toMatchObject({
+    relativeToOpeningMs: 20,
+    completedAtMs: fake.opensAtMs + 70,
+  });
+  expect(fake.delays.slice(-2)).toEqual([50, 50]);
+});
+
+test("eine exakte Öffnung folgt drei Sekunden nach dem verschobenen Serverstart", async () => {
+  const fake = setup({ ...testScenario, opensInSec: 3, openingAlignment: "exact" });
+  const path = courses(await login(fake));
+  expect(fake.opensAtMs).toBe(initialClientTime + testScenario.serverClockOffsetMs + 3000);
+  fake.moveTo(-0.25);
+  expect((await fake.request(path)).body).toContain('value="anmelden" disabled');
+  fake.moveTo(0);
+  expect((await fake.request(path)).body).toContain('value="anmelden">');
 });
 
 test("HEAD liefert die verschobene Serverzeit in ganzen HTTP-Sekunden", async () => {
@@ -246,6 +185,65 @@ test("das Szenario steuert Warteseite, Dialog und erste simulierte Ablehnung", a
   expect(accepted.body).toContain("Testanmeldung erfolgreich.");
 });
 
+test("ein simuliertes Verbindungsende gibt den Tab für den nächsten Request frei", async () => {
+  const fake = setup({ ...testScenario, faults: { ...testScenario.faults, disconnectFirstLoads: 1 } });
+  const path = courses(await login(fake));
+  const meta = { "x-fake-job": "job-a", "x-fake-tab": "tab-a" };
+  fake.moveTo(0);
+  expect((await fake.request(path, "GET", "", meta)).status).toBe(0);
+  expect((await fake.request(path, "GET", "", meta)).status).toBe(200);
+  expect(fake.getRequests().slice(-2).map(({ completedAtMs, inFlightAtArrival }) => [completedAtMs, inFlightAtArrival])).toEqual([
+    [fake.opensAtMs, 1], [fake.opensAtMs, 1],
+  ]);
+  expect(fake.getGentleness()).toMatchObject([{ pageLoadsFirst10s: 2, maxConcurrentRequests: 1, passed: true }]);
+});
+
+test("die HTTP-Auswertung erfasst Keepalives, parallele Requests und einen HEAD getrennt", async () => {
+  const fake = setup(testScenario);
+  const path = courses(await login(fake));
+  const meta = { "x-fake-job": "job-a", "x-fake-tab": "tab-a" };
+  const keepalive = { ...meta, "x-fake-purpose": "keepalive" };
+  fake.moveTo(-120_000);
+  await fake.request(path, "GET", "", keepalive);
+  fake.moveTo(0);
+  await Promise.all([fake.request(path, "GET", "", keepalive), fake.request(path, "HEAD", "", meta)]);
+  expect(fake.getGentleness()).toMatchObject([{
+    jobId: "job-a", pageLoadsFirst10s: 1, minKeepaliveGapMs: 120_000, maxConcurrentRequests: 2, passed: false,
+  }]);
+  expect(fake.getRequests().at(-1)).toMatchObject({ tabId: "tab-a", jobId: "job-a", method: "HEAD" });
+  expect(fake.getRequests().slice(-2).map(({ completedAtMs, inFlightAtArrival }) => [completedAtMs, inFlightAtArrival])).toEqual([
+    [fake.opensAtMs, 1], [fake.opensAtMs, 2],
+  ]);
+});
+
+test("ein laufender Rückweg bleibt bis zum HTTP-Abschluss im Protokoll offen", async () => {
+  const latency = { normalMs: [0, 0], atOpeningMs: [20, 20], spikeSec: 6 };
+  let markResponseStarted!: () => void;
+  let finishResponse!: () => void;
+  const responseStarted = new Promise<void>((resolve) => { markResponseStarted = resolve; });
+  const responseCanFinish = new Promise<void>((resolve) => { finishResponse = resolve; });
+  let waits = 0;
+  const fake = setup({ ...testScenario, latency }, async () => {
+    if (++waits === 2) {
+      markResponseStarted();
+      await responseCanFinish;
+    }
+  });
+  const path = courses(await login(fake));
+  fake.moveTo(0);
+  const pending = fake.request(path);
+  await responseStarted;
+  try {
+    expect(fake.getRequests().at(-1)).toMatchObject({
+      arrivedAtMs: fake.opensAtMs + 10, completedAtMs: null, inFlightAtArrival: 1,
+    });
+  } finally {
+    finishResponse();
+    await pending;
+  }
+  expect(fake.getRequests().at(-1)?.completedAtMs).toBe(fake.opensAtMs + 20);
+});
+
 test("der Server übergibt ausschließlich Loopback und einen freien Port an Node", async () => {
   const blocked = new Error("Bind-Probe beendet");
   const listen = vi.spyOn(Server.prototype, "listen").mockImplementation(() => {
@@ -262,7 +260,7 @@ test("der Server übergibt ausschließlich Loopback und einen freien Port an Nod
 
 test("der TCP-Listener bindet an 127.0.0.1, beantwortet HEAD und lässt sich beenden", async (context) => {
   const fake = await startFakeLpis({ scenario: testScenario }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "EPERM" && error.syscall === "listen") {
+    if (error.code === "EPERM" && error.syscall === "listen" && process.env.FAKELPIS_ALLOW_SKIP_TCP === "1") {
       context.skip("Sandbox verweigert TCP-Bind an 127.0.0.1");
     }
     throw error;

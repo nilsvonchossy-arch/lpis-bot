@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import standard from "./scenarios/standard.json" with { type: "json" };
 
 export interface Group {
@@ -6,6 +7,9 @@ export interface Group {
   readonly free: number;
   readonly fillCurve: readonly (readonly number[])[];
   readonly waitlist: boolean;
+  readonly waitlistAhead?: number;
+  readonly registered?: boolean;
+  readonly actionLink?: boolean;
 }
 
 export interface PlanPoint {
@@ -19,6 +23,7 @@ export interface Scenario {
   readonly name: string;
   readonly serverClockOffsetMs: number;
   readonly opensInSec: number;
+  readonly openingAlignment?: "minute" | "exact";
   readonly latency: {
     readonly normalMs: readonly number[];
     readonly atOpeningMs: readonly number[];
@@ -27,14 +32,42 @@ export interface Scenario {
   readonly session: {
     readonly ttlSec: number;
     readonly mode: "silent" | "interactive";
+    readonly expiry?: "absolute" | "idle";
+    readonly reloginMode?: "silent" | "interactive";
   };
   readonly planPoints: readonly PlanPoint[];
   readonly faults: {
     readonly rejectFirstClicks: Readonly<Record<string, number>>;
     readonly dialogOnRegister: boolean;
     readonly busyPageSec: number;
+    readonly queueInResponse?: boolean;
+    readonly noTable?: boolean;
+    readonly disconnectFirstLoads?: number;
+  };
+  readonly advertisedOpeningShiftSec?: number;
+  readonly closesAfterSec?: number;
+}
+
+export interface MatrixScenario extends Scenario {
+  readonly id: string;
+  readonly expectedApp: string;
+  readonly app?: {
+    readonly pcClockOffsetsMs?: readonly number[];
+    readonly ntpOffsetMs?: number | null;
+    readonly waitlist?: "firstChoice" | "inOrder" | "none";
+    readonly preferSeatOverWaitlist?: boolean;
+    readonly standbyMs?: number;
+    readonly restartRelativeMs?: readonly number[];
+    readonly jobPlanPoints?: readonly string[];
   };
 }
+
+type ScenarioFile = Omit<Partial<MatrixScenario>, "latency" | "session" | "faults"> &
+  Pick<MatrixScenario, "id" | "name" | "expectedApp"> & {
+    readonly latency?: Partial<Scenario["latency"]>;
+    readonly session?: Partial<Scenario["session"]>;
+    readonly faults?: Partial<Scenario["faults"]>;
+  };
 
 function sessionMode(mode: string): Scenario["session"]["mode"] {
   if (mode === "silent" || mode === "interactive") {
@@ -48,10 +81,32 @@ export const standardScenario: Scenario = {
   session: { ...standard.session, mode: sessionMode(standard.session.mode) },
 };
 
+export function loadScenario(id: string): MatrixScenario {
+  if (!/^S(?:0[1-9]|1\d|2[0-6])$/.test(id)) {
+    throw new RangeError("Unknown Fake-LPIS scenario");
+  }
+  const file: ScenarioFile = JSON.parse(readFileSync(new URL(`./scenarios/${id}.json`, import.meta.url), "utf8"));
+  if (file.id !== id || !file.name || !file.expectedApp) {
+    throw new Error(`Invalid Fake-LPIS scenario ${id}`);
+  }
+  return {
+    ...standardScenario,
+    ...file,
+    latency: { ...standardScenario.latency, ...file.latency },
+    session: { ...standardScenario.session, ...file.session },
+    faults: { ...standardScenario.faults, ...file.faults },
+  };
+}
+
 const millisecondsPerMinute = 60_000;
 
-export function nextOpeningMs(serverNowMs: number, opensInSec: number): number {
-  return Math.ceil((serverNowMs + opensInSec * 1000) / millisecondsPerMinute) * millisecondsPerMinute;
+export function nextOpeningMs(
+  serverNowMs: number,
+  opensInSec: number,
+  alignment: Scenario["openingAlignment"] = "minute",
+): number {
+  const target = serverNowMs + opensInSec * 1000;
+  return alignment === "exact" ? target : Math.ceil(target / millisecondsPerMinute) * millisecondsPerMinute;
 }
 
 export function requestDelayMs(
@@ -66,9 +121,11 @@ export function requestDelayMs(
 
 export function remainingSeats(group: Group, relativeToOpeningMs: number, hasSeat: boolean): number {
   let occupied = 0;
+  let latest = -Infinity;
   for (const [seconds, filled] of group.fillCurve) {
-    if (seconds * 1000 <= relativeToOpeningMs) {
-      occupied = Math.max(occupied, filled);
+    if (seconds >= latest && seconds * 1000 <= relativeToOpeningMs) {
+      latest = seconds;
+      occupied = filled;
     }
   }
   return Math.max(0, group.free - occupied - Number(hasSeat));

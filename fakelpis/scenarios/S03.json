@@ -1,0 +1,8 @@
+{
+  "id": "S03",
+  "name": "Nur HTTP-Date",
+  "expectedApp": "Bei blockiertem NTP die LPIS-Serveruhr anzeigen, Reload-Ankunft 0–150 ms nach Öffnung.",
+  "app": {
+    "ntpOffsetMs": null
+  }
+}

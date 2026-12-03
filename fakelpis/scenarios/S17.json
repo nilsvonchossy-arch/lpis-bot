@@ -1,0 +1,29 @@
+{
+  "id": "S17",
+  "name": "Schon angemeldet",
+  "expectedApp": "Den sichtbaren Fixplatz als ALREADY_REGISTERED einstufen. Kein Klick.",
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 1",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true,
+          "registered": true
+        },
+        {
+          "lv": "9002",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    }
+  ]
+}

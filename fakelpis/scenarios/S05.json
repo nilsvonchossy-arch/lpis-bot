@@ -1,0 +1,37 @@
+{
+  "id": "S05",
+  "name": "Erstwahl wird voll",
+  "expectedApp": "Nach 400 ms ist die Erstwahl voll. Die App bucht die Zweitwahl.",
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 1",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [
+            [
+              0,
+              0
+            ],
+            [
+              0.4,
+              25
+            ]
+          ],
+          "waitlist": true
+        },
+        {
+          "lv": "9002",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    }
+  ]
+}

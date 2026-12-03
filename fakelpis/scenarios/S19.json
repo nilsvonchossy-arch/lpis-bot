@@ -1,0 +1,11 @@
+{
+  "id": "S19",
+  "name": "Doppelte Aufträge für einen Planpunkt",
+  "expectedApp": "Den doppelten Auftrag vor dem Scharfschalten als Validierungsfehler melden.",
+  "app": {
+    "jobPlanPoints": [
+      "900001",
+      "900001"
+    ]
+  }
+}

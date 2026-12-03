@@ -1,0 +1,13 @@
+{
+  "id": "S02",
+  "name": "Falsche PC-Uhr",
+  "expectedApp": "Mit NTP trotz PC-Uhrfehler von +2 s oder −2 s Reload-Ankunft 0–60 ms nach Öffnung.",
+  "serverClockOffsetMs": 0,
+  "app": {
+    "pcClockOffsetsMs": [
+      2000,
+      -2000
+    ],
+    "ntpOffsetMs": 0
+  }
+}

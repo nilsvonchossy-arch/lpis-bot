@@ -1,0 +1,31 @@
+{
+  "id": "S24",
+  "name": "Nur bis-Frist bei offener Anmeldung",
+  "expectedApp": "Den bis-Zeitstempel als Frist auswerten. Die Anmeldung ist bereits offen.",
+  "opensInSec": -120,
+  "closesAfterSec": 1800,
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 1",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true,
+          "actionLink": true
+        },
+        {
+          "lv": "9002",
+          "capacity": 25,
+          "free": 0,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    }
+  ]
+}

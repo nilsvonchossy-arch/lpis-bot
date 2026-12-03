@@ -1,0 +1,40 @@
+{
+  "id": "S09",
+  "name": "Wettlauf während des Klicks",
+  "expectedApp": "Bei aktivierter Option folgt auf die Warteliste in der Erstwahl der Fixplatz in der Zweitwahl.",
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 1",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [
+            [
+              0,
+              0
+            ],
+            [
+              0.4,
+              25
+            ]
+          ],
+          "waitlist": true
+        },
+        {
+          "lv": "9002",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    }
+  ],
+  "app": {
+    "preferSeatOverWaitlist": true
+  }
+}

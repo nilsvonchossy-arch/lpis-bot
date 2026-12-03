@@ -1,0 +1,11 @@
+{
+  "id": "S13",
+  "name": "Lange Antwortzeit",
+  "expectedApp": "Auf die 8-Sekunden-Antwort warten. Derselbe Tab bleibt bis dahin frei von weiteren Requests.",
+  "latency": {
+    "atOpeningMs": [
+      8000,
+      8000
+    ]
+  }
+}
