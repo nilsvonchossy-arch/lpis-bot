@@ -18,6 +18,7 @@ export interface CourseRow {
   readonly position?: number;
   readonly form?: FormGrant;
   readonly actionLink?: boolean;
+  readonly buttonLabel?: string;
 }
 
 const formPrefixes: Record<FormAction, string> = {
@@ -97,11 +98,15 @@ function courseForm(row: CourseRow, sppId: string, dialogOnRegister: boolean): s
   const dialog = dialogOnRegister && form.action === "anmelden"
     ? ' onsubmit="return confirm(\'Testanmeldung bestätigen?\')"'
     : "";
+  const submitAttributes = `type="submit" name="action" value="${form.action}"${form.enabled ? "" : " disabled"}`;
+  const submit = row.buttonLabel === undefined
+    ? `<input ${submitAttributes}>`
+    : `<button ${submitAttributes}>${escapeHtml(row.buttonLabel)}</button>`;
   return `<form name="${formPrefixes[form.action]}_${escapeHtml(row.lv)}" method="post" action="${escapeHtml(coursesPath(sppId))}"${dialog}>
     <input type="hidden" name="lv" value="${escapeHtml(row.lv)}">
     <input type="hidden" name="seed" value="${escapeHtml(form.seed)}">
     <input type="hidden" name="${escapeHtml(form.fieldName)}" value="${escapeHtml(form.fieldValue)}">
-    <input type="submit" name="action" value="${form.action}"${form.enabled ? "" : " disabled"}>
+    ${submit}
   </form>`;
 }
 

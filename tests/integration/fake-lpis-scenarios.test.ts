@@ -1,6 +1,7 @@
 import { readdirSync } from "node:fs";
 import { expect, test } from "vitest";
 import { loadScenario, type MatrixScenario } from "../../fakelpis/scenario.js";
+import { checkClick } from "../../src/core/lpis/click-guard.js";
 import { courses, initialClientTime, login, parseForm, setup } from "../gemeinsam/fake-lpis-http.js";
 
 type Fake = ReturnType<typeof setup>;
@@ -284,6 +285,35 @@ const checks = {
       .toEqual([-4992.5, 5030]);
     expect(fake.getRequests().every(({ method }) => method !== "POST")).toBe(true);
   },
+  async S27(fake) {
+    const path = courses(await login(fake));
+    fake.moveTo(0);
+    const page = await fake.request(path);
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<td class="box active"><div>Angemeldet</div></td>');
+    const markup = page.body.match(/<form name="([^"]+)" method="post" action="([^"]+)">[\s\S]*?<button type="submit" name="([^"]+)" value="([^"]+)">([^<]+)<\/button>/);
+    if (!markup) {
+      throw new Error("S27 hat keinen aktiven Button im Anmeldeformular");
+    }
+    const [, formName, formAction, name, value, label] = markup;
+    expect({ formName, value, label }).toEqual({ formName: "LVDEL_9001", value: "abmelden", label: "anmelden" });
+
+    const decision = checkClick({
+      kind: "GROUPS",
+      snapshotId: 7,
+      opensAt: fake.opensAtMs,
+      alert: null,
+      rowsByLv: {
+        "9001": {
+          lv: "9001",
+          free: 24,
+          button: { action: "register", enabled: true, label, name, value, formName, formAction },
+        },
+      },
+    }, null, { snapshotId: 7, lv: "9001", action: "register" });
+    expect(decision).toEqual({ ok: false, error: { code: "invalid-state", details: "forbidden-action" } });
+    expect(fake.getRequests().some(({ method }) => method === "POST")).toBe(false);
+  },
 } satisfies Record<string, ScenarioCheck>;
 
 test.each(Object.entries(checks))("%s Serververhalten und Sanftheit", async (id, check) => {
@@ -301,5 +331,5 @@ test.each(Object.entries(checks))("%s Serververhalten und Sanftheit", async (id,
 test("alle Szenariodateien sind durch Servertests abgedeckt", () => {
   const files = readdirSync(new URL("../../fakelpis/scenarios/", import.meta.url)).filter((file) => /^S\d\d\.json$/.test(file));
   expect(files.sort()).toEqual(Object.keys(checks).sort().map((id) => `${id}.json`));
-  expect(files).toHaveLength(26);
+  expect(files).toHaveLength(27);
 });

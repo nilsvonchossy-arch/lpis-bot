@@ -173,7 +173,7 @@ export function createFakeLpis({
       const waiting = (group.waitlistAhead ?? 0) + Number(state === "waitlist");
       return {
         lv: group.lv, free, capacity: group.capacity, waiting: group.waitlist ? waiting : null,
-        position: state === "waitlist" ? waiting : undefined, form, actionLink,
+        position: state === "waitlist" ? waiting : undefined, form, actionLink, buttonLabel: group.buttonLabel,
       };
     });
     active.forms.set(planPoint.sppId, forms);

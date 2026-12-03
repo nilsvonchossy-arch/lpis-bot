@@ -10,6 +10,7 @@ export interface Group {
   readonly waitlistAhead?: number;
   readonly registered?: boolean;
   readonly actionLink?: boolean;
+  readonly buttonLabel?: string;
 }
 
 export interface PlanPoint {
@@ -82,7 +83,7 @@ export const standardScenario: Scenario = {
 };
 
 export function loadScenario(id: string): MatrixScenario {
-  if (!/^S(?:0[1-9]|1\d|2[0-6])$/.test(id)) {
+  if (!/^S(?:0[1-9]|1\d|2[0-7])$/.test(id)) {
     throw new RangeError("Unknown Fake-LPIS scenario");
   }
   const file: ScenarioFile = JSON.parse(readFileSync(new URL(`./scenarios/${id}.json`, import.meta.url), "utf8"));
