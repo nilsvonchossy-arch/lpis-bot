@@ -1,0 +1,142 @@
+[
+  {
+    "name": "Fixplatz mit Alert, dessen Leerraum erhalten bleibt",
+    "observation": {"alert": " \nTestanmeldung erfolgreich.\t ", "button": {"action": "unregister", "enabled": true}, "status": null, "pageChanged": true},
+    "expected": {"kind": "REGISTERED"}
+  },
+  {
+    "name": "Fixplatz ohne Alert mit neuem Abmeldebutton",
+    "observation": {"alert": "", "button": {"action": "unregister", "enabled": true}, "status": null, "pageChanged": true},
+    "expected": {"kind": "REGISTERED"}
+  },
+  {
+    "name": "Unveränderter Abmeldebutton zeigt eine bestehende Anmeldung",
+    "observation": {"alert": null, "button": {"action": "unregister", "enabled": true}, "status": null, "pageChanged": false},
+    "expected": {"kind": "ALREADY_REGISTERED"}
+  },
+  {
+    "name": "Wartelistenmeldung hat Vorrang vor bereits und dem Abmeldebutton",
+    "observation": {"alert": "Sie sind bereits auf der Warteliste.", "button": {"action": "unregister", "enabled": true}, "status": null, "pageChanged": true, "waitlistPositionTitle": "Wartelistenposition: 2 / 3"},
+    "expected": {"kind": "WAITLISTED", "position": {"position": 2, "total": 3}}
+  },
+  {
+    "name": "Englische Wartelistenmeldung hat Vorrang vor already",
+    "observation": {"alert": "You are already on the waiting list.", "button": null, "status": null, "pageChanged": true, "waitlistPositionTitle": "Waiting-list position: 4/6"},
+    "expected": {"kind": "WAITLISTED", "position": {"position": 4, "total": 6}}
+  },
+  {
+    "name": "Volle Gruppe mit erfolgreichem Wartelisteneintrag",
+    "observation": {"alert": "The group is full. You have been added to the waiting list.", "button": null, "status": null, "pageChanged": true},
+    "expected": {"kind": "WAITLISTED", "position": null}
+  },
+  {
+    "name": "Austragen mit Position im Text des per Titel erkannten Felds",
+    "observation": {"alert": null, "button": {"action": "leave-waitlist", "enabled": true}, "status": null, "pageChanged": true, "waitlistPositionTitle": "aktuelle Wartelistenposition / Anzahl Wartelisteneinträge", "waitlistPositionText": "\n2 / 3 "},
+    "expected": {"kind": "WAITLISTED", "position": {"position": 2, "total": 3}}
+  },
+  {
+    "name": "Sichtbare Position hat Vorrang vor einer Zahl im Titel",
+    "observation": {"alert": null, "button": {"action": "leave-waitlist", "enabled": true}, "status": null, "pageChanged": true, "waitlistPositionTitle": "Wartelistenposition: 3 / 5", "waitlistPositionText": "1/5"},
+    "expected": {"kind": "WAITLISTED", "position": {"position": 1, "total": 5}}
+  },
+  {
+    "name": "Wartelistenstatus ohne Alert und ohne Position",
+    "observation": {"alert": null, "button": null, "status": " Wartelisteneintrag ", "pageChanged": true},
+    "expected": {"kind": "WAITLISTED", "position": null}
+  },
+  {
+    "name": "Englischer Status ohne Alert",
+    "observation": {"alert": null, "button": null, "status": "Wait-listed", "pageChanged": true, "waitlistPositionText": "1 / 1"},
+    "expected": {"kind": "WAITLISTED", "position": {"position": 1, "total": 1}}
+  },
+  {
+    "name": "Warteliste mit ungültiger Position oberhalb der Gesamtzahl",
+    "observation": {"alert": "Testeintrag auf der Warteliste.", "button": null, "status": null, "pageChanged": true, "waitlistPositionText": "3 / 2"},
+    "expected": {"kind": "WAITLISTED", "position": null}
+  },
+  {
+    "name": "Warteliste mit fehlender Nullposition",
+    "observation": {"alert": null, "button": null, "status": "Auf der Warteliste", "pageChanged": true, "waitlistPositionText": "0 / 2"},
+    "expected": {"kind": "WAITLISTED", "position": null}
+  },
+  {
+    "name": "Warteliste mit Zahl außerhalb des sicheren Ganzzahlbereichs",
+    "observation": {"alert": null, "button": {"action": "leave-waitlist", "enabled": true}, "status": null, "pageChanged": true, "waitlistPositionTitle": "Position 1 / 9007199254740992"},
+    "expected": {"kind": "WAITLISTED", "position": null}
+  },
+  {
+    "name": "Warteliste mit Datum im Positionsfeld",
+    "observation": {"alert": null, "button": {"action": "leave-waitlist", "enabled": true}, "status": null, "pageChanged": true, "waitlistPositionText": "3/2/2026"},
+    "expected": {"kind": "WAITLISTED", "position": null}
+  },
+  {
+    "name": "Deutschsprachiger Alert zur bestehenden Anmeldung",
+    "observation": {"alert": "Sie sind bereits für diese Gruppe angemeldet.", "button": {"action": "unregister", "enabled": true}, "status": null, "pageChanged": true},
+    "expected": {"kind": "ALREADY_REGISTERED"}
+  },
+  {
+    "name": "Englischer Alert zur bestehenden Anmeldung",
+    "observation": {"alert": "You are already enrolled.", "button": null, "status": null, "pageChanged": true},
+    "expected": {"kind": "ALREADY_REGISTERED"}
+  },
+  {
+    "name": "Unveränderte Zeile mit aktivem Anmeldebutton",
+    "observation": {"alert": null, "button": {"action": "register", "enabled": true}, "status": null, "pageChanged": false},
+    "expected": {"kind": "NOT_REGISTERED_RETRY"}
+  },
+  {
+    "name": "Unveränderte Zeile mit aktivem Wartelistenbutton und reinem Leerraum im Alert",
+    "observation": {"alert": " \n ", "button": {"action": "waitlist", "enabled": true}, "status": null, "pageChanged": false},
+    "expected": {"kind": "NOT_REGISTERED_RETRY"}
+  },
+  {
+    "name": "Deaktivierter Anmeldebutton erlaubt keine Wiederholung",
+    "observation": {"alert": null, "button": {"action": "register", "enabled": false}, "status": null, "pageChanged": false},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "Kein Button trotz unveränderter Seite",
+    "observation": {"alert": null, "button": null, "status": null, "pageChanged": false},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "Geänderter Button ohne eindeutiges Signal und mit leerem Alert",
+    "observation": {"alert": "", "button": {"action": "waitlist", "enabled": true}, "status": null, "pageChanged": true},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "Unbekannter Alert verhindert Wiederholung auch bei unveränderter Zeile",
+    "observation": {"alert": "Vorgang A01.", "button": {"action": "register", "enabled": true}, "status": null, "pageChanged": false},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "Nur die Anzahl auf der Warteliste steht in der Zeile",
+    "observation": {"alert": null, "button": {"action": "waitlist", "enabled": true}, "status": "Anzahl Warteliste", "pageChanged": true},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "Deutscher Alert verneint den Wartelisteneintrag",
+    "observation": {"alert": "Sie sind nicht auf der Warteliste.", "button": null, "status": null, "pageChanged": true},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "Englischer Alert meldet eine volle Warteliste",
+    "observation": {"alert": "The waiting list is full.", "button": {"action": "waitlist", "enabled": true}, "status": null, "pageChanged": false},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "Englischer Alert verneint die Anmeldung",
+    "observation": {"alert": "You are not already registered.", "button": null, "status": null, "pageChanged": true},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "Strukturierter Wartelistenstatus trotz fehlgeschlagenem Klick",
+    "observation": {"alert": "Die Anmeldung ist fehlgeschlagen.", "button": null, "status": "Wartelisteneintrag", "pageChanged": true, "waitlistPositionText": "2 / 6"},
+    "expected": {"kind": "WAITLISTED", "position": {"position": 2, "total": 6}}
+  },
+  {
+    "name": "Fehlermeldung bei widersprüchlichem Abmeldebutton",
+    "observation": {"alert": "Anmeldung nicht möglich.", "button": {"action": "unregister", "enabled": true}, "status": null, "pageChanged": true},
+    "expected": {"kind": "UNCLEAR"}
+  }
+]
