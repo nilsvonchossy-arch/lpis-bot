@@ -1,11 +1,12 @@
-import type { PageSnapshot } from "./lpis/model.js";
+import type { ClickTarget, PageSnapshot } from "./lpis/model.js";
 
 export type Result<T, E = PortError> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: E };
 
 export interface PortError {
-  readonly code: "timeout" | "unavailable" | "invalid-state" | "io";
+  /** `busy`: im selben Tab läuft schon ein Aufruf (L3, nie zwei Requests gleichzeitig). */
+  readonly code: "timeout" | "unavailable" | "invalid-state" | "busy" | "io";
   readonly details?: string;
 }
 
@@ -15,12 +16,20 @@ export interface Clock {
   sleepUntil(deadline: number): Promise<void>;
 }
 
-/** Ein Adapter kapselt einen Tab und serialisiert dessen Navigationen. */
+/**
+ * Ein Adapter kapselt genau einen Tab. Je Tab ist höchstens ein Aufruf aktiv: Ein weiterer Aufruf,
+ * während einer läuft, wird nicht eingereiht, sondern sofort mit `busy` abgelehnt (L3, L5).
+ */
 export interface PageAdapter {
   loadAndScan(url: string): Promise<Result<PageSnapshot>>;
   scan(): Promise<Result<PageSnapshot>>;
-  /** Klickt nur eine aktive Anmeldeaktion in der zuletzt geladenen Seite und meldet unerwartete Dialoge. */
-  clickAndWait(lv: string): Promise<Result<PageSnapshot>>;
+  /**
+   * Echter DOM-Klick (L1) auf den Button der Zielzeile im aktuell geladenen Dokument, danach Warten auf
+   * die neue Seite. Vorher Pflicht: `checkClick` aus `lpis/click-guard` mit dem aktuellen Dokument und
+   * dem zuletzt geklickten Dokument; bei Ablehnung kein Klick, sondern `invalid-state` mit dem Grund.
+   * Unerwartete Dialoge werden gemeldet, nie bestätigt.
+   */
+  clickAndWait(target: ClickTarget): Promise<Result<PageSnapshot>>;
 }
 
 export type SessionStatus =

@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { combineClockSamples, fireAt, httpDateBounds } from "../../src/core/clock/clock-math.js";
+import {
+  clockNeedsAlarm,
+  combineClockSamples,
+  driftExceeded,
+  fireAt,
+  httpDateBounds,
+} from "../../src/core/clock/clock-math.js";
 import cases from "../gemeinsam/uhr-faelle.json" with { type: "json" };
 
 describe("HTTP-Date-Schranken", () => {
@@ -24,6 +30,7 @@ describe("Uhrabgleich", () => {
     expect(result.offset).toBeCloseTo(expected.offset, 9);
     expect(result.uncertainty).toBeCloseTo(expected.uncertainty, 9);
     expect(result.trip).toBeCloseTo(expected.trip, 9);
+    expect(result.warnings).toEqual(expected.warnings);
   });
 
   test("überspringt NTP-Stichproben mit negativer RTT oder nicht endlichen Werten", () => {
@@ -35,6 +42,34 @@ describe("Uhrabgleich", () => {
     ]);
     expect(result.source).toBe("ntp");
     expect(result.offset).toBe(0.5);
+  });
+});
+
+describe("Warnpfad (L5)", () => {
+  test("PC-Uhr, widersprüchliches HTTP und zu breite Schranken lösen Alarm aus", () => {
+    expect(clockNeedsAlarm(combineClockSamples([], []))).toBe(true);
+    expect(clockNeedsAlarm({ warnings: ["web-inconsistent"] })).toBe(true);
+    expect(clockNeedsAlarm({ warnings: ["web-imprecise"] })).toBe(true);
+  });
+
+  test("Diagnosen ohne Risiko für den Klickzeitpunkt lösen keinen Alarm aus", () => {
+    expect(clockNeedsAlarm({ warnings: [] })).toBe(false);
+    expect(clockNeedsAlarm({ warnings: ["web-unavailable", "web-outliers", "ntp-rejected", "ntp-clamped"] })).toBe(false);
+  });
+});
+
+describe("Drift-Check", () => {
+  test.each([
+    { previous: 0, current: 0.25, expected: false },
+    { previous: 0, current: 0.2501, expected: true },
+    { previous: 1, current: 0.7, expected: true },
+    { previous: -0.1, current: 0.1, expected: false },
+  ])("$previous → $current", ({ previous, current, expected }) => {
+    expect(driftExceeded({ offset: previous }, { offset: current })).toBe(expected);
+  });
+
+  test("weist nicht endliche Offsets zurück", () => {
+    expect(() => driftExceeded({ offset: NaN }, { offset: 0 })).toThrow(RangeError);
   });
 });
 
