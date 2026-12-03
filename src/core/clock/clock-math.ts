@@ -35,6 +35,8 @@ export type ClockWarning =
   | "web-imprecise"
   /** NTP widerspricht der Serveruhr und wurde verworfen (Serveruhr hat Vorrang). */
   | "ntp-rejected"
+  /** Alle NTP-Stichproben waren zu ungenau (Unsicherheit über der Grenze) und wurden verworfen (B7). */
+  | "ntp-imprecise"
   /** NTP lag knapp außerhalb der Serverschranken und wurde auf sie begrenzt. */
   | "ntp-clamped"
   /** Kein Abgleich möglich, es gilt die PC-Uhr. */
@@ -54,6 +56,7 @@ export const clockWarningLevels: Readonly<Record<ClockWarning, "alarm" | "notice
   "web-outliers": "notice",
   "web-clamped": "notice",
   "ntp-rejected": "notice",
+  "ntp-imprecise": "notice",
   "web-unavailable": "log",
   "ntp-clamped": "log",
 };
@@ -160,17 +163,29 @@ function medianTrip(trips: readonly number[]): number {
   return (lower + upper) / 2;
 }
 
-function bestNtpSample(samples: readonly NtpSample[]): NtpSample | undefined {
+/** Unsicherheit einer NTP-Stichprobe (halbe RTT plus Zuschlag). */
+const ntpUncertainty = (sample: NtpSample) => sample.rtt / 2 + clockConfig.ntpUncertaintyMargin;
+
+/**
+ * Beste brauchbare NTP-Stichprobe (kleinste RTT). Stichproben, deren Unsicherheit schon über der Grenze
+ * `maxWebUncertainty` läge, sind unbrauchbar (B7, D-023 Auflage b) und werden gezählt, nicht verwendet.
+ */
+function bestNtpSample(samples: readonly NtpSample[]): { best: NtpSample | undefined; imprecise: number } {
   let best: NtpSample | undefined;
+  let imprecise = 0;
   for (const sample of samples) {
     if (!Number.isFinite(sample.offset) || !Number.isFinite(sample.rtt) || sample.rtt < 0) {
+      continue;
+    }
+    if (ntpUncertainty(sample) > clockConfig.maxWebUncertainty) {
+      imprecise += 1;
       continue;
     }
     if (!best || sample.rtt < best.rtt) {
       best = sample;
     }
   }
-  return best;
+  return { best, imprecise };
 }
 
 function webWarnings(web: HttpDateBounds): ClockWarning[] {
@@ -192,15 +207,18 @@ export function combineClockSamples(
 ): ClockSync {
   const web = httpDateBounds(httpSamples);
   const { bounds, status: webStatus } = web;
-  const ntp = bestNtpSample(ntpSamples);
+  const { best: ntp, imprecise } = bestNtpSample(ntpSamples);
   const trip = medianTrip(web.trips);
   const warnings = webWarnings(web);
+  if (!ntp && imprecise > 0) {
+    warnings.push("ntp-imprecise");
+  }
 
   if (ntp) {
     if (!bounds) {
       return {
         offset: ntp.offset,
-        uncertainty: ntp.rtt / 2 + clockConfig.ntpUncertaintyMargin,
+        uncertainty: ntpUncertainty(ntp),
         trip,
         source: "ntp",
         webStatus,
@@ -213,7 +231,7 @@ export function combineClockSamples(
       return {
         offset,
         // Auflage D-023 a: mindestens der Klemmabstand, damit nie zu früh gefeuert wird.
-        uncertainty: Math.max(ntp.rtt / 2 + clockConfig.ntpUncertaintyMargin, Math.abs(ntp.offset - offset)),
+        uncertainty: Math.max(ntpUncertainty(ntp), Math.abs(ntp.offset - offset)),
         trip,
         source: "ntp",
         webStatus,

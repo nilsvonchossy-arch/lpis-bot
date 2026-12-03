@@ -158,3 +158,35 @@ describe("Harte Schranke bleibt Leitplanke (D-037 Auflage 1)", () => {
     expect(clockNeedsAlarm({ warnings: ["web-clamped"] })).toBe(false);
   });
 });
+
+describe("Unsicherheitsgrenze nach allen Zuschlägen (B7, D-023 Auflage b)", () => {
+  test("bei 5000 Zufallsmengen aus HTTP und NTP ist die Unsicherheit nie über 0,5 s; über der Grenze gemessen → Alarm oder verworfen", () => {
+    let seed = 7;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    for (let round = 0; round < 5000; round++) {
+      const http = Array.from({ length: Math.floor(random() * 6) }, () => {
+        const t0 = 100 + random() * 3;
+        return { t0, t1: t0 + random() * 1.5, server: 100 + Math.floor(random() * 4) };
+      });
+      const ntp = Array.from({ length: Math.floor(random() * 3) }, () => ({ offset: random() * 2 - 1, rtt: random() * 2.5 }));
+      const result = combineClockSamples(http, ntp);
+      expect(result.uncertainty).toBeLessThanOrEqual(0.5);
+      if (result.source === "ntp") {
+        expect(result.uncertainty).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  test("Prüfer-Szenario PR-02 B7 löst Alarm aus", () => {
+    const result = combineClockSamples([
+      { t0: 100, t1: 100.125, server: 100 },
+      { t0: 100.25, t1: 100.5, server: 102 },
+    ], [{ offset: 0.3, rtt: 1.2 }]);
+    expect(result.uncertainty).toBe(0.5);
+    expect(clockNeedsAlarm(result)).toBe(true);
+    expect(visibleClockWarnings(result)).toContain("ntp-imprecise");
+  });
+});
