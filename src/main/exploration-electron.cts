@@ -95,7 +95,8 @@ function get(browser: Session, url: string): Promise<ReadResponse> {
       const htmlPage = typeof type === "string" && /^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(type);
       const sessionPage = url.startsWith("https://lpis.wu.ac.at/kdcs/");
       if (status !== 200 || !htmlPage || !sessionPage) {
-        response.resume();
+        // Restlichen Körper verwerfen, damit die Verbindung frei wird.
+        response.on("data", () => undefined);
         resolve({ status });
         return;
       }

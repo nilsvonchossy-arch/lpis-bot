@@ -6,7 +6,11 @@ import { parseSync, Visitor } from "vite";
 const sourceRoot = resolve(import.meta.dirname, "../src");
 const networkModules = new Set([
   "dgram", "dns", "dns/promises", "http", "http2", "https", "net", "tls",
+  // Prozesse und Worker könnten das Netzverbot (P-005) umgehen.
+  "child_process", "cluster", "worker_threads",
 ]);
+const networkGlobals = new Set(["fetch", "WebSocket", "XMLHttpRequest", "EventSource"]);
+const globalObjects = new Set(["globalThis", "window", "self", "global"]);
 
 export function readCoreSources() {
   const coreRoot = join(sourceRoot, "core");
@@ -44,7 +48,17 @@ export function findForbiddenImports(file, source) {
       violations.push(typeof value === "string" ? value : "berechneter Modulpfad");
     }
   }
+  function checkGlobal(callee) {
+    if (callee?.type === "Identifier" && networkGlobals.has(callee.name)) {
+      violations.push(callee.name);
+    } else if (callee?.type === "MemberExpression" && !callee.computed &&
+      callee.object.type === "Identifier" && globalObjects.has(callee.object.name) &&
+      networkGlobals.has(callee.property.name)) {
+      violations.push(callee.property.name);
+    }
+  }
   visitSource(file, source, {
+    NewExpression: (node) => checkGlobal(node.callee),
     ImportDeclaration: (node) => checkImport(node.source),
     ExportAllDeclaration: (node) => checkImport(node.source),
     ExportNamedDeclaration: (node) => {
@@ -59,6 +73,7 @@ export function findForbiddenImports(file, source) {
       if (node.callee.type === "Identifier" && node.callee.name === "require") {
         checkImport(node.arguments[0]);
       }
+      checkGlobal(node.callee);
     },
   });
   return violations;
