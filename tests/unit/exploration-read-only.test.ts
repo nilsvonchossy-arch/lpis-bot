@@ -57,7 +57,7 @@ test("behandelt Skript- und Formularmarkup als Text im Template", () => {
   const source = inspectionScript(html);
   const template = {
     innerHTML: "",
-    content: { querySelectorAll: () => [], querySelector: () => null },
+    content: { nodeType: 11, textContent: null, childNodes: [] },
   };
   const output = { childElementCount: 0 };
   const document = { createElement: (tag: string) => tag === "template" ? template : output };
