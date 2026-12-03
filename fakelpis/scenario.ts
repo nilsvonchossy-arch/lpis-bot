@@ -29,6 +29,8 @@ export interface Scenario {
     readonly normalMs: readonly number[];
     readonly atOpeningMs: readonly number[];
     readonly spikeSec: number;
+    readonly forwardShare?: number;
+    readonly forwardExtraMsAfterOpening?: number;
   };
   readonly session: {
     readonly ttlSec: number;

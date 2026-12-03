@@ -22,6 +22,7 @@ export interface RequestRecord extends RequestTiming {
   readonly method: string;
   readonly path: string;
   readonly sessionId: string | null;
+  readonly forwardMs: number;
   readonly arrivedAtMs: number;
   readonly relativeToOpeningMs: number;
   readonly jobId?: string;
@@ -47,6 +48,7 @@ interface Reply {
 
 interface FakeLpisOptions {
   readonly scenario?: Scenario;
+  readonly latency?: Partial<Scenario["latency"]>;
   readonly nowMs?: () => number;
   readonly sleep?: (milliseconds: number) => Promise<void>;
   readonly random?: () => number;
@@ -117,10 +119,19 @@ function writeReply(response: ServerResponse, reply: Reply, nowMs: number, head:
 
 export function createFakeLpis({
   scenario = standardScenario,
+  latency: latencyOverride,
   nowMs = () => performance.timeOrigin + performance.now(),
   sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   random = Math.random,
 }: FakeLpisOptions = {}) {
+  const latency = { ...scenario.latency, ...latencyOverride };
+  const { forwardShare = 0.5, forwardExtraMsAfterOpening = 0 } = latency;
+  if (!Number.isFinite(forwardShare) || forwardShare < 0 || forwardShare > 1) {
+    throw new RangeError("Fake-LPIS latency.forwardShare must be between 0 and 1");
+  }
+  if (!Number.isFinite(forwardExtraMsAfterOpening) || forwardExtraMsAfterOpening < 0) {
+    throw new RangeError("Fake-LPIS latency.forwardExtraMsAfterOpening must be finite and non-negative");
+  }
   const serverNowMs = () => nowMs() + scenario.serverClockOffsetMs;
   const opensAtMs = nextOpeningMs(serverNowMs(), scenario.opensInSec, scenario.openingAlignment);
   const gentleness = createGentlenessCounter();
@@ -335,10 +346,14 @@ export function createFakeLpis({
   }
 
   async function respond(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const sentAtMs = serverNowMs();
-    const oneWayMs = requestDelayMs(scenario.latency, sentAtMs - opensAtMs, random) / 2;
-    if (oneWayMs > 0) {
-      await sleep(oneWayMs);
+    const sentRelativeMs = serverNowMs() - opensAtMs;
+    const rttMs = requestDelayMs(latency, sentRelativeMs, random);
+    const baseForwardMs = rttMs * forwardShare;
+    const returnMs = rttMs - baseForwardMs;
+    // Der Zuschlag erfasst auch Requests, deren Hinweg bei der Öffnung noch läuft.
+    const forwardMs = baseForwardMs + (sentRelativeMs + baseForwardMs >= 0 ? forwardExtraMsAfterOpening : 0);
+    if (forwardMs > 0) {
+      await sleep(forwardMs);
     }
     if (response.destroyed) {
       return;
@@ -355,6 +370,7 @@ export function createFakeLpis({
       method: request.method ?? "GET",
       path: url.pathname + url.search,
       sessionId,
+      forwardMs,
       arrivedAtMs,
       relativeToOpeningMs: arrivedAtMs - opensAtMs,
       completedAtMs: null,
@@ -380,8 +396,8 @@ export function createFakeLpis({
 
     const reply = await route(request, url, sessionId, entry);
     const responseAtMs = serverNowMs();
-    if (oneWayMs > 0) {
-      await sleep(oneWayMs);
+    if (returnMs > 0) {
+      await sleep(returnMs);
     }
     if (response.destroyed) {
       return;
@@ -392,7 +408,7 @@ export function createFakeLpis({
       setReplyHeaders(response, reply, responseAtMs);
       response.write(waitingPageStart);
       const renderAtMs = Math.max(responseAtMs, reply.queue.readyAtMs);
-      const remaining = renderAtMs + oneWayMs - serverNowMs();
+      const remaining = renderAtMs + returnMs - serverNowMs();
       if (remaining > 0) {
         await sleep(remaining);
       }

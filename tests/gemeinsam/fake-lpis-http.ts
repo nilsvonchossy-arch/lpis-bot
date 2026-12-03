@@ -84,11 +84,16 @@ function decodeChunks(body: Buffer): string {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export function setup(scenario: Scenario = testScenario, wait?: (milliseconds: number) => Promise<void>) {
+export function setup(
+  scenario: Scenario = testScenario,
+  wait?: (milliseconds: number) => Promise<void>,
+  latency?: Partial<Scenario["latency"]>,
+) {
   let time = initialClientTime;
   const delays: number[] = [];
   const fake = createFakeLpis({
     scenario,
+    latency,
     nowMs: () => time,
     random: () => 0.5,
     sleep: async (ms) => {

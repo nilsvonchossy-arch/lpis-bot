@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { nextOpeningMs, remainingSeats, requestDelayMs, standardScenario } from "../../fakelpis/scenario.js";
+import { createFakeLpis } from "../../fakelpis/server.js";
 
 test("die Öffnung liegt auf der nächsten vollen Serverminute", () => {
   expect(nextOpeningMs(60_350, 20)).toBe(120_000);
@@ -23,6 +24,16 @@ test("die Nachfragekurve berücksichtigt Serverzeit und den eigenen Platz", () =
   expect(remainingSeats(group, 3000, false)).toBe(15);
   expect(remainingSeats(group, 3000, true)).toBe(14);
   expect(remainingSeats({ ...group, free: 1 }, 3000, true)).toBe(0);
+});
+
+test.each([
+  ["forwardShare", -0.1],
+  ["forwardShare", 1.1],
+  ["forwardShare", NaN],
+  ["forwardExtraMsAfterOpening", -1],
+  ["forwardExtraMsAfterOpening", Infinity],
+] as const)("lehnt ungültige Startlatenz für %s ab (%s)", (key, value) => {
+  expect(() => createFakeLpis({ latency: { [key]: value } })).toThrow(RangeError);
 });
 
 test("alle vier HTML-Fixtures sind als synthetisch gekennzeichnet", () => {

@@ -14,7 +14,24 @@ Die Öffnung fällt standardmäßig auf die volle Serverminute. Für kurze Messl
 - Synthetische Clients können `x-fake-job` und `x-fake-tab` setzen. Verwende pro Auftrag und pro Tab dieselbe Kennung über Sessionwechsel hinweg. Ohne Kennungen wird der Planpunkt als Auftrag und die Kombination aus Session und Auftrag als Tab verwendet. GET-Keepalives werden über `x-fake-purpose: keepalive` gekennzeichnet. Die Mindestlücke ist 120 Sekunden je Auftrag.
 - `getGentleness()` liefert pro Auftrag und Session `pageLoadsFirst10s`, `minKeepaliveGapMs` und `maxConcurrentRequests`. `jobPageLoadsFirst10s` und `jobMinKeepaliveGapMs` fassen dieselben Werte pro Auftrag über Sessions zusammen. `passed` berücksichtigt diese Auftragssummen und die Zustandsdauer der Requests im Tab bis `finish` oder `close`. Auch ein POST oder HEAD kann eine Parallelitätsverletzung auslösen.
 
-Die konfigurierte Latenz ist die gesamte RTT. Der Server wählt sie anhand der Zeit zu Beginn des simulierten Hinwegs. `arrivedAtMs` und `relativeToOpeningMs` werden nach der Hälfte der RTT erfasst. Der `Date`-Header stammt aus der Zeit vor dem simulierten Rückweg. `getRequests()` meldet zusätzlich `inFlightAtArrival` einschließlich des angekommenen Requests. Bei fehlender Auftrags- oder Tab-Zuordnung steht dort `null`. `completedAtMs` bleibt bis `finish` oder `close` auf `null`.
+`getRequests()` meldet `inFlightAtArrival` einschließlich des angekommenen Requests. Bei fehlender Auftrags- oder Tab-Zuordnung steht dort `null`. `completedAtMs` bleibt bis `finish` oder `close` auf `null`.
+
+## Hin- und Rückweg
+
+`latency.normalMs` und `latency.atOpeningMs` geben die Basis-RTT an. Der Server wählt sie anhand des Versandzeitpunkts. `latency.forwardShare` bestimmt den Hinweganteil zwischen 0 und 1. Standard ist 0,5. Bei 200 ms RTT und 0,7 dauert der Hinweg 140 ms und der Rückweg 60 ms.
+
+`latency.forwardExtraMsAfterOpening` verlängert den Hinweg ab der Öffnung um den angegebenen Betrag. Der Zuschlag greift, wenn die Ankunft ohne Zuschlag auf oder nach der Öffnung läge. Damit greift er auch bei einem kurz vor der Öffnung abgeschickten Reload. Standard ist 0 ms. Der Rückweg bleibt bei 60 ms, wenn der Hinweg im Beispiel um 30 ms auf 170 ms steigt.
+
+Die beiden Felder können in der Szenario-JSON unter `latency` stehen. `startFakeLpis` und `createFakeLpis` akzeptieren auch eine partielle `latency`-Startoption, deren Felder die Szenariowerte überschreiben.
+
+```ts
+const fake = await startFakeLpis({
+  scenario: loadScenario("S04"),
+  latency: { normalMs: [200, 200], atOpeningMs: [200, 200], forwardShare: 0.7 },
+});
+```
+
+`getRequests()` liefert pro Request `forwardMs` mit dem gewählten Hinweg einschließlich Zuschlag. `arrivedAtMs` und `relativeToOpeningMs` werden nach diesem Hinweg erfasst. Der `Date`-Header stammt aus der Zeit vor dem Rückweg. Bei einer gestreamten Warteseite gilt die Rückweglatenz auch für den letzten Antwortteil.
 
 Die S12-Warteseite liefert Wartetext und anschließende Tabelle in einer HTTP-Antwort. Der TCP-Loopback-Test verlangt einen funktionierenden Bind. In einer Sandbox, die den Bind mit `EPERM` verweigert, erlaubt `FAKELPIS_ALLOW_SKIP_TCP=1 npm test` das Überspringen dieses Tests.
 
