@@ -116,11 +116,12 @@ export class ClockService {
   }
 
   /**
-   * Feuerzeitpunkt für den Reload von `fireUrl`. Die Messung gilt nur für dieselbe Gegenstelle: Ein anderer Host
-   * hätte eine andere Uhr und Laufzeit (D-037 Auflage 2), daher RangeError.
+   * Feuerzeitpunkt für den Reload von `fireUrl`. Ein Offset aus der Web-Uhr gilt nur für dieselbe Gegenstelle: Ein
+   * anderer Host hätte eine andere Uhr und Laufzeit (D-037 Auflage 2), daher RangeError. Stammt der Offset aus NTP
+   * (auch ntp-clamped) oder dem PC-Rückfall, hängt er nicht am Host und wirft nicht (D-037 Präzisierung b).
    */
-  fireAt(opensAt: number, sync: Pick<ClockSync, "offset" | "trip" | "uncertainty">, fireUrl: string): number {
-    if (!probeMatches(this.probe, fireUrl)) {
+  fireAt(opensAt: number, sync: Pick<ClockSync, "offset" | "trip" | "uncertainty" | "source">, fireUrl: string): number {
+    if (sync.source === "web" && !probeMatches(this.probe, fireUrl)) {
       throw new RangeError("Clock was measured against a different host");
     }
     return fireAt(opensAt, sync);

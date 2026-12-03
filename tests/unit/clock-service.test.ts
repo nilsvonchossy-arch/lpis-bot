@@ -116,12 +116,42 @@ describe("Messziel und Stichproben (K2, D-037 Auflage 2)", () => {
   test("fireAt verweigert eine Kurs-URL eines anderen Hosts, Ports oder Schemas", () => {
     const clock = new JumpClock();
     const service = new ClockService(clock, transport(clock, { offset: 0, rtt: 0 }), probe);
-    const sync = { offset: 0, trip: 0, uncertainty: 0 };
+    const sync = { offset: 0, trip: 0, uncertainty: 0, source: "web" as const };
     expect(service.fireAt(100, sync, "https://lpis.fake.test/kdcs/other/DLVO?SPP=1")).toBeCloseTo(100.02, 9);
     for (const url of ["https://andere.fake.test/kdcs/abc/DLVO", "https://lpis.fake.test:8443/kdcs/abc/DLVO", "http://lpis.fake.test/kdcs/abc/DLVO", "kein-url"]) {
       expect(() => service.fireAt(100, sync, url)).toThrow(RangeError);
     }
     expect(() => clockProbeFor("ftp://lpis.fake.test/")).toThrow(RangeError);
+  });
+});
+
+describe("Ursprungsprüfung nur für Web-Offsets (D-037 Präzisierung b)", () => {
+  test("NTP-, ntp-clamped- und PC-Fallback-Offset mit fremdem fireUrl werfen nicht", async () => {
+    const clock = new JumpClock();
+    const foreign = "https://andere.fake.test/kdcs/abc/DLVO";
+    const ntpService = new ClockService(clock, transport(clock, { offset: -1.5, rtt: 0.05, ntp: -1.501 }), probe, ["a"]);
+    const ntp = await ntpService.measure();
+    expect(ntp.source).toBe("ntp");
+    expect(() => ntpService.fireAt(100, ntp, foreign)).not.toThrow();
+
+    const clampedService = new ClockService(clock, transport(clock, { offset: 0.3, rtt: 0.04, ntp: 0.38 }), probe, ["a"]);
+    const clamped = await clampedService.measure();
+    expect(clamped.source).toBe("ntp");
+    expect(clamped.warnings).toContain("ntp-clamped");
+    expect(() => clampedService.fireAt(100, clamped, foreign)).not.toThrow();
+
+    const localService = new ClockService(clock, transport(clock, { offset: 0, rtt: 0.05, failHttp: true }), probe);
+    const local = await localService.measure();
+    expect(local.source).toBe("local");
+    expect(localService.fireAt(100, local, foreign)).toBeCloseTo(100 - 0 - local.trip / 2 + 0.5 + 0.02, 9);
+  });
+
+  test("ein Web-Offset mit fremdem fireUrl wirft weiterhin", async () => {
+    const clock = new JumpClock();
+    const service = new ClockService(clock, transport(clock, { offset: 0.3, rtt: 0.04 }), probe);
+    const web = await service.measure();
+    expect(web.source).toBe("web");
+    expect(() => service.fireAt(100, web, "https://andere.fake.test/kdcs/abc/DLVO")).toThrow(RangeError);
   });
 });
 
@@ -133,7 +163,7 @@ describe("Präzises Warten (K-8)", () => {
     expect(clock.sleeps).toEqual([20 - clockConfig.spinLead]);
     expect(late).toBeGreaterThanOrEqual(0);
     expect(late).toBeLessThan(0.001);
-    expect(service.fireAt(100, { offset: 0, trip: 0, uncertainty: 0 }, courseUrl)).toBeCloseTo(100.02, 9);
+    expect(service.fireAt(100, { offset: 0, trip: 0, uncertainty: 0, source: "web" }, courseUrl)).toBeCloseTo(100.02, 9);
   });
 
   test("weist ungültige Fristen zurück", async () => {
