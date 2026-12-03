@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { engineConfig } from "../../src/core/config.js";
-import { chooseTarget, retryPause, runFireLoop } from "../../src/core/engine/fire-loop.js";
+import { chooseTarget, nextLoadAt, retryPause, runFireLoop } from "../../src/core/engine/fire-loop.js";
 import type { ButtonAction, ClickTarget, GroupRow, PageSnapshot } from "../../src/core/lpis/model.js";
 import type { PageAdapter, Result } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
@@ -14,12 +14,17 @@ function groups(id: number, rows: Record<string, [ButtonAction | null, boolean, 
 }
 
 /** Skriptbarer Adapter: liefert Ladeergebnisse nacheinander, protokolliert Zeitpunkte und Klicks. */
-function adapter(clock: JumpClock, loads: (index: number) => Result<PageSnapshot>, clicks: (target: ClickTarget) => Result<PageSnapshot>) {
-  const log = { loadTimes: [] as number[], clicks: [] as ClickTarget[], active: 0, maxActive: 0 };
+function adapter(
+  clock: JumpClock,
+  loads: (index: number) => Result<PageSnapshot>,
+  clicks: (target: ClickTarget) => Result<PageSnapshot>,
+  options: { loadTime?: number; scans?: () => Result<PageSnapshot> } = {},
+) {
+  const log = { loadTimes: [] as number[], clicks: [] as ClickTarget[], scanTimes: [] as number[], active: 0, maxActive: 0 };
   const track = async <T>(run: () => T) => {
     log.active += 1;
     log.maxActive = Math.max(log.maxActive, log.active);
-    clock.advance(0.03);
+    clock.advance(options.loadTime ?? 0.03);
     const value = run();
     log.active -= 1;
     return value;
@@ -29,7 +34,10 @@ function adapter(clock: JumpClock, loads: (index: number) => Result<PageSnapshot
       log.loadTimes.push(clock.time);
       return track(() => loads(log.loadTimes.length - 1));
     },
-    scan: () => track(() => loads(0)),
+    scan: () => {
+      log.scanTimes.push(clock.time);
+      return options.scans ? Promise.resolve(options.scans()) : track(() => loads(0));
+    },
     clickAndWait: (target) => {
       log.clicks.push(target);
       return track(() => clicks(target));
@@ -37,6 +45,9 @@ function adapter(clock: JumpClock, loads: (index: number) => Result<PageSnapshot
   };
   return { page, log };
 }
+
+/** AC-08: Sanftheits-Zähler, höchstens 15 Seitenaufrufe je Auftrag in den ersten 10 s. Nie aus der Implementierung ableiten. */
+const acLoadLimit = 15;
 
 const job = { url: "https://fake/DLVO", groups: ["9001", "9002"], fireAt: 1100, waitlist: "firstChoice" as const };
 const open = (id: number) => groups(id, { "9001": ["register", true, 5], "9002": ["register", true, 5] });
@@ -84,8 +95,63 @@ describe("Feuer-Schleife", () => {
     const gaps = log.loadTimes.slice(1).map((time, i) => time - (log.loadTimes[i] ?? 0));
     expect(Math.min(...gaps)).toBeGreaterThanOrEqual(engineConfig.minRetryPause - 1e-9);
     const firstTen = log.loadTimes.filter((time) => time < job.fireAt + 10).length;
-    expect(firstTen).toBeLessThanOrEqual(30);
+    expect(firstTen).toBeLessThanOrEqual(acLoadLimit);
     expect(log.loadTimes.filter((time) => time < job.fireAt + 2).length).toBeLessThanOrEqual(Math.ceil(2 / 0.15));
+  });
+
+  // AC-08 / fakelpis/gentleness.ts: höchstens 15 Seitenaufrufe je Auftrag in den ersten 10 s (fester Sollwert).
+  test.each([0, 0.03, 0.1, 0.2, 0.6])("B3: gesperrte Gruppe, Ladezeit %s s → ≤ 15 Aufrufe in 10 s, Takt ≥ 0,15 s, 0,15 s nur in den ersten 2 s", async (loadTime) => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = adapter(clock, (i) => ({ ok: true, value: groups(i + 1, { "9001": ["register", false, 5] }) }),
+      () => ({ ok: false, error: { code: "io" } }), { loadTime });
+    const report = await runFireLoop(job, page, clock);
+    expect(report.result).toEqual({ kind: "NEVER_OPENED" });
+    expect(log.loadTimes.filter((time) => time < job.fireAt + 10).length).toBeLessThanOrEqual(acLoadLimit);
+    const gaps = log.loadTimes.slice(1).map((time, i) => [time - (log.loadTimes[i] ?? 0), (log.loadTimes[i] ?? 0) - job.fireAt] as const);
+    for (const [gap, since] of gaps) {
+      expect(gap).toBeGreaterThanOrEqual(0.15 - 1e-9);
+      if (since >= 2) expect(gap).toBeGreaterThanOrEqual(0.5 - 1e-9);
+      if (since >= 10) expect(gap).toBeGreaterThanOrEqual(2 - 1e-9);
+    }
+    // Auch nach dem Burst wird im Fenster weiter (sanft) geladen, nicht erst nach 10 s.
+    expect(log.loadTimes.some((time) => time >= job.fireAt + 2 && time < job.fireAt + 10)).toBe(true);
+    expect(log.maxActive).toBe(1);
+  });
+
+  test("B3: nextLoadAt hält das Budget auch bei Aufrufen ohne Ladezeit", () => {
+    let now = job.fireAt;
+    let inWindow = 0;
+    while (now < job.fireAt + 10) {
+      inWindow += 1;
+      now = nextLoadAt(job.fireAt, now, now, inWindow);
+    }
+    expect(inWindow).toBeLessThanOrEqual(acLoadLimit);
+    expect(nextLoadAt(job.fireAt, job.fireAt + 3, job.fireAt + 3, acLoadLimit)).toBe(job.fireAt + 10);
+    expect(nextLoadAt(job.fireAt, job.fireAt + 20, job.fireAt + 20, acLoadLimit)).toBe(job.fireAt + 22);
+  });
+
+  test("B4/S12: Warteseite 20 s wird auf dem geladenen Dokument abgewartet, kein Zusatz-Reload", async () => {
+    const clock = new JumpClock(1000, 0);
+    const busyUntil = job.fireAt + 20;
+    const table = (id: number) => groups(id, { "9001": ["register", true, 5] });
+    const { page, log } = adapter(clock, (i) => (i === 0 ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: table(i + 1) }),
+      (target) => ({ ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) }),
+      { scans: () => (clock.time < busyUntil ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: table(1) }) });
+    const report = await runFireLoop({ ...job, groups: ["9001"] }, page, clock);
+    expect(log.loadTimes.filter((time) => time < busyUntil)).toHaveLength(1);
+    expect(report).toMatchObject({ result: { kind: "REGISTERED", lv: "9001" }, loads: 1, clicks: 1 });
+    expect(log.clicks).toEqual([{ snapshotId: 1, lv: "9001", action: "register" }]);
+    expect(log.scanTimes.length).toBeGreaterThan(0);
+  });
+
+  test("B4: Warteseite länger als BUSY_TIMEOUT (90 s) → danach erst neu laden", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = adapter(clock, (i) => (i === 0 ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: { kind: "NO_TABLE" } }),
+      () => ({ ok: false, error: { code: "io" } }), { scans: () => ({ ok: true, value: { kind: "BUSY" } }) });
+    const report = await runFireLoop(job, page, clock);
+    expect(report.result).toEqual({ kind: "LAYOUT" });
+    expect(log.loadTimes).toHaveLength(2);
+    expect((log.loadTimes[1] ?? 0) - job.fireAt).toBeGreaterThanOrEqual(90);
   });
 
   test("höchstens 3 Klicks je Gruppe, dann Aufgabe nach 120 s", async () => {

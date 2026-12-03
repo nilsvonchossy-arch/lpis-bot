@@ -1,6 +1,6 @@
 import { engineConfig } from "../config.js";
 import type { GroupRow, PageSnapshot } from "../lpis/model.js";
-import type { Clock, Logger, PageAdapter } from "../ports.js";
+import type { Clock, Logger, PageAdapter, Result } from "../ports.js";
 
 export interface FireJob {
   readonly url: string;
@@ -75,8 +75,34 @@ function allLocked(rows: Groups["rowsByLv"], groups: readonly string[]): boolean
 }
 
 /**
+ * Zeitpunkt des nächsten Seitenaufrufs (L3, AC-08). Grundtakt `retryPause` ab Start des letzten Aufrufs. In den
+ * ersten `openingWindow` Sekunden gilt zusätzlich das Budget `openingLoadBudget`: Im Burst (bis zur ersten
+ * Pausenstufe, 2 s) höchstens Budget − Reserve Aufrufe, danach verteilen sich die restlichen gleichmäßig bis zum
+ * Fensterende; ist das Budget verbraucht, erst nach dem Fenster wieder.
+ */
+export function nextLoadAt(fireAt: number, lastStarted: number, now: number, loadsInWindow: number): number {
+  const since = now - fireAt;
+  const paced = lastStarted + retryPause(since);
+  const windowEnd = fireAt + engineConfig.openingWindow;
+  if (now >= windowEnd) {
+    return paced;
+  }
+  const burstEnd = engineConfig.retryPauses[0]?.until ?? 0;
+  const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
+  if (since < burstEnd && loadsInWindow < burstLimit) {
+    return paced;
+  }
+  const remaining = engineConfig.openingLoadBudget - loadsInWindow;
+  if (remaining <= 0) {
+    return Math.max(paced, windowEnd);
+  }
+  return Math.max(paced, now + (windowEnd - now) / (remaining + 1));
+}
+
+/**
  * Feuer-Schleife eines Auftrags (04 §6, vereinfacht): wartet bis fireAt, lädt die Seite frisch, klickt über den
- * Adapter (der `checkClick` erzwingt, L1/L2) und wartet sanft (L3). Ein Aufruf nach dem anderen, nie parallel.
+ * Adapter (der `checkClick` erzwingt, L1/L2) und wartet sanft (L3, Lastbudget nach AC-08). Eine Warteseite wird
+ * auf dem geladenen Dokument abgewartet, ohne neu zu laden (B4, S12). Ein Aufruf nach dem anderen, nie parallel.
  */
 export async function runFireLoop(
   job: FireJob,
@@ -89,6 +115,7 @@ export async function runFireLoop(
   const tries = new Map<string, number>();
   const deadline = job.fireAt + engineConfig.giveUpAfter;
   let loads = 0;
+  let loadsInWindow = 0;
   let clicks = 0;
   let firstLoadLate: number | null = null;
   const report = (result: FireResult): FireReport => {
@@ -96,60 +123,82 @@ export async function runFireLoop(
     return { result, loads, clicks, firstLoadLate };
   };
 
+  /** Warteseite: dasselbe Dokument erneut lesen (kein Netz), bis die Tabelle steht oder `busyTimeout` abläuft. */
+  async function waitWhileBusy(first: Result<PageSnapshot>): Promise<Result<PageSnapshot>> {
+    const until = Math.min(clock.now() + engineConfig.busyTimeout, deadline);
+    let current = first;
+    while (current.ok && current.value.kind === "BUSY" && clock.now() < until) {
+      await clock.sleepUntil(Math.min(clock.now() + engineConfig.busyPoll, until));
+      current = await page.scan();
+    }
+    logger?.log("fire.busy-ended", { kind: current.ok ? current.value.kind : current.error.code });
+    return current;
+  }
+
+  /** Behandelt ein gelesenes Dokument; liefert ein Ergebnis, wenn der Lauf endet. */
+  async function handle(snapshot: PageSnapshot): Promise<FireResult | null> {
+    if (snapshot.kind === "LOGGED_OUT") {
+      return { kind: "LOGGED_OUT" };
+    }
+    if (snapshot.kind === "NO_TABLE") {
+      return { kind: "LAYOUT" };
+    }
+    if (snapshot.kind !== "GROUPS") {
+      return null;
+    }
+    // B1/L5: Ein mehrdeutiger Button einer Wunschgruppe ist weder Erfolg noch Klickziel; laut abbrechen.
+    const unclear = job.groups.find((lv) => snapshot.rowsByLv[lv]?.button?.ambiguous === true);
+    if (unclear !== undefined) {
+      logger?.log("fire.ambiguous", { lv: unclear });
+      return { kind: "CLICK_REFUSED", lv: unclear, reason: "ambiguous-button" };
+    }
+    const done = settled(snapshot.rowsByLv, job.groups);
+    if (done) {
+      return done;
+    }
+    const target = chooseTarget(job, snapshot.rowsByLv, tries);
+    if (!target) {
+      return allLocked(snapshot.rowsByLv, job.groups) && clock.now() > job.fireAt + engineConfig.giveUpIfLocked
+        ? { kind: "NEVER_OPENED" }
+        : null;
+    }
+    tries.set(target.lv, (tries.get(target.lv) ?? 0) + 1);
+    const after = await page.clickAndWait({ snapshotId: snapshot.snapshotId, ...target });
+    if (!after.ok && after.error.code === "invalid-state" && after.error.details === "stale-snapshot") {
+      // Das Dokument hat sich seit dem Scan geändert, es wurde nicht geklickt (B2): neu laden, Versuch zählt nicht.
+      tries.set(target.lv, (tries.get(target.lv) ?? 1) - 1);
+      logger?.log("fire.click-stale", { lv: target.lv });
+      return null;
+    }
+    if (!after.ok && after.error.code === "invalid-state") {
+      const reason = after.error.details ?? "invalid-state";
+      logger?.log("fire.click-refused", { lv: target.lv, action: target.action, reason });
+      return { kind: "CLICK_REFUSED", lv: target.lv, reason };
+    }
+    clicks += 1;
+    logger?.log("fire.click", { lv: target.lv, action: target.action, ok: after.ok });
+    return after.ok && after.value.kind === "GROUPS" ? settled(after.value.rowsByLv, job.groups) : null;
+  }
+
   while (clock.now() < deadline) {
     const started = clock.now();
     firstLoadLate ??= started - job.fireAt;
-    const loaded = await page.loadAndScan(job.url);
+    let loaded = await page.loadAndScan(job.url);
     loads += 1;
+    if (started < job.fireAt + engineConfig.openingWindow) {
+      loadsInWindow += 1;
+    }
     logger?.log("fire.load", { dt: clock.now() - started, ok: loaded.ok, kind: loaded.ok ? loaded.value.kind : loaded.error.code });
-
+    if (loaded.ok && loaded.value.kind === "BUSY") {
+      loaded = await waitWhileBusy(loaded);
+    }
     if (loaded.ok) {
-      const snapshot = loaded.value;
-      if (snapshot.kind === "LOGGED_OUT") {
-        return report({ kind: "LOGGED_OUT" });
-      }
-      if (snapshot.kind === "NO_TABLE") {
-        return report({ kind: "LAYOUT" });
-      }
-      if (snapshot.kind === "GROUPS") {
-        // B1/L5: Ein mehrdeutiger Button einer Wunschgruppe ist weder Erfolg noch Klickziel; laut abbrechen.
-        const unclear = job.groups.find((lv) => snapshot.rowsByLv[lv]?.button?.ambiguous === true);
-        if (unclear !== undefined) {
-          logger?.log("fire.ambiguous", { lv: unclear });
-          return report({ kind: "CLICK_REFUSED", lv: unclear, reason: "ambiguous-button" });
-        }
-        const done = settled(snapshot.rowsByLv, job.groups);
-        if (done) {
-          return report(done);
-        }
-        const target = chooseTarget(job, snapshot.rowsByLv, tries);
-        if (target) {
-          tries.set(target.lv, (tries.get(target.lv) ?? 0) + 1);
-          const after = await page.clickAndWait({ snapshotId: snapshot.snapshotId, ...target });
-          if (!after.ok && after.error.code === "invalid-state" && after.error.details === "stale-snapshot") {
-            // Das Dokument hat sich seit dem Scan geändert, es wurde nicht geklickt (B2): neu laden, Versuch zählt nicht.
-            tries.set(target.lv, (tries.get(target.lv) ?? 1) - 1);
-            logger?.log("fire.click-stale", { lv: target.lv });
-          } else if (!after.ok && after.error.code === "invalid-state") {
-            const reason = after.error.details ?? "invalid-state";
-            logger?.log("fire.click-refused", { lv: target.lv, action: target.action, reason });
-            return report({ kind: "CLICK_REFUSED", lv: target.lv, reason });
-          } else {
-            clicks += 1;
-            logger?.log("fire.click", { lv: target.lv, action: target.action, ok: after.ok });
-            if (after.ok && after.value.kind === "GROUPS") {
-              const result = settled(after.value.rowsByLv, job.groups);
-              if (result) {
-                return report(result);
-              }
-            }
-          }
-        } else if (allLocked(snapshot.rowsByLv, job.groups) && clock.now() > job.fireAt + engineConfig.giveUpIfLocked) {
-          return report({ kind: "NEVER_OPENED" });
-        }
+      const result = await handle(loaded.value);
+      if (result) {
+        return report(result);
       }
     }
-    await clock.sleepUntil(started + retryPause(clock.now() - job.fireAt));
+    await clock.sleepUntil(nextLoadAt(job.fireAt, started, clock.now(), loadsInWindow));
   }
   return report({ kind: "GAVE_UP" });
 }

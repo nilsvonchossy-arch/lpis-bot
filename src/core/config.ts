@@ -42,6 +42,13 @@ export const engineConfig = {
     { until: 10, pause: 0.5 },
     { until: Infinity, pause: 2 },
   ],
+  /** Höchstens so viele Seitenaufrufe je Auftrag in den ersten `openingWindow` Sekunden nach fireAt (AC-08). */
+  openingLoadBudget: 15,
+  openingWindow: 10,
+  /** Vom Budget für die Zeit nach dem Burst (2–10 s) zurückgehaltene Aufrufe (B3, Stufe-1-Wahl). */
+  openingLoadReserve: 3,
+  /** Warteseite: Abstand der erneuten DOM-Lesung desselben Dokuments, ohne Netzaufruf (B4, S12). */
+  busyPoll: 0.25,
   /** Untergrenze jeder Retry-Pause (AC-08). */
   minRetryPause: 0.15,
   triesPerGroup: 3,
