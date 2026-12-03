@@ -94,7 +94,7 @@ export class ClockService {
     return measured;
   }
 
-  fireAt(opensAt: number, sync: ClockSync): number {
+  fireAt(opensAt: number, sync: Pick<ClockSync, "offset" | "trip" | "uncertainty">): number {
     return fireAt(opensAt, sync);
   }
 

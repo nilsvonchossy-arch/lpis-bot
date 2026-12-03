@@ -1,0 +1,141 @@
+import { describe, expect, test } from "vitest";
+import { engineConfig } from "../../src/core/config.js";
+import { chooseTarget, retryPause, runFireLoop } from "../../src/core/engine/fire-loop.js";
+import type { ButtonAction, ClickTarget, GroupRow, PageSnapshot } from "../../src/core/lpis/model.js";
+import type { PageAdapter, Result } from "../../src/core/ports.js";
+import { JumpClock } from "../gemeinsam/jump-clock.js";
+
+function groups(id: number, rows: Record<string, [ButtonAction | null, boolean, number | null]>): PageSnapshot {
+  const rowsByLv: Record<string, GroupRow> = {};
+  for (const [lv, [action, enabled, free]] of Object.entries(rows)) {
+    rowsByLv[lv] = { lv, free, button: action ? { action, label: action, enabled } : null };
+  }
+  return { kind: "GROUPS", snapshotId: id, opensAt: null, alert: null, rowsByLv };
+}
+
+/** Skriptbarer Adapter: liefert Ladeergebnisse nacheinander, protokolliert Zeitpunkte und Klicks. */
+function adapter(clock: JumpClock, loads: (index: number) => Result<PageSnapshot>, clicks: (target: ClickTarget) => Result<PageSnapshot>) {
+  const log = { loadTimes: [] as number[], clicks: [] as ClickTarget[], active: 0, maxActive: 0 };
+  const track = async <T>(run: () => T) => {
+    log.active += 1;
+    log.maxActive = Math.max(log.maxActive, log.active);
+    clock.advance(0.03);
+    const value = run();
+    log.active -= 1;
+    return value;
+  };
+  const page: PageAdapter = {
+    loadAndScan: () => {
+      log.loadTimes.push(clock.time);
+      return track(() => loads(log.loadTimes.length - 1));
+    },
+    scan: () => track(() => loads(0)),
+    clickAndWait: (target) => {
+      log.clicks.push(target);
+      return track(() => clicks(target));
+    },
+  };
+  return { page, log };
+}
+
+const job = { url: "https://fake/DLVO", groups: ["9001", "9002"], fireAt: 1100, waitlist: "firstChoice" as const };
+const open = (id: number) => groups(id, { "9001": ["register", true, 5], "9002": ["register", true, 5] });
+
+describe("Feuer-Schleife", () => {
+  test("lädt zur Feuerzeit frisch, klickt die Erstwahl und endet angemeldet", async () => {
+    const clock = new JumpClock(1000);
+    const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
+      (target) => ({ ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) }));
+    const report = await runFireLoop(job, page, clock);
+    expect(report.result).toEqual({ kind: "REGISTERED", lv: "9001" });
+    expect(log.loadTimes[0]).toBeGreaterThanOrEqual(job.fireAt);
+    expect(log.clicks).toEqual([{ snapshotId: 1, lv: "9001", action: "register" }]);
+    expect(report).toMatchObject({ loads: 1, clicks: 1 });
+    expect(report.firstLoadLate).toBeGreaterThanOrEqual(0);
+  });
+
+  test("erkennt eine bestehende Anmeldung oder Warteliste ohne Klick", async () => {
+    for (const [action, kind] of [["unregister", "REGISTERED"], ["leave-waitlist", "WAITLISTED"]] as const) {
+      const clock = new JumpClock(1000);
+      const { page, log } = adapter(clock, () => ({ ok: true, value: groups(1, { "9002": [action, true, 0] }) }), () => {
+        throw new Error("kein Klick erwartet");
+      });
+      expect((await runFireLoop(job, page, clock)).result).toEqual({ kind, lv: "9002" });
+      expect(log.clicks).toEqual([]);
+    }
+  });
+
+  test("Warteliste der Erstwahl, wenn alle voll sind", async () => {
+    const clock = new JumpClock(1000);
+    const full = () => groups(1, { "9001": ["waitlist", true, 0], "9002": ["register", true, 0] });
+    const { page, log } = adapter(clock, () => ({ ok: true, value: full() }),
+      () => ({ ok: true, value: groups(2, { "9001": ["leave-waitlist", true, 0] }) }));
+    expect((await runFireLoop(job, page, clock)).result).toEqual({ kind: "WAITLISTED", lv: "9001" });
+    expect(log.clicks[0]?.action).toBe("waitlist");
+  });
+
+  test("gesperrt: Backoff nach AC-08, nie parallel, NEVER_OPENED nach 30 s", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = adapter(clock, (i) => ({ ok: true, value: groups(i + 1, { "9001": ["register", false, 5] }) }),
+      () => ({ ok: false, error: { code: "invalid-state" } }));
+    const report = await runFireLoop(job, page, clock);
+    expect(report.result).toEqual({ kind: "NEVER_OPENED" });
+    expect(log.maxActive).toBe(1);
+    const gaps = log.loadTimes.slice(1).map((time, i) => time - (log.loadTimes[i] ?? 0));
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(engineConfig.minRetryPause - 1e-9);
+    const firstTen = log.loadTimes.filter((time) => time < job.fireAt + 10).length;
+    expect(firstTen).toBeLessThanOrEqual(30);
+    expect(log.loadTimes.filter((time) => time < job.fireAt + 2).length).toBeLessThanOrEqual(Math.ceil(2 / 0.15));
+  });
+
+  test("höchstens 3 Klicks je Gruppe, dann Aufgabe nach 120 s", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = adapter(clock, (i) => ({ ok: true, value: groups(i + 1, { "9001": ["register", true, 5] }) }),
+      (target) => ({ ok: true, value: groups(500, { [target.lv]: ["register", true, 5] }) }));
+    const report = await runFireLoop({ ...job, groups: ["9001"] }, page, clock);
+    expect(log.clicks).toHaveLength(engineConfig.triesPerGroup);
+    expect(report.result).toEqual({ kind: "GAVE_UP" });
+    expect(clock.time).toBeGreaterThanOrEqual(job.fireAt + engineConfig.giveUpAfter);
+  });
+
+  test("ausgeloggt, Layoutfehler, Warteseite und Ladefehler", async () => {
+    const cases: [Result<PageSnapshot>[], string][] = [
+      [[{ ok: true, value: { kind: "LOGGED_OUT" } }], "LOGGED_OUT"],
+      [[{ ok: true, value: { kind: "NO_TABLE" } }], "LAYOUT"],
+      [[{ ok: true, value: { kind: "BUSY" } }, { ok: false, error: { code: "timeout" } }, { ok: true, value: { kind: "NO_TABLE" } }], "LAYOUT"],
+    ];
+    for (const [sequence, kind] of cases) {
+      const clock = new JumpClock(1000, 0);
+      const logged: string[] = [];
+      const { page } = adapter(clock, (i) => sequence[Math.min(i, sequence.length - 1)] as Result<PageSnapshot>, () => ({ ok: false, error: { code: "io" } }));
+      const report = await runFireLoop(job, page, clock, undefined, { log: (event) => logged.push(event) });
+      expect(report.result.kind).toBe(kind);
+      expect(logged.at(-1)).toBe("fire.finished");
+    }
+  });
+
+  test("eigene Wartefunktion für das präzise Warten wird genutzt", async () => {
+    const clock = new JumpClock(1000);
+    const waits: number[] = [];
+    const { page } = adapter(clock, () => ({ ok: true, value: { kind: "LOGGED_OUT" } }), () => ({ ok: false, error: { code: "io" } }));
+    await runFireLoop(job, page, clock, async (deadline) => {
+      waits.push(deadline);
+      await clock.sleepUntil(deadline);
+    });
+    expect(waits).toEqual([job.fireAt]);
+  });
+});
+
+describe("Gruppenwahl und Backoff", () => {
+  test("Regel none klickt bei vollen Gruppen nichts; Wunschreihenfolge zählt", () => {
+    const rows = { "9001": { lv: "9001", free: 0, button: { action: "waitlist", label: "", enabled: true } }, "9002": { lv: "9002", free: null, button: { action: "register", label: "", enabled: true } } } as const;
+    expect(chooseTarget({ groups: ["9001", "9002"], waitlist: "none" }, rows, new Map())).toEqual({ lv: "9002", action: "register" });
+    expect(chooseTarget({ groups: ["9001"], waitlist: "none" }, rows, new Map())).toBeNull();
+    expect(chooseTarget({ groups: ["9002"], waitlist: "firstChoice" }, rows, new Map([["9002", 3]]))).toBeNull();
+    expect(chooseTarget({ groups: [], waitlist: "firstChoice" }, rows, new Map())).toBeNull();
+  });
+
+  test("retryPause folgt 0,15 / 0,5 / 2 s", () => {
+    expect([0, 1.99, 2, 9.99, 10, 500].map(retryPause)).toEqual([0.15, 0.15, 0.5, 0.5, 2, 2]);
+  });
+});

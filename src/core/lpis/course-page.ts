@@ -29,7 +29,10 @@ export function createCourseReader() {
 
   const isElement = (node: InspectNode): node is InspectElement => node.nodeType === 1;
   const classes = (element: InspectElement) => Array.from(element.classList);
-  const text = (node: InspectNode) => (node.textContent ?? "").replace(/\s+/g, " ").trim();
+  // `document.textContent` ist null; dann den Text der Kindknoten verwenden.
+  const raw = (node: InspectNode): string =>
+    node.textContent ?? Array.from(node.childNodes, raw).join(" ");
+  const text = (node: InspectNode) => raw(node).replace(/\s+/g, " ").trim();
 
   function* descendants(node: InspectNode): Generator<InspectElement> {
     for (const child of node.childNodes) {
