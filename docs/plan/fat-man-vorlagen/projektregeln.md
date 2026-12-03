@@ -12,3 +12,9 @@
 - **P-008 Electron in der Sandbox.** Installation mit `ELECTRON_SKIP_BINARY_DOWNLOAD=1`; Electron-Läufe und Installer nur auf CI (GitHub Actions) bzw. Nils' Windows-Rechner.
 - **P-009 Zeit.** Engine rechnet auf der monotonen Engine-Uhr; Anzeigen immer in `Europe/Vienna`.
 - **P-010 Live-Proben sicher.** Anleitungen für Nils dürfen echte Klicks nur für LVs/Prüfungen vorsehen, die er wirklich will; Prüfungsanmeldungen nie zu Testzwecken (Abmeldefristen/Sperren).
+
+Besetzungsregeln (aus `docs/plan/11_Fat_Man_Einrichtung.md`, Stand 03.12.2026):
+
+- **P-011 Grenzen je Konto.** Keine neuen Aufträge an Rollen eines Kontos ab 85 % im Wochenfenster (zusätzlich zu P-000). Claude Konto 1 (worker-2) nur unter 70 % im 5-Stunden-Fenster und unter 75 % im Wochenfenster (Nils nutzt das Konto nebenher); darüber pausiert worker-2, seine Aufträge gehen an worker-1. Claude Konto 2: Steigt es über 70 % im Wochenfenster, schlägt der Taskmanager Nils vor, ihn beim nächsten Neustart auf Sonnet zu stellen.
+- **P-012 Arbeitsteilung der Worker.** Kernlogik bevorzugt an worker-2 (Claude Opus): Anmelde-Engine, Timing/Uhrabgleich, Zustandsautomaten, Session-Erholung, Electron-Sicherheit. Grundlast an worker-1 (Codex): Fake-LPIS, Parser/Fixtures, CI/Build, Tests, Doku. Ist worker-2 pausiert oder Konto 1 über der Grenze, übernimmt worker-1; kein Auftrag wartet länger als 30 Minuten auf worker-2.
+- **P-013 Zentrale schützen.** Claude Konto 2 trägt nur Orchestrator und Taskmanager; zusätzliche Rollen dort nur nach Rückfrage bei Nils (Stufe 2). Antigravity ist Reserve und wird nicht gestartet: nur bei erschöpftem Codex nach Rückfrage bei Nils, dann nur Gemini-Modelle und nur Aufträge, auf die niemand wartet.

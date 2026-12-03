@@ -20,8 +20,8 @@ Stand 2026-12-03 · Plan zum Nachbau von wubot.at (automatische LPIS-Anmeldung a
 |---|---|---|
 | 1 | Nils | Projekt anlegen (ohne Team): `werkzeuge\neues-projekt-wsl.cmd lpis-bot node` im Ordner `C:\dev\fat-man`. (Anderer Name? Dann überall `lpis-bot` ersetzen.) |
 | 2 | Nils | **Doppelklick auf `fat-man-vorlagen\plan-uebernehmen.cmd`** (in diesem Ordner). Kopiert den Plan nach `~/projekte/lpis-bot/docs/plan/`, füllt den Projektbrief und legt den Startauftrag für den Orchestrator ab. Nötig, weil die Rollen-Sandbox deinen Windows-Ordner nicht lesen darf. Nichts wird committet. |
-| 3 | Nils | Team im **Leitstand** starten („Neue Sitzung" → Projekt `lpis-bot` wählen → Vorlage **Standard**: Orchestrator, Taskmanager, 2 Worker, Prüfer, Tester; Prüfer bei anderem Anbieter als die Worker). |
-| 4 | Orchestrator | Liest den Plan, macht mit Skill `goal-engine` aus `fat-man-vorlagen/zielvertrag-v001.entwurf.json` den Zielvertrag und zeigt dir die Kurzfassung. Fragt gesammelt: Paketliste, Projektregeln P-001…P-010, Entscheidungen D-001…D-003. |
+| 3 | Nils | Team im **Leitstand** starten mit der Besetzung aus **`11_Fat_Man_Einrichtung.md`** (Orchestrator + Taskmanager auf Claude Konto 2 · Opus, worker-1 Codex · GPT-6.2-Sol, worker-2 Claude Konto 1 · Opus, Prüfer Codex · GPT-6.2-Astra, Antigravity als Reserve; Grenzen 90 % / 85 %, Konto 1 70 % / 75 %). |
+| 4 | Orchestrator | Liest den Plan, macht mit Skill `goal-engine` aus `fat-man-vorlagen/zielvertrag-v001.entwurf.json` den Zielvertrag und zeigt dir die Kurzfassung. Fragt gesammelt: Paketliste, Projektregeln P-001…P-013, Entscheidungen D-001…D-003. |
 | 5 | Nils | Freigeben (oder ändern lassen) → `/goal` für Meilenstein **M1 Machbarkeit** bestätigen. |
 | 6 | Team → Nils | Team baut Baukette + **Erkundungs-Build**; du führst die Erkundung auf Windows durch (~30–45 min, Anleitung kommt vom Team). Danach läuft der Bau weitgehend ohne dich – bis zu den Sichtabnahmen. |
 
@@ -42,8 +42,9 @@ Stand 2026-12-03 · Plan zum Nachbau von wubot.at (automatische LPIS-Anmeldung a
 | `08_Etappen_und_Abnahme.md` | **Bauplan im Fat-Man-Format**: Etappen T0–T9 mit Abnahme-Belegen, Meilensteine M1–M6, Freigaben, Risiken, Zeitanker | Orchestrator, Taskmanager |
 | `09_Recht_Risiko_Fairness.md` | WU-Regeln, Risikoeinschätzung, verbindliche Gestaltungsregeln, Datenschutz, Textvorlagen (Einwilligung, Datenschutz, Haftung), Fairness | Orchestrator, alle |
 | `10_Entscheidungen_und_offene_Fragen.md` | Nils' Entscheidungen, Vorschläge D-001…D-007, offene Spike-Fragen S-01…S-09, Entscheidungsrahmen Stufe 1/2/3 | Orchestrator |
+| `11_Fat_Man_Einrichtung.md` | **Team-Besetzung**: Rollen, Modelle, Konten je Rolle, Grenzen, Verbrauchsschätzung, Umbesetzung für M3, Start-Anleitung, Fragen in der App beantworten | Nils, Orchestrator, Taskmanager |
 | `Anhang_Wettbewerb_und_Quellen.md` | Konkurrenten im Detail, Open-Source-Bots mit Lizenzen, alle Quellen | bei Bedarf |
-| `fat-man-vorlagen/` | `projektbrief.md`, `zielvertrag-v001.entwurf.json` (32 AC, 6 Meilensteine), `projektregeln.md` (P-001…P-010), `startauftrag-orchestrator.txt`, `plan-uebernehmen.cmd/.sh` | Nils, Orchestrator |
+| `fat-man-vorlagen/` | `projektbrief.md`, `zielvertrag-v001.entwurf.json` (32 AC, 6 Meilensteine), `projektregeln.md` (P-001…P-013), `startauftrag-orchestrator.txt`, `plan-uebernehmen.cmd/.sh`, **`fat-man-vorbereiten.cmd/.sh`** (Codex-Denktiefe, Regeln, Commit vor dem Start), **`helfer-chat-start.md` + `fat-man-waechter.sh`** (Fragen von Fat Man in einem App-Chat) | Nils, Orchestrator |
 
 **Leseweg fürs Team:** Orchestrator alles in Nummernfolge · Worker 02 → 04 → 03 → 06 (+ 05 bei UI) · Prüfer 04 (Leitplanken) → 06 → 02 · Tester 06 → 05.
 

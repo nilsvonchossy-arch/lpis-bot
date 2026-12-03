@@ -2,8 +2,13 @@ Neues Projekt lpis-bot. Lies zuerst docs/plan/00_START_HIER.md und danach alle D
 
 Deine ersten Schritte:
 1. Skill goal-engine: Nimm docs/plan/fat-man-vorlagen/zielvertrag-v001.entwurf.json als Ausgangspunkt, prüfe ihn gegen den Plan, schärfe Kriterien wo nötig (nicht abschwächen) und lege ihn als docs/agenten/zielvertrag-v001.json mit status "draft" an. Zeige Nils die Kurzfassung (Ziele, Pflicht-AC, Meilensteine, Grenzen) und frage ausdrücklich nach Freigabe.
-2. Schlage Nils die Projektregeln aus docs/plan/fat-man-vorlagen/projektregeln.md für CLAUDE.md vor (P-001 bis P-010).
+2. Prüfe, ob die Projektregeln aus docs/plan/fat-man-vorlagen/projektregeln.md (P-001 bis P-013) schon in CLAUDE.md stehen; wenn nicht, schlage sie Nils vor. Die Team-Besetzung und ihre Regeln (Konto 2 nur Orchestrator + Taskmanager auf Opus, worker-1 Codex für die Grundlast, worker-2 Claude Opus auf Konto 1 für die Kernlogik mit eigener Grenze, Prüfer Codex Astra, Antigravity nur Reserve) stehen in docs/plan/11_Fat_Man_Einrichtung.md - der Taskmanager vergibt danach.
 3. Hol Nils' Freigabe für die Paketliste (docs/plan/03_Architektur_und_Tech_Stack.md, Abschnitt 7.1) und für die Entscheidungen D-001 bis D-003 (docs/plan/10_Entscheidungen_und_offene_Fragen.md) - gesammelt in einer Karte, eine Frage nach der anderen.
 4. Erst nach diesen Freigaben: M1 (T0-1 Baukette, T0-2 Erkundungs-Build, T0-3 Engine-Probe) planen und mit dem Taskmanager vergeben. T0-3 kann sofort parallel laufen, weil es nur gegen einen lokalen Fake-LPIS arbeitet.
 
 Wichtig: Kein Kontakt mit dem echten LPIS (die Sandbox sperrt es ohnehin). Alles, was echtes LPIS braucht, wird als genaue Schritt-für-Schritt-Anleitung für Nils vorbereitet.
+
+Zeitrahmen (Nils, 03.12.2026): Das Team arbeitet mindestens bis Freitag 04.12.2026 12:00 Uhr, außer das Produkt ist vorher in gutem Zustand fertig. Sind Kontingente erschöpft, geht es nach dem Reset weiter (Weckruf der Brücke). Plane so, dass die Nacht ohne Nils durchläuft:
+- Hol die nötigen Freigaben (Zielvertrag, Paketliste, Projektregeln falls nötig, D-001 bis D-003) jetzt gesammelt und kurz ein, solange Nils da ist.
+- Was Nils' Hände braucht (GitHub-Repo und Push, Erkundung auf Windows, Installationen auf Windows), sammelst du mit genauer Anleitung in entscheidungen-offen.md für morgen früh und arbeitest derweil an allem, was ohne ihn geht: T0-3 Engine-Probe, T1 Kern mit Fake-LPIS (Fixtures bis zur Erkundung nach docs/plan/02_LPIS_Wissensbasis.md nachgebaut und als synthetisch markiert), Teile von T2 ohne Electron-Binary, Vorbereitung von T3.
+- Engpässe, Stillstand oder schlecht laufende Rollen trägt der Taskmanager kurz in entscheidungen-offen.md ein (Stufe 2 nur, wenn wirklich eine Entscheidung von Nils nötig ist). Ein Helfer-Chat von Nils beobachtet diese Datei und meldet sich bei ihm.
