@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { nextOpeningMs, remainingSeats, requestDelayMs, standardScenario } from "../../fakelpis/scenario.js";
+import { nextOpeningMs, remainingSeats, requestDelayMs, standardScenario, type Scenario } from "../../fakelpis/scenario.js";
 import { createFakeLpis } from "../../fakelpis/server.js";
 
 test("die Öffnung liegt auf der nächsten vollen Serverminute", () => {
@@ -34,6 +34,27 @@ test.each([
   ["forwardExtraMsAfterOpening", Infinity],
 ] as const)("lehnt ungültige Startlatenz für %s ab (%s)", (key, value) => {
   expect(() => createFakeLpis({ latency: { [key]: value } })).toThrow(RangeError);
+});
+
+test.each([
+  { name: "negativer Wert", value: -1 },
+  { name: "Wert über 100 ms", value: 101 },
+  { name: "nicht endlicher Wert", value: Infinity },
+  { name: "umgekehrte Grenzen", value: [15, 0] },
+  { name: "zu kleine Untergrenze", value: [-1, 15] },
+  { name: "zu große Obergrenze", value: [0, 101] },
+  { name: "zusätzliche Grenze", value: [0, 15, 100] },
+  { name: "falscher Datentyp", value: ["0", 15] },
+  { name: "null", value: null },
+])("lehnt ungültige Verarbeitungszeit ab ($name)", ({ value }) => {
+  const processingMsBeforeDate = value as Scenario["processingMsBeforeDate"];
+  expect(() => createFakeLpis({ processingMsBeforeDate })).toThrow(RangeError);
+});
+
+test("akzeptiert 0 und 100 ms als Verarbeitungszeit und als Bereichsgrenzen", () => {
+  expect(() => createFakeLpis({ processingMsBeforeDate: 0 })).not.toThrow();
+  expect(() => createFakeLpis({ processingMsBeforeDate: 100 })).not.toThrow();
+  expect(() => createFakeLpis({ processingMsBeforeDate: [0, 100] })).not.toThrow();
 });
 
 test("alle vier HTML-Fixtures sind als synthetisch gekennzeichnet", () => {

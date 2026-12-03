@@ -35,6 +35,21 @@ const fake = await startFakeLpis({
 
 Die S12-Warteseite liefert Wartetext und anschließende Tabelle in einer HTTP-Antwort. Der TCP-Loopback-Test verlangt einen funktionierenden Bind. In einer Sandbox, die den Bind mit `EPERM` verweigert, erlaubt `FAKELPIS_ALLOW_SKIP_TCP=1 npm test` das Überspringen dieses Tests.
 
+## Verarbeitungszeit vor dem Date-Stempel
+
+`processingMsBeforeDate` steht auf oberster Ebene der Szenario-JSON oder in den Optionen von `startFakeLpis` und `createFakeLpis`. Die Startoption hat Vorrang. Zulässig sind ein fester Wert in Millisekunden und ein Paar `[min, max]` mit `0 <= min <= max <= 100`. Der Standardwert ist 0 ms. Der Server zieht Bereichswerte gleichverteilt aus derselben `random`-Quelle wie die RTT. Mit einer Zufallsfunktion mit festem Seed lässt sich die Folge reproduzieren.
+
+Für LB-03c kann der Fake-LPIS mit 0–15 ms Verarbeitungszeit gestartet werden.
+
+```ts
+const fake = await startFakeLpis({
+  scenario: loadScenario("S04"),
+  processingMsBeforeDate: [0, 15],
+});
+```
+
+Bei `HEAD /` und Kurs-GETs erfasst der Server die Ankunft nach dem Hinweg. Er wartet die im Rohrecord als `processingMs` ausgewiesene Verarbeitungszeit vor dem Date-Stempel und startet dann den Rückweg. Der HTTP-Date-Header gibt die Zeit in ganzen Sekunden aus. `arrivedAtMs` und `relativeToOpeningMs` bezeichnen den Ankunftszeitpunkt.
+
 ## Szenarien und Servertests
 
 Die Szenario-Tests stehen in [`tests/integration/fake-lpis-scenarios.test.ts`](../tests/integration/fake-lpis-scenarios.test.ts). Jeder Test prüft auch den Sanftheitszähler.

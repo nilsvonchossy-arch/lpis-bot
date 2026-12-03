@@ -87,15 +87,15 @@ function decodeChunks(body: Buffer): string {
 export function setup(
   scenario: Scenario = testScenario,
   wait?: (milliseconds: number) => Promise<void>,
-  latency?: Partial<Scenario["latency"]>,
+  startOptions: Omit<NonNullable<Parameters<typeof createFakeLpis>[0]>, "scenario" | "nowMs" | "sleep"> = {},
 ) {
   let time = initialClientTime;
   const delays: number[] = [];
   const fake = createFakeLpis({
-    scenario,
-    latency,
-    nowMs: () => time,
     random: () => 0.5,
+    ...startOptions,
+    scenario,
+    nowMs: () => time,
     sleep: async (ms) => {
       delays.push(ms);
       const wakeAt = time + ms;

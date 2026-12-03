@@ -23,6 +23,7 @@ export interface RequestRecord extends RequestTiming {
   readonly path: string;
   readonly sessionId: string | null;
   readonly forwardMs: number;
+  readonly processingMs: number;
   readonly arrivedAtMs: number;
   readonly relativeToOpeningMs: number;
   readonly jobId?: string;
@@ -49,6 +50,7 @@ interface Reply {
 interface FakeLpisOptions {
   readonly scenario?: Scenario;
   readonly latency?: Partial<Scenario["latency"]>;
+  readonly processingMsBeforeDate?: Scenario["processingMsBeforeDate"];
   readonly nowMs?: () => number;
   readonly sleep?: (milliseconds: number) => Promise<void>;
   readonly random?: () => number;
@@ -117,9 +119,22 @@ function writeReply(response: ServerResponse, reply: Reply, nowMs: number, head:
   response.end(head ? undefined : reply.body);
 }
 
+function processingRange(value: Scenario["processingMsBeforeDate"] = 0): readonly [number, number] {
+  const range = typeof value === "number" ? [value, value] : value;
+  if (!Array.isArray(range) || range.length !== 2) {
+    throw new RangeError("Fake-LPIS processingMsBeforeDate must be a number or a [min, max] pair");
+  }
+  const [min, max] = range;
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0 || min > max || max > 100) {
+    throw new RangeError("Fake-LPIS processingMsBeforeDate requires 0 <= min <= max <= 100 ms");
+  }
+  return [min, max];
+}
+
 export function createFakeLpis({
   scenario = standardScenario,
   latency: latencyOverride,
+  processingMsBeforeDate = scenario.processingMsBeforeDate,
   nowMs = () => performance.timeOrigin + performance.now(),
   sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   random = Math.random,
@@ -132,6 +147,7 @@ export function createFakeLpis({
   if (!Number.isFinite(forwardExtraMsAfterOpening) || forwardExtraMsAfterOpening < 0) {
     throw new RangeError("Fake-LPIS latency.forwardExtraMsAfterOpening must be finite and non-negative");
   }
+  const [minProcessingMs, maxProcessingMs] = processingRange(processingMsBeforeDate);
   const serverNowMs = () => nowMs() + scenario.serverClockOffsetMs;
   const opensAtMs = nextOpeningMs(serverNowMs(), scenario.opensInSec, scenario.openingAlignment);
   const gentleness = createGentlenessCounter();
@@ -359,6 +375,9 @@ export function createFakeLpis({
       return;
     }
     const arrivedAtMs = serverNowMs();
+    const processingMs = minProcessingMs === maxProcessingMs
+      ? minProcessingMs
+      : minProcessingMs + (maxProcessingMs - minProcessingMs) * random();
     const url = new URL(request.url ?? "/", `http://${loopback}`);
     const sessionId = /^\/kdcs\/fake\/([^/]+)\//.exec(url.pathname)?.[1] ?? null;
     const jobHeader = request.headers["x-fake-job"];
@@ -371,6 +390,7 @@ export function createFakeLpis({
       path: url.pathname + url.search,
       sessionId,
       forwardMs,
+      processingMs,
       arrivedAtMs,
       relativeToOpeningMs: arrivedAtMs - opensAtMs,
       completedAtMs: null,
@@ -395,6 +415,12 @@ export function createFakeLpis({
     response.once("close", complete);
 
     const reply = await route(request, url, sessionId, entry);
+    if (processingMs > 0) {
+      await sleep(processingMs);
+      if (response.destroyed) {
+        return;
+      }
+    }
     const responseAtMs = serverNowMs();
     if (returnMs > 0) {
       await sleep(returnMs);
