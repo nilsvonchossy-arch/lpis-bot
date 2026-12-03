@@ -127,6 +127,21 @@ describe("Feuer-Schleife", () => {
     expect(events[1]?.data).toEqual({ lv: "9001", action: "register", reason: "forbidden-action" });
   });
 
+  test("B2: veraltetes Dokument beim Klick → kein Klick gezählt, neu laden und im frischen Dokument klicken", async () => {
+    const clock = new JumpClock(1000);
+    let attempt = 0;
+    const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }), (target) => {
+      attempt += 1;
+      return attempt === 1
+        ? { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }
+        : { ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) };
+    });
+    const report = await runFireLoop({ ...job, groups: ["9001"] }, page, clock);
+    expect(report.result).toEqual({ kind: "REGISTERED", lv: "9001" });
+    expect(report).toMatchObject({ loads: 2, clicks: 1 });
+    expect(log.clicks.map(({ snapshotId }) => snapshotId)).toEqual([1, 2]);
+  });
+
   test("verweigerter Klick ohne Detail meldet invalid-state", async () => {
     const clock = new JumpClock(1000);
     const { page } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }), () => ({ ok: false, error: { code: "invalid-state" } }));

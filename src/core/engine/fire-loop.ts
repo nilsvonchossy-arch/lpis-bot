@@ -120,17 +120,22 @@ export async function runFireLoop(
         if (target) {
           tries.set(target.lv, (tries.get(target.lv) ?? 0) + 1);
           const after = await page.clickAndWait({ snapshotId: snapshot.snapshotId, ...target });
-          if (!after.ok && after.error.code === "invalid-state") {
+          if (!after.ok && after.error.code === "invalid-state" && after.error.details === "stale-snapshot") {
+            // Das Dokument hat sich seit dem Scan geändert, es wurde nicht geklickt (B2): neu laden, Versuch zählt nicht.
+            tries.set(target.lv, (tries.get(target.lv) ?? 1) - 1);
+            logger?.log("fire.click-stale", { lv: target.lv });
+          } else if (!after.ok && after.error.code === "invalid-state") {
             const reason = after.error.details ?? "invalid-state";
             logger?.log("fire.click-refused", { lv: target.lv, action: target.action, reason });
             return report({ kind: "CLICK_REFUSED", lv: target.lv, reason });
-          }
-          clicks += 1;
-          logger?.log("fire.click", { lv: target.lv, action: target.action, ok: after.ok });
-          if (after.ok && after.value.kind === "GROUPS") {
-            const result = settled(after.value.rowsByLv, job.groups);
-            if (result) {
-              return report(result);
+          } else {
+            clicks += 1;
+            logger?.log("fire.click", { lv: target.lv, action: target.action, ok: after.ok });
+            if (after.ok && after.value.kind === "GROUPS") {
+              const result = settled(after.value.rowsByLv, job.groups);
+              if (result) {
+                return report(result);
+              }
             }
           }
         } else if (allLocked(snapshot.rowsByLv, job.groups) && clock.now() > job.fireAt + engineConfig.giveUpIfLocked) {

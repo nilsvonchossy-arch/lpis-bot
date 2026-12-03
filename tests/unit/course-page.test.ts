@@ -84,11 +84,13 @@ describe("Kursseite lesen", () => {
 });
 
 describe("Echter Klick (L1/L2)", () => {
+  const token = reader.stamp(page, "doc-1");
+
   test("klickt nur aktive Anmelde- und Warteliste-Bedienelemente", () => {
-    expect(reader.click(page, "9001", "register")).toBe(true);
+    expect(reader.click(page, "9001", "register", token)).toBe("clicked");
     expect(register.submit.clicks).toBe(1);
-    expect(reader.click(page, "9002", "waitlist")).toBe(true);
-    expect(reader.click(page, "9007", "register")).toBe(true);
+    expect(reader.click(page, "9002", "waitlist", token)).toBe("clicked");
+    expect(reader.click(page, "9007", "register", token)).toBe("clicked");
     expect(link.clicks).toBe(1);
   });
 
@@ -96,7 +98,7 @@ describe("Echter Klick (L1/L2)", () => {
     ["9003", "register"], ["9004", "waitlist"], ["9005", "register"], ["9002", "register"], ["9999", "register"],
     ["9008", "register"], ["9003", "unregister"],
   ] as const)("verweigert LV %s mit Aktion %s", (lv, action) => {
-    expect(reader.click(page, lv, action as "register")).toBe(false);
+    expect(reader.click(page, lv, action as "register", token)).toBe("refused");
   });
 
   test("Abmelden und Austragen werden nie geklickt", () => {
@@ -106,8 +108,35 @@ describe("Echter Klick (L1/L2)", () => {
   });
 
   test("In-Page-Skripte sind selbstenthalten", () => {
-    expect(courseScanScript()).toMatch(/^\(function createCourseReader\(\)[\s\S]*\)\(\)\.scan\(document\)$/);
-    expect(courseClickScript("9001", "register")).toMatch(/\.click\(document, "9001", "register"\)$/);
+    expect(courseScanScript("t")).toMatch(/^\(\(\) => \{ const reader = \(function createCourseReader\(\)[\s\S]*reader\.stamp\(document, "t"\)[\s\S]*\}\)\(\)$/);
+    expect(courseClickScript("9001", "register", "t")).toMatch(/\.click\(document, "9001", "register", "t"\)$/);
+  });
+});
+
+describe("Dokument-Identität (B2, L1)", () => {
+  const fresh = () => {
+    const submit = el("input", { type: "submit", name: "action", value: "anmelden" });
+    const doc = root(el("table", { class: "b3k-data" }, [row("9001", "3 / 25", el("form", { name: "LVA_9001" }, [submit]))]));
+    return { submit, doc };
+  };
+
+  test("das Token wird einmal gesetzt; ein zweiter Scan desselben Dokuments liefert dasselbe Token", () => {
+    const { doc } = fresh();
+    expect(reader.stamp(doc, "a")).toBe("a");
+    expect(reader.stamp(doc, "b")).toBe("a");
+    expect(Object.keys(doc)).not.toContain("__platzhirschDocumentToken");
+  });
+
+  test("Prüfer-Szenario: Navigation zwischen Scan und Klick, gleiche LV und Aktion im neuen Dokument → kein Klick", () => {
+    const old = fresh();
+    const token = reader.stamp(old.doc, "scan-1");
+    const next = fresh(); // eigenständig navigiert: neues Dokument mit gleicher Zeile, ohne Token
+    expect(reader.click(next.doc, "9001", "register", token)).toBe("stale-snapshot");
+    expect(next.submit.clicks).toBe(0);
+    reader.stamp(next.doc, "scan-2");
+    expect(reader.click(next.doc, "9001", "register", token)).toBe("stale-snapshot");
+    expect(next.submit.clicks).toBe(0);
+    expect(reader.click(old.doc, "9001", "register", token)).toBe("clicked");
   });
 });
 

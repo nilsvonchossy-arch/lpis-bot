@@ -150,29 +150,54 @@ export function createCourseReader() {
     return { kind: "GROUPS", opensAt, rowsByLv, alert: alert ? text(alert) : null };
   }
 
-  /** Echter DOM-Klick auf das aktive Bedienelement der Zeile (L1); nie Abmelden/Austragen (L2). */
-  function click(root: InspectNode, lv: string, wanted: ClickAction): boolean {
+  // Identität des Dokuments (B2, L1): Der Scan setzt ein Token am Dokument; eine Navigation erzeugt ein neues
+  // Dokument ohne Token. Geklickt wird nur im Dokument, das das Token des geprüften Snapshots trägt.
+  const tokenKey = "__platzhirschDocumentToken";
+  const tokenOf = (root: InspectNode): unknown => (root as unknown as Record<string, unknown>)[tokenKey];
+
+  /** Setzt das Token, falls das Dokument noch keins hat, und liefert das tatsächlich gültige Token. */
+  function stamp(root: InspectNode, candidate: string): string {
+    const existing = tokenOf(root);
+    if (typeof existing === "string") {
+      return existing;
+    }
+    Object.defineProperty(root, tokenKey, { value: candidate, enumerable: false, writable: false, configurable: false });
+    return candidate;
+  }
+
+  /**
+   * Echter DOM-Klick auf das aktive Bedienelement der Zeile (L1); nie Abmelden/Austragen (L2). Prüfung und Klick
+   * laufen im selben synchronen Durchlauf, damit sich das Dokument dazwischen nicht ändern kann.
+   */
+  function click(root: InspectNode, lv: string, wanted: ClickAction, token: string): ClickOutcome {
+    if (tokenOf(root) !== token) {
+      return "stale-snapshot";
+    }
     if (wanted !== "register" && wanted !== "waitlist") {
-      return false;
+      return "refused";
     }
     const row = rows(root).find((candidate) => lvOf(candidate) === lv);
     const found = row ? control(row) : null;
     if (!found || found.action !== wanted || !found.enabled) {
-      return false;
+      return "refused";
     }
     (found.element as ClickableElement).click();
-    return true;
+    return "clicked";
   }
 
-  return { scan, click };
+  return { scan, stamp, click };
 }
 
-/** In-Page-Skript: Scan des aktuellen Dokuments. */
-export function courseScanScript(): string {
-  return `(${createCourseReader.toString()})().scan(document)`;
+/** Ergebnis des In-Page-Klicks; nur `clicked` hat einen Klick ausgelöst. */
+export type ClickOutcome = "clicked" | "stale-snapshot" | "refused";
+
+/** In-Page-Skript: Token setzen bzw. lesen und das aktuelle Dokument scannen. */
+export function courseScanScript(candidateToken: string): string {
+  return `(() => { const reader = (${createCourseReader.toString()})(); ` +
+    `return { token: reader.stamp(document, ${JSON.stringify(candidateToken)}), scan: reader.scan(document) }; })()`;
 }
 
-/** In-Page-Skript: echter Klick; liefert true, wenn geklickt wurde. */
-export function courseClickScript(lv: string, action: ClickAction): string {
-  return `(${createCourseReader.toString()})().click(document, ${JSON.stringify(lv)}, ${JSON.stringify(action)})`;
+/** In-Page-Skript: echter Klick nur im Dokument mit `token`; liefert ein `ClickOutcome`. */
+export function courseClickScript(lv: string, action: ClickAction, token: string): string {
+  return `(${createCourseReader.toString()})().click(document, ${JSON.stringify(lv)}, ${JSON.stringify(action)}, ${JSON.stringify(token)})`;
 }

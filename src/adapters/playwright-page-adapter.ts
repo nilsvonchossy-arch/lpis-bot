@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import type { Dialog, Page } from "@playwright/test";
 import { engineConfig } from "../core/config.js";
 import { checkClick } from "../core/lpis/click-guard.js";
-import { courseClickScript, courseScanScript, type CourseScan } from "../core/lpis/course-page.js";
+import { courseClickScript, courseScanScript, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import type { PageAdapter, PortError, Result } from "../core/ports.js";
 
@@ -13,6 +14,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private busy = false;
   private nextId = 1;
   private current: PageSnapshot | null = null;
+  /** Token des Dokuments, zu dem `current` gehört (B2). */
+  private currentToken: string | null = null;
   private lastClicked: number | null = null;
   readonly dialogs: string[] = [];
 
@@ -29,12 +32,12 @@ export class PlaywrightPageAdapter implements PageAdapter {
   loadAndScan(url: string): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
       await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
-      return this.read(true);
+      return this.read();
     });
   }
 
   scan(): Promise<Result<PageSnapshot>> {
-    return this.exclusive(() => this.read(false));
+    return this.exclusive(() => this.read());
   }
 
   clickAndWait(target: ClickTarget): Promise<Result<PageSnapshot>> {
@@ -43,27 +46,45 @@ export class PlaywrightPageAdapter implements PageAdapter {
       if (!allowed.ok) {
         return allowed;
       }
+      const token = this.currentToken;
+      if (token === null) {
+        return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } };
+      }
       this.lastClicked = target.snapshotId;
       const navigation = this.page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
-      const clicked: boolean = await this.page.evaluate(courseClickScript(target.lv, target.action));
-      if (!clicked) {
+      const outcome: ClickOutcome = await this.page.evaluate(courseClickScript(target.lv, target.action, token));
+      if (outcome !== "clicked") {
         navigation.catch(() => undefined);
-        return { ok: false, error: { code: "invalid-state", details: "click-refused-in-page" } };
+        // Das Dokument hat sich seit dem Scan geändert (eigenständige Navigation): Snapshot entwerten (B2, L1).
+        if (outcome === "stale-snapshot") {
+          this.current = null;
+          this.currentToken = null;
+        }
+        return { ok: false, error: { code: "invalid-state", details: outcome === "stale-snapshot" ? "stale-snapshot" : "click-refused-in-page" } };
       }
       await navigation;
-      return this.read(true);
+      return this.read();
     });
   }
 
-  private async read(newDocument: boolean): Promise<Result<PageSnapshot>> {
-    const id = newDocument ? this.nextId++ : this.current?.kind === "GROUPS" ? this.current.snapshotId : this.nextId++;
+  /**
+   * Liest das aktuelle Dokument. Ein Dokument ohne Token ist neu und bekommt eine neue Snapshot-Kennung; trägt es
+   * das Token des bisherigen Snapshots, bleibt die Kennung (scan() auf demselben Dokument).
+   */
+  private async read(): Promise<Result<PageSnapshot>> {
     if (this.isLoggedOut(this.page.url())) {
       this.current = { kind: "LOGGED_OUT" };
+      this.currentToken = null;
       return { ok: true, value: this.current };
     }
-    const scan: CourseScan = await this.page.evaluate(courseScanScript());
+    const candidate = `pz-${this.nextId}-${randomUUID()}`;
+    const { token, scan }: { token: string; scan: CourseScan } = await this.page.evaluate(courseScanScript(candidate));
+    const id = token !== candidate && token === this.currentToken && this.current?.kind === "GROUPS"
+      ? this.current.snapshotId
+      : this.nextId++;
     const snapshot: PageSnapshot = scan.kind === "GROUPS" ? { ...scan, snapshotId: id } : scan;
     this.current = snapshot;
+    this.currentToken = token;
     return { ok: true, value: snapshot };
   }
 
