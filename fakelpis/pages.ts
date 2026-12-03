@@ -14,8 +14,10 @@ export interface CourseRow {
   readonly lv: string;
   readonly free: number;
   readonly capacity: number;
-  readonly waitlist: boolean;
+  readonly waiting: number | null;
+  readonly position?: number;
   readonly form?: FormGrant;
+  readonly actionLink?: boolean;
 }
 
 const formPrefixes: Record<FormAction, string> = {
@@ -30,8 +32,12 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
+const pageStart = '<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Fake-LPIS</title></head><body>';
+export const pageEnd = "</body></html>";
+export const waitingPageStart = `${pageStart}<style>body:has(table.b3k-data) #fake-queue { display: none; }</style><p id="fake-queue">Bitte warten …</p>`;
+
 export function document(body: string): string {
-  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Fake-LPIS</title></head><body>${body}</body></html>`;
+  return pageStart + body + pageEnd;
 }
 
 export function coursesPath(sppId: string): string {
@@ -43,6 +49,7 @@ export function studyPlanPage(planPoints: readonly PlanPoint[], fieldName: strin
     <tr><td style="padding-left: 0px"><a id="S${escapeHtml(sppId)}"></a>
     <span>${escapeHtml(type)}</span> <span>${escapeHtml(name)}</span>
     <a title="Lehrveranstaltungsanmeldung" href="${escapeHtml(coursesPath(sppId))}">LV-Anmeldung</a>
+    <a href="GP?${escapeHtml(new URLSearchParams({ SPP: sppId }).toString())}">Prüfung</a>
     </td><td><span>0</span> / <span>3</span></td><td></td><td></td></tr>`).join("");
   return document(`
     <form name="ea_stupl" id="ea_stupl">
@@ -82,6 +89,10 @@ function courseForm(row: CourseRow, sppId: string, dialogOnRegister: boolean): s
   if (!form) {
     return "";
   }
+  if (row.actionLink && form.enabled && (form.action === "anmelden" || form.action === "eintragen")) {
+    const target = new URLSearchParams({ SPP: sppId, LV: row.lv });
+    return `<a href="DLVO?${escapeHtml(target.toString())}">${form.action}</a>`;
+  }
 
   const dialog = dialogOnRegister && form.action === "anmelden"
     ? ' onsubmit="return confirm(\'Testanmeldung bestätigen?\')"'
@@ -94,31 +105,34 @@ function courseForm(row: CourseRow, sppId: string, dialogOnRegister: boolean): s
   </form>`;
 }
 
-export function coursePage(
+export function courseMarkup(
   planPoint: PlanPoint,
   rows: readonly CourseRow[],
   opensAtMs: number,
-  open: boolean,
+  alreadyOpened: boolean,
   dialogOnRegister: boolean,
   alert?: string,
+  closesAtMs?: number,
 ): string {
-  const opening = viennaDateTime.format(opensAtMs).replace(/,\s*/, " ");
+  const timestamp = alreadyOpened
+    ? closesAtMs === undefined ? "" : `bis ${viennaDateTime.format(closesAtMs).replace(/,\s*/, " ")}`
+    : `ab ${viennaDateTime.format(opensAtMs).replace(/,\s*/, " ")}`;
   const table = rows.map((row) => {
-    const waiting = row.form?.action === "austragen"
-      ? '<div title="aktuelle Wartelistenposition / Anzahl Wartelisteneinträge">1 / 1</div>'
-      : row.waitlist ? '<div title="Anzahl Warteliste">0</div>' : "";
+    const waiting = row.position !== undefined
+      ? `<div title="aktuelle Wartelistenposition / Anzahl Wartelisteneinträge">${row.position} / ${row.waiting}</div>`
+      : row.waiting === null ? "" : `<div title="Anzahl Warteliste">${row.waiting}</div>`;
 
     return `<tr>
       <td class="ver_id"><a href="#LV${escapeHtml(row.lv)}">${escapeHtml(row.lv)}</a><span>Testsemester</span></td>
       <td class="ver_title">${escapeHtml(planPoint.name)}<div>Lehrteam Demo</div></td>
       ${courseStatus(row.form)}
       <td class="capacity"><div class="capacity_entry">${row.free} / ${row.capacity}</div>${waiting}</td>
-      <td class="action">${courseForm(row, planPoint.sppId, dialogOnRegister)}${open ? "" : `<div class="timestamp"><span>ab ${opening}</span></div>`}</td>
+      <td class="action">${courseForm(row, planPoint.sppId, dialogOnRegister)}${timestamp ? `<div class="timestamp"><span>${timestamp}</span></div>` : ""}</td>
     </tr>`;
   }).join("");
 
-  return document(`
+  return `
     <h1>${escapeHtml(planPoint.name)}</h1>
     ${alert ? `<div class="b3k_alert_content">${escapeHtml(alert)}</div>` : ""}
-    <table class="b3k-data"><tbody>${table}</tbody></table>`);
+    <table class="b3k-data"><tbody>${table}</tbody></table>`;
 }

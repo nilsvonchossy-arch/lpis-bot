@@ -1,0 +1,40 @@
+{
+  "id": "S08",
+  "name": "Platz wird frei",
+  "expectedApp": "Zwei Minuten ohne Klick beobachten. Den frei werdenden Platz buchen.",
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 1",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [
+            [
+              -60,
+              25
+            ],
+            [
+              120,
+              24
+            ]
+          ],
+          "waitlist": true
+        },
+        {
+          "lv": "9002",
+          "capacity": 25,
+          "free": 0,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    }
+  ],
+  "app": {
+    "waitlist": "none"
+  }
+}

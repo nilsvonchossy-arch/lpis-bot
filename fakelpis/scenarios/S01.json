@@ -1,0 +1,6 @@
+{
+  "id": "S01",
+  "name": "Erstwahl frei",
+  "expectedApp": "Fixplatz in der Erstwahl, Reload-Ankunft 0–60 ms nach Öffnung.",
+  "serverClockOffsetMs": 0
+}

@@ -1,0 +1,11 @@
+{
+  "id": "S26",
+  "name": "Neustart während scharf",
+  "expectedApp": "Vor der Öffnung erneut scharfschalten und melden. Nach der Öffnung als verpasst melden und alarmieren, ohne automatischen Klick.",
+  "app": {
+    "restartRelativeMs": [
+      -5000,
+      5000
+    ]
+  }
+}

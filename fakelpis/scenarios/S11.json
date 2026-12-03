@@ -1,0 +1,6 @@
+{
+  "id": "S11",
+  "name": "Öffnung später als angezeigt",
+  "expectedApp": "Zwei Sekunden Burst, dann Backoff. Nach 30 Sekunden gesperrter Seite NEVER_OPENED melden.",
+  "advertisedOpeningShiftSec": -60
+}

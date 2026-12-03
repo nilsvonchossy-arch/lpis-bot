@@ -1,0 +1,9 @@
+{
+  "id": "S15",
+  "name": "Interaktiver Re-Login",
+  "expectedApp": "Bei abgelaufener Session und interaktiv nötigem Login alarmieren und nach Login fortsetzen.",
+  "session": {
+    "ttlSec": 30,
+    "reloginMode": "interactive"
+  }
+}

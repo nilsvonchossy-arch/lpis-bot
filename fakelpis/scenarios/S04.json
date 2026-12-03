@@ -1,0 +1,9 @@
+{
+  "id": "S04",
+  "name": "Server-Uhr weicht von NTP ab",
+  "expectedApp": "Server-Uhr hat Vorrang, wenn der NTP-Wert den HTTP-Schranken widerspricht.",
+  "serverClockOffsetMs": 350,
+  "app": {
+    "ntpOffsetMs": 0
+  }
+}

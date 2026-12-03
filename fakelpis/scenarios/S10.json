@@ -1,0 +1,33 @@
+{
+  "id": "S10",
+  "name": "Erste Klicks werden ignoriert",
+  "expectedApp": "Höchstens drei Fehlversuche je Gruppe. Danach auf die nächste Gruppe wechseln.",
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 1",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true
+        },
+        {
+          "lv": "9002",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    }
+  ],
+  "faults": {
+    "rejectFirstClicks": {
+      "9001": 3
+    }
+  }
+}

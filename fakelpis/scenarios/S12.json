@@ -1,0 +1,19 @@
+{
+  "id": "S12",
+  "name": "Warteseite zur Öffnung",
+  "expectedApp": "20 Sekunden auf die bestehende Antwort warten und danach weiterarbeiten.",
+  "faults": {
+    "busyPageSec": 20,
+    "queueInResponse": true
+  },
+  "latency": {
+    "normalMs": [
+      0,
+      0
+    ],
+    "atOpeningMs": [
+      0,
+      0
+    ]
+  }
+}

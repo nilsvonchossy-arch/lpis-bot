@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
-import { coursePage, document, studyPlanPage, type CourseRow, type FormAction, type FormGrant } from "./pages.js";
+import { createGentlenessCounter } from "./gentleness.js";
+import { courseMarkup, document, pageEnd, studyPlanPage, waitingPageStart, type CourseRow, type FormAction, type FormGrant } from "./pages.js";
 import { nextOpeningMs, remainingSeats, requestDelayMs, standardScenario, type PlanPoint, type Scenario } from "./scenario.js";
 
 const loopback = "127.0.0.1";
@@ -13,6 +14,8 @@ type Rejection =
   | "invalid-form"
   | "locked"
   | "forbidden-action"
+  | "already-registered"
+  | "waitlist-unavailable"
   | "simulated-rejection";
 
 export interface RequestRecord {
@@ -21,12 +24,16 @@ export interface RequestRecord {
   readonly sessionId: string | null;
   readonly arrivedAtMs: number;
   readonly relativeToOpeningMs: number;
+  readonly jobId?: string;
+  readonly tabId?: string;
+  readonly keepalive?: boolean;
   rejection?: Rejection;
 }
 
 interface Session {
   readonly id: string;
-  readonly expiresAtMs: number;
+  readonly startedAtMs: number;
+  lastUsedAtMs: number;
   readonly forms: Map<string, ReadonlyMap<string, FormGrant>>;
 }
 
@@ -34,6 +41,8 @@ interface Reply {
   readonly status: number;
   readonly body?: string;
   readonly location?: string;
+  readonly disconnect?: true;
+  readonly queue?: { readonly readyAtMs: number; readonly render: () => string };
 }
 
 interface FakeLpisOptions {
@@ -91,7 +100,7 @@ async function readForm(request: IncomingMessage): Promise<URLSearchParams | nul
   return new URLSearchParams(body);
 }
 
-function writeReply(response: ServerResponse, reply: Reply, nowMs: number, head: boolean): void {
+function setReplyHeaders(response: ServerResponse, reply: Reply, nowMs: number): void {
   response.statusCode = reply.status;
   response.setHeader("Date", new Date(nowMs).toUTCString());
   response.setHeader("Cache-Control", "no-store");
@@ -99,6 +108,10 @@ function writeReply(response: ServerResponse, reply: Reply, nowMs: number, head:
   if (reply.location) {
     response.setHeader("Location", reply.location);
   }
+}
+
+function writeReply(response: ServerResponse, reply: Reply, nowMs: number, head: boolean): void {
+  setReplyHeaders(response, reply, nowMs);
   response.end(head ? undefined : reply.body);
 }
 
@@ -110,35 +123,61 @@ export function createFakeLpis({
 }: FakeLpisOptions = {}) {
   const serverNowMs = () => nowMs() + scenario.serverClockOffsetMs;
   const opensAtMs = nextOpeningMs(serverNowMs(), scenario.opensInSec);
+  const gentleness = createGentlenessCounter();
   const requests: RequestRecord[] = [];
   const registrations = new Map<string, Registration>();
   const rejectedClicks = new Map<string, number>();
+  const advertisedOpening = opensAtMs + (scenario.advertisedOpeningShiftSec ?? 0) * 1000;
+  const closesAtMs = scenario.closesAfterSec === undefined ? undefined : opensAtMs + scenario.closesAfterSec * 1000;
+  let disconnectsLeft = scenario.faults.disconnectFirstLoads ?? 0;
   let session: Session | undefined;
+
+  for (const point of scenario.planPoints) {
+    for (const group of point.groups) {
+      if (group.registered) {
+        registrations.set(registrationKey(point.sppId, group.lv), "seat");
+      }
+    }
+  }
 
   function signIn(atMs: number): Reply {
     session = {
       id: token(),
-      expiresAtMs: atMs + scenario.session.ttlSec * 1000,
+      startedAtMs: atMs,
+      lastUsedAtMs: atMs,
       forms: new Map(),
     };
     return redirect(sessionPath(session.id));
   }
 
-  function showCourses(active: Session, planPoint: PlanPoint, entry: RequestRecord, alert?: string): string {
-    const relative = entry.relativeToOpeningMs;
+  function groupRegistrations(planPoint: PlanPoint) {
+    return planPoint.groups.map((group) => registrations.get(registrationKey(planPoint.sppId, group.lv)));
+  }
+
+  function showCourses(active: Session, planPoint: PlanPoint, relative: number, alert?: string, confirmationLv?: string): string {
     const forms = new Map<string, FormGrant>();
-    const rows: CourseRow[] = planPoint.groups.map((group) => {
-      const registration = registrations.get(registrationKey(planPoint.sppId, group.lv));
-      const free = remainingSeats(group, relative, registration === "seat");
-      const action = chooseAction(registration, free, group.waitlist, relative >= 0);
-      const form = action ? newForm(action, relative >= 0) : undefined;
-      if (form) {
+    const states = groupRegistrations(planPoint);
+    const hasSeat = states.includes("seat");
+    const hasWaitlist = states.includes("waitlist");
+    const allFull = planPoint.groups.every((group) => remainingSeats(group, relative, false) === 0);
+    const open = relative >= 0 && (closesAtMs === undefined || relative < closesAtMs - opensAtMs);
+    const rows: CourseRow[] = planPoint.groups.map((group, index) => {
+      const state = states[index];
+      const free = remainingSeats(group, relative, state === "seat");
+      const action = hasSeat && !state ? undefined : chooseAction(state, free, group.waitlist && (!hasWaitlist || allFull), open);
+      const form = action ? newForm(action, open) : undefined;
+      const actionLink = !!group.actionLink && confirmationLv !== group.lv;
+      if (form && !(actionLink && open && (action === "anmelden" || action === "eintragen"))) {
         forms.set(group.lv, form);
       }
-      return { lv: group.lv, free, capacity: group.capacity, waitlist: group.waitlist, form };
+      const waiting = (group.waitlistAhead ?? 0) + Number(state === "waitlist");
+      return {
+        lv: group.lv, free, capacity: group.capacity, waiting: group.waitlist ? waiting : null,
+        position: state === "waitlist" ? waiting : undefined, form, actionLink,
+      };
     });
     active.forms.set(planPoint.sppId, forms);
-    return coursePage(planPoint, rows, opensAtMs, relative >= 0, scenario.faults.dialogOnRegister, alert);
+    return courseMarkup(planPoint, rows, advertisedOpening, relative >= 0, scenario.faults.dialogOnRegister, alert, closesAtMs);
   }
 
   function reject(entry: RequestRecord, reason: Rejection, status = 400): Reply {
@@ -178,26 +217,39 @@ export function createFakeLpis({
     if (grant.action !== action || fields.get(grant.fieldName) !== grant.fieldValue) {
       return reject(entry, "invalid-form");
     }
-    if (!grant.enabled || entry.relativeToOpeningMs < 0) {
+    if (!grant.enabled || entry.relativeToOpeningMs < 0 || (closesAtMs !== undefined && entry.arrivedAtMs >= closesAtMs)) {
       return reject(entry, "locked", 409);
     }
 
     const key = registrationKey(planPoint.sppId, lv);
+    const states = groupRegistrations(planPoint);
+    if (states.includes("seat")) {
+      return reject(entry, "already-registered", 409);
+    }
     const rejected = rejectedClicks.get(key) ?? 0;
     if (rejected < (scenario.faults.rejectFirstClicks[lv] ?? 0)) {
       rejectedClicks.set(key, rejected + 1);
       entry.rejection = "simulated-rejection";
-      return { status: 503, body: showCourses(active, planPoint, entry, "Testanmeldung vorübergehend abgelehnt.") };
+      return { status: 503, body: document(showCourses(active, planPoint, entry.relativeToOpeningMs, "Testanmeldung vorübergehend abgelehnt.", lv)) };
     }
 
     const free = remainingSeats(group, entry.relativeToOpeningMs, false);
     const placement = action === "anmelden" && free > 0 ? "seat" : "waitlist";
-    if (placement === "waitlist" && !group.waitlist) {
-      return { status: 409, body: showCourses(active, planPoint, entry, "Kein freier Platz.") };
+    if (placement === "waitlist" && (!group.waitlist || (states.includes("waitlist") &&
+      planPoint.groups.some((candidate) => remainingSeats(candidate, entry.relativeToOpeningMs, false) > 0)))) {
+      return reject(entry, "waitlist-unavailable", 409);
+    }
+    if (placement === "seat") {
+      for (const candidate of planPoint.groups) {
+        const other = registrationKey(planPoint.sppId, candidate.lv);
+        if (registrations.get(other) === "waitlist") {
+          registrations.delete(other);
+        }
+      }
     }
     registrations.set(key, placement);
     const alert = placement === "seat" ? "Testanmeldung erfolgreich." : "Testeintrag auf der Warteliste.";
-    return { status: 200, body: showCourses(active, planPoint, entry, alert) };
+    return { status: 200, body: document(showCourses(active, planPoint, entry.relativeToOpeningMs, alert)) };
   }
 
   async function route(
@@ -207,6 +259,7 @@ export function createFakeLpis({
     entry: RequestRecord,
   ): Promise<Reply> {
     const read = entry.method === "GET" || entry.method === "HEAD";
+    const loginMode = session ? scenario.session.reloginMode ?? scenario.session.mode : scenario.session.mode;
     if (read) {
       switch (url.pathname) {
         case "/":
@@ -216,12 +269,12 @@ export function createFakeLpis({
         case "/login/keycloak":
           return redirect("/login/microsoft");
         case "/login/microsoft":
-          return scenario.session.mode === "silent"
+          return loginMode === "silent"
             ? signIn(entry.arrivedAtMs)
             : { status: 200, body: document('<form method="post"><button>Testanmeldung fortsetzen</button></form>') };
       }
     }
-    if (entry.method === "POST" && url.pathname === "/login/microsoft" && scenario.session.mode === "interactive") {
+    if (entry.method === "POST" && url.pathname === "/login/microsoft" && loginMode === "interactive") {
       request.resume();
       return signIn(entry.arrivedAtMs);
     }
@@ -229,19 +282,25 @@ export function createFakeLpis({
       return { status: 404 };
     }
     const active = session;
-    if (!active || active.id !== sessionId || entry.arrivedAtMs >= active.expiresAtMs) {
+    const since = scenario.session.expiry === "idle" ? active?.lastUsedAtMs : active?.startedAtMs;
+    if (!active || active.id !== sessionId || since === undefined || entry.arrivedAtMs >= since + scenario.session.ttlSec * 1000) {
       request.resume();
       return redirect("/login/keycloak");
     }
+    active.lastUsedAtMs = entry.arrivedAtMs;
     if (read && url.pathname === sessionPath(active.id)) {
       return { status: 200, body: studyPlanPage(scenario.planPoints, `studium_${active.id}`) };
     }
-    if (url.pathname !== `${sessionPath(active.id)}DLVO`) {
+    const endpoint = url.pathname.slice(sessionPath(active.id).length);
+    if (endpoint !== "DLVO" && endpoint !== "GP") {
       return { status: 404 };
     }
     const planPoint = scenario.planPoints.find(({ sppId }) => sppId === url.searchParams.get("SPP"));
     if (!planPoint) {
       return { status: 404 };
+    }
+    if (endpoint === "GP") {
+      return read ? { status: 200, body: document("<h1>Synthetische Prüfungsansicht</h1>") } : { status: 405 };
     }
     if (entry.method === "POST") {
       return submit(request, active, planPoint, entry);
@@ -251,11 +310,26 @@ export function createFakeLpis({
     }
     if (entry.method === "GET") {
       const relative = entry.relativeToOpeningMs;
+      if (disconnectsLeft > 0) {
+        disconnectsLeft--;
+        active.forms.delete(planPoint.sppId);
+        return { status: 503, disconnect: true };
+      }
+      if (scenario.faults.noTable) {
+        active.forms.delete(planPoint.sppId);
+        return { status: 200, body: document("<p>Synthetische Seite mit abweichendem Layout.</p>") };
+      }
       if (relative >= 0 && relative < scenario.faults.busyPageSec * 1000) {
         active.forms.delete(planPoint.sppId);
+        if (scenario.faults.queueInResponse) {
+          return { status: 200, queue: {
+            readyAtMs: opensAtMs + scenario.faults.busyPageSec * 1000,
+            render: () => active === session ? showCourses(active, planPoint, serverNowMs() - opensAtMs) : "<p>Testsitzung gewechselt.</p>",
+          } };
+        }
         return { status: 200, body: document("<p>Bitte warten …</p>") };
       }
-      return { status: 200, body: showCourses(active, planPoint, entry) };
+      return { status: 200, body: document(showCourses(active, planPoint, relative, undefined, url.searchParams.get("LV") ?? undefined)) };
     }
     return { status: 405 };
   }
@@ -264,26 +338,63 @@ export function createFakeLpis({
     const arrivedAtMs = serverNowMs();
     const url = new URL(request.url ?? "/", `http://${loopback}`);
     const sessionId = /^\/kdcs\/fake\/([^/]+)\//.exec(url.pathname)?.[1] ?? null;
+    const jobHeader = request.headers["x-fake-job"];
+    const tabHeader = request.headers["x-fake-tab"];
+    const jobId = typeof jobHeader === "string" && jobHeader ? jobHeader : undefined;
+    const tabId = typeof tabHeader === "string" && tabHeader ? tabHeader : undefined;
+    const keepalive = request.method === "GET" && request.headers["x-fake-purpose"] === "keepalive";
     const entry: RequestRecord = {
       method: request.method ?? "GET",
       path: url.pathname + url.search,
       sessionId,
       arrivedAtMs,
       relativeToOpeningMs: arrivedAtMs - opensAtMs,
+      ...(jobId && { jobId }),
+      ...(tabId && { tabId }),
+      ...(keepalive && { keepalive }),
     };
     requests.push(entry);
+    const point = url.searchParams.get("SPP");
+    const trackedJob = jobId ?? point ?? tabId;
+    if (sessionId && trackedJob) {
+      const end = gentleness.start({
+        sessionId, jobId: trackedJob, tabId: tabId ?? JSON.stringify([sessionId, trackedJob]), arrivedAtMs,
+        relativeToOpeningMs: entry.relativeToOpeningMs,
+        pageLoad: entry.method === "GET" && (url.pathname.endsWith("/DLVO") || url.pathname.endsWith("/GP") || url.pathname === sessionPath(sessionId)),
+        keepalive,
+      });
+      response.once("finish", end);
+      response.once("close", end);
+    }
 
     const reply = await route(request, url, sessionId, entry);
     const delay = requestDelayMs(scenario.latency, entry.relativeToOpeningMs, random);
     if (delay > 0) {
       await sleep(delay);
     }
-    writeReply(response, reply, serverNowMs(), entry.method === "HEAD");
+    if (response.destroyed) {
+      return;
+    }
+    if (reply.disconnect) {
+      response.destroy();
+    } else if (reply.queue) {
+      setReplyHeaders(response, reply, serverNowMs());
+      response.write(waitingPageStart);
+      const remaining = reply.queue.readyAtMs - serverNowMs();
+      if (remaining > 0) {
+        await sleep(remaining);
+      }
+      if (!response.destroyed) {
+        response.end(reply.queue.render() + pageEnd);
+      }
+    } else {
+      writeReply(response, reply, serverNowMs(), entry.method === "HEAD");
+    }
   }
 
   const handleRequest: RequestListener = (request, response) => {
     void respond(request, response).catch(() => {
-      if (response.headersSent) {
+      if (response.destroyed || response.headersSent) {
         response.destroy();
       } else {
         writeReply(response, { status: 500 }, serverNowMs(), request.method === "HEAD");
@@ -295,6 +406,7 @@ export function createFakeLpis({
     handleRequest,
     opensAtMs,
     getRequests: () => requests.map((entry) => ({ ...entry })),
+    getGentleness: gentleness.report,
   };
 }
 
@@ -320,6 +432,7 @@ export async function startFakeLpis(options: FakeLpisOptions = {}) {
     baseUrl: `http://${loopback}:${address.port}`,
     opensAtMs: fake.opensAtMs,
     getRequests: fake.getRequests,
+    getGentleness: fake.getGentleness,
     close: () => closing ??= new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
     }),

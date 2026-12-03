@@ -1,0 +1,9 @@
+{
+  "id": "S14",
+  "name": "Stiller Re-Login",
+  "expectedApp": "Nach Ablauf in HOLDING still neu anmelden, Kurs-URL ersetzen und den Lauf fortsetzen.",
+  "session": {
+    "ttlSec": 30,
+    "expiry": "idle"
+  }
+}

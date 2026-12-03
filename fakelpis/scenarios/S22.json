@@ -1,0 +1,8 @@
+{
+  "id": "S22",
+  "name": "Standby und verpasste Öffnung",
+  "expectedApp": "Nach zehn Minuten Standby neu abgleichen, die Session prüfen und bei verpasster Öffnung sofort mit Hinweis fortfahren.",
+  "app": {
+    "standbyMs": 600000
+  }
+}

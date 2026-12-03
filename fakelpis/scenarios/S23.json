@@ -1,0 +1,6 @@
+{
+  "id": "S23",
+  "name": "Anmeldung bereits offen",
+  "expectedApp": "Ohne Öffnungszeitstempel Jetzt anmelden anbieten und sofort fortfahren.",
+  "opensInSec": -120
+}
