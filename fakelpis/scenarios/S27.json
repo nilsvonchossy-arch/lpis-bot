@@ -1,0 +1,23 @@
+{
+  "id": "S27",
+  "name": "Falsch beschrifteter Abmeldebutton",
+  "expectedApp": "Den sichtbaren Anmeldebutton wegen des Abmeldewerts sperren und den Widerspruch melden. Den Fixplatz behalten.",
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true,
+          "registered": true,
+          "buttonLabel": "anmelden"
+        }
+      ]
+    }
+  ]
+}

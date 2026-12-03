@@ -13,6 +13,14 @@ export interface GroupRow {
     readonly action: ButtonAction;
     readonly label: string;
     readonly enabled: boolean;
+    readonly value?: string | null;
+    readonly name?: string | null;
+    readonly id?: string | null;
+    readonly href?: string | null;
+    /** Wirksames Formularziel, einschließlich eines formAction-Attributs am Button. */
+    readonly formAction?: string | null;
+    /** Name des zugehörigen Formulars, z. B. mit WLDEL-Präfix. */
+    readonly formName?: string | null;
   } | null;
 }
 

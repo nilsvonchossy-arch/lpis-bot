@@ -50,5 +50,6 @@ Die Szenario-Tests stehen in [`tests/integration/fake-lpis-scenarios.test.ts`](.
 | S24 · Nur bis-Frist bei offener Anmeldung | [S24.json](scenarios/S24.json) | `S24 Serververhalten und Sanftheit` |
 | S25 · Prüflauf | [S25.json](scenarios/S25.json) | `S25 Serververhalten und Sanftheit` |
 | S26 · Neustart während scharf | [S26.json](scenarios/S26.json) | `S26 Serververhalten und Sanftheit` |
+| S27 · Falsch beschrifteter Abmeldebutton (K1) | [S27.json](scenarios/S27.json) | `S27 Serververhalten und Sanftheit` |
 
 Die Grenzfälle für 15 und 16 Aufrufe, 120 Sekunden Keepalive-Abstand und überlappende Requests stehen in [`tests/unit/fake-lpis-gentleness.test.ts`](../tests/unit/fake-lpis-gentleness.test.ts).
