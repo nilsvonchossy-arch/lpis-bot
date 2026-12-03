@@ -1,5 +1,14 @@
 import { describe, expect, test } from "vitest";
-import { combineClockSamples, fireAt, httpDateBounds } from "../../src/core/clock/clock-math.js";
+import {
+  clockNeedsAlarm,
+  clockWarningLevels,
+  combineClockSamples,
+  driftExceeded,
+  fireAt,
+  httpDateBounds,
+  visibleClockWarnings,
+} from "../../src/core/clock/clock-math.js";
+import { texts } from "../../src/renderer/texte.js";
 import cases from "../gemeinsam/uhr-faelle.json" with { type: "json" };
 
 describe("HTTP-Date-Schranken", () => {
@@ -24,6 +33,7 @@ describe("Uhrabgleich", () => {
     expect(result.offset).toBeCloseTo(expected.offset, 9);
     expect(result.uncertainty).toBeCloseTo(expected.uncertainty, 9);
     expect(result.trip).toBeCloseTo(expected.trip, 9);
+    expect(result.warnings).toEqual(expected.warnings);
   });
 
   test("überspringt NTP-Stichproben mit negativer RTT oder nicht endlichen Werten", () => {
@@ -35,6 +45,69 @@ describe("Uhrabgleich", () => {
     ]);
     expect(result.source).toBe("ntp");
     expect(result.offset).toBe(0.5);
+  });
+});
+
+describe("Warnpfad (L5)", () => {
+  test("PC-Uhr, widersprüchliches HTTP und zu breite Schranken lösen Alarm aus", () => {
+    expect(clockNeedsAlarm(combineClockSamples([], []))).toBe(true);
+    expect(clockNeedsAlarm({ warnings: ["web-inconsistent"] })).toBe(true);
+    expect(clockNeedsAlarm({ warnings: ["web-imprecise"] })).toBe(true);
+  });
+
+  test("Diagnosen ohne Risiko für den Klickzeitpunkt lösen keinen Alarm aus", () => {
+    expect(clockNeedsAlarm({ warnings: [] })).toBe(false);
+    expect(clockNeedsAlarm({ warnings: ["web-unavailable", "web-outliers", "ntp-rejected", "ntp-clamped"] })).toBe(false);
+  });
+});
+
+describe("Sichtbare Warnungen (Auflage D-023 b)", () => {
+  test("Ausreißer, Widerspruch ohne Mehrheit und PC-Uhr sind für Nutzer sichtbar", () => {
+    expect(visibleClockWarnings({ warnings: ["web-outliers", "ntp-clamped", "web-unavailable"] })).toEqual(["web-outliers"]);
+    expect(visibleClockWarnings({ warnings: ["web-inconsistent", "local-fallback"] })).toEqual(["web-inconsistent", "local-fallback"]);
+    expect(clockNeedsAlarm({ warnings: ["clock-drift"] })).toBe(true);
+  });
+
+  test("jeder Warncode hat einen Text in texte.ts (P-004)", () => {
+    expect(Object.keys(texts.clock.warnings).sort()).toEqual(Object.keys(clockWarningLevels).sort());
+  });
+});
+
+describe("Mittelpunkt-Schranken", () => {
+  test("Breite je Stichprobe ist 1 s unabhängig von der RTT und liegt in der harten Schranke", () => {
+    const sample = { t0: 100, t1: 100.2, server: 100 };
+    const midpoint = httpDateBounds([sample], "midpoint");
+    const hard = httpDateBounds([sample]);
+    expect(midpoint.bounds?.lo).toBeCloseTo(-0.1, 9);
+    expect(midpoint.bounds?.hi).toBeCloseTo(0.9, 9);
+    expect(hard.bounds?.lo).toBeCloseTo(-0.2, 9);
+    expect(hard.bounds?.hi).toBeCloseTo(1, 9);
+  });
+
+  test("ohne Mittelpunkt-Schnitt gilt die harte Schranke", () => {
+    // Harte Schranken schneiden sich, Mittelpunkte (stark unsymmetrisch) nicht.
+    const result = combineClockSamples([
+      { t0: 100, t1: 100.4, server: 100 },
+      { t0: 101.1, t1: 101.5, server: 100 },
+    ], []);
+    expect(result.source).toBe("web");
+    expect(result.offset).toBeCloseTo(-0.25, 9);
+    expect(result.uncertainty).toBeCloseTo(0.15, 9);
+  });
+});
+
+describe("Drift-Check", () => {
+  test.each([
+    { previous: 0, current: 0.25, expected: false },
+    { previous: 0, current: 0.2501, expected: true },
+    { previous: 1, current: 0.7, expected: true },
+    { previous: -0.1, current: 0.1, expected: false },
+  ])("$previous → $current", ({ previous, current, expected }) => {
+    expect(driftExceeded({ offset: previous }, { offset: current })).toBe(expected);
+  });
+
+  test("weist nicht endliche Offsets zurück", () => {
+    expect(() => driftExceeded({ offset: NaN }, { offset: 0 })).toThrow(RangeError);
   });
 });
 

@@ -26,6 +26,25 @@
       "expected": { "status": "inconsistent", "bounds": null, "trips": [0.125, 0.25] }
     },
     {
+      "name": "Mehrheit schneidet sich, Ausreißer wird gezählt",
+      "samples": [
+        { "t0": 100.75, "t1": 101, "server": 101 },
+        { "t0": 101.75, "t1": 101.875, "server": 101 },
+        { "t0": 102.25, "t1": 102.5, "server": 99 }
+      ],
+      "expected": { "status": "partial", "bounds": { "lo": 0, "hi": 0.25 }, "outliers": 1, "trips": [0.25, 0.125, 0.25] }
+    },
+    {
+      "name": "Zwei gleich große getrennte Gruppen sind mehrdeutig",
+      "samples": [
+        { "t0": 100, "t1": 100.125, "server": 100 },
+        { "t0": 100.5, "t1": 100.625, "server": 100 },
+        { "t0": 101, "t1": 101.125, "server": 103 },
+        { "t0": 101.5, "t1": 101.625, "server": 103 }
+      ],
+      "expected": { "status": "inconsistent", "bounds": null, "trips": [0.125, 0.125, 0.125, 0.125] }
+    },
+    {
       "name": "Ungültige Stichproben werden übersprungen",
       "samples": [
         { "t0": 100.25, "t1": 100, "server": 100 },
@@ -49,28 +68,43 @@
         { "offset": 2, "rtt": 0.024 },
         { "offset": 2.2, "rtt": 0.024 }
       ],
-      "expected": { "source": "ntp", "webStatus": "unavailable", "offset": 2, "uncertainty": 0.017, "trip": 0.05 }
+      "expected": { "source": "ntp", "webStatus": "unavailable", "offset": 2, "uncertainty": 0.017, "trip": 0.05, "warnings": ["web-unavailable"] }
     },
     {
-      "name": "Obere NTP-Toleranzgrenze zählt mit, Median aus vier RTT",
+      "name": "NTP an der oberen Toleranzgrenze wird auf die Serverschranke begrenzt, Unsicherheit mindestens Klemmabstand, Median aus vier RTT",
       "httpSamples": [
         { "t0": 101.75, "t1": 101.875, "server": 101 },
         { "t0": 100.75, "t1": 101, "server": 101 },
         { "t0": 100.375, "t1": 100.875, "server": 100 },
         { "t0": 101.375, "t1": 101.75, "server": 101 }
       ],
-      "ntpSamples": [{ "offset": 0.35, "rtt": 0.02 }],
-      "expected": { "source": "ntp", "webStatus": "consistent", "offset": 0.35, "uncertainty": 0.015, "trip": 0.3125 }
+      "ntpSamples": [
+        { "offset": 0.35, "rtt": 0.02 }
+      ],
+      "expected": { "source": "ntp", "webStatus": "consistent", "offset": 0.25, "uncertainty": 0.1, "trip": 0.3125, "warnings": ["ntp-clamped"] }
     },
     {
-      "name": "Untere NTP-Toleranzgrenze zählt mit, Median aus drei RTT",
+      "name": "NTP an der unteren Toleranzgrenze wird auf die Serverschranke begrenzt, Unsicherheit mindestens Klemmabstand, Median aus drei RTT",
       "httpSamples": [
         { "t0": 100.75, "t1": 101, "server": 101 },
         { "t0": 101.25, "t1": 101.75, "server": 101 },
         { "t0": 101.75, "t1": 101.875, "server": 101 }
       ],
-      "ntpSamples": [{ "offset": -0.1, "rtt": 0.02 }],
-      "expected": { "source": "ntp", "webStatus": "consistent", "offset": -0.1, "uncertainty": 0.015, "trip": 0.25 }
+      "ntpSamples": [
+        { "offset": -0.1, "rtt": 0.02 }
+      ],
+      "expected": { "source": "ntp", "webStatus": "consistent", "offset": 0, "uncertainty": 0.1, "trip": 0.25, "warnings": ["ntp-clamped"] }
+    },
+    {
+      "name": "NTP innerhalb der Serverschranken bleibt unverändert",
+      "httpSamples": [
+        { "t0": 100.75, "t1": 101, "server": 101 },
+        { "t0": 101.75, "t1": 101.875, "server": 101 }
+      ],
+      "ntpSamples": [
+        { "offset": 0.1, "rtt": 0.02 }
+      ],
+      "expected": { "source": "ntp", "webStatus": "consistent", "offset": 0.1, "uncertainty": 0.015, "trip": 0.1875, "warnings": [] }
     },
     {
       "name": "Die schnellste NTP-Stichprobe widerspricht der Serveruhr",
@@ -82,7 +116,7 @@
         { "offset": 0.351, "rtt": 0.02 },
         { "offset": 0.125, "rtt": 0.04 }
       ],
-      "expected": { "source": "web", "webStatus": "consistent", "offset": 0.125, "uncertainty": 0.125, "trip": 0.1875 }
+      "expected": { "source": "web", "webStatus": "consistent", "offset": 0.15625, "uncertainty": 0.03625, "trip": 0.1875, "warnings": ["ntp-rejected"] }
     },
     {
       "name": "NTP unterhalb der unteren Toleranzgrenze",
@@ -90,14 +124,18 @@
         { "t0": 100.75, "t1": 101, "server": 101 },
         { "t0": 101.75, "t1": 101.875, "server": 101 }
       ],
-      "ntpSamples": [{ "offset": -0.101, "rtt": 0.02 }],
-      "expected": { "source": "web", "webStatus": "consistent", "offset": 0.125, "uncertainty": 0.125, "trip": 0.1875 }
+      "ntpSamples": [
+        { "offset": -0.101, "rtt": 0.02 }
+      ],
+      "expected": { "source": "web", "webStatus": "consistent", "offset": 0.15625, "uncertainty": 0.03625, "trip": 0.1875, "warnings": ["ntp-rejected"] }
     },
     {
       "name": "Nur HTTP mit gedeckelter Unsicherheit und negativem Offset",
-      "httpSamples": [{ "t0": 102.5, "t1": 102.625, "server": 100 }],
+      "httpSamples": [
+        { "t0": 102.5, "t1": 102.625, "server": 100 }
+      ],
       "ntpSamples": [],
-      "expected": { "source": "web", "webStatus": "consistent", "offset": -2.0625, "uncertainty": 0.5, "trip": 0.125 }
+      "expected": { "source": "web", "webStatus": "consistent", "offset": -2.0625, "uncertainty": 0.5, "trip": 0.125, "warnings": ["web-imprecise"] }
     },
     {
       "name": "NTP mit widersprüchlichen HTTP-Schranken und erhaltener HTTP-RTT",
@@ -105,8 +143,10 @@
         { "t0": 100, "t1": 100.125, "server": 100 },
         { "t0": 100.25, "t1": 100.5, "server": 102 }
       ],
-      "ntpSamples": [{ "offset": 0.125, "rtt": 0.04 }],
-      "expected": { "source": "ntp", "webStatus": "inconsistent", "offset": 0.125, "uncertainty": 0.025, "trip": 0.1875 }
+      "ntpSamples": [
+        { "offset": 0.125, "rtt": 0.04 }
+      ],
+      "expected": { "source": "ntp", "webStatus": "inconsistent", "offset": 0.125, "uncertainty": 0.025, "trip": 0.1875, "warnings": ["web-inconsistent"] }
     },
     {
       "name": "PC-Uhr bei widersprüchlichem HTTP und fehlendem NTP",
@@ -115,13 +155,56 @@
         { "t0": 100.25, "t1": 100.5, "server": 102 }
       ],
       "ntpSamples": [],
-      "expected": { "source": "local", "webStatus": "inconsistent", "offset": 0, "uncertainty": 0.5, "trip": 0.1875 }
+      "expected": { "source": "local", "webStatus": "inconsistent", "offset": 0, "uncertainty": 0.5, "trip": 0.1875, "warnings": ["web-inconsistent", "local-fallback"] }
     },
     {
       "name": "PC-Uhr wenn beide Quellen fehlen",
       "httpSamples": [],
       "ntpSamples": [],
-      "expected": { "source": "local", "webStatus": "unavailable", "offset": 0, "uncertainty": 0.5, "trip": 0.05 }
+      "expected": { "source": "local", "webStatus": "unavailable", "offset": 0, "uncertainty": 0.5, "trip": 0.05, "warnings": ["web-unavailable", "local-fallback"] }
+    },
+    {
+      "name": "Mehrheit der HTTP-Stichproben gilt, ein veralteter Date-Header wird verworfen",
+      "httpSamples": [
+        { "t0": 100.75, "t1": 101, "server": 101 },
+        { "t0": 101.75, "t1": 101.875, "server": 101 },
+        { "t0": 102.25, "t1": 102.5, "server": 99 }
+      ],
+      "ntpSamples": [],
+      "expected": { "source": "web", "webStatus": "partial", "offset": 0.15625, "uncertainty": 0.03625, "trip": 0.25, "warnings": ["web-outliers"] }
+    },
+    {
+      "name": "NTP wird gegen die Mehrheitsschranke geprüft",
+      "httpSamples": [
+        { "t0": 100.75, "t1": 101, "server": 101 },
+        { "t0": 101.75, "t1": 101.875, "server": 101 },
+        { "t0": 102.25, "t1": 102.5, "server": 99 }
+      ],
+      "ntpSamples": [
+        { "offset": -2.5, "rtt": 0.02 }
+      ],
+      "expected": { "source": "web", "webStatus": "partial", "offset": 0.15625, "uncertainty": 0.03625, "trip": 0.25, "warnings": ["web-outliers", "ntp-rejected"] }
+    },
+    {
+      "name": "Kleiner Klemmabstand: NTP-Unsicherheit bleibt maßgeblich (D-023 a)",
+      "httpSamples": [
+        { "t0": 100.75, "t1": 101, "server": 101 },
+        { "t0": 101.75, "t1": 101.875, "server": 101 }
+      ],
+      "ntpSamples": [
+        { "offset": 0.26, "rtt": 0.04 }
+      ],
+      "expected": { "source": "ntp", "webStatus": "consistent", "offset": 0.25, "uncertainty": 0.025, "trip": 0.1875, "warnings": ["ntp-clamped"] }
+    },
+    {
+      "name": "Keine Mehrheit und kein NTP: PC-Uhr mit Warnung, nicht gemittelt (D-023 b)",
+      "httpSamples": [
+        { "t0": 100, "t1": 100.125, "server": 100 },
+        { "t0": 101, "t1": 101.125, "server": 103 },
+        { "t0": 102, "t1": 102.125, "server": 99 }
+      ],
+      "ntpSamples": [],
+      "expected": { "source": "local", "webStatus": "inconsistent", "offset": 0, "uncertainty": 0.5, "trip": 0.125, "warnings": ["web-inconsistent", "local-fallback"] }
     }
   ],
   "fireAt": [

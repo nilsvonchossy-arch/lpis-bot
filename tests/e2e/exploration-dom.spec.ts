@@ -1,0 +1,131 @@
+import { readFileSync } from "node:fs";
+import { chromium, expect, test, type Browser } from "@playwright/test";
+import { inspectionScript } from "../../src/core/lpis/exploration-dom.js";
+import type { Inspection } from "../../src/core/lpis/exploration-projection.js";
+
+// D-024: In-Page-Hülle im echten Chromium (Playwright 1.65.1) gegen synthetische Fixtures, ohne jsdom.
+const fixtures = ["studienplan", "lv-offen", "lv-gebucht", "lv-gesperrt"] as const;
+const read = (name: string) =>
+  readFileSync(new URL(`../fixtures/lpis/synthetisch/${name}.html`, import.meta.url), "utf8");
+
+// Feindliches Zusatz-Markup: Würde irgendetwas davon aktiv, schlüge die Prüfung an.
+const hostile = `
+  <img src="https://example.invalid/x.png" onerror="window.__fired = (window.__fired || 0) + 1">
+  <input autofocus onfocus="window.__fired = (window.__fired || 0) + 1">
+  <form name="WLDEL_9001" method="post" action="https://example.invalid/del" class="b3k_alert_content">
+    <input type="submit" name="LVDEL_9001" value="abmelden">
+  </form>
+  <script>window.__fired = (window.__fired || 0) + 1; document.forms[0]?.submit();</script>
+  <meta http-equiv="refresh" content="0;url=https://example.invalid/">
+  <iframe src="https://example.invalid/frame"></iframe>
+  <video><source src="https://example.invalid/v.mp4"></video>`;
+
+let browser: Browser;
+test.beforeAll(async () => {
+  browser = await chromium.launch();
+});
+test.afterAll(async () => {
+  await browser.close();
+});
+
+async function inspectInApp(html: string, script = inspectionScript(html)) {
+  const page = await browser.newPage();
+  const appUrl = "https://platzhirsch-app.invalid/";
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (request.url() !== appUrl) {
+      requests.push(request.url());
+    }
+  });
+  await page.route("**/*", (route) => route.request().url() === appUrl
+    ? route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'"><title>App</title></head><body></body></html>`,
+    })
+    : route.abort());
+  await page.addInitScript(() => {
+    const events: string[] = [];
+    Reflect.set(window, "__events", events);
+    for (const type of ["submit", "click", "focus", "beforeunload"]) {
+      window.addEventListener(type, (event) => {
+        events.push(type);
+        event.preventDefault();
+      }, true);
+    }
+    const wrap = (target: object, name: string) => {
+      const original: unknown = Reflect.get(target, name);
+      Reflect.set(target, name, function (this: unknown, ...args: unknown[]) {
+        events.push(name);
+        return typeof original === "function" ? original.apply(this, args) : undefined;
+      });
+    };
+    wrap(HTMLFormElement.prototype, "submit");
+    wrap(HTMLFormElement.prototype, "requestSubmit");
+    wrap(HTMLElement.prototype, "click");
+    wrap(HTMLElement.prototype, "focus");
+  });
+  await page.goto(appUrl);
+  const urlBefore = page.url();
+  const result: Inspection = await page.evaluate(script);
+  await page.waitForTimeout(300);
+  const observed = await page.evaluate(() => ({
+    events: Reflect.get(window, "__events") as string[],
+    fired: Reflect.get(window, "__fired") ?? null,
+    forms: document.forms.length,
+    body: document.body.innerHTML,
+    title: document.title,
+  }));
+  const urlAfter = page.url();
+  await page.close();
+  return { result, observed, requests, urlBefore, urlAfter };
+}
+
+for (const name of fixtures) {
+  test(`Fixture ${name}: kein Submit, kein Klick, kein Netz, keine Navigation`, async () => {
+    const { result, observed, requests, urlBefore, urlAfter } = await inspectInApp(read(name) + hostile);
+    // Gegenprobe: Die Instrumentierung war aktiv und hätte Ereignisse erfasst.
+    expect(observed.events).toBeInstanceOf(Array);
+    expect(observed).toEqual({ events: [], fired: null, forms: 0, body: "", title: "App" });
+    expect(requests).toEqual([]);
+    expect(urlAfter).toBe(urlBefore);
+    expect(result.html).not.toBeNull();
+    expect(result.html).not.toMatch(/<script|<img|<iframe|<meta http-equiv|onerror|onfocus|example\.invalid|DEMO-SEED|Test-LV|Lehrteam/);
+    // Das feindliche Abmeldeformular wird nur als inerte Projektion übernommen.
+    expect(result.html?.replace(/> </g, "><")).toContain('<form class="b3k_alert_content" name="WLDEL_9001"><input name="LVDEL_9001" type="submit" value="abmelden"></form>');
+  });
+}
+
+test("Studienplan: Erkennung und Ansichtslinks im echten DOM", async () => {
+  const { result } = await inspectInApp(read("studienplan"));
+  expect(result.studyPlan).toBe(true);
+  expect(result.links).toContainEqual({ page: "course", href: "DLVO?SPP=900001" });
+  expect(result.links).toContainEqual({ page: "course", href: "DLVO?SPP=900002" });
+  expect(result.links).toContainEqual({ page: "exam", href: "GP?SPP=900002" });
+});
+
+test("Offene LV: Formularstruktur bleibt, Seed und Freitext verschwinden", async () => {
+  const { result } = await inspectInApp(read("lv-offen"));
+  expect(result.studyPlan).toBe(false);
+  expect(result.links).toEqual([]);
+  // Leerraum-Textknoten bleiben als einzelnes Leerzeichen erhalten.
+  expect(result.html?.replace(/> </g, "><")).toContain('<form name="WLADD_9002"><input name="seed" type="hidden"><input name="demo_feld" type="hidden"><input type="submit" value="eintragen"></form>');
+  expect(result.html).toContain('<div class="capacity_entry">19 / 25</div>');
+  expect(result.html).toContain('<div title="Anzahl Warteliste">0</div>');
+});
+
+test("Gegenprobe: die Instrumentierung erkennt Klick, Submit und Netzanfragen", async () => {
+  const misbehaving = `(() => {
+    const form = document.createElement("form");
+    form.action = "https://example.invalid/post";
+    const button = document.createElement("button");
+    form.append(button);
+    document.body.append(form);
+    button.click();
+    form.requestSubmit();
+    new Image().src = "https://example.invalid/pixel.png";
+    return { html: null, studyPlan: false, links: [] };
+  })()`;
+  const { observed, requests } = await inspectInApp("", misbehaving);
+  expect(observed.events).toEqual(expect.arrayContaining(["click", "submit", "requestSubmit"]));
+  expect(requests.length).toBeGreaterThan(0);
+});

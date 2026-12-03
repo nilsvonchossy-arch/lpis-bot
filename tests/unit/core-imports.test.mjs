@@ -20,6 +20,12 @@ test.each([
   ['const http = require("node:http");', "node:http"],
   ['import dns = require("dns/promises");', "dns/promises"],
   ["const result = import(moduleName);", "berechneter Modulpfad"],
+  ['import { spawn } from "node:child_process";', "node:child_process"],
+  ['import { Worker } from "worker_threads";', "worker_threads"],
+  ['const reply = await fetch("https://example.invalid");', "fetch"],
+  ['const reply = globalThis.fetch(url);', "fetch"],
+  ['const socket = new WebSocket(url);', "WebSocket"],
+  ['const request = new window.XMLHttpRequest();', "XMLHttpRequest"],
 ])("meldet den verbotenen Import in %s", (source, specifier) => {
   expect(findForbiddenImports(coreFile, source)).toEqual([specifier]);
 });
@@ -29,6 +35,8 @@ test("erlaubt lokale Kern- und Shared-Module und netzfreie Node-Imports", () => 
     'import { port } from "./ports.js";',
     'import type { Contract } from "../shared/contract.js";',
     'import { performance } from "node:perf_hooks";',
+    "const result = client.fetch(url);",
+    "const fetch = 1;",
     '// import("electron")',
   ].join("\n");
   expect(findForbiddenImports(coreFile, source)).toEqual([]);

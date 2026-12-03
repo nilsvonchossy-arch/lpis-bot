@@ -1,8 +1,16 @@
+/** Alle Button-Arten, die der Parser in einer Gruppenzeile erkennen kann. */
+export type ButtonAction = "register" | "waitlist" | "unregister" | "leave-waitlist";
+
+/** Nur diese Aktionen darf die Engine auslösen (L2: nie abmelden oder austragen). */
+export type ClickAction = Extract<ButtonAction, "register" | "waitlist">;
+
+export const clickActions: readonly ClickAction[] = ["register", "waitlist"];
+
 export interface GroupRow {
   readonly lv: string;
   readonly free: number | null;
   readonly button: {
-    readonly action: "register" | "waitlist" | "unregister" | "leave-waitlist";
+    readonly action: ButtonAction;
     readonly label: string;
     readonly enabled: boolean;
   } | null;
@@ -11,6 +19,11 @@ export interface GroupRow {
 export type PageSnapshot =
   | {
     readonly kind: "GROUPS";
+    /**
+     * Kennung des geladenen Dokuments, je Tab streng steigend. Jede Navigation (Laden, Klick mit
+     * neuer Seite) erzeugt eine neue Kennung; `scan()` auf demselben Dokument behält sie.
+     */
+    readonly snapshotId: number;
     readonly opensAt: number | null;
     readonly rowsByLv: Readonly<Partial<Record<string, GroupRow>>>;
     readonly alert: string | null;
@@ -18,3 +31,10 @@ export type PageSnapshot =
   | { readonly kind: "LOGGED_OUT" }
   | { readonly kind: "BUSY" }
   | { readonly kind: "NO_TABLE" };
+
+/** Ein Klickwunsch bezieht sich immer auf genau ein frisch geladenes Dokument (L1). */
+export interface ClickTarget {
+  readonly snapshotId: number;
+  readonly lv: string;
+  readonly action: ClickAction;
+}
