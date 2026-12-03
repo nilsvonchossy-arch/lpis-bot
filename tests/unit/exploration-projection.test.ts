@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { createInspector, type InspectElement, type InspectNode } from "../../src/core/lpis/exploration-projection.js";
+import { runReadOnlyTour } from "../../src/main/exploration-tour.js";
 
 // Handgeschriebene Knoten mit der minimalen Sicht der Projektion (kein jsdom, D-024).
 function el(localName: string, attributes: Record<string, string> = {}, children: InspectNode[] = []): InspectElement {
@@ -66,6 +67,28 @@ describe("Studienplan-Erkennung", () => {
 });
 
 describe("Projektion", () => {
+  test("maskiert Antritte und Note im Rundgang auch bei später erkanntem Studienplanformular", async () => {
+    const plan = inspect(
+      el("table", { class: "b3k-data" }, [el("tbody", {}, [el("tr", {}, [
+        el("td", {}, [el("a", { id: "S900001" }), text("PI")]),
+        text("\n"),
+        el("td", { title: "1 / 2" }, [el("span", {}, [text("1")]), text(" / "), el("span", {}, [text("2")])]),
+        el("td", { title: "2" }, [text("2")]),
+        el("td"),
+      ])])]),
+      el("form", { name: "ea_stupl" }),
+    );
+    const tour = await runReadOnlyTour("https://lpis.wu.ac.at/kdcs/DEMO-INSTANZ/DEMO-SESSION/", [], {
+      async request() { return { status: 200, html: "<!-- synthetischer Studienplan -->" }; },
+      async inspect() { return plan; },
+    });
+    expect(tour.snapshots).toHaveLength(1);
+    expect(body(tour.snapshots[0].html)).toContain(
+      '<td><a id="S900001"></a>PI</td> <td>DEMO-ANGABE</td><td>DEMO-ANGABE</td><td></td>',
+    );
+    expect(tour.snapshots[0].html).not.toMatch(/1 \/ 2|>2<|title="2"/);
+  });
+
   test("übernimmt nur oberste Fangelemente und verdoppelt verschachtelte nicht", () => {
     const result = inspect(
       el("div", {}, [el("table", { class: "b3k-data" }, [el("tr", {}, [el("td", {}, [

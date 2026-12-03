@@ -46,6 +46,41 @@ test("blockiert LPIS-POST und fremde Hosts auch im sichtbaren Login-Fenster", ()
   expect(getSessionRoot(root + "DLVO?SPP=1")).toBeUndefined();
 });
 
+test.each([
+  "mainFrame", "subFrame", "stylesheet", "script", "image", "font", "object", "xhr",
+  "ping", "cspReport", "media", "webSocket", "other",
+])("blockiert unbekannte LPIS-Routen und Parameter für Ressourcentyp %s", (resourceType) => {
+  const origin = new URL(lpisEntry).origin;
+  for (const url of [
+    root + "WLDEL?SPP=1",
+    root + "DLVO?LV=9001",
+    root + "?action=anmelden",
+    origin + "/static/unbekannt.css",
+    origin + "/favicon.ico?x=1",
+    lpisEntry + "?x=1",
+    origin + "/lpispd?x=1",
+  ]) {
+    expect(canLoadLoginRequest(url, "GET", resourceType), url).toBe(false);
+  }
+});
+
+test("erlaubt LPIS-Login-Navigation und das exakte Favicon mit passenden Ressourcentypen", () => {
+  const origin = new URL(lpisEntry).origin;
+  for (const url of [lpisEntry, origin + "/lpispd", root]) {
+    expect(canNavigateLogin(url)).toBe(true);
+    expect(canLoadLoginRequest(url, "GET", "mainFrame")).toBe(true);
+    expect(canLoadLoginRequest(url, "GET", "subFrame")).toBe(true);
+    expect(canLoadLoginRequest(url, "GET", "script")).toBe(false);
+    expect(canNavigateLogin(url + "?x=1")).toBe(false);
+  }
+  const favicon = origin + "/favicon.ico";
+  expect(canLoadLoginRequest(favicon, "GET", "image")).toBe(true);
+  expect(canLoadLoginRequest(favicon, "GET", "script")).toBe(false);
+  expect(canLoadLoginRequest(favicon, "GET", "mainFrame")).toBe(false);
+  expect(canLoadLoginRequest(favicon, "POST", "image")).toBe(false);
+  expect(canLoadLoginRequest("https://aadcdn.msauth.net/sign-in.css", "GET", "stylesheet")).toBe(true);
+});
+
 test("kürzt den User-Agent auf die vorhandene Chromium-Version", () => {
   const prefix = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)";
   const userAgent = `${prefix} Platzhirsch/0.1.0 Chrome/148.0.7778.10 Electron/42.0.0 Safari/537.36`;
