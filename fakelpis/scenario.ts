@@ -25,10 +25,13 @@ export interface Scenario {
   readonly serverClockOffsetMs: number;
   readonly opensInSec: number;
   readonly openingAlignment?: "minute" | "exact";
+  readonly processingMsBeforeDate?: number | readonly [number, number];
   readonly latency: {
     readonly normalMs: readonly number[];
     readonly atOpeningMs: readonly number[];
     readonly spikeSec: number;
+    readonly forwardShare?: number;
+    readonly forwardExtraMsAfterOpening?: number;
   };
   readonly session: {
     readonly ttlSec: number;

@@ -8,7 +8,7 @@ import {
 import { inspectionScript, type Inspection } from "../core/lpis/exploration-dom.js";
 import { texts } from "../renderer/texte.js";
 import type { ExplorationCommand, ExplorationReport, ExplorationState } from "../shared/exploration.js";
-import { anonymize } from "./exploration-anonymizer.js";
+import { anonymizeHost } from "./exploration-anonymizer.js";
 import { canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, lpisEntry } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -136,21 +136,19 @@ export function attachExploration(window: BrowserWindow): void {
   let invalidReport = false;
   const hosts = new Map<string, ExplorationReport["hosts"][number]>();
 
-  function recordHost(value: string, allowed: boolean): void {
-    const hostname = URL.parse(value)?.hostname;
-    if (hostname && hosts.size < 256) {
-      const host = anonymize(hostname);
+  function rememberHost(hostname: string, allowed: boolean): void {
+    const host = anonymizeHost(hostname);
+    if (hosts.size < 256) {
       hosts.set(`${host}:${allowed}`, { host, allowed });
     }
   }
 
-  const ready = loaded.then((stored) => {
-    report = stored;
-    canProbeRestart = stored.snapshots.some(({ page }) => page === "plan");
-    for (const host of stored.hosts) {
-      hosts.set(`${host.host}:${host.allowed}`, host);
+  function recordHost(value: string, allowed: boolean): void {
+    const hostname = URL.parse(value)?.hostname;
+    if (hostname) {
+      rememberHost(hostname, allowed);
     }
-  }).catch(() => { invalidReport = true; });
+  }
 
   browser.webRequest.onBeforeRequest((details: {
     url: string;
@@ -184,6 +182,28 @@ export function attachExploration(window: BrowserWindow): void {
       return result;
     },
   };
+
+  const ready = loaded.then(async (stored) => {
+    // Ältere Zwischenstände können Planwerte und unmaskierte Hosts enthalten.
+    const snapshots = await Promise.all(stored.snapshots.map(async (snapshot) => {
+      if (snapshot.page !== "plan") {
+        return snapshot;
+      }
+      const projection = await transport.inspect(snapshot.html);
+      if (!projection.studyPlan || projection.html === null) {
+        throw new Error("Invalid stored study plan");
+      }
+      return { ...snapshot, html: projection.html };
+    }));
+    for (const { host, allowed } of stored.hosts) {
+      rememberHost(host, allowed);
+    }
+    report = { ...stored, snapshots, hosts: [...hosts.values()] };
+    canProbeRestart = snapshots.some(({ page }) => page === "plan");
+    if (JSON.stringify(report) !== JSON.stringify(stored)) {
+      await saveReport(reportPath, report);
+    }
+  }).catch(() => { invalidReport = true; });
 
   function openLogin(): Promise<string | undefined> {
     return new Promise((resolve) => {
@@ -255,7 +275,6 @@ export function attachExploration(window: BrowserWindow): void {
     if (!command || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) {
       return state("error");
     }
-    let names: readonly string[] = [];
     try {
       await ready;
       if (invalidReport) {
@@ -272,10 +291,9 @@ export function attachExploration(window: BrowserWindow): void {
         let result: ExplorationState["result"];
         switch (command.action) {
           case "login": {
-            names = command.names;
             sessionRoot = await openLogin();
             if (sessionRoot) {
-              const tour = await runReadOnlyTour(sessionRoot, names, transport);
+              const tour = await runReadOnlyTour(sessionRoot, command.names, transport);
               report = { ...report, ...tour, probes: {} };
               canProbeRestart = false;
               idleStart = { wall: Date.now(), monotonic: performance.now() };
@@ -312,18 +330,10 @@ export function attachExploration(window: BrowserWindow): void {
               filters: [{ name: texts.exploration.fileType, extensions: ["json"] }],
             });
             if (!destination.canceled && destination.filePath) {
-              await saveReport(destination.filePath, report);
+              await saveReport(destination.filePath, { ...report, hosts: [...hosts.values()] });
               return state("saved");
             }
             return state();
-          }
-        }
-        if (names.length > 0) {
-          const observed = [...hosts.values()];
-          hosts.clear();
-          for (const { host, allowed } of observed) {
-            const safe = anonymize(host, names);
-            hosts.set(`${safe}:${allowed}`, { host: safe, allowed });
           }
         }
         report = { ...report, hosts: [...hosts.values()] };

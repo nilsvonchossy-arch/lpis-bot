@@ -1,0 +1,46 @@
+SHA: 0653ae906f8ecd373af1690339b1c3f48e5820da
+Befehl: FAKELPIS_ALLOW_SKIP_TCP=1 npm run test:coverage
+node --version: v26.13.1
+Exitcode: 0
+Quellen: unverändertes git archive von 0653ae9. node_modules aus agent/worker-1 per Symlink, Lockfiles bytegleich.
+
+
+> lpis-bot@0.1.0 test:coverage
+> vitest run --coverage
+
+
+ RUN  v5.1.1 /tmp/lb12.8vDI2H/ac27-0653ae9
+      Coverage enabled with v8
+
+
+ Test Files  21 passed (21)
+      Tests  572 passed | 1 skipped (573)
+   Start at  00:23:19
+   Duration  2.17s (transform 36%, tests 27%, import 24%, worker 14%)
+
+    Isolate  21 workers spawned · ~247ms startup each (spawn + environment, per file)
+             at least ~493ms faster with isolate: false — reuses workers across files instead of one per file
+
+ % Coverage report from v8
+-------------------|---------|----------|---------|---------|-------------------
+File               | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
+-------------------|---------|----------|---------|---------|-------------------
+All files          |   99.06 |    95.68 |   98.36 |   99.16 |
+ core/clock        |     100 |    97.43 |     100 |     100 |
+  clock-math.ts    |     100 |    98.75 |     100 |     100 | 102
+  clock-service.ts |     100 |     93.1 |     100 |     100 | 73,132
+ core/engine       |     100 |    98.79 |     100 |     100 |
+  fire-loop.ts     |     100 |    98.14 |     100 |     100 | 30
+  job-machine.ts   |     100 |    98.82 |     100 |     100 | 298
+ core/lpis         |   97.84 |    93.24 |   96.55 |   98.02 |
+  course-page.ts   |   97.97 |    86.02 |     100 |   97.56 | 87,100
+  ...ration-dom.ts |      25 |      100 |      50 |      25 | 10-12
+  ...projection.ts |   99.01 |    93.63 |    92.3 |     100 | ...01,113,127,162
+-------------------|---------|----------|---------|---------|-------------------
+
+=============================== Coverage summary ===============================
+Statements   : 99.06% ( 636/642 )
+Branches     : 95.68% ( 554/579 )
+Functions    : 98.36% ( 120/122 )
+Lines        : 99.16% ( 592/597 )
+================================================================================

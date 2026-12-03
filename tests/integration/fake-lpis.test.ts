@@ -124,14 +124,76 @@ test("der Zähler erfasst Hinweg, Ankunft und Abschluss mit getrennten Latenzhä
   expect(fake.delays.slice(-4)).toEqual([5, 5, 15, 15]);
   expect(fake.getRequests().slice(-2)).toEqual([
     {
-      method: "GET", path, sessionId: base.split("/")[3], arrivedAtMs: fake.opensAtMs - 7.125,
+      method: "GET", path, sessionId: base.split("/")[3], forwardMs: 5, processingMs: 0, arrivedAtMs: fake.opensAtMs - 7.125,
       relativeToOpeningMs: -7.125, completedAtMs: fake.opensAtMs - 2.125, inFlightAtArrival: 1,
     },
     {
-      method: "GET", path, sessionId: base.split("/")[3], arrivedAtMs: fake.opensAtMs + 32.375,
+      method: "GET", path, sessionId: base.split("/")[3], forwardMs: 15, processingMs: 0, arrivedAtMs: fake.opensAtMs + 32.375,
       relativeToOpeningMs: 32.375, completedAtMs: fake.opensAtMs + 47.375, inFlightAtArrival: 1,
     },
   ]);
+});
+
+const fixedRtt = { normalMs: [200, 200], atOpeningMs: [200, 200], spikeSec: 6 };
+
+test.each([
+  { name: "70/30 aus dem Szenario", startLatency: undefined, forwardMs: 140, returnMs: 60 },
+  { name: "30/70 über die Startoption", startLatency: { forwardShare: 0.3 }, forwardMs: 60, returnMs: 140 },
+  { name: "0/100", startLatency: { forwardShare: 0 }, forwardMs: 0, returnMs: 200 },
+  { name: "100/0", startLatency: { forwardShare: 1 }, forwardMs: 200, returnMs: 0 },
+])("teilt 200 ms RTT in $name", async ({ startLatency, forwardMs, returnMs }) => {
+  const fake = setup({ ...testScenario, latency: { ...fixedRtt, forwardShare: 0.7 } }, undefined, { latency: startLatency });
+  const path = courses(await login(fake));
+  const waitsBefore = fake.delays.length;
+  fake.moveTo(900);
+
+  const reply = await fake.request(path);
+  expect(reply.status).toBe(200);
+  expect(fake.delays.slice(waitsBefore)).toEqual([forwardMs, returnMs].filter((ms) => ms > 0));
+  const arrivedAtMs = fake.opensAtMs + 900 + forwardMs;
+  expect(fake.getRequests().at(-1)).toMatchObject({
+    forwardMs, arrivedAtMs, relativeToOpeningMs: 900 + forwardMs, completedAtMs: fake.opensAtMs + 1100,
+  });
+  expect(reply.headers.date).toBe(new Date(arrivedAtMs).toUTCString());
+});
+
+test("der Hinweg verlängert sich um 30 ms, sobald seine reguläre Ankunft die Öffnung erreicht", async () => {
+  const fake = setup({ ...testScenario, latency: fixedRtt }, undefined, { latency: { forwardExtraMsAfterOpening: 30 } });
+  const path = courses(await login(fake));
+  const waitsBefore = fake.delays.length;
+
+  fake.moveTo(-100.25);
+  expect((await fake.request(path)).body).toContain('value="anmelden" disabled');
+  fake.moveTo(-100);
+  expect((await fake.request(path)).body).toContain('value="anmelden">');
+  fake.moveTo(0);
+  expect((await fake.request(path)).body).toContain('value="anmelden">');
+
+  expect(fake.delays.slice(waitsBefore)).toEqual([100, 100, 130, 100, 130, 100]);
+  expect(fake.getRequests().slice(-3)).toMatchObject([
+    { forwardMs: 100, relativeToOpeningMs: -0.25, completedAtMs: fake.opensAtMs + 99.75 },
+    { forwardMs: 130, relativeToOpeningMs: 30, completedAtMs: fake.opensAtMs + 130 },
+    { forwardMs: 130, relativeToOpeningMs: 130, completedAtMs: fake.opensAtMs + 230 },
+  ]);
+});
+
+test("bei der Warteseite erreicht auch der letzte Antwortteil den Client nach dem kürzeren Rückweg", async () => {
+  const fake = setup({
+    ...testScenario,
+    latency: { ...fixedRtt, forwardShare: 0.7, forwardExtraMsAfterOpening: 30 },
+    faults: { ...testScenario.faults, busyPageSec: 1, queueInResponse: true },
+  });
+  const path = courses(await login(fake));
+  const waitsBefore = fake.delays.length;
+  fake.moveTo(0);
+
+  const reply = await fake.request(path);
+  expect(reply.body).toContain("Bitte warten");
+  expect(reply.body).toContain('class="b3k-data"');
+  expect(fake.delays.slice(waitsBefore)).toEqual([170, 60, 830]);
+  expect(fake.getRequests().at(-1)).toMatchObject({
+    forwardMs: 170, relativeToOpeningMs: 170, completedAtMs: fake.opensAtMs + 1060,
+  });
 });
 
 test("ein Reload vor der Öffnung erreicht mit halber RTT die offene Seite", async () => {
@@ -165,6 +227,56 @@ test("HEAD liefert die verschobene Serverzeit in ganzen HTTP-Sekunden", async ()
   expect(response.body).toBe("");
   expect(response.headers.date).toBe(new Date(initialClientTime + 2_350).toUTCString());
   expect(fake.getRequests()[0].arrivedAtMs).toBe(initialClientTime + 2_350);
+});
+
+test.each(["HEAD", "GET"])("%s stempelt Date 15 ms nach der erfassten Ankunft", async (method) => {
+  const useStartOption = method === "HEAD";
+  const fake = setup(
+    { ...testScenario, latency: fixedRtt, processingMsBeforeDate: useStartOption ? 5 : 15 },
+    undefined,
+    useStartOption ? { processingMsBeforeDate: 15 } : {},
+  );
+  const path = method === "HEAD" ? "/" : courses(await login(fake));
+  const waitsBefore = fake.delays.length;
+  // Ankunft vor dem Sekundenwechsel, Date nach dem Sekundenwechsel.
+  fake.moveTo(-110);
+  const response = await fake.request(path, method);
+
+  const arrivedAtMs = fake.opensAtMs - 10;
+  expect(response.status).toBe(200);
+  expect(response.headers.date).toBe(new Date(arrivedAtMs + 15).toUTCString());
+  expect(response.headers.date).not.toBe(new Date(arrivedAtMs).toUTCString());
+  expect(fake.delays.slice(waitsBefore)).toEqual([100, 15, 100]);
+  expect(fake.getRequests().at(-1)).toMatchObject({
+    method, path, forwardMs: 100, processingMs: 15, arrivedAtMs,
+    relativeToOpeningMs: -10, completedAtMs: fake.opensAtMs + 105,
+  });
+  if (method === "GET") {
+    expect(response.body).toContain('value="anmelden" disabled');
+  }
+});
+
+test("der Bereich von 0 bis 15 ms ist mit einem festen Seed reproduzierbar", async () => {
+  async function measure() {
+    let seed = 42;
+    const random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const fake = setup(testScenario, undefined, { processingMsBeforeDate: [0, 15], random });
+    for (let request = 0; request < 4; request++) {
+      await fake.request("/", "HEAD");
+    }
+    return fake.getRequests().map(({ processingMs }) => processingMs);
+  }
+
+  const observed = await measure();
+  expect(await measure()).toEqual(observed);
+  expect(new Set(observed).size).toBe(4);
+  for (const ms of observed) {
+    expect(ms).toBeGreaterThanOrEqual(0);
+    expect(ms).toBeLessThanOrEqual(15);
+  }
 });
 
 test("das Szenario steuert Warteseite, Dialog und erste simulierte Ablehnung", async () => {

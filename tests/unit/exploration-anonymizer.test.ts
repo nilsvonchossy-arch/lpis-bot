@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { anonymize } from "../../src/main/exploration-anonymizer.js";
+import { anonymize, anonymizeHost } from "../../src/main/exploration-anonymizer.js";
 
 test("ersetzt Namen, Matrikelnummer, Mailadresse und beide Sessionsegmente", () => {
   const text = '<p>Beispiel Person (h00000001), demo@example.invalid</p><a href="/kdcs/DEMO-INSTANZ/DEMO-SESSION/DLVO?SPP=900001">';
@@ -34,4 +34,17 @@ test("erhält andere Wörter und ersetzt wiederholte Angaben konsistent", () => 
   const result = anonymize("Modellname Demo Demo / 9001", ["Demo", " "]);
   expect(result).toBe("Modellname NAME NAME / 9001");
   expect(anonymize(result, ["Demo"])).toBe(result);
+});
+
+test.each([
+  ["lpis.wu.ac.at", "lpis.wu.ac.at"],
+  ["LOGIN.MICROSOFTONLINE.COM", "login.microsoftonline.com"],
+  ["short.wu.ac.at", "short.wu.ac.at"],
+  ["logincdn.msauth.net", "logincdn.msauth.net"],
+  ["demo-person.example.invalid", "HOST-MASKIERT"],
+  ["demo-person.login.microsoftonline.com", "HOST-MASKIERT"],
+  ["login.microsoftonline.com.example.invalid", "HOST-MASKIERT"],
+  ["127.0.0.1", "HOST-MASKIERT"],
+])("maskiert Hostnamen für S-09 anhand bekannter Diensthosts (%s)", (host, expected) => {
+  expect(anonymizeHost(host)).toBe(expected);
 });

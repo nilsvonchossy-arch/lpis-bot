@@ -107,7 +107,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     return result;
   }
 
-  function project(node: InspectNode): string {
+  function project(node: InspectNode, studyPlan: boolean, inPlanTable = false): string {
     if (node.nodeType === textNode) {
       // Abstände erhalten, damit benachbarte Beschriftungen getrennt bleiben.
       return escape(safeText(node.textContent ?? "") || " ");
@@ -119,7 +119,17 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     const attributeText = attributes(node)
       .map(([name, value]) => ` ${name}="${escape(value)}"`)
       .join("");
-    const children = Array.from(node.childNodes, project).join("");
+    const planTable = tag === "table" ? studyPlan && hasClass(node, "b3k-data") : inPlanTable;
+    let column = 0;
+    const children = Array.from(node.childNodes, (child) => {
+      if (planTable && tag === "tr" && isElement(child) && child.localName === "td") {
+        column++;
+        if (column === 2 || column === 3) {
+          return "<td>DEMO-ANGABE</td>";
+        }
+      }
+      return project(child, studyPlan, planTable);
+    }).join("");
     return voidTags.has(tag) ? `<${tag}${attributeText}>` : `<${tag}${attributeText}>${children}</${tag}>`;
   }
 
@@ -139,7 +149,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
 
   function inspectFragment(fragment: InspectNode): Inspection {
     const links: Inspection["links"][number][] = [];
-    const captured: string[] = [];
+    const captured: InspectElement[] = [];
     let planForm = false;
     let dataTable = false;
 
@@ -168,10 +178,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
 
       const capture = form || table || hasClass(node, "b3k_alert_content");
       if (capture && !inCapture) {
-        const projected = project(node);
-        if (projected) {
-          captured.push(projected);
-        }
+        captured.push(node);
       }
       for (const child of node.childNodes) {
         walk(child, action, inCapture || capture);
@@ -179,11 +186,13 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     }
 
     walk(fragment, false, false);
+    const studyPlan = planForm && dataTable;
+    const projected = captured.map((node) => project(node, studyPlan)).join("");
     return {
-      studyPlan: planForm && dataTable,
+      studyPlan,
       links,
-      html: captured.length > 0
-        ? `<!doctype html><html lang="de"><head><meta charset="utf-8"></head><body>${captured.join("")}</body></html>`
+      html: projected
+        ? `<!doctype html><html lang="de"><head><meta charset="utf-8"></head><body>${projected}</body></html>`
         : null,
     };
   }
