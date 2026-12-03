@@ -95,8 +95,8 @@ function get(browser: Session, url: string): Promise<ReadResponse> {
       const htmlPage = typeof type === "string" && /^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(type);
       const sessionPage = url.startsWith("https://lpis.wu.ac.at/kdcs/");
       if (status !== 200 || !htmlPage || !sessionPage) {
-        response.resume();
         resolve({ status });
+        request.abort();
         return;
       }
 
