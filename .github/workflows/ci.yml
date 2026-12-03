@@ -21,7 +21,9 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       - run: npm run typecheck
-      - run: npm test
+      # Abdeckung src/core >= 90 % Zeilen (AC-27, Schwelle in vitest.config.ts).
+      - run: npm run test:coverage
+      - run: npm run check:no-any
       - run: npm run test:imports
 
   electron-smoke:

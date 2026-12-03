@@ -98,7 +98,8 @@ function bestOverlap(intervals: readonly OffsetBounds[]): { readonly count: numb
       count -= 1;
     }
   }
-  return { count: best, bounds: regions.length === 1 ? regions[0] : null };
+  const [only, ...more] = regions;
+  return { count: best, bounds: only && more.length === 0 ? only : null };
 }
 
 /** Schneidet die Einzelintervalle für den Server-Offset. */
@@ -124,16 +125,14 @@ export function httpDateBounds(samples: readonly HttpDateSample[]): HttpDateBoun
 }
 
 function medianTrip(trips: readonly number[]): number {
-  if (trips.length === 0) {
+  const sorted = [...trips].sort((left, right) => left - right);
+  const upper = sorted[Math.floor(sorted.length / 2)];
+  const lower = sorted[Math.ceil(sorted.length / 2) - 1];
+  if (upper === undefined || lower === undefined) {
     return clockConfig.defaultTrip;
   }
-
-  const sorted = [...trips].sort((left, right) => left - right);
-  const middle = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 0) {
-    return (sorted[middle - 1] + sorted[middle]) / 2;
-  }
-  return sorted[middle];
+  // Bei ungerader Anzahl fallen beide Indizes auf die Mitte.
+  return (lower + upper) / 2;
 }
 
 function bestNtpSample(samples: readonly NtpSample[]): NtpSample | undefined {
