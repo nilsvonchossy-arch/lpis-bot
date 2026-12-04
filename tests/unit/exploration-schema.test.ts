@@ -1,0 +1,208 @@
+import { readFileSync } from "node:fs";
+import { createContext, Script } from "node:vm";
+import { describe, expect, test } from "vitest";
+import {
+  emptyExport, exportSpec, limits, parseExport, parseStructure, saturate, schemaWords, toJsonSchema, vocabulary,
+  type ExplorationExportV3, type PageStructure,
+} from "../../src/shared/exploration-schema.js";
+
+/** LB-33 T1 (Schema-Test), T2 (Vokabeltest) und T7 statisch (alter Pfad nicht importiert). */
+
+const form = {
+  placement: "inside-row", prefix: { source: "name", class: "other", other: { length: 5, classes: ["upper"], separator: "underscore", suffix: "digits", submitLabel: "eintragen" } },
+  method: "post", actionRoute: "DLVO", submits: 1, hiddenInputs: 2, seedInput: true,
+} as const;
+const structure: PageStructure = {
+  page: "course", detected: "course",
+  counts: { tables: 1, dataTables: 1, rows: 2, courseRows: 1, forms: 1, submitElements: 1, links: 2, scripts: 0, iframes: 0 },
+  linksTo: { course: 0, exam: 0, numberEntry: 0 },
+  headers: ["lv-nr", "plaetze"], otherHeaders: 1, metaRefresh: false, busyIndicator: false,
+  alerts: ["WAITLISTED"], alertsTruncated: false,
+  rows: [{
+    index: 1, kind: "course-row",
+    lvId: { anchor: true, shape: "4d", references: 3, places: ["anchor", "ver-id-text", "form-name"] },
+    capacity: { cell: true, entry: true, entries: 1, counterFormat: true, waitlistCounter: true, cellLabel: "none", extraContent: false },
+    timestamp: { present: true, format: "ab-exact" },
+    forms: [form], formsTruncated: false,
+    submits: [{ tag: "input", type: "submit", label: "eintragen", labelSource: "value", ariaLabel: "absent", disabled: false, inForm: true, formPrefix: "other" }],
+    submitsTruncated: false, linkAction: false,
+    actionCellTokens: [{ token: "abmeld", element: "span" }], actionCellTokensTruncated: false,
+  }],
+  rowsTruncated: false,
+  outsideForms: [{ ...form, placement: "outside", prefix: { source: "name", class: "WLDEL" } }], outsideFormsTruncated: false,
+};
+const sample: ExplorationExportV3 = {
+  ...emptyExport,
+  pages: [{ page: "plan", result: "captured" }, { page: "course", result: "captured" }],
+  structures: [structure],
+  probes: { restart: { result: "direct", minutesSinceLogin: 1, durationMs: 100, sessionPathChanged: true } },
+  network: [{ hostClass: "lpis", allowed: true, count: 3 }, { hostClass: "other", allowed: false, count: 1 }],
+  login: { steps: 2, hostClasses: ["lpis", "microsoft-login"], truncated: false },
+};
+
+/** Alle Pfade zu Objekten im Beispiel (für Mutationen auf jeder Ebene). */
+function objectPaths(value: unknown, path: (string | number)[] = []): (string | number)[][] {
+  if (Array.isArray(value)) return value.flatMap((item, index) => objectPaths(item, [...path, index]));
+  if (typeof value === "object" && value !== null) {
+    return [path, ...Object.entries(value).flatMap(([key, item]) => objectPaths(item, [...path, key]))];
+  }
+  return [];
+}
+function leafPaths(value: unknown, path: (string | number)[] = []): { path: (string | number)[]; value: unknown }[] {
+  if (Array.isArray(value)) return value.flatMap((item, index) => leafPaths(item, [...path, index]));
+  if (typeof value === "object" && value !== null) return Object.entries(value).flatMap(([key, item]) => leafPaths(item, [...path, key]));
+  return [{ path, value }];
+}
+const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+function at(root: unknown, path: (string | number)[]): Record<string | number, unknown> {
+  return path.reduce<unknown>((node, key) => (node as Record<string | number, unknown>)[key], root) as Record<string | number, unknown>;
+}
+
+describe("T1 Schema-Test", () => {
+  test("JSON Schema: jedes Objekt hat additionalProperties false und required", () => {
+    const objects: unknown[] = [];
+    const visit = (node: unknown) => {
+      if (Array.isArray(node)) node.forEach(visit);
+      else if (typeof node === "object" && node !== null) {
+        const record = node as Record<string, unknown>;
+        if (record.type === "object") objects.push(record);
+        Object.values(record).forEach(visit);
+      }
+    };
+    visit(toJsonSchema());
+    expect(objects.length).toBeGreaterThanOrEqual(15);
+    for (const schema of objects) {
+      expect(schema).toMatchObject({ additionalProperties: false, required: expect.any(Array), properties: expect.any(Object) });
+    }
+    expect(JSON.stringify(toJsonSchema())).not.toMatch(/"type":"string"(?!,"enum")/);
+  });
+
+  test("gültiges Beispiel wird angenommen und als frische Kopie geliefert", () => {
+    const result = parseExport(sample);
+    expect(result).toEqual({ ok: true, value: sample });
+    if (result.ok) {
+      expect(result.value).not.toBe(sample);
+      expect(result.value.structures[0]).not.toBe(sample.structures[0]);
+    }
+    expect(parseStructure(structure).ok).toBe(true);
+  });
+
+  const paths = objectPaths(sample);
+  test("Mutationspfade decken alle Objektebenen ab", () => expect(paths.length).toBeGreaterThanOrEqual(20));
+
+  test.each(paths.map((path) => [path.join(".") || "$", path] as const))("zusätzliches Feld bei %s → rot", (_name, path) => {
+    const mutated = clone(sample);
+    at(mutated, path).zusatz = "Mira Fiktiv";
+    expect(parseExport(mutated).ok).toBe(false);
+  });
+
+  test.each(paths.map((path) => [path.join(".") || "$", path] as const))("verbotene Schlüssel bei %s → rot", (_name, path) => {
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      const mutated = clone(sample);
+      Object.defineProperty(at(mutated, path), key, { value: {}, enumerable: true, configurable: true, writable: true });
+      expect(parseExport(mutated).ok, key).toBe(false);
+    }
+  });
+
+  const leaves = leafPaths(sample);
+  test.each(leaves.map(({ path, value }) => [path.join("."), path, value] as const))("Blatt %s: Marker, Zahl außerhalb, falscher Typ → rot", (_name, path, value) => {
+    const replacements: unknown[] = typeof value === "string"
+      ? ["Mira Fiktiv", `${value} `, value.toUpperCase() === value ? `${value}x` : value.toUpperCase(), 1, null]
+      : typeof value === "number"
+        ? [-1, value + 0.5, limits.probeDurationMs + 1, "1", Number.NaN, null]
+        : ["true", 1, null];
+    for (const replacement of replacements) {
+      const mutated = clone(sample);
+      at(mutated, path.slice(0, -1))[path[path.length - 1]] = replacement;
+      expect(parseExport(mutated).ok, `${String(replacement)}`).toBe(false);
+    }
+  });
+
+  test("Arrays: über der Grenze, Lücke, Duplikat in Mengen, fehlendes Pflichtfeld → rot", () => {
+    const tooMany = clone(sample);
+    (tooMany as unknown as { structures: unknown[] }).structures = Array.from({ length: limits.structures + 1 }, () => structure);
+    expect(parseExport(tooMany).ok).toBe(false);
+    const sparse = clone(sample) as unknown as { pages: unknown[] };
+    sparse.pages = [sample.pages[0], , sample.pages[1]]; // eslint-disable-line no-sparse-arrays
+    expect(parseExport(sparse).ok).toBe(false);
+    const duplicate = clone(sample) as unknown as { structures: { headers: string[] }[] };
+    duplicate.structures[0].headers = ["lv-nr", "lv-nr"];
+    expect(parseExport(duplicate).ok).toBe(false);
+    const missing = clone(sample) as unknown as Record<string, unknown>;
+    delete missing.network;
+    expect(parseExport(missing).ok).toBe(false);
+    const extraIndex = clone(sample) as unknown as { pages: unknown[] & { extra?: string } };
+    extraIndex.pages.extra = "Mira";
+    expect(parseExport(extraIndex).ok).toBe(false);
+  });
+
+  test("Getter, Klasseninstanzen und JSON-__proto__ → rot; Objekte aus anderem Realm → angenommen", () => {
+    const getter = clone(sample) as unknown as Record<string, unknown>;
+    Object.defineProperty(getter, "rejectedStructures", { get: () => 0, enumerable: true });
+    expect(parseExport(getter).ok).toBe(false);
+    class Report { constructor() { Object.assign(this, clone(sample)); } }
+    expect(parseExport(new Report()).ok).toBe(false);
+    expect(parseExport(JSON.parse(`{"__proto__":{"x":1},${JSON.stringify(sample).slice(1)}`)).ok).toBe(false);
+    const foreign: unknown = new Script(`(${JSON.stringify(sample)})`).runInContext(createContext({}));
+    expect(parseExport(foreign)).toEqual({ ok: true, value: sample });
+  });
+
+  test("probes: nur Schlüssel der Probe-Liste, Dauer im 100-ms-Raster", () => {
+    const unknownProbe = clone(sample) as unknown as { probes: Record<string, unknown> };
+    unknownProbe.probes.mira = sample.probes.restart;
+    expect(parseExport(unknownProbe).ok).toBe(false);
+    const offGrid = clone(sample) as unknown as { probes: { restart: { durationMs: number } } };
+    offGrid.probes.restart.durationMs = 150;
+    expect(parseExport(offGrid).ok).toBe(false);
+    expect(saturate(24, 0, limits.probeDurationMs, limits.probeDurationStep)).toBe(0);
+    expect(saturate(151, 0, limits.probeDurationMs, limits.probeDurationStep)).toBe(200);
+    expect(saturate(10 ** 9, 0, limits.probeDurationMs, limits.probeDurationStep)).toBe(limits.probeDurationMs);
+    expect(saturate(37.02, 0, limits.probeMinutes)).toBe(37);
+    expect(saturate(Number.NaN, 0, limits.probeMinutes)).toBe(0);
+  });
+});
+
+describe("T2 Vokabular", () => {
+  test("Schema-Wörter enthalten nur feste Vokabeln, keine Ziffernfolgen oder Leerzeichen", () => {
+    const words = [...schemaWords()];
+    expect(words.length).toBeGreaterThan(100);
+    for (const word of words) {
+      expect(word).toMatch(/^[A-Za-z\d][A-Za-z\d-]*$/);
+      expect(word).not.toMatch(/\d{2}/);
+    }
+    expect(new Set(Object.values(vocabulary).flat()).size).toBeLessThan(words.length);
+  });
+
+  test("exportSpec hat schemaVersion 3 als Konstante", () => {
+    expect(toJsonSchema(exportSpec)).toMatchObject({ properties: { schemaVersion: { const: 3 } } });
+    expect(parseExport({ ...sample, schemaVersion: 2 }).ok).toBe(false);
+  });
+});
+
+describe("T7 statisch: der Exportpfad importiert den alten Masken- und Anonymizer-Pfad nicht", () => {
+  const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+  const imports = (source: string) => [...source.matchAll(/^import\s+(type\s+)?\{([^}]*)\}\s+from\s+"([^"]+)";/gm)]
+    .map(([, typeOnly, names, from]) => ({
+      from,
+      names: names.split(",").map((name) => name.trim()).filter(Boolean).filter((name) => !typeOnly && !name.startsWith("type ")),
+    }));
+  const allowed: Record<string, readonly string[]> = {
+    "./exploration-anonymizer.js": ["hostClass", "observeProbe", "observeAlert"],
+    "../core/lpis/exploration-dom.js": [],
+    "../core/lpis/exploration-projection.js": [],
+  };
+  test.each(["src/main/exploration-electron.cts", "src/main/exploration-tour.ts"])("%s", (path) => {
+    const found = imports(read(path));
+    expect(found.length).toBeGreaterThan(2);
+    for (const { from, names } of found) {
+      const permitted = allowed[from];
+      if (permitted) expect(names.filter((name) => !permitted.includes(name)), `${path} ← ${from}`).toEqual([]);
+    }
+    expect(read(path)).not.toMatch(/\b(?:anonymize|anonymizeHost|anonymizeLoginUrl|maskHostNumbers|inspectionScript|inspectionWithObservationsScript|beginProjectionExport|endProjectionExport|createInspector)\b/);
+  });
+  test("Gegenprobe: ein eingefügter anonymize-Import wird erkannt", () => {
+    const source = `import { anonymize, observeProbe } from "./exploration-anonymizer.js";\n`;
+    const [{ names }] = imports(source);
+    expect(names.filter((name) => !allowed["./exploration-anonymizer.js"].includes(name))).toEqual(["anonymize"]);
+  });
+});

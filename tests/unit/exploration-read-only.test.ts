@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { Script } from "node:vm";
 import { expect, test } from "vitest";
-import { inspectionScript, type Inspection } from "../../src/core/lpis/exploration-dom.js";
+import { inspectionScript } from "../../src/core/lpis/exploration-dom.js";
+import { createStructureCollector, type CollectedPage } from "../../src/core/lpis/exploration-structure.js";
+import { limits, vocabulary } from "../../src/shared/exploration-schema.js";
 import {
   canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, lpisEntry, readOnlyUrl,
 } from "../../src/main/exploration-policy.js";
@@ -9,7 +11,8 @@ import { probeIdleSession, probeSession, runReadOnlyTour, type ReadRequest, type
 
 const root = "https://lpis.wu.ac.at/kdcs/DEMO-INSTANZ/DEMO-SESSION/";
 const fixture = readFileSync(new URL("../fixtures/lpis/synthetisch/studienplan.html", import.meta.url), "utf8");
-const study: Inspection = { studyPlan: true, html: fixture, links: [] };
+const emptyStructure = createStructureCollector(vocabulary, limits).collect({ nodeType: 11, textContent: null, childNodes: [] }).structure;
+const study: CollectedPage = { navigation: { studyPlan: true, links: [], alertTexts: [] }, structure: emptyStructure };
 
 test.each([
   ["course", "DLVO?ASPP=12;SPP=900001"],
@@ -103,7 +106,7 @@ test("behandelt Skript- und Formularmarkup als Text im Template", () => {
 test("der Rundgang sendet nur zugelassene GETs ohne Body und folgt keinem Redirect", async () => {
   const requests: ReadRequest[] = [];
   const inspected: string[] = [];
-  const result = await runReadOnlyTour(root, ["Beispiel Person"], {
+  const result = await runReadOnlyTour(root, {
     async request(request) {
       requests.push(request);
       if (request.url.endsWith("SPP=900003")) {
@@ -111,9 +114,9 @@ test("der Rundgang sendet nur zugelassene GETs ohne Body und folgt keinem Redire
       }
       return { status: 200, html: request.url === root ? fixture : "<p>Beispiel Person h00000001</p>" };
     },
-    async inspect(html) {
+    async collect(html) {
       inspected.push(html);
-      return html === fixture ? { ...study, links: [
+      return html === fixture ? { ...study, navigation: { ...study.navigation, alertTexts: ["Beispiel Person"], links: [
         { page: "course", href: "DLVO?SPP=900001" },
         { page: "course", href: "DLVO?SPP=900001" },
         { page: "course", href: "DLVO?SPP=900002" },
@@ -121,7 +124,7 @@ test("der Rundgang sendet nur zugelassene GETs ohne Body und folgt keinem Redire
         { page: "course", href: "DLVO?SPP=900004" },
         { page: "exam", href: "GP?SPP=900001;action=anmelden" },
         { page: "number-entry", href: "Nummerneingabe" },
-      ] } : { html, links: [], studyPlan: false };
+      ] } } : { navigation: { studyPlan: false, links: [], alertTexts: [] }, structure: emptyStructure };
     },
   });
   expect(requests).toEqual(["", "DLVO?SPP=900001", "DLVO?SPP=900002", "DLVO?SPP=900003", "Nummerneingabe"]
@@ -129,8 +132,9 @@ test("der Rundgang sendet nur zugelassene GETs ohne Body und folgt keinem Redire
   expect(inspected).toHaveLength(4);
   expect(result.pages).toContainEqual({ page: "exam", result: "blocked" });
   expect(result.pages).toContainEqual({ page: "course", result: "unavailable" });
-  expect(result.snapshots).toHaveLength(4);
-  expect(result.snapshots[1].html).toBe("<p>NAME MATRIKELNUMMER</p>");
+  expect(result.structures).toHaveLength(4);
+  expect(result.structures[0].alerts).toEqual(["UNCLEAR"]);
+  expect(JSON.stringify(result)).not.toMatch(/Beispiel|Person|h00000001|900001|DLVO|"href"|alertTexts|navigation/);
 });
 
 test("beobachtet einen stillen Re-Login anhand reiner GET-Redirects", async () => {
@@ -147,7 +151,7 @@ test("beobachtet einen stillen Re-Login anhand reiner GET-Redirects", async () =
       visited.push(url);
       return routes.get(url) ?? { status: 404 };
     },
-    async inspect(html) {
+    async collect(html) {
       expect(html).toBe(fixture);
       return study;
     },
@@ -163,7 +167,7 @@ test("prüft die bisherige Session ohne erneuten Login", async () => {
       requests.push(request);
       return { status: 302, location: "https://login.microsoftonline.com/demo" };
     },
-    async inspect() { throw new Error("Unexpected HTML"); },
+    async collect() { throw new Error("Unexpected HTML"); },
   });
   expect(requests).toEqual([{ url: root, method: "GET", redirect: "manual" }]);
   expect(result).toBe("expired");

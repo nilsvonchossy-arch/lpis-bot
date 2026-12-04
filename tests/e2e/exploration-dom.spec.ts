@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { chromium, expect, test, type Browser } from "./riegel.js";
 import { inspectionWithObservationsScript, type InspectionWithObservations } from "../../src/core/lpis/exploration-dom.js";
 import type { Inspection } from "../../src/core/lpis/exploration-projection.js";
+import { structureScript, type CollectedPage } from "../../src/core/lpis/exploration-structure.js";
+import { emptyExport, parseExport, parseStructure, schemaWords } from "../../src/shared/exploration-schema.js";
 
 // D-024: In-Page-Hülle im echten Chromium (Playwright 1.65.1) gegen synthetische Fixtures, ohne jsdom.
 const fixtures = ["studienplan", "lv-offen", "lv-gebucht", "lv-gesperrt"] as const;
@@ -28,7 +30,7 @@ test.afterAll(async () => {
   await browser?.close();
 });
 
-async function inspectInApp(html: string, script = inspectionWithObservationsScript(html)) {
+async function inspectInApp<T = Inspection>(html: string, script = inspectionWithObservationsScript(html)) {
   const page = await browser.newPage();
   const appUrl = "https://platzhirsch-app.invalid/";
   const requests: string[] = [];
@@ -66,7 +68,7 @@ async function inspectInApp(html: string, script = inspectionWithObservationsScr
   });
   await page.goto(appUrl);
   const urlBefore = page.url();
-  const result: Inspection = await page.evaluate(script);
+  const result = await page.evaluate(script) as T;
   await page.waitForTimeout(300);
   const observed = await page.evaluate(() => ({
     events: Reflect.get(window, "__events") as string[],
@@ -185,3 +187,38 @@ test("Aktionszellen erfassen nur Token in passivem Text und passiven spans", asy
   expect(requests).toEqual([]);
   expect(urlBefore).toBe(urlAfter);
 });
+
+// LB-33 T6 (D-093): der Struktur-Collector im echten Chromium-Parser, mit derselben Instrumentierung.
+const words = schemaWords();
+const foreignWords = (value: unknown): string[] => typeof value === "string" ? (words.has(value) ? [] : [value])
+  : Array.isArray(value) ? value.flatMap(foreignWords)
+  : typeof value === "object" && value !== null
+    ? Object.entries(value).flatMap(([key, item]) => [...(words.has(key) ? [] : [key]), ...foreignWords(item)])
+    : [];
+
+for (const name of fixtures) {
+  test(`Struktur ${name}: nur Schema-Vokabular, kein Submit, kein Klick, kein Netz, keine Navigation`, async () => {
+    const html = read(name) + hostile;
+    const { result, observed, requests, urlBefore, urlAfter } = await inspectInApp<CollectedPage>(html, structureScript(html));
+    expect(observed).toEqual({ events: [], fired: null, forms: 0, body: "", title: "App" });
+    expect(requests).toEqual([]);
+    expect(urlAfter).toBe(urlBefore);
+    const page = name === "studienplan" ? "plan" : "course";
+    const parsed = parseStructure({ ...result.structure, page, alerts: [], alertsTruncated: false });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parseExport({ ...emptyExport, structures: [parsed.value] }).ok).toBe(true);
+    expect(foreignWords(parsed.value)).toEqual([]);
+    expect(JSON.stringify(parsed.value)).not.toMatch(/window\.__fired|example\.invalid|DEMO-SEED|Test-LV|Lehrteam|9001|9002|900001|WS 2026/);
+    expect(parsed.value).toMatchObject({ metaRefresh: true, counts: { scripts: 1, iframes: 1 } });
+    expect(parsed.value.outsideForms).toContainEqual(expect.objectContaining({ placement: "outside", prefix: { source: "name", class: "WLDEL" } }));
+    expect(result.navigation.studyPlan).toBe(name === "studienplan");
+    if (name === "lv-offen") {
+      expect(parsed.value.detected).toBe("course");
+      expect(parsed.value.rows.map((row) => row.forms[0]?.prefix.class ?? "none")).toEqual(["none", "WLADD"]);
+      expect(parsed.value.rows[0]).toMatchObject({ linkAction: true, timestamp: { format: "bis-exact" } });
+      expect(parsed.value.rows[1].submits[0]).toMatchObject({ tag: "input", type: "submit", label: "eintragen" });
+    }
+  });
+}
+

@@ -72,7 +72,7 @@ async function loadCheckpoint(filename: string): Promise<LoadedCheckpoint> {
 }
 
 /** Schreibt Export oder Zwischenstand nur nach erfolgreicher Prüfung und nur die geprüfte Kopie (A2). */
-async function saveJson(filename: string, value: ExplorationExportV3 | Checkpoint): Promise<void> {
+export async function saveJson(filename: string, value: ExplorationExportV3 | Checkpoint): Promise<void> {
   const report = parseExport("schemaVersion" in value ? value : value.report);
   if (!report.ok) throw new ExportRejected();
   const content: ExplorationExportV3 | Checkpoint = "schemaVersion" in value
