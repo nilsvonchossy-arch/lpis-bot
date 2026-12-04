@@ -149,6 +149,39 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     expect(env.codes()).toContain(`job.attention.${reason}`);
   });
 
+  const holdingFailures = [
+    ["opening-changed", "Öffnung verschoben", { ok: true, value: groups(0, "register", false, opensAt + 60) }],
+    ["layout", "Tabelle weg", { ok: true, value: { kind: "NO_TABLE" } }],
+    ["lv-missing", "Wunsch-LV fehlt", { ok: true, value: { ...groups(0, null, false, opensAt), rowsByLv: {} } }],
+    ["network", "Netzfehler", { ok: false, error: { code: "io" } }],
+  ] as const;
+  test.each([
+    ...holdingFailures.map(([reason, name, page]) => ["HOLDING", reason, name, page] as const),
+    ...holdingFailures.map(([reason, name, page]) => ["FINAL_SYNC", reason, name, page] as const),
+  ])("N-2: %s-Reload prüft wie der Preflight: %s (%s) → NEEDS_ATTENTION, kein weiterer Request", async (phase, reason, _name, page) => {
+    let failedAt: number | null = null;
+    let clicks = 0;
+    const env = setup({
+      load: (index, _url, now) => {
+        // Preflight bei opensAt − 600; erster Keepalive 120 s später; FINAL_SYNC ab opensAt − 45.
+        const hit = phase === "HOLDING" ? index === 2 : now >= opensAt - 45;
+        if (hit && failedAt === null) failedAt = index;
+        return failedAt !== null ? page : { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) };
+      },
+      click: () => {
+        clicks += 1;
+        return { ok: true, value: groups(99, "unregister", true, opensAt) };
+      },
+    });
+    const report = await run(env);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason, from: phase } });
+    expect(env.codes()).toContain(`job.attention.${reason}`);
+    expect(failedAt).not.toBeNull();
+    expect(env.urls).toHaveLength((failedAt ?? 0) + 1);
+    expect(clicks).toBe(0);
+    expect(report.fire).toBeNull();
+  });
+
   test("Preflight bleibt trotz Erholung ausgeloggt → NEEDS_ATTENTION login", async () => {
     const env = setup({ load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : { kind: "LOGGED_OUT" } }) });
     const report = await run(env);

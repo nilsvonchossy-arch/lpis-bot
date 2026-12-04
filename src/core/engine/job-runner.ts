@@ -237,30 +237,45 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     step({ type: "problem", reason: "login" });
     return "failed";
   };
+  /**
+   * Prüfung einer schon geladenen Seite vor dem Feuern (Preflight, Keepalive, FINAL_SYNC; 04 §9, L5): Netzfehler,
+   * Layout, fehlende Wunsch-LV und verschobene Öffnung → NEEDS_ATTENTION (laut). Lädt selbst nichts (L3).
+   * Liefert die Seite, „logged-out“ (Erholung beim Aufrufer) oder null (Problem gemeldet).
+   */
+  const checkPage = (loaded: Result<PageSnapshot>, opensAt: Opening | null): Groups | "logged-out" | null => {
+    if (!loaded.ok) {
+      step({ type: "problem", reason: "network", details: loaded.error.code });
+      return null;
+    }
+    const snapshot = loaded.value;
+    if (snapshot.kind === "LOGGED_OUT") {
+      return "logged-out";
+    }
+    if (snapshot.kind !== "GROUPS") {
+      step({ type: "problem", reason: "layout", details: snapshot.kind });
+      return null;
+    }
+    if (!spec.groups.some((lv) => snapshot.rowsByLv[lv])) {
+      step({ type: "problem", reason: "lv-missing" });
+      return null;
+    }
+    if (opensAt !== null && snapshot.opensAt !== null && snapshot.opensAt !== opensAt) {
+      step({ type: "problem", reason: "opening-changed" });
+      return null;
+    }
+    return snapshot;
+  };
   /** Preflight-Prüfung der Seite; nach Erholung erneut. Liefert die Seite oder null (dann NEEDS_ATTENTION). */
   const preflight = async (opensAt: Opening | null): Promise<Groups | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const loaded = await gate.load(url);
-      if (loaded.ok && loaded.value.kind === "LOGGED_OUT") {
+      const checked = checkPage(await gate.load(url), opensAt);
+      if (checked === "logged-out") {
         if (!(await recover("login"))) {
           return null;
         }
         continue;
       }
-      if (!loaded.ok || loaded.value.kind !== "GROUPS") {
-        step({ type: "problem", reason: "layout" });
-        return null;
-      }
-      const snapshot = loaded.value;
-      if (!spec.groups.some((lv) => snapshot.rowsByLv[lv])) {
-        step({ type: "problem", reason: "lv-missing" });
-        return null;
-      }
-      if (opensAt !== null && snapshot.opensAt !== null && snapshot.opensAt !== opensAt) {
-        step({ type: "problem", reason: "opening-changed" });
-        return null;
-      }
-      return snapshot;
+      return checked;
     }
     step({ type: "problem", reason: "login" });
     return null;
@@ -324,12 +339,15 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (!step({ type: "preflightOk" })) {
         return;
       }
-      // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle und Öffnungszeit prüfen (04 §9).
+      // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle, Wunsch-LV, Öffnungszeit und Netz prüfen (04 §9, N-2).
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
       for (let next = clock.now() + timeline.keepaliveEvery; next < finalSyncAt(); next += timeline.keepaliveEvery) {
         await clock.sleepUntil(next);
-        const kept = await gate.load(url);
-        if (kept.ok && kept.value.kind === "LOGGED_OUT") {
+        const kept = checkPage(await gate.load(url), opensAt);
+        if (kept === null) {
+          return;
+        }
+        if (kept === "logged-out") {
           if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
             return;
           }
@@ -353,8 +371,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         }
       }
       sync = await clockService.measure();
-      const last = await gate.load(url);
-      if (last.ok && last.value.kind === "LOGGED_OUT") {
+      // Letzter Reload mit derselben Prüfung wie Preflight und Keepalive (N-2).
+      const last = checkPage(await gate.load(url), opensAt);
+      if (last === null) {
+        return;
+      }
+      if (last === "logged-out") {
         if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" }) || !step({ type: "finalSyncDue" })) {
           return;
         }
