@@ -25,6 +25,7 @@ export function el(localName: string, attributes: Record<string, string> = {}, c
     },
     attributes: Object.entries(attributes).map(([name, value]) => ({ name, value })),
     classList: (attributes.class ?? "").split(/\s+/).filter(Boolean),
+    getAttributeNames: () => Object.keys(attributes),
     getAttribute: (name) => attributes[name] ?? null,
     hasAttribute: (name) => name in attributes,
   };

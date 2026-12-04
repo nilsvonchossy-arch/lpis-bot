@@ -42,6 +42,7 @@ function element(localName: string, attributes: Record<string, string>, parent: 
       return childNodes.map((child) => child.textContent ?? "").join("");
     },
     classList: (attributes.class ?? "").split(/\s+/).filter(Boolean),
+    getAttributeNames: () => Object.keys(attributes),
     getAttribute: (name) => (Object.hasOwn(attributes, name) ? attributes[name] ?? null : null),
     hasAttribute: (name) => Object.hasOwn(attributes, name),
     click() {
