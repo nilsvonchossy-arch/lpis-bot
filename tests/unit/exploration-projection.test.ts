@@ -104,7 +104,7 @@ describe("Projektion", () => {
     expect(result.html).not.toMatch(/7 \/ 9|3 \/ 5|>2</);
   });
 
-  test("exportiert in 2.200 generierten Plantabellen keine synthetischen Personenmarker", () => {
+  test("entfernt Text- und Attributmarker aus 2.200 Plan-, LV-, GP- und unbekannten Tabellen", () => {
     let seed = 0x2103b055;
     const pick = (limit: number) => {
       seed ^= seed << 13;
@@ -112,59 +112,79 @@ describe("Projektion", () => {
       seed ^= seed << 5;
       return (seed >>> 0) % limit;
     };
-    const headings = ["LV-Nr.", "Typ", "Termin", "Plätze", "Status", "Note"];
-    const safeValues = ["9001", "PI", "Di 09:30", "19 / 25", "Angemeldet", "2"];
-    let qualified = 0;
+    const seen = new Set<string>();
     for (let trial = 0; trial < 2200; trial++) {
-      const rowCount = 2 + pick(5);
+      const mode = ["plan", "course", "exam", "unknown"][trial % 4];
       const width = 3 + pick(4);
-      const shift = pick(headings.length);
-      const columns = Array.from({ length: width }, (_, index) => (index + shift) % headings.length);
+      const rowCount = 3 + pick(4);
       const markers = [
         `Testperson ${trial} Muster`,
         `${trial % 2 ? "h" : ""}${9_000_000 + trial}`,
         `Note ${1 + pick(5)} Prüfmarker ${trial}`,
+        `fixture-${trial}@example.invalid`,
       ];
-      const free = Array.from({ length: rowCount * width }, (_, index) => index);
-      const placements = new Map(markers.map((marker) => [free.splice(pick(free.length), 1)[0], marker]));
-      const kind = pick(8);
-      const rows = Array.from({ length: rowCount }, (_, r) => el("tr", {}, columns.map((column, c) => {
-        const marker = placements.get(r * width + c);
-        const value = marker ?? (r === 0 ? headings[column] : safeValues[column]);
-        const children = r === 1 && c === 0 && kind === 2
-          ? [el("table", {}, [el("tr", {}, [el("td", {}, [text(value)])])])]
-          : [el("span", {}, [text(value)])];
-        const attributes: Record<string, string> = marker ? { title: marker } : {};
-        if (r === 1 && c === 0 && kind === 0) {
-          attributes.rowspan = String(2 + pick(2));
+      const assign = () => {
+        const free = Array.from({ length: rowCount * width }, (_, index) => index);
+        return new Map(markers.map((marker) => [free.splice(pick(free.length), 1)[0], marker]));
+      };
+      const textMarkers = assign();
+      const attributeMarkers = assign();
+      const layout = pick(4);
+      const headings = ["LV-Nr.", "Plätze", "Note", "Status", "Termin", "Typ"];
+      const rows = Array.from({ length: rowCount }, (_, r) => el("tr", {}, headings.slice(0, width).map((heading, c) => {
+        const index = r * width + c;
+        const marker = attributeMarkers.get(index);
+        const attributes: Record<string, string> = marker ? { title: marker, "data-marker": marker } : {};
+        if (r > 0 && mode === "course" && c < 3) {
+          attributes.class = ["ver_id", "capacity", "action"][c] + (marker ? ` ${marker}` : "");
         }
-        if (r === 0 && c === 0 && kind === 1) {
+        if (r === 0 && layout === 0) {
           attributes.colspan = "2";
+        } else if (r === 1 && layout === 1) {
+          attributes.rowspan = "3";
+        }
+        const value = textMarkers.get(index) ?? (r === 0 ? heading : c === 1 ? "19 / 25" : "2");
+        const content = r > 0 && mode === "course" && c === 1
+          ? el("div", { class: "capacity_entry" }, [text(value)]) : el("span", {}, [text(value)]);
+        const children = [layout === 2 && r === 2 && c === 0
+          ? el("table", {}, [el("tr", {}, [el("td", {}, [content])])]) : content];
+        if (marker) {
+          const encoded = encodeURIComponent(marker);
+          const href = `/kdcs/${encoded}/${encoded}/DLVO?SPP=${encoded}&LV=9001&${encoded}=${encoded}#${encoded}`;
+          children.push(el("a", { href, id: marker }));
+          children.push(el("form", { action: href, name: marker, method: marker }, [
+            el("input", { type: "hidden", name: marker, value: marker }),
+            el("button", { name: marker, value: marker }),
+          ]));
         }
         return el(r === 0 ? "th" : "td", attributes, children);
       })));
-      const [first, ...data] = rows;
-      const tableBody = el("tbody", {}, data);
-      const layouts = [
-        [el("tbody", {}, rows)],
-        [el("tbody", {}, rows)],
-        [el("tbody", {}, rows)],
-        [el("div", {}, rows)],
-        [el("thead", {}, rows)],
-        [el("tbody", {}, [first, el("div", {}, data)])],
-        [el("thead", {}, [first]), tableBody],
-        rows,
-      ];
-      const html = projectPlan(...layouts[kind]).html ?? "";
+
+      const forms = mode === "plan" ? [el("form", { name: "ea_stupl" })]
+        : mode === "exam" ? [el("form", { action: "GP?SPP=900001" })]
+          : mode === "unknown" ? [el("form", { name: "umbenannter-plan" })] : [];
+      const html = inspect(...forms, el("table", { class: "b3k-data" }, [el("tbody", {}, rows)])).html ?? "";
       expect(html).toContain('<table class="b3k-data">');
-      if (html.includes("<thead>")) {
-        qualified++;
-      }
+      expect(html.match(/<tr>/g)?.length).toBeGreaterThanOrEqual(rowCount);
       for (const marker of markers) {
-        expect(html, `Seed 0x2103b055, Tabelle ${trial}`).not.toContain(marker);
+        expect(html, `Seed 0x2103b055, ${mode} ${trial}`).not.toContain(marker);
+        expect(html).not.toContain(encodeURIComponent(marker));
+      }
+      expect(html).not.toMatch(/>2</);
+      if (mode === "course" && html.includes(">19 / 25<")) {
+        seen.add(mode);
+      }
+      if (mode === "plan" && html.includes("<span>Plätze</span>")) {
+        seen.add(mode);
+      }
+      if (mode === "exam" && html.includes('action="GP?SPP=900001"')) {
+        seen.add(mode);
+      }
+      if (mode === "unknown" && html.includes('name="⟨')) {
+        seen.add(mode);
       }
     }
-    expect(qualified).toBeGreaterThan(0);
+    expect(seen).toEqual(new Set(["plan", "course", "exam", "unknown"]));
   });
 
   test("maskiert Antritte und Note im Rundgang auch bei später erkanntem Studienplanformular", async () => {
