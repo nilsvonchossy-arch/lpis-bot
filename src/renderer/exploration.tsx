@@ -82,6 +82,7 @@ export function Exploration({ bridge }: { readonly bridge: ExplorationBridge }) 
           })}
         </ul>
       )}
+      {state?.notice && <p role="alert">{copy.notices[state.notice]}</p>}
       <p role="status">{busy ? copy.working : failed ? copy.results.error : state?.result && copy.results[state.result]}</p>
     </section>
   );

@@ -80,6 +80,9 @@ export const texts = {
       blocked: "Ansichtslink gesperrt",
       unavailable: "Seite nicht auswertbar",
     },
+    notices: {
+      "checkpoint-discarded": "Alter Zwischenstand verworfen und gelöscht. Bitte den Rundgang neu starten.",
+    },
     probeResults: {
       direct: "Session aktiv",
       silent: "stiller Re-Login erfolgreich",
