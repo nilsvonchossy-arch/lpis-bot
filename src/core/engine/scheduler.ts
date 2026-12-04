@@ -2,7 +2,8 @@ import type { MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
 import { initialJobState, planPointConflicts, type JobPhase } from "./job-machine.js";
-import { runJob, type JobClock, type JobRunReport, type JobSpec, type JobTimeline } from "./job-runner.js";
+import { FireGates, type FireGateHandle } from "./fire-gate.js";
+import { runJob, type JobClock, type JobRunnerDeps, type JobRunReport, type JobSpec, type JobTimeline } from "./job-runner.js";
 import { SessionBrake } from "./session-brake.js";
 import type { SessionManager } from "./session-manager.js";
 
@@ -72,9 +73,19 @@ export class Scheduler {
   }
 
   /** Startet alle Aufträge gleichzeitig; `each` liefert je Auftrag sein eigenes Ergebnis, `all` alle zusammen. */
-  run(): { readonly each: ReadonlyMap<string, Promise<JobRunReport>>; readonly all: Promise<ReadonlyMap<string, JobRunReport>> } {
+  run(): {
+    readonly each: ReadonlyMap<string, Promise<JobRunReport>>;
+    readonly all: Promise<ReadonlyMap<string, JobRunReport>>;
+    readonly fireGates: FireGates;
+  } {
     const clockService = sharedClock(this.deps.clockService);
     const brake = new SessionBrake();
+    // D-109 (AC-10): ein Wartepunkt je Öffnung für alle Aufträge dieser Session, Platz = Reihenfolge von `add`.
+    const fireGates = new FireGates({
+      clock: this.deps.clock,
+      waitPrecisely: (deadline) => clockService.waitPrecisely(deadline),
+      ...(this.deps.logger ? { logger: this.deps.logger } : {}),
+    });
     const each = new Map<string, Promise<JobRunReport>>();
     this.deps.logger?.log("scheduler.fire-order", {
       order: this.jobs.map(({ spec }) => spec.id).join(","),
@@ -85,22 +96,27 @@ export class Scheduler {
     this.jobs.forEach((job, index) => {
       const { spec } = job;
       // In einer eigenen Task gestartet, damit auch ein synchroner Fehler (z. B. in createPage) nur diesen Auftrag trifft.
-      const report = Promise.resolve().then(() => runJob(spec, {
-        clock: this.deps.clock,
-        page: this.deps.createPage(spec.id),
-        session: this.deps.session,
-        clockService,
-        ...(this.deps.sink ? { sink: this.deps.sink } : {}),
-        ...(this.deps.logger ? { logger: this.deps.logger } : {}),
-        ...(this.deps.timeline ? { timeline: this.deps.timeline } : {}),
-        conflicts: () => this.conflictsFor(spec),
-        fireOffset: index * engineConfig.fireStagger,
-        onPhase: (phase) => {
-          job.phase = phase;
-        },
-        recreatePage: () => this.deps.createPage(spec.id),
-        brake,
-      })).catch((error: unknown): JobRunReport => {
+      const report = Promise.resolve().then(() => {
+        // Wartepunkt nur durchgereicht; job-runner nutzt ihn ab LB-40b (bis dahin waitPrecisely mit fireOffset).
+        const deps: JobRunnerDeps & { readonly fireGate: FireGateHandle } = {
+          fireGate: fireGates.forJob(index),
+          clock: this.deps.clock,
+          page: this.deps.createPage(spec.id),
+          session: this.deps.session,
+          clockService,
+          ...(this.deps.sink ? { sink: this.deps.sink } : {}),
+          ...(this.deps.logger ? { logger: this.deps.logger } : {}),
+          ...(this.deps.timeline ? { timeline: this.deps.timeline } : {}),
+          conflicts: () => this.conflictsFor(spec),
+          fireOffset: index * engineConfig.fireStagger,
+          onPhase: (phase) => {
+            job.phase = phase;
+          },
+          recreatePage: () => this.deps.createPage(spec.id),
+          brake,
+        };
+        return runJob(spec, deps);
+      }).catch((error: unknown): JobRunReport => {
         // Letztes Netz: runJob fängt eigene Ausnahmen; hier nur, was davor scheitert (z. B. createPage).
         this.deps.logger?.log("scheduler.job-failed", { job: spec.id, error: error instanceof Error ? error.message : String(error) });
         try {
@@ -113,6 +129,6 @@ export class Scheduler {
       each.set(spec.id, report);
     });
     const all = Promise.all([...each].map(async ([id, report]) => [id, await report] as const)).then((entries) => new Map(entries));
-    return { each, all };
+    return { each, all, fireGates };
   }
 }
