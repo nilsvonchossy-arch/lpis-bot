@@ -23,7 +23,7 @@ export interface Inspection {
 }
 
 /** Die Zuordnung lebt nur während eines Rundgangs oder beim erneuten Projizieren eines Zwischenstands. */
-export const beginProjectionExport = "globalThis.__lpisProjectionIds = new Map(); void 0";
+export const beginProjectionExport = "globalThis.__lpisProjectionIds = { tokens: new Map(), kinds: new Map(), counts: { lv: 0, spp: 0, id: 0 } }; void 0";
 export const endProjectionExport = "delete globalThis.__lpisProjectionIds; void 0";
 
 /**
@@ -34,7 +34,14 @@ export const endProjectionExport = "delete globalThis.__lpisProjectionIds; void 
  * außerhalb ihres eigenen Rumpfs verwenden – keine Importe, keine Modulkonstanten.
  */
 export function createInspector(): { inspectFragment(fragment: InspectNode): Inspection } {
-  const identifierNames = (globalThis as { __lpisProjectionIds?: Map<string, number> }).__lpisProjectionIds ?? new Map<string, number>();
+  type IdKind = "lv" | "spp" | "id";
+  interface Identifiers {
+    readonly tokens: Map<string, string>;
+    readonly kinds: Map<string, IdKind>;
+    readonly counts: Record<IdKind, number>;
+  }
+  const identifiers: Identifiers = (globalThis as { __lpisProjectionIds?: Identifiers }).__lpisProjectionIds ??
+    { tokens: new Map(), kinds: new Map(), counts: { lv: 0, spp: 0, id: 0 } };
   const elementNode = 1;
   const textNode = 3;
   const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
@@ -67,9 +74,18 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   const titles = new Set(["Lehrveranstaltungsanmeldung", "Anzahl Warteliste", "aktuelle Wartelistenposition / Anzahl Wartelisteneinträge"]);
   const inputTypes = new Set(["text", "number", "hidden", "submit", "button", "password", "reset", "checkbox", "radio"]);
   const signatureClasses = new Set(["LVA", "WLDEL", "LVDEL"]);
-  const signaturePattern = /^(?:([a-z]+)\d{0,6}_)?(\d{1,6}|<lv[1-9]\d*>)$/i;
+  const rawId = String.raw`\d{1,12}(?:[./_-]\d{1,12}){0,3}`;
+  const savedId = String.raw`<(lv|spp|id)([1-9]\d*)(?::((?:[1-9]|1[0-2])d(?:[./_-](?:[1-9]|1[0-2])d){0,3}))?>`;
+  const numberPattern = new RegExp(`^${rawId}$`);
+  const tokenPattern = new RegExp(`^${savedId}$`);
+  const idValue = `(?:${rawId}|${savedId})`;
+  const signaturePattern = new RegExp(`^(?:([a-z]+)\\d{0,6}_)?(${idValue})$`, "i");
+  const anchorPattern = new RegExp(`^(LV|S)(${idValue})$`);
+  const objectNamePattern = new RegExp(`^(?:[a-z][a-z\\d_-]*?[-_:]?)?(${idValue})$`, "i");
+  const planCourseCaption = /^(?:PI|VUE|LVP|VO|UE|SE|AG|KU|PS|PR|FP)\s+(\d{4})(?!\d)\b/u;
+  const textIdPattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:(LV|ASPP|SPP|GP|ID|S)([ :_-]*))?(${idValue})(?![\\p{L}\\p{N}])`, "gu");
   const routePattern = /^((?:https?:\/\/[^/?#\\]+)?\/kdcs\/[^/?#\\]+\/[^/?#\\]+\/|\/)?(DLVO|GP|Nummerneingabe)(?:\?([^#]*))?(?:#(.*))?$/i;
-  const parameterNames = new Set(["SPP", "ASPP", "LV", "GP"]);
+  const idKeys: ReadonlyMap<string, IdKind> = new Map([["SPP", "spp"], ["ASPP", "spp"], ["LV", "lv"], ["GP", "id"], ["ID", "id"]]);
   const paddingPattern = /(?:^|;)\s*padding-left\s*:\s*(\d{1,3}px)\s*(?=;|$)/i;
   const timestampPattern = /^(?:ab|bis) \d{2}\.\d{2}\.\d{4} (?:[01]\d|2[0-3]):[0-5]\d$/;
   const capacityPattern = /^\d{1,3}\s*\/\s*\d{1,3}$/;
@@ -80,6 +96,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   const isElement = (node: InspectNode): node is InspectElement => node.nodeType === elementNode;
   const hasClass = (element: InspectElement, name: string) => Array.from(element.classList).includes(name);
   const normalize = (value: string) => value.normalize("NFC").trim().replace(/\s+/gu, " ");
+  const numberKey = (value: string) => /^\d+$/.test(value) ? value.replace(/^0+(?=\d)/, "") : value;
   const escape = (value: string) => value.replace(/[&<>"]/g, (character) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[character] ?? character
   ));
@@ -102,6 +119,38 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     return `⟨T:${size}${letters ? `,${letters}` : ""}⟩`;
   }
 
+  function identifier(value: string, knownKind?: IdKind): string | undefined {
+    const saved = tokenPattern.exec(value);
+    if (!saved && !numberPattern.test(value)) return undefined;
+    const key = saved ? `${saved[1]}${saved[2]}` : numberKey(value);
+    let token = identifiers.tokens.get(key);
+    if (!token) {
+      const kind = saved ? saved[1] as IdKind : identifiers.kinds.get(key) ?? knownKind;
+      if (!kind) return undefined;
+      token = `${kind}${++identifiers.counts[kind]}`;
+      identifiers.tokens.set(key, token);
+    }
+    const format = saved ? saved[3] : value.replace(/\d+/g, (digits) => `${digits.length}d`);
+    return `<${token}${format ? `:${format}` : ""}>`;
+  }
+
+  function opaqueId(value: string): string {
+    const key = `id:${value}`;
+    const previous = identifiers.tokens.get(key);
+    if (previous) return previous;
+    const token = `<id${++identifiers.counts.id}>`;
+    identifiers.tokens.set(key, token);
+    return token;
+  }
+
+  function queryFields(query: string) {
+    return query.split(/([&;])/u).map((part, index) => {
+      if (index % 2 === 1) return { separator: part };
+      const equals = part.indexOf("=");
+      return { key: equals < 0 ? part : part.slice(0, equals), value: equals < 0 ? undefined : part.slice(equals + 1) };
+    });
+  }
+
   function projectReference(value: string): string | undefined {
     const match = routePattern.exec(value);
     if (!match) {
@@ -109,19 +158,16 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     }
     const [, prefix, endpoint, query, hash] = match;
     const path = prefix && prefix !== "/" ? "/kdcs/INSTANZ/SESSION/" + endpoint : (prefix ?? "") + endpoint;
-    const parameters = query?.split(/([&;])/u).map((part, index) => {
-      if (index % 2 === 1) {
-        return part;
-      }
-      const equals = part.indexOf("=");
-      const key = equals < 0 ? part : part.slice(0, equals);
-      const rawValue = equals < 0 ? "" : part.slice(equals + 1);
-      const knownKey = parameterNames.has(key);
-      const number = key === "LV" ? /^\d{1,4}$/ : /^\d{1,6}$/;
-      const safe = knownKey && number.test(rawValue) ? rawValue : formToken(rawValue);
-      return (knownKey ? key : formToken(key)) + (equals < 0 ? "" : `=${safe}`);
+    const unknownKeys = new Map<string, number>();
+    const parameters = query && queryFields(query).map(({ separator, key, value: rawValue }) => {
+      if (key === undefined) return separator;
+      const kind = idKeys.get(key);
+      const label = kind ? key : key ? `k${numberName(unknownKeys, key)}` : "";
+      if (rawValue === undefined) return label;
+      const safe = (kind && identifier(rawValue, kind)) || formToken(rawValue);
+      return `${label}=${safe}`;
     }).join("");
-    return path + (parameters ? `?${parameters}` : "") + (hash === undefined ? "" : `#${formToken(hash)}`);
+    return path + (parameters ? `?${parameters}` : "") + (hash === undefined ? "" : `#${projectAnchor(hash) ?? formToken(hash)}`);
   }
 
   type Page = "plan" | "course" | "exam" | "unknown";
@@ -135,8 +181,9 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   interface CourseContext {
     readonly row: boolean;
     readonly capacity: boolean;
+    readonly reference?: IdKind;
   }
-  const noCourse = { row: false, capacity: false };
+  const noCourse: CourseContext = { row: false, capacity: false };
 
   function numberName(names: Map<string, number>, key: string): number {
     const previous = names.get(key);
@@ -150,8 +197,61 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     const match = signaturePattern.exec(value);
     if (!match) return undefined;
     const [, prefix = "", number] = match;
-    const kind = signatureClasses.has(prefix.toUpperCase()) ? prefix.toUpperCase() : "other";
-    return `${kind}_<lv${numberName(identifierNames, number)}>`;
+    const saved = tokenPattern.exec(number);
+    if (!prefix && saved && saved[1] !== "lv") return undefined;
+    const label = signatureClasses.has(prefix.toUpperCase()) ? prefix.toUpperCase() : "other";
+    return `${label}_${identifier(number, "lv")}`;
+  }
+
+  const anchorKind = (prefix: string): IdKind => prefix === "LV" ? "lv" : "spp";
+
+  function projectAnchor(value: string): string | undefined {
+    const match = anchorPattern.exec(value);
+    return match ? match[1] + identifier(match[2], anchorKind(match[1])) : undefined;
+  }
+
+  function discoverIdentifiers(elements: readonly InspectElement[], page: Page): void {
+    if (page === "unknown") return;
+    const declare = (value: string | undefined, kind: IdKind) => {
+      if (!value || !numberPattern.test(value)) return;
+      const key = numberKey(value);
+      if (!identifiers.kinds.has(key)) identifiers.kinds.set(key, kind);
+    };
+    for (const element of elements) {
+      const { localName: tag } = element;
+      const id = element.getAttribute("id") ?? "";
+      const address = tag === "a" ? element.getAttribute("href") : tag === "form" ? element.getAttribute("action") : null;
+      for (const value of [id, address?.startsWith("#") ? address.slice(1) : ""]) {
+        const anchor = anchorPattern.exec(value);
+        if (anchor) declare(anchor[2], anchorKind(anchor[1]));
+      }
+      const route = routePattern.exec(address ?? "");
+      for (const { key, value } of route?.[3] ? queryFields(route[3]) : []) {
+        const kind = key === undefined ? undefined : idKeys.get(key);
+        if (kind) declare(value, kind);
+      }
+      if (page === "plan" && route?.[2].toUpperCase() === "DLVO" && tag === "a" &&
+        element.getAttribute("title") === "Lehrveranstaltungsanmeldung") {
+        declare(planCourseCaption.exec(normalize(element.textContent ?? ""))?.[1], "lv");
+      }
+      if (page === "course" && tag === "td" && hasClass(element, "ver_id")) {
+        declare(normalize(element.textContent ?? ""), "lv");
+      }
+      if (page === "plan" || (tag !== "form" && tag !== "button" && tag !== "input")) continue;
+      for (const name of ["name", "id", "value"]) {
+        const value = element.getAttribute(name) ?? "";
+        const parsed = signaturePattern.exec(value);
+        const fieldKind = tag === "input" && name === "value" ? idKeys.get(element.getAttribute("name") ?? "") : undefined;
+        if (fieldKind) declare(value, fieldKind);
+        else if (parsed?.[1] && (name !== "value" || tag !== "input" || /^(?:submit|button)$/i.test(element.getAttribute("type") ?? ""))) {
+          declare(parsed[2], "lv");
+        }
+      }
+    }
+    for (const element of elements) {
+      const objectId = objectNamePattern.exec(element.getAttribute("id") ?? "")?.[1];
+      declare(objectId, "id");
+    }
   }
 
   function attributeValue(element: InspectElement, name: string, value: string, page: Page): string {
@@ -171,22 +271,30 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
         return `padding-left: ${padding[1]};`;
       }
     }
-    if (name === "id" && page === "plan" && tag === "a" && /^S\d+$/.test(value)) {
-      return value;
+    if (page !== "unknown" && name === "id") {
+      const anchor = projectAnchor(value);
+      if (anchor) return anchor;
     }
     if (name === "title" && page !== "unknown" && titles.has(normalize(value))) {
       return normalize(value);
     }
     if (page !== "unknown" && ((name === "href" && tag === "a") || (name === "action" && tag === "form"))) {
-      if (name === "href" && page === "course" && /^#LV\d{1,4}$/.test(value)) {
-        return value;
+      if (name === "href" && value.startsWith("#")) {
+        const fragment = value.slice(1);
+        const anchor = projectAnchor(fragment) ?? identifier(fragment);
+        if (anchor) return `#${anchor}`;
       }
       return projectReference(value) ?? formToken(value);
     }
     const registration = page === "course" || page === "exam";
     if (name === "name" && ((page === "plan" && tag === "form" && value === "ea_stupl") ||
-      (registration && tag === "input" && value === "seed"))) {
+      (page !== "unknown" && tag === "input" && idKeys.has(value)) || (registration && tag === "input" && value === "seed"))) {
       return value;
+    }
+    if (page !== "unknown" && name === "value" && tag === "input") {
+      const kind = idKeys.get(element.getAttribute("name") ?? "");
+      if (kind) return identifier(value, kind) ?? formToken(value);
+      if (!/^(?:submit|button)$/i.test(element.getAttribute("type") ?? "")) return formToken(value);
     }
     if (name === "type" && (tag === "input" || tag === "button") && inputTypes.has(value.toLowerCase())) {
       return value.toLowerCase();
@@ -200,10 +308,37 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       return normalize(value);
     }
     if (registration && (tag === "form" || tag === "button" || tag === "input") &&
-      (name === "name" || name === "id" || (name === "value" && actionElement))) {
-      return signature(value) ?? formToken(value);
+      (name === "name" || name === "id" || (name === "value" && (actionElement || tag === "form")))) {
+      const signed = signature(value);
+      if (signed) return signed;
+    }
+    if (page !== "unknown" && (name === "id" || name === "name" || name === "value")) {
+      const objectId = objectNamePattern.exec(value)?.[1];
+      if (objectId && (name === "id" || identifiers.kinds.has(numberKey(objectId)))) return identifier(objectId, "id") ?? formToken(value);
+      if (name === "id" && value && !tokenSyntax.test(value)) return opaqueId(value);
     }
     return formToken(value);
+  }
+
+  function projectText(value: string, page: Page, reference?: IdKind): string {
+    if (!value) return " ";
+    if (page === "unknown") return formToken(value);
+    const parts: string[] = [];
+    let offset = 0;
+    for (const match of value.matchAll(textIdPattern)) {
+      const [raw, prefix, separator, number] = match;
+      const kind = prefix ? (prefix === "S" ? "spp" : idKeys.get(prefix)) : value === raw ? reference : undefined;
+      const token = identifier(number, kind);
+      if (!token) continue;
+      const before = value.slice(offset, match.index);
+      if (before) parts.push(before.trim() ? formToken(before) : " ");
+      parts.push(escape(prefix ? `${prefix}${separator}${token}` : token));
+      offset = match.index + raw.length;
+    }
+    if (offset === 0) return formToken(value);
+    const rest = value.slice(offset);
+    if (rest) parts.push(rest.trim() ? formToken(rest) : " ");
+    return parts.join("");
   }
 
   function inlineTextOnly(node: InspectNode): boolean {
@@ -215,7 +350,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       const raw = node.textContent ?? "";
       const value = normalize(raw);
       if (allowText) return escape(raw.normalize("NFC").replace(/\s+/gu, " "));
-      return value ? formToken(value) : " ";
+      return projectText(value, projection.page, parent.reference);
     }
     if (!isElement(node)) {
       return Array.from(node.childNodes, (child) => project(child, projection, parent)).join("");
@@ -240,7 +375,9 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     }
     const row = projection.page === "course" && (tag === "tr" ? projection.courseRows.has(node) : tag !== "table" && parent.row);
     const capacity = row && (tag === "td" ? projection.capacityCells.has(node) : parent.capacity);
-    const context: CourseContext = { row, capacity };
+    const label = anchorPattern.exec(node.getAttribute("id") ?? "") ?? anchorPattern.exec((node.getAttribute("href") ?? "").replace(/^#/, ""));
+    const reference = label ? anchorKind(label[1]) : row && tag === "td" && hasClass(node, "ver_id") ? "lv" : parent.reference;
+    const context: CourseContext = { row, capacity, reference };
     const wholeText = normalize(node.textContent ?? "");
     // Zahlenpaare bedeuten nur in der Kapazitätsbox einer LV-Zeile Plätze. Plan und GP können Antritte enthalten.
     const visibleValue = (capacity && hasClass(node, "capacity_entry") && capacityPattern.test(wholeText)) ||
@@ -271,6 +408,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
 
   function inspectFragment(fragment: InspectNode): Inspection {
     const links: Inspection["links"][number][] = [];
+    const elements: InspectElement[] = [];
     const courseRows = new Set<InspectElement>();
     const capacityCells = new Set<InspectElement>();
     interface TableRow { readonly cells: readonly InspectElement[]; readonly header: boolean; readonly row: InspectElement }
@@ -286,6 +424,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
         }
         return;
       }
+      elements.push(node);
       const tag = node.localName;
       const form = tag === "form";
       const table = tag === "table" && hasClass(node, "b3k-data");
@@ -331,7 +470,8 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
         const column = cells.indexOf(capacity);
         // Kopflose LPIS-Ansichten verwenden capacity_entry als Maschinenlabel. Hier zusätzlich LV-Anker und DLVO-Aktion verlangen.
         const headerlessCourse = headingRows.length === 0 &&
-          contains(id, (child) => child.localName === "a" && /^#LV\d{1,4}$/.test(child.getAttribute("href") ?? "")) &&
+          contains(id, (child) => child.localName === "a" && (child.getAttribute("href") ?? "").startsWith("#LV") &&
+            anchorPattern.test((child.getAttribute("href") ?? "").slice(1))) &&
           contains(action, (child) => {
             const reference = child.localName === "a" ? child.getAttribute("href") : child.localName === "form" ? child.getAttribute("action") : null;
             return routePattern.exec(reference ?? "")?.[2].toUpperCase() === "DLVO";
@@ -343,6 +483,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     }
     const studyPlan = planForm && dataTable;
     const page = studyPlan ? "plan" : examForm ? "exam" : courseRows.size > 0 ? "course" : "unknown";
+    discoverIdentifiers(elements, page);
     const projection = { page, courseRows, capacityCells, tagNames: new Map(), attributeNames: new Map() } satisfies Projection;
     const projected = Array.from(fragment.childNodes, (node) => project(node, projection)).join("");
     return {

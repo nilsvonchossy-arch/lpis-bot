@@ -181,7 +181,7 @@ describe("Projektion", () => {
       if (mode === "plan" && html.includes("<span>Plätze</span>")) {
         seen.add(mode);
       }
-      if (mode === "exam" && html.includes('action="GP?SPP=900001"')) {
+      if (mode === "exam" && html.includes('action="GP?SPP=&lt;spp1:6d&gt;"')) {
         seen.add(mode);
       }
       if (mode === "unknown" && html.includes('name="⟨')) {
@@ -259,14 +259,14 @@ describe("Projektion", () => {
     const first = project("first");
     const second = project("second");
     new Script(endProjectionExport).runInContext(context);
-    const token = "&lt;lv1&gt;";
+    const token = "&lt;lv1:4d&gt;";
     expect(first).toContain(`<form name="LVA_${token}" id="LVA_${token}"><table`);
     expect(first).toContain(`<button type="submit" name="LVDEL_${token}" value="abmelden">Abmelden</button>`);
     expect(first).toContain(`<input type="submit" id="WLDEL_${token}" value="WLDEL_${token}">`);
     expect(first.match(/<tr>.*?<\/tr>/g)?.map((line) => line.match(/type="submit"/g)?.length)).toEqual([2, 1]);
-    expect(second).toContain('<td class="action"><form name="LVA_&lt;lv2&gt;">');
+    expect(second).toContain('<td class="action"><form name="LVA_&lt;lv2:4d&gt;">');
     expect(second).toContain(`<td class="action"><form name="other_${token}"><input type="submit" name="other_${token}" value="Warteliste">`);
-    expect((first + second).match(/&lt;lv1&gt;/g)).toHaveLength(8);
+    expect((first + second).match(/&lt;lv1:4d&gt;/g)).toHaveLength(8);
     expect(first + second).not.toMatch(/7634|4825|h87654321|Mira Fiktiv|LVA12/);
   });
 
@@ -302,9 +302,33 @@ describe("Projektion", () => {
       el("a", { id: "S900001", title: "Lehrveranstaltungsanmeldung", href }, [text("900001")]),
     ])]));
     expect(result.html).toContain('style="padding-left: 16px;"');
-    expect(result.html).toContain('id="S900001" title="Lehrveranstaltungsanmeldung"');
-    expect(result.html).toContain('href="/kdcs/INSTANZ/SESSION/DLVO?SPP=900001&amp;LV=9001&amp;GP=⟨');
-    expect(result.html).not.toMatch(/DEMO-INSTANZ|DEMO-SESSION|Testmarker|DemoPerson|h12345678|privat|>900001</);
+    expect(result.html).toContain('id="S&lt;spp1:6d&gt;" title="Lehrveranstaltungsanmeldung"');
+    expect(result.html).toContain('href="/kdcs/INSTANZ/SESSION/DLVO?SPP=&lt;spp1:6d&gt;&amp;LV=&lt;lv1:4d&gt;&amp;GP=⟨');
+    expect(result.html).toContain('&amp;k1=⟨');
+    expect(result.html).not.toMatch(/DEMO-INSTANZ|DEMO-SESSION|Testmarker|DemoPerson|h12345678|privat|900001|9001/);
+  });
+
+  test("Objekt-IDs behalten ihre Ziffern- und Trennzeichenform bei erneuter Projektion", () => {
+    const render = (number: string) => inspect(
+      el("form", { action: `GP?SPP=814;GP=${number}&privat=marker&privat=anders` }),
+      el("p", { id: `objekt-${number}` }, [text(number)]),
+    ).html ?? "";
+    const raw = render("73-461");
+    expect(raw.match(/&lt;id1:2d-3d&gt;/g)).toHaveLength(3);
+    expect(raw).toContain('?SPP=&lt;spp1:3d&gt;;GP=&lt;id1:2d-3d&gt;&amp;k1=⟨');
+    expect(raw.match(/k1=/g)).toHaveLength(2);
+    expect(raw).not.toMatch(/73-461|814|privat|marker|anders/);
+    expect(render("<id1:2d-3d>")).toBe(raw);
+  });
+
+  test("LV-Nummern im Planlink behalten bei führender Null denselben Token-Stamm", () => {
+    const result = projectPlan(el("tr", {}, [el("td", {}, [
+      el("a", { title: "Lehrveranstaltungsanmeldung", href: "DLVO?SPP=873" }, [text("PI 0632 Mira Fiktiv")]),
+      el("a", { href: "DLVO?SPP=873&LV=632" }),
+    ])]));
+    expect(result.html).toContain("&lt;lv1:4d&gt;");
+    expect(result.html).toContain("LV=&lt;lv1:3d&gt;");
+    expect(result.html).not.toMatch(/0632|632|873|Mira|Fiktiv/);
   });
 
   test("gibt Plätze und Zeitstempel im LV-Kontext frei, auch bei gleicher Beschriftung auf GP nur als Formtoken", () => {
@@ -318,7 +342,7 @@ describe("Projektion", () => {
     expect(inspect(table).html).toContain('<div class="capacity_entry">7 / 9</div>');
     expect(inspect(table).html).toContain('<span>ab 03.12.2026 16:30</span>');
     const exam = inspect(el("form", { action: "GP?SPP=900001" }), table);
-    expect(exam.html).toContain('action="GP?SPP=900001"');
+    expect(exam.html).toContain('action="GP?SPP=&lt;spp1:6d&gt;"');
     expect(exam.html).not.toMatch(/7 \/ 9|ab 03\.12\.2026 16:30/);
     for (const label of ["Antrittsversuche", "Unbekannter Kopf", ""]) {
       const misleading = inspect(el("table", { class: "b3k-data" }, [heading(label), row]));
@@ -345,12 +369,12 @@ describe("Nützlichkeit der synthetischen Erkundungs-Fixtures", () => {
     expect(result.html?.match(/<tr>/g)).toHaveLength(2);
     expect(result.html?.match(/<td[ >]/g)).toHaveLength(8);
     for (const fragment of [
-      'padding-left: 0px;', 'padding-left: 16px;', 'id="S900001"', 'id="S900002"',
-      'href="DLVO?SPP=900001&amp;LV=9001"', 'href="GP?SPP=900002"',
+      'padding-left: 0px;', 'padding-left: 16px;', 'id="S&lt;spp1:6d&gt;"', 'id="S&lt;spp2:6d&gt;"',
+      'href="DLVO?SPP=&lt;spp1:6d&gt;&amp;LV=&lt;lv1:4d&gt;"', 'href="GP?SPP=&lt;spp2:6d&gt;"',
     ]) {
       expect(result.html).toContain(fragment);
     }
-    expect(result.html).not.toMatch(/1 \/ 3|>2</);
+    expect(result.html).not.toMatch(/1 \/ 3|>2<|900001|900002|9001|9002/);
   });
 
   test("LV exportiert Aktion, Formularmerkmale, Box-Klassen und lesbare Öffnungsdaten", () => {
@@ -368,14 +392,15 @@ describe("Nützlichkeit der synthetischen Erkundungs-Fixtures", () => {
       ]),
     ])]));
     for (const fragment of [
-      'href="DLVO?SPP=900001&amp;LV=9001"', '<form name="LVA_&lt;lv1&gt;" action="DLVO?SPP=900001" method="post">',
-      '<button type="submit" name="LVA_&lt;lv1&gt;" value="anmelden" disabled="">',
+      'href="#LV&lt;lv1:4d&gt;">&lt;lv1:4d&gt;</a>', 'href="DLVO?SPP=&lt;spp1:6d&gt;&amp;LV=&lt;lv1:4d&gt;"',
+      '<form name="LVA_&lt;lv1:4d&gt;" action="DLVO?SPP=&lt;spp1:6d&gt;" method="post">',
+      '<button type="submit" name="LVA_&lt;lv1:4d&gt;" value="anmelden" disabled="">',
       'name="seed" value="⟨', 'class="box possible"', 'class="capacity_entry">19 / 25<',
       '<div class="timestamp"><span>ab 03.12.2026 16:30</span></div>',
     ]) {
       expect(result.html).toContain(fragment);
     }
-    expect(result.html).not.toContain("FIKTIVER-SEED");
+    expect(result.html).not.toMatch(/FIKTIVER-SEED|900001|9001/);
   });
 
   test("Prüfung exportiert Tabellen- und Formularaufbau sowie das GP-Pfadmuster", () => {
@@ -388,7 +413,7 @@ describe("Nützlichkeit der synthetischen Erkundungs-Fixtures", () => {
         el("tr", {}, [el("td", {}, [text("1 / 3")]), el("td", {}, [text("2")])]),
       ])]),
     );
-    expect(result.html).toContain('<form action="GP?SPP=900002&amp;LV=9002" method="get">');
+    expect(result.html).toContain('<form action="GP?SPP=&lt;spp1:6d&gt;&amp;LV=&lt;lv1:4d&gt;" method="get">');
     expect(result.html).toContain('<input type="text" name="⟨');
     expect(result.html).toContain("<tr><th>Antrittsversuche</th><th>Note</th></tr>");
     expect(result.html?.match(/<tr>/g)).toHaveLength(2);

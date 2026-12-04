@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Script } from "node:vm";
+import { createContext, Script } from "node:vm";
 import { build } from "vite";
 import { expect, test, vi } from "vitest";
 import { inspectionWithObservationsScript } from "../../src/core/lpis/exploration-dom.js";
@@ -180,8 +180,8 @@ test("der fertige Export und der Zwischenstand maskieren alte Planwerte und unbe
     expect(exported.snapshots[0].html).toContain('<table class="b3k-data"><tbody><tr>');
     expect(exported.snapshots[0].html.match(/<td>/g)).toHaveLength(3);
     expect(exported.snapshots[0].html).toContain("<td>⟨N:1-2⟩</td>");
-    expect(exported.snapshots[0].html).toContain('id="S900001"');
-    expect(exported.snapshots[0].html).not.toMatch(/1 \/ 2|>2</);
+    expect(exported.snapshots[0].html).toContain('id="S&lt;spp1:6d&gt;"');
+    expect(exported.snapshots[0].html).not.toMatch(/1 \/ 2|>2<|900001/);
     expect(exported.hosts).toHaveLength(2);
     expect(exported.hosts).toEqual(expect.arrayContaining([
       { host: "login.microsoftonline.com", allowed: true },
@@ -326,6 +326,51 @@ test("Schema 2 projiziert auch gespeichertes HTML erneut und exportiert nur erla
       observations: [{ snapshotIndex: 0, alerts: [{ category: "UNCLEAR", ruleId: "alert-insufficient-evidence" }], actionCells: [[{ element: "span", token: "abmeld" }]] }],
     });
     expect(JSON.parse(await readFile(reportPath, "utf8"))).toEqual({ report: exported });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Exportdatei verknüpft LV in href, Formularname und Text ohne Rohwert", async () => {
+  const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
+  const lv = "7549";
+  const reportPath = join(directory, "erkundung-zwischenstand.json");
+  const output = join(directory, "export.json");
+  const html = `<table class="b3k-data"><tr><td class="ver_id">${lv}</td><td class="capacity"></td>` +
+    `<td class="action"><a href="DLVO?SPP=873;LV=${lv}"></a><form name="LVA_${lv}"></form></td></tr></table>`;
+  try {
+    await writeFile(reportPath, JSON.stringify({ report: { schemaVersion: 2, snapshots: [{ page: "course", html }] } }));
+    electron.getPath.mockReturnValue(directory);
+    electron.showSaveDialog.mockResolvedValue({ canceled: false, filePath: output });
+    const template = { innerHTML: "", content: { childNodes: [
+      element("table", { class: "b3k-data" }, element("tr", {},
+        element("td", { class: "ver_id" }, text(lv)), element("td", { class: "capacity" }),
+        element("td", { class: "action" }, element("a", { href: `DLVO?SPP=873;LV=${lv}` }), element("form", { name: `LVA_${lv}` })),
+      )),
+    ] } };
+    const isolated = createContext({ document: { createElement: () => template } });
+    const mainFrame = {};
+    const webContents = {
+      mainFrame,
+      async executeJavaScriptInIsolatedWorld(_world: number, scripts: readonly { code: string }[]) {
+        return new Script(scripts[0].code).runInContext(isolated);
+      },
+    };
+    const attach = await loadExploration();
+    attach({ webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0]);
+    const run = electron.handle.mock.lastCall![1];
+    expect(await run({ sender: webContents, senderFrame: mainFrame }, { action: "export" })).toMatchObject({ result: "saved" });
+    expect(template.innerHTML).toBe(html);
+    expect(new Script("Object.hasOwn(globalThis, '__lpisProjectionIds')").runInContext(isolated)).toBe(false);
+    const json = await readFile(output, "utf8");
+    expect(json).not.toContain(lv);
+    expect(json).not.toContain("873");
+    expect(json.match(/&lt;lv1:4d&gt;/g)).toHaveLength(3);
+    const exported: ExplorationReport = JSON.parse(json);
+    const snapshot = exported.snapshots[0].html;
+    expect(snapshot).toContain('href="DLVO?SPP=&lt;spp1:3d&gt;;LV=&lt;lv1:4d&gt;"');
+    expect(snapshot).toContain('name="LVA_&lt;lv1:4d&gt;"');
+    expect(snapshot).toContain('<td class="ver_id">&lt;lv1:4d&gt;</td>');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
