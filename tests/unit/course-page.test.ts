@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { courseClickScript, courseScanScript, createCourseReader } from "../../src/core/lpis/course-page.js";
+import { courseClickScript, courseScanScript, createCourseReader, snapshotFromScan } from "../../src/core/lpis/course-page.js";
 import { checkClick } from "../../src/core/lpis/click-guard.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import { el, root, text, type FakeElement } from "../gemeinsam/dom-nodes.js";
@@ -150,7 +150,7 @@ describe("Zusammenspiel mit der Klicksperre (D-033, L2)", () => {
   const snapshot = (lvRow: FakeElement): PageSnapshot => {
     const scan = reader.scan(root(el("table", { class: "b3k-data" }, [lvRow])));
     if (scan.kind !== "GROUPS") throw new Error("keine Gruppenseite");
-    return { ...scan, snapshotId: 1 };
+    return snapshotFromScan(scan, 1);
   };
   const formWith = (name: string, submit: FakeElement, action = "DLVO?SPP=900001") => el("form", { name, method: "post", action }, [submit]);
 

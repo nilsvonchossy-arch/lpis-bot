@@ -5,7 +5,7 @@ import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { checkClick } from "../../src/core/lpis/click-guard.js";
-import { createCourseReader } from "../../src/core/lpis/course-page.js";
+import { createCourseReader, snapshotFromScan } from "../../src/core/lpis/course-page.js";
 import type { ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../../src/core/lpis/session-path.js";
 import type { EngineNotice, PageAdapter, Result, SessionPort, TimeTransport } from "../../src/core/ports.js";
@@ -146,7 +146,7 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
       const id = token === this.token && this.current?.kind === "GROUPS" ? this.current.snapshotId : this.nextId++;
       this.token = token;
       const scan = reader.scan(this.root);
-      const snapshot: PageSnapshot = scan.kind === "GROUPS" ? { ...scan, snapshotId: id } : scan;
+      const snapshot: PageSnapshot = snapshotFromScan(scan, id);
       this.current = snapshot;
       return { ok: true, value: snapshot };
     }

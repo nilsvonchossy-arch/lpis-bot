@@ -8,7 +8,7 @@ import { texts } from "../../src/renderer/texte.js";
 /** P-004: Jeder Meldecode aus Auftrag, Session und JobRunner hat einen Benutzertext in `texte.ts`. */
 test("alle notify-Codes haben einen Text", () => {
   const codes = new Set<string>([
-    "job.invalid-transition", "job.guard-failed", "job.session-unavailable", "job.click-refused",
+    "job.invalid-transition", "job.guard-failed", "job.session-unavailable", "job.click-refused", "job.opening-rejected",
     "session.invalid-transition", "session.show-login-window", "session.hide-login-window",
     ...jobOutcomes.map((outcome) => `job.outcome.${outcome}`),
     ...attentionReasons.map((reason) => `job.attention.${reason}`),

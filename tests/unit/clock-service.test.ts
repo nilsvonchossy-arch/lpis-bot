@@ -7,6 +7,7 @@ import type { EngineNotice, Logger, TimeTransport } from "../../src/core/ports.j
 const courseUrl = "https://lpis.fake.test/kdcs/abc/DLVO?SPP=900001";
 const probe = clockProbeFor(courseUrl);
 import { JumpClock } from "../gemeinsam/jump-clock.js";
+import { exactInstant } from "../../src/core/lpis/opening.js";
 
 /** Server mit Offset `offset` zur Engine-Uhr, symmetrischer RTT; stempelt in der Mitte. */
 function transport(clock: JumpClock, state: { offset: number; rtt: number; ntp?: number | null; failHttp?: boolean }): TimeTransport & { http: number; probes: ClockProbe[]; sentAt: number[] } {
@@ -117,9 +118,9 @@ describe("Messziel und Stichproben (K2, D-037 Auflage 2)", () => {
     const clock = new JumpClock();
     const service = new ClockService(clock, transport(clock, { offset: 0, rtt: 0 }), probe);
     const sync = { offset: 0, trip: 0, uncertainty: 0, tripOrigin: probe.origin };
-    expect(service.fireAt(100, sync, "https://lpis.fake.test/kdcs/other/DLVO?SPP=1")).toBeCloseTo(100.02, 9);
+    expect(service.fireAt(exactInstant(100), sync, "https://lpis.fake.test/kdcs/other/DLVO?SPP=1")).toBeCloseTo(100.02, 9);
     for (const url of ["https://andere.fake.test/kdcs/abc/DLVO", "https://lpis.fake.test:8443/kdcs/abc/DLVO", "http://lpis.fake.test/kdcs/abc/DLVO", "kein-url"]) {
-      expect(() => service.fireAt(100, sync, url)).toThrow(RangeError);
+      expect(() => service.fireAt(exactInstant(100), sync, url)).toThrow(RangeError);
     }
     expect(() => clockProbeFor("ftp://lpis.fake.test/")).toThrow(RangeError);
   });
@@ -139,8 +140,8 @@ describe("Ursprungsprüfung an der Quelle von trip (D-037 b′, ersetzt Präzisi
       clamped.push(sync.warnings.includes("ntp-clamped"));
       expect(sync.tripOrigin).toBe("https://lpis.fake.test");
       expect(sync.warnings).not.toContain("trip-default");
-      expect(() => service.fireAt(100, sync, foreign), sync.source).toThrow(RangeError);
-      expect(() => service.fireAt(100, sync, courseUrl)).not.toThrow();
+      expect(() => service.fireAt(exactInstant(100), sync, foreign), sync.source).toThrow(RangeError);
+      expect(() => service.fireAt(exactInstant(100), sync, courseUrl)).not.toThrow();
     }
     expect(sources).toEqual(["ntp", "ntp", "web"]);
     expect(clamped).toEqual([false, true, false]);
@@ -157,7 +158,7 @@ describe("Ursprungsprüfung an der Quelle von trip (D-037 b′, ersetzt Präzisi
       expect(sync.tripOrigin).toBeNull();
       expect(sync.trip).toBe(clockConfig.defaultTrip);
       expect(sync.warnings).toContain("trip-default");
-      expect(() => service.fireAt(100, sync, foreign)).not.toThrow();
+      expect(() => service.fireAt(exactInstant(100), sync, foreign)).not.toThrow();
     }
     expect(notices.every((notice) => notice.kind === "clock-warnings" && notice.warnings.includes("trip-default") && notice.visible.includes("trip-default"))).toBe(true);
     expect(events.filter((event) => event === "clock.trip-default")).toHaveLength(2);
@@ -172,7 +173,7 @@ describe("Präzises Warten (K-8)", () => {
     expect(clock.sleeps).toEqual([20 - clockConfig.spinLead]);
     expect(late).toBeGreaterThanOrEqual(0);
     expect(late).toBeLessThan(0.001);
-    expect(service.fireAt(100, { offset: 0, trip: 0, uncertainty: 0, tripOrigin: probe.origin }, courseUrl)).toBeCloseTo(100.02, 9);
+    expect(service.fireAt(exactInstant(100), { offset: 0, trip: 0, uncertainty: 0, tripOrigin: probe.origin }, courseUrl)).toBeCloseTo(100.02, 9);
   });
 
   test("weist ungültige Fristen zurück", async () => {

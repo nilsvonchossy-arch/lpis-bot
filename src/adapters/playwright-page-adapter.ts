@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Dialog, Page } from "@playwright/test";
 import { engineConfig } from "../core/config.js";
 import { checkClick } from "../core/lpis/click-guard.js";
-import { courseClickScript, courseScanScript, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
+import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
 import type { PageAdapter, PortError, Result } from "../core/ports.js";
@@ -85,7 +85,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
     const id = token !== candidate && token === this.currentToken && this.current?.kind === "GROUPS"
       ? this.current.snapshotId
       : this.nextId++;
-    const snapshot: PageSnapshot = scan.kind === "GROUPS" ? { ...scan, snapshotId: id } : scan;
+    const snapshot: PageSnapshot = snapshotFromScan(scan, id);
     this.current = snapshot;
     this.currentToken = token;
     return { ok: true, value: snapshot };

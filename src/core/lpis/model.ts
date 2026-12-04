@@ -1,3 +1,5 @@
+import type { PageOpening } from "./opening.js";
+
 /** Alle Button-Arten, die der Parser in einer Gruppenzeile erkennen kann. */
 export type ButtonAction = "register" | "waitlist" | "unregister" | "leave-waitlist";
 
@@ -37,7 +39,10 @@ export type PageSnapshot =
      * neuer Seite) erzeugt eine neue Kennung; `scan()` auf demselben Dokument behält sie.
      */
     readonly snapshotId: number;
-    readonly opensAt: number | null;
+    /** Öffnung laut „ab …“-Zeitstempel, minutengenau; entsteht nur über den Parser (D-047). */
+    readonly opensAt: PageOpening | null;
+    /** Nicht minutengenauer „ab …“-Wert; die Engine meldet ihn laut statt ihn zu verwenden (D-047, L5). */
+    readonly openingRejected?: string | null;
     readonly rowsByLv: Readonly<Partial<Record<string, GroupRow>>>;
     readonly alert: string | null;
   }

@@ -2,6 +2,7 @@ import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
 import { classify, type Classification } from "../lpis/classify.js";
 import type { PageSnapshot } from "../lpis/model.js";
+import type { ExactInstant, Opening } from "../lpis/opening.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
 import {
@@ -15,8 +16,8 @@ export interface JobSpec {
   readonly sppId: string;
   readonly groups: readonly string[];
   readonly waitlist: "firstChoice" | "none";
-  /** Öffnung in LPIS-Serverzeit (Unix-Sekunden), z. B. manuell; sonst aus dem „ab …“-Zeitstempel der Seite. */
-  readonly opensAt?: number | null;
+  /** Exakte Öffnung (manuell oder Test, nur über `exactInstant`, D-047); sonst der minutengenaue Seitenwert. */
+  readonly opensAt?: ExactInstant | null;
 }
 
 /** Zeitplan eines Laufs in Sekunden (04 §5, §10); Standard aus `engineConfig`, kürzer nur in Tests. */
@@ -188,7 +189,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     return step({ type: "resume" });
   };
   /** Preflight-Prüfung der Seite; nach Erholung erneut. Liefert die Seite oder null (dann NEEDS_ATTENTION). */
-  const preflight = async (opensAt: number | null): Promise<Groups | null> => {
+  const preflight = async (opensAt: Opening | null): Promise<Groups | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const loaded = await page.loadAndScan(url);
       if (loaded.ok && loaded.value.kind === "LOGGED_OUT") {
@@ -228,7 +229,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     const openNow = snapshot !== null && snapshot.opensAt === null &&
       spec.groups.some((lv) => snapshot.rowsByLv[lv]?.button?.enabled === true &&
         (snapshot.rowsByLv[lv]?.button?.action === "register" || snapshot.rowsByLv[lv]?.button?.action === "waitlist"));
-    const opensAt = spec.opensAt ?? snapshot?.opensAt ?? null;
+    if (snapshot?.openingRejected && (spec.opensAt ?? null) === null) {
+      // D-047/L5: Ein nicht minutengenauer „ab …“-Wert wird nie gerundet, sondern laut gemeldet.
+      logger?.log("job.opening-rejected", { text: snapshot.openingRejected });
+      notify("alarm", "job.opening-rejected");
+      return;
+    }
+    const opensAt: Opening | null = spec.opensAt ?? snapshot?.opensAt ?? null;
     const conflicts = deps.conflicts?.() ?? [];
     if (!step({
       type: "validate",

@@ -40,6 +40,7 @@ export const texts = {
     "job.invalid-transition": "Interner Ablauffehler bei diesem Auftrag. Bitte selbst in LPIS nachsehen.",
     "job.guard-failed": "Der Auftrag kann so nicht starten (Planpunkt, Gruppen, Öffnungszeit oder ein zweiter Auftrag zum selben Planpunkt).",
     "job.session-unavailable": "Keine LPIS-Anmeldung möglich. Bitte im Login-Fenster anmelden.",
+    "job.opening-rejected": "Die Öffnungszeit auf der Kursseite hat ein unerwartetes Format. Bitte die Öffnungszeit selbst eintragen.",
     "job.click-refused": "Ein Klick wurde aus Sicherheitsgründen nicht ausgeführt: Der Button war widersprüchlich oder hatte sich verändert. Bitte selbst in LPIS nachsehen.",
     "session.expired": "Die LPIS-Anmeldung ist abgelaufen.",
     "session.login-failed": "Die automatische LPIS-Anmeldung ist fehlgeschlagen. Bitte im Login-Fenster anmelden.",

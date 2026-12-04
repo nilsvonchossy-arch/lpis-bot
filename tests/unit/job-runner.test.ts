@@ -7,15 +7,22 @@ import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ButtonAction, ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
 import type { EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, TimeTransport } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
+import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
 
 const site = "https://lpis.fake.test";
 const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
 const timeline = { preflightBefore: 600, keepaliveEvery: 120, finalSyncBefore: 45 };
 
 type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
+/** Seitenwert wie vom Parser (D-047): nur volle Minuten. */
+function at(seconds: number): PageOpening {
+  const value = pageOpening(seconds);
+  if (value === null) throw new RangeError("keine volle Minute");
+  return value;
+}
 function groups(id: number, action: ButtonAction | null, enabled: boolean, opensAt: number | null, alert: string | null = null): Groups {
   return {
-    kind: "GROUPS", snapshotId: id, opensAt, alert,
+    kind: "GROUPS", snapshotId: id, opensAt: opensAt === null ? null : at(opensAt), alert,
     rowsByLv: { "9001": { lv: "9001", free: 5, button: action ? { action, label: action, enabled } : null } },
   };
 }
@@ -78,7 +85,7 @@ function run(env: ReturnType<typeof setup>, overrides: Partial<Parameters<typeof
   return runJob(job, { clock: env.clock, page: env.page, session: env.session, clockService: env.clockService, sink: env.sink, logger: env.logger, timeline, ...overrides });
 }
 
-const opensAt = 1_000_000 + 900;
+const opensAt = 1_000_000 + 920;
 
 describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
   test("keine Session möglich → Alarm, kein Übergang", async () => {
@@ -101,6 +108,24 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     const report = await run(env, { conflicts: () => ["job-2"] });
     expect(report.state.phase).toBe("DRAFT");
     expect(env.codes()).toContain("job.guard-failed");
+  });
+
+  test("D-047: nicht minutengenauer Seitenwert → laut abgelehnt, kein Lauf", async () => {
+    const env = setup({ load: () => ({ ok: true, value: { ...groups(1, "register", false, null), openingRejected: "ab 03.12.2026 16:30:15" } }) });
+    const report = await run(env);
+    expect(report.state.phase).toBe("DRAFT");
+    expect(env.codes()).toContain("job.opening-rejected");
+    expect(env.events).toContain("job.opening-rejected");
+  });
+
+  test("D-047: exakte Öffnung (manuell) hat Vorrang vor einem abgelehnten Seitenwert", async () => {
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: { ...groups(index + 1, "register", now >= opensAt, null), openingRejected: "ab 03.12.2026 16:30:15" } }),
+      click: () => ({ ok: true, value: groups(99, "unregister", true, null, "Testanmeldung erfolgreich.") }),
+    });
+    const report = await run(env, {}, { ...spec, opensAt: exactInstant(opensAt) });
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.codes()).not.toContain("job.opening-rejected");
   });
 
   test("ohne Öffnungszeit und nicht offen → nicht scharf", async () => {

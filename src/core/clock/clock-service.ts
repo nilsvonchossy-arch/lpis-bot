@@ -3,6 +3,7 @@ import type { Clock, EngineEventSink, HttpDateSample, Logger, NtpSample, TimeTra
 import {
   clockNeedsAlarm, combineClockSamples, driftExceeded, fireAt, httpDateBounds, visibleClockWarnings, type ClockSync, type ClockWarning,
 } from "./clock-math.js";
+import type { Opening } from "../lpis/opening.js";
 import { originMatches, type ClockProbe } from "./clock-probe.js";
 
 export interface MeasuredSync extends ClockSync {
@@ -132,7 +133,7 @@ export class ClockService {
    * (web, ntp, ntp-clamped, local). Ohne trip-Messung (Rückfallwert) wirft es nicht; die Warnung `trip-default`
    * steht dann schon in der Messung (Port und Ergebnis) und wird hier zusätzlich protokolliert (L5).
    */
-  fireAt(opensAt: number, sync: Pick<MeasuredSync, "offset" | "trip" | "uncertainty" | "tripOrigin">, fireUrl: string): number {
+  fireAt(opensAt: Opening, sync: Pick<MeasuredSync, "offset" | "trip" | "uncertainty" | "tripOrigin">, fireUrl: string): number {
     if (sync.tripOrigin === null) {
       this.logger?.log("clock.trip-default", { fireUrl });
     } else if (!originMatches(sync.tripOrigin, fireUrl)) {

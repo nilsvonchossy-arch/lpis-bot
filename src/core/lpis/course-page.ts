@@ -1,11 +1,14 @@
 import type { InspectElement, InspectNode } from "./exploration-projection.js";
-import type { ButtonAction, ClickAction, GroupRow } from "./model.js";
+import type { ButtonAction, ClickAction, GroupRow, PageSnapshot } from "./model.js";
+import { pageOpening } from "./opening.js";
 
 /** Ergebnis des In-Page-Scans; `snapshotId` vergibt der Adapter. */
 export type CourseScan =
   | {
     readonly kind: "GROUPS";
     readonly opensAt: number | null;
+    /** „ab …“-Text, der nicht minutengenau war (z. B. mit Sekunden); laut melden, nie runden (D-047, L5). */
+    readonly openingRejected: string | null;
     readonly rowsByLv: Readonly<Record<string, GroupRow>>;
     readonly alert: string | null;
   }
@@ -55,7 +58,7 @@ export function createCourseReader() {
 
   /** Wien-Lokalzeit „dd.mm.yyyy hh:mm“ als Unix-Sekunden (P-009). */
   function viennaToUnix(value: string): number | null {
-    const match = /(\d{1,2})\.(\d{1,2})\.(\d{4}) (\d{1,2}):(\d{2})/.exec(value);
+    const match = /(\d{1,2})\.(\d{1,2})\.(\d{4}) (\d{1,2}):(\d{2})(?![:.,]\d)/.exec(value);
     if (!match) {
       return null;
     }
@@ -191,6 +194,7 @@ export function createCourseReader() {
     }
     const rowsByLv: Record<string, GroupRow> = {};
     let opensAt: number | null = null;
+    let openingRejected: string | null = null;
     for (const row of rows(root)) {
       const lv = lvOf(row);
       if (!lv) {
@@ -201,10 +205,14 @@ export function createCourseReader() {
       rowsByLv[lv] = { lv, free: free === undefined ? null : Number(free), button: control(row)?.button ?? null };
       const stamp = find(row, (element) => classes(element).includes("timestamp"));
       const opening = stamp && /^ab /.test(text(stamp)) ? viennaToUnix(text(stamp)) : null;
+      // Ein „ab …“ mit Sekunden (hh:mm:ss) oder Bruchteilen wird nicht gelesen, sondern gemeldet (D-047).
+      if (stamp && /^ab /.test(text(stamp)) && opening === null) {
+        openingRejected ??= text(stamp);
+      }
       opensAt ??= opening;
     }
     const alert = find(root, (element) => classes(element).includes("b3k_alert_content"));
-    return { kind: "GROUPS", opensAt, rowsByLv, alert: alert ? text(alert) : null };
+    return { kind: "GROUPS", opensAt, openingRejected, rowsByLv, alert: alert ? text(alert) : null };
   }
 
   // Identität des Dokuments (B2, L1): Der Scan setzt ein Token am Dokument; eine Navigation erzeugt ein neues
@@ -247,6 +255,19 @@ export function createCourseReader() {
   }
 
   return { scan, stamp, click };
+}
+
+/**
+ * Snapshot aus einem Scan (D-047): Nur hier wird aus dem Seitenwert ein `PageOpening`. Ein Wert, der nicht auf der
+ * vollen Minute liegt, wird nicht übernommen, sondern als `openingRejected` gemeldet (L5).
+ */
+export function snapshotFromScan(scan: CourseScan, snapshotId: number): PageSnapshot {
+  if (scan.kind !== "GROUPS") {
+    return scan;
+  }
+  const opening = scan.opensAt === null ? null : pageOpening(scan.opensAt);
+  const rejected = scan.openingRejected ?? (scan.opensAt !== null && opening === null ? String(scan.opensAt) : null);
+  return { ...scan, opensAt: opening, openingRejected: rejected, snapshotId };
 }
 
 /** Ergebnis des In-Page-Klicks; nur `clicked` hat einen Klick ausgelöst. */

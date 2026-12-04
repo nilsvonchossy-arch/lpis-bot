@@ -301,7 +301,7 @@ const checks = {
     const decision = checkClick({
       kind: "GROUPS",
       snapshotId: 7,
-      opensAt: fake.opensAtMs,
+      opensAt: null,
       alert: null,
       rowsByLv: {
         "9001": {
