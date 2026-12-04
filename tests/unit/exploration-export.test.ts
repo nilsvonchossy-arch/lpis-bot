@@ -287,7 +287,7 @@ test("Schema 2 projiziert auch gespeichertes HTML erneut und exportiert nur erla
         silent: { result: marker }, [marker]: marker,
       },
       hosts: [{ host: "mira-fiktiv.example.invalid", allowed: false, extra: marker }],
-      loginUrls: ["https://login.microsoftonline.com/common?state=Mira%20Fiktiv"],
+      loginUrls: ["https://login.microsoftonline.com/common?state=Mira%20Fiktiv&Mira.Fiktiv=WERT"],
       observations: [{
         snapshotIndex: 1, extra: marker,
         alerts: [{ category: "UNCLEAR", ruleId: "alert-insufficient-evidence", text: marker }, { category: marker, ruleId: marker }],
@@ -320,7 +320,7 @@ test("Schema 2 projiziert auch gespeichertes HTML erneut und exportiert nur erla
       pages: [{ page: "course", result: "captured" }],
       probes: { restart: { result: "direct", minutesSinceLogin: 2, durationMs: 42, sessionPathChanged: true } },
       hosts: [{ host: "example.invalid", allowed: false }],
-      loginUrls: ["https://login.microsoftonline.com/common?state=WERT"],
+      loginUrls: ["https://login.microsoftonline.com/common?state=WERT&k1=WERT"],
       observations: [{ snapshotIndex: 0, alerts: [{ category: "UNCLEAR", ruleId: "alert-insufficient-evidence" }], actionCells: [[{ element: "span", token: "abmeld" }]] }],
     });
     expect(JSON.parse(await readFile(reportPath, "utf8"))).toEqual({ report: exported });

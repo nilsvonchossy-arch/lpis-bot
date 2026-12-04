@@ -14,6 +14,12 @@ const reportConfig = {
   multiPartSuffixes: new Set(["ac.at", "co.at", "or.at", "gv.at", "co.uk", "ac.uk", "org.uk", "com.au", "net.au", "co.nz", "co.jp", "com.br", "co.in"]),
   privateSuffixes: new Set(["github.io", "azurewebsites.net", "sharepoint.com", "onmicrosoft.com", "vercel.app", "netlify.app", "pages.dev"]),
   loginPathParts: new Set(["lpis", "lpispd", "common", "organizations", "consumers", "oauth2", "v2.0", "authorize", "login", "saml2", "wsfed", "GetCredentialType"]),
+  loginQueryKeys: new Set([
+    "client_id", "redirect_uri", "response_type", "response_mode", "scope", "state", "nonce", "code", "code_challenge",
+    "code_challenge_method", "login_hint", "domain_hint", "prompt", "max_age", "claims", "session_state", "error",
+    "error_description", "error_uri", "client-request-id", "sso_reload", "SAMLRequest", "SAMLResponse", "RelayState",
+    "wa", "wtrealm", "wctx", "wreply", "SPP", "ASPP", "LV", "GP",
+  ]),
 };
 
 function escapeRegex(value: string): string {
@@ -52,9 +58,12 @@ export function anonymizeLoginUrl(value: string): string | undefined {
     if (!part || (sessionPrefix && index < 4) || reportConfig.loginPathParts.has(part)) return part;
     return tenant.test(part) || part === "TENANT" ? "TENANT" : "PFAD";
   }).join("/");
+  const unknownKeys = new Map<string, number>();
   const names = Array.from(url.searchParams.keys(), (key) => {
-    const name = /^[a-z][a-z\d_.-]{0,63}$/i.test(key) && !tenant.test(key) && !/\d{7,}/.test(key) ? key : "PARAMETER";
-    return `${name}=WERT`;
+    if (reportConfig.loginQueryKeys.has(key)) return `${key}=WERT`;
+    const number = unknownKeys.get(key) ?? unknownKeys.size + 1;
+    unknownKeys.set(key, number);
+    return `k${number}=WERT`;
   });
   return `${url.protocol}//${anonymizeHost(url.hostname)}${safePath}${names.length ? `?${names.join("&")}` : ""}`;
 }

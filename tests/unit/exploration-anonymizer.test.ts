@@ -61,6 +61,13 @@ test("behält Login-Parameternamen und maskiert Tenant, Werte, Pfad, Fragment un
   expect(anonymizeLoginUrl("data:text/plain,TEST")).toBeUndefined();
 });
 
+test("Login-URLs maskieren den Prüfermarker auch als decodierten Query-Schlüssel", () => {
+  const url = "https://login.microsoftonline.com/common?Mira.Fiktiv=MARKER&state=MARKER&LV=9001&Mira%2EFiktiv=WERT&Anders=1";
+  const sanitized = "https://login.microsoftonline.com/common?k1=WERT&state=WERT&LV=WERT&k1=WERT&k2=WERT";
+  expect(anonymizeLoginUrl(url)).toBe(sanitized);
+  expect(anonymizeLoginUrl(sanitized)).toBe(sanitized);
+});
+
 test("Proben geben Start und Dauer relativ aus und prüfen den Wechsel nur bei zwei bekannten Pfaden", () => {
   const result = observeProbe("silent", 1_000_000, 1_135_000, 10.6, "old", "new");
   expect(result).toEqual({ result: "silent", minutesSinceLogin: 2.25, durationMs: 11, sessionPathChanged: true });
