@@ -179,6 +179,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     readonly page: Page;
     readonly courseRows: ReadonlySet<InspectElement>;
     readonly capacityEntries: ReadonlySet<InspectElement>;
+    readonly registrationElements: ReadonlySet<InspectElement>;
     readonly tagNames: Map<string, number>;
     readonly attributeNames: Map<string, number>;
   }
@@ -215,7 +216,9 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     return match ? match[1] + identifier(match[2], anchorKind(match[1])) : undefined;
   }
 
-  function discoverIdentifiers(elements: readonly InspectElement[], page: Page): void {
+  const isControl = (tag: string) => tag === "form" || tag === "button" || tag === "input";
+
+  function discoverIdentifiers(elements: readonly InspectElement[], page: Page, registrationElements: ReadonlySet<InspectElement>): void {
     if (page === "unknown") return;
     const declare = (value: string | undefined, kind: IdKind) => {
       if (!value || !numberPattern.test(value)) return;
@@ -242,7 +245,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       if (page === "course" && tag === "td" && hasClass(element, "ver_id")) {
         declare(normalize(element.textContent ?? ""), "lv");
       }
-      if (page === "plan" || (tag !== "form" && tag !== "button" && tag !== "input")) continue;
+      if (!isControl(tag) || !registrationElements.has(element)) continue;
       for (const name of ["name", "id", "value"]) {
         const value = element.getAttribute(name) ?? "";
         const parsed = signaturePattern.exec(value);
@@ -254,12 +257,13 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       }
     }
     for (const element of elements) {
+      if (isControl(element.localName) && !registrationElements.has(element)) continue;
       const objectId = objectNamePattern.exec(element.getAttribute("id") ?? "")?.[1];
       declare(objectId, "id");
     }
   }
 
-  function attributeValue(element: InspectElement, name: string, value: string, page: Page): string {
+  function attributeValue(element: InspectElement, name: string, value: string, page: Page, registration: boolean): string {
     const tag = element.localName;
     if (name === "class") {
       return Array.from(element.classList, (item) => classes.has(item) ? item : formToken(item)).join(" ");
@@ -295,13 +299,12 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       }
       return projectReference(value) ?? formToken(value);
     }
-    const registration = page === "course" || page === "exam";
     if (name === "name" && ((page === "plan" && tag === "form" && value === "ea_stupl") ||
-      (page !== "unknown" && tag === "input" && idKeys.has(value)) || (registration && tag === "input" && value === "seed"))) {
+      (registration && tag === "input" && (idKeys.has(value) || value === "seed")))) {
       return value;
     }
     if (page !== "unknown" && name === "value" && tag === "input") {
-      const kind = idKeys.get(element.getAttribute("name") ?? "");
+      const kind = registration ? idKeys.get(element.getAttribute("name") ?? "") : undefined;
       if (kind) return identifier(value, kind) ?? formToken(value);
       if (!/^(?:submit|button)$/i.test(element.getAttribute("type") ?? "")) return formToken(value);
     }
@@ -315,12 +318,12 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     if (name === "value" && actionElement && actionValues.has(normalize(value).toLowerCase())) {
       return normalize(value);
     }
-    if ((tag === "form" || tag === "button" || tag === "input") &&
+    if (isControl(tag) &&
       (name === "name" || name === "id" || (name === "value" && (actionElement || tag === "form")))) {
       const signed = signature(value, registration);
       if (signed) return signed;
     }
-    if (page !== "unknown" && (name === "id" || name === "name" || name === "value")) {
+    if (page !== "unknown" && (!isControl(tag) || registration) && (name === "id" || name === "name" || name === "value")) {
       const objectId = objectNamePattern.exec(value)?.[1];
       if (objectId && (name === "id" || identifiers.kinds.has(numberKey(objectId)))) return identifier(objectId, "id") ?? formToken(value);
       if (name === "id" && value && !tokenSyntax.test(value)) return opaqueId(value);
@@ -374,7 +377,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       const standard = htmlNames.attributes.has(key);
       const attribute = standard ? key : `${key.startsWith("data-") ? "data-" : ""}attr${numberName(projection.attributeNames, key)}`;
       const raw = node.getAttribute(name) ?? "";
-      const value = standard ? attributeValue(node, key, raw, projection.page) : formToken(raw);
+      const value = standard ? attributeValue(node, key, raw, projection.page, projection.registrationElements.has(node)) : formToken(raw);
       return ` ${attribute}="${escape(value)}"`;
     }).join("");
     const start = `<${tag}${attributes}>`;
@@ -417,16 +420,18 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     const elements: InspectElement[] = [];
     const courseRows = new Set<InspectElement>();
     const capacityEntries = new Set<InspectElement>();
+    const registrationElements = new Set<InspectElement>();
+    const formOf = new Map<InspectElement, InspectElement>();
+    const examForms: InspectElement[] = [];
     interface TableRow { readonly cells: readonly InspectElement[]; readonly header: boolean; readonly row: InspectElement }
     const tableRows = new Map<InspectElement, TableRow[]>();
     let planForm = false;
     let dataTable = false;
-    let examForm = false;
 
-    function walk(node: InspectNode, inAction: boolean, currentTable?: InspectElement, inHead = false): void {
+    function walk(node: InspectNode, inAction: boolean, currentTable?: InspectElement, inHead = false, currentForm?: InspectElement): void {
       if (!isElement(node)) {
         for (const child of node.childNodes) {
-          walk(child, inAction, currentTable, inHead);
+          walk(child, inAction, currentTable, inHead, currentForm);
         }
         return;
       }
@@ -436,7 +441,9 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       const table = tag === "table" && hasClass(node, "b3k-data");
       planForm ||= form && node.getAttribute("name") === "ea_stupl";
       dataTable ||= table;
-      examForm ||= form && routePattern.exec(node.getAttribute("action") ?? "")?.[2].toUpperCase() === "GP";
+      const ownerForm = form ? node : currentForm;
+      if (ownerForm) formOf.set(node, ownerForm);
+      if (form && routePattern.exec(node.getAttribute("action") ?? "")?.[2].toUpperCase() === "GP") examForms.push(node);
       const owner = tag === "table" ? (table ? node : undefined) : currentTable;
       const heading = tag === "table" ? false : inHead || tag === "thead";
       if (table) tableRows.set(node, []);
@@ -455,11 +462,35 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       }
 
       for (const child of node.childNodes) {
-        walk(child, action, owner, heading);
+        walk(child, action, owner, heading, ownerForm);
       }
     }
 
     walk(fragment, false);
+
+    function descendants(node: InspectElement): InspectElement[] {
+      return Array.from(node.childNodes).filter(isElement).filter((child) => child.localName !== "table")
+        .flatMap((child) => [child, ...descendants(child)]);
+    }
+
+    function registerControls(container: InspectElement): boolean {
+      const controls = descendants(container).filter((element) => isControl(element.localName));
+      const confirmedForms = new Set<InspectElement>();
+      for (const element of controls) {
+        const type = (element.getAttribute("type") ?? "").toLowerCase();
+        const form = formOf.get(element);
+        if (form && (element.localName === "button" && (type === "" || type === "submit") ||
+          element.localName === "input" && (type === "submit" || type === "image"))) confirmedForms.add(form);
+      }
+      for (const form of confirmedForms) registrationElements.add(form);
+      for (const element of controls) {
+        const form = formOf.get(element);
+        if (form && confirmedForms.has(form)) registrationElements.add(element);
+      }
+      return confirmedForms.size > 0;
+    }
+
+    for (const form of examForms) registerControls(form);
     function findCapacityEntries(node: InspectElement, knownHeading: boolean): void {
       if (node.localName === "table") return;
       if (hasClass(node, "capacity_entry")) {
@@ -480,6 +511,11 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
         if (header) continue;
         const [id, capacity, action] = ["ver_id", "capacity", "action"].map((name) => cells.find((cell) => hasClass(cell, name)));
         if (!id || !capacity || !action || new Set([id, capacity, action]).size !== 3) continue;
+        const anchor = descendants(id).some((element) => {
+          const href = element.getAttribute("href") ?? "";
+          return element.localName === "a" && href.startsWith("#LV") && anchorPattern.test(href.slice(1));
+        });
+        if (!anchor || !registerControls(action)) continue;
         courseRows.add(row);
         const column = cells.indexOf(capacity);
         const knownHeading = headingRows.length > 0 && headingRows.every((heading) =>
@@ -488,9 +524,9 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       }
     }
     const studyPlan = planForm && dataTable;
-    const page = studyPlan ? "plan" : examForm ? "exam" : courseRows.size > 0 ? "course" : "unknown";
-    discoverIdentifiers(elements, page);
-    const projection = { page, courseRows, capacityEntries, tagNames: new Map(), attributeNames: new Map() } satisfies Projection;
+    const page = studyPlan ? "plan" : examForms.length ? "exam" : courseRows.size > 0 ? "course" : "unknown";
+    discoverIdentifiers(elements, page, registrationElements);
+    const projection = { page, courseRows, registrationElements, capacityEntries, tagNames: new Map(), attributeNames: new Map() } satisfies Projection;
     const projected = Array.from(fragment.childNodes, (node) => project(node, projection)).join("");
     return {
       studyPlan,

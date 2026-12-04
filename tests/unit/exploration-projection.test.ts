@@ -150,6 +150,8 @@ describe("Projektion", () => {
           ? el("div", { class: "capacity_entry" }, [text(value)]) : el("span", {}, [text(value)]);
         const children = [layout === 2 && r === 2 && c === 0
           ? el("table", {}, [el("tr", {}, [el("td", {}, [content])])]) : content];
+        if (r > 0 && mode === "course" && c === 0) children.push(el("a", { href: "#LV763491" }));
+        if (r > 0 && mode === "course" && c === 2) children.push(el("form", {}, [el("input", { type: "submit" })]));
         if (marker) {
           children.push(el(`x-${nameMarker}`, { [`xlink:${nameMarker}`]: marker }));
           const encoded = encodeURIComponent(marker);
@@ -261,7 +263,7 @@ describe("Projektion", () => {
   test("projiziert dieselbe LV als Signaturklasse mit gemeinsamem Token über zwei Ansichten", () => {
     const marker = "Mira Fiktiv";
     const row = (...actions: InspectNode[]) => el("tr", {}, [
-      el("td", { class: "ver_id" }), el("td", { class: "capacity" }), el("td", { class: "action" }, actions),
+      el("td", { class: "ver_id" }, [el("a", { href: "#LV7634" })]), el("td", { class: "capacity" }), el("td", { class: "action" }, actions),
     ]);
     const table = (...rows: InspectNode[]) => el("table", { class: "b3k-data" }, rows);
     const outside = el("form", { name: "LVA12_7634", id: "LVA_7634" }, [table(row(
@@ -269,7 +271,7 @@ describe("Projektion", () => {
       el("input", { type: "submit", id: "WLDEL_7634", value: "WLDEL_7634" }),
       el("input", { type: "hidden", name: "seed", value: "h87654321" }),
     ), row(el("input", { type: "submit", name: "LVA_7634", value: "eintragen" })))]);
-    const inside = table(row(el("form", { name: "LVA_4825" })), row(el("form", { name: "WLADD_7634" }, [
+    const inside = table(row(el("form", { name: "LVA_4825" }, [el("input", { type: "submit" })])), row(el("form", { name: "WLADD_7634" }, [
       el("input", { type: "submit", name: "7634", value: "Warteliste" }),
       el("button", { type: "button", id: marker, value: marker }, [text(marker)]),
     ])));
@@ -286,7 +288,7 @@ describe("Projektion", () => {
     expect(first.match(/<tr>.*?<\/tr>/g)?.map((line) => line.match(/type="submit"/g)?.length)).toEqual([2, 1]);
     expect(second).toContain('<td class="action"><form name="LVA_&lt;lv2:4d&gt;">');
     expect(second).toContain(`<td class="action"><form name="other_${token}"><input type="submit" name="other_${token}" value="Warteliste">`);
-    expect((first + second).match(/&lt;lv1:4d&gt;/g)).toHaveLength(8);
+    expect((first + second).match(/&lt;lv1:4d&gt;/g)).toHaveLength(12);
     expect(first + second).not.toMatch(/7634|4825|h87654321|Mira Fiktiv|LVA12/);
   });
 
@@ -303,8 +305,9 @@ describe("Projektion", () => {
     const result = inspect(el("table", { class: "b3k-data" }, [
       el("tr", {}, [el("th", {}, [text("LV-"), el("b", {}, [text("Nr.")])]), el("th", {}, [text("Plätze")]), el("th", {}, [text("Status")])]),
       el("tr", {}, [
-        el("td", { class: "ver_id" }), el("td", { class: "capacity" }),
+        el("td", { class: "ver_id" }, [el("a", { href: "#LV7634" })]), el("td", { class: "capacity" }),
         el("td", { class: "action" }, [
+          el("form", {}, [el("input", { type: "submit" })]),
           el("div", { class: "timestamp" }, [text("ab "), el("b", {}, [text("03.12.2026")]), text(" 16:30")]),
           el("span", {}, [text("Mira Fiktiv")]),
           el("div", { class: "timestamp" }, [text("Mira Fiktiv "), el("b", {}, [text("ab 01.01.2026 10:11")])]),
@@ -353,9 +356,9 @@ describe("Projektion", () => {
 
   test("gibt Plätze und Zeitstempel im LV-Kontext frei, auch bei gleicher Beschriftung auf GP nur als Formtoken", () => {
     const row = el("tr", {}, [
-      el("td", { class: "ver_id" }, [text("9001")]),
+      el("td", { class: "ver_id" }, [el("a", { href: "#LV9001" }, [text("9001")])]),
       el("td", { class: "capacity" }, [el("div", { class: "capacity_entry" }, [text("7 / 9")])]),
-      el("td", { class: "action" }, [el("div", { class: "timestamp" }, [el("span", {}, [text("ab 03.12.2026 16:30")])])]),
+      el("td", { class: "action" }, [el("form", {}, [el("input", { type: "submit" })]), el("div", { class: "timestamp" }, [el("span", {}, [text("ab 03.12.2026 16:30")])])]),
     ]);
     const heading = (label: string) => el("tr", {}, ["LV-Nr.", label, "Status"].map((value) => el("th", {}, [text(value)])));
     const table = el("table", { class: "b3k-data" }, [heading("Plätze"), row]);
@@ -370,6 +373,25 @@ describe("Projektion", () => {
       expect(misleading.html).not.toContain("7 / 9");
     }
     expect(inspect(el("table", { class: "b3k-data" }, [row])).html).not.toContain("7 / 9");
+  });
+
+  test("leere LV-Zeile und leeres GP-Formular schalten fremde Bedienelemente nicht frei", () => {
+    const hidden = () => el("input", { type: "hidden", name: "seed", value: "Mira Fiktiv" });
+    const foreign = el("form", { name: "Geheim_763491" }, [hidden(), el("input", { type: "submit", value: "abmelden" })]);
+    const course = (confirmed: boolean) => el("table", { class: "b3k-data" }, [el("tr", {}, [
+      el("td", { class: "ver_id" }, confirmed ? [el("a", { href: "#LV763491" })] : []),
+      el("td", { class: "capacity" }),
+      el("td", { class: "action" }, confirmed ? [el("form", { name: "WLADD_763491" }, [hidden(), el("input", { type: "submit" })])] : []),
+    ])]);
+    for (const shape of [course(false), el("form", { action: "GP" })]) {
+      const { html } = inspect(shape, foreign);
+      expect(html).not.toMatch(/seed|Geheim|Mira|763491|other_/);
+      expect(html).toContain('value="abmelden"');
+    }
+    const { html } = inspect(course(true), foreign);
+    expect(html?.match(/name="seed"/g)).toHaveLength(1);
+    expect(html?.match(/name="other_/g)).toHaveLength(1);
+    expect(html).not.toMatch(/Geheim|Mira|763491/);
   });
 
   test("LV-Anker und DLVO-Aktion allein geben den Antrittszähler einer kopflosen Tabelle nicht frei", () => {
