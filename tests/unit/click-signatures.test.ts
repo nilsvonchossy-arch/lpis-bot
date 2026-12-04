@@ -1,13 +1,16 @@
 import { expect, test } from "vitest";
 import { clickSignatures } from "../../src/core/lpis/click-signatures.js";
 
-test("E-013: Die beiden bekannten LVA-Submitformen sind synthetisch", () => {
-  expect(clickSignatures).toEqual(["button", "input"].map((tag) => ({
-    formPrefix: "LVA_",
+test.each([
+  ["LVA_", "anmelden", "register"],
+  ["WLADD_", "eintragen", "waitlist"],
+])("%s hat zwei synthetische Submitformen", (formPrefix, label, action) => {
+  expect(clickSignatures.filter((signature) => signature.formPrefix === formPrefix)).toEqual(["button", "input"].map((tag) => ({
+    formPrefix,
     tag,
     type: "submit",
-    label: "anmelden",
-    action: "register",
+    label,
+    action,
     quelle: "synthetisch",
   })));
 });
