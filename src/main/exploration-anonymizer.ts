@@ -7,11 +7,13 @@ const studentId = /(?<![\p{L}\p{N}])h?\d{7,8}(?![\p{L}\p{N}])/giu;
 const sessionPath = /\/kdcs\/[^/\s"'<>?#]+\/[^/\s"'<>?#]+(?=\/|[\s"'<>?#]|$)/giu;
 const tenant = /[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/i;
 const studentHost = /(?:^|\.)h?\d{7,8}(?:\.|$)/i;
+const maskedHostLabel = /^<host-(?:lv|spp|id)?[1-9]\d*>$/;
+type HostLabelMask = (label: string) => string;
 
 const reportConfig = {
   publicHostSuffix: ".wu.ac.at",
-  // Häufige Mehrteil-Suffixe im Erkundungsumfeld. Bei unklaren Länder-Suffixen kürzer ausgeben.
-  multiPartSuffixes: new Set(["ac.at", "co.at", "or.at", "gv.at", "co.uk", "ac.uk", "org.uk", "com.au", "net.au", "co.nz", "co.jp", "com.br", "co.in", "co.za"]),
+  // Häufige Registry-Ebenen unter Länder-Endungen. Unbekannte Muster behalten nur die letzten zwei Labels.
+  countryRegistryLabels: new Set(["ac", "co", "com", "edu", "go", "gov", "gv", "mil", "ne", "net", "or", "org"]),
   privateSuffixes: new Set(["github.io", "azurewebsites.net", "sharepoint.com", "onmicrosoft.com", "vercel.app", "netlify.app", "pages.dev"]),
   loginPathParts: new Set(["lpis", "lpispd", "common", "organizations", "consumers", "oauth2", "v2.0", "authorize", "login", "saml2", "wsfed", "GetCredentialType"]),
   loginQueryKeys: new Set([
@@ -26,29 +28,52 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function anonymizeHost(value: string): string {
+export function maskHostNumbers(identifiers: ReadonlyMap<string, string>, fallback: Map<string, number>): HostLabelMask {
+  return (label) => {
+    if (maskedHostLabel.test(label) || !/\d/.test(label)) return label;
+    const labelled = /^(lv|spp|id)[-_]?\d/.exec(label)?.[1];
+    const types = labelled ? [labelled] : ["lv", "spp", "id"];
+    for (const [digits] of label.matchAll(/\d+/g)) {
+      const number = digits.replace(/^0+(?=\d)/, "");
+      for (const type of types) {
+        const token = identifiers.get(`${type}:${number}`);
+        if (token) return `<host-${token}>`;
+      }
+    }
+    const assigned = fallback.get(label) ?? fallback.size + 1;
+    fallback.set(label, assigned);
+    return `<host-${assigned}>`;
+  };
+}
+
+export function anonymizeHost(value: string, mask?: HostLabelMask): string {
   const host = value.toLowerCase().replace(/\.$/, "");
   const labels = host.split(".");
   const tld = labels.at(-1) ?? "";
   if (labels.length < 2 || !/^[a-z]{2,}$/.test(tld) ||
-    !labels.every((label) => /^[a-z\d](?:[a-z\d-]*[a-z\d])?$/.test(label)) ||
+    !labels.every((label) => maskedHostLabel.test(label) || /^[a-z\d](?:[a-z\d-]*[a-z\d])?$/.test(label)) ||
     /^(?:local|localhost|test|internal|onion)$/.test(tld)) {
     return "HOST-MASKIERT";
   }
+  const applyMask = (name: string) => mask ? name.split(".").map(mask).join(".") : name;
   if (!tenant.test(host) && !studentHost.test(host) && (isKnownExplorationHost(host) || host.endsWith(reportConfig.publicHostSuffix))) {
-    return host;
+    return applyMask(host);
   }
   const suffix = labels.slice(-2).join(".");
   if (reportConfig.privateSuffixes.has(suffix)) {
-    return suffix;
+    return applyMask(suffix);
   }
-  const domain = labels.slice(reportConfig.multiPartSuffixes.has(suffix) ? -3 : -2).join(".");
+  const countryRegistry = tld.length === 2 && reportConfig.countryRegistryLabels.has(labels[labels.length - 2]);
+  const domain = labels.slice(countryRegistry ? -3 : -2).join(".");
   return tenant.test(domain) || studentHost.test(domain) || domain.endsWith(".wu.ac.at")
-    ? "HOST-MASKIERT" : domain;
+    ? "HOST-MASKIERT" : applyMask(domain);
 }
 
-export function anonymizeLoginUrl(value: string): string | undefined {
-  const url = URL.parse(value);
+export function anonymizeLoginUrl(value: string, mask?: HostLabelMask): string | undefined {
+  // Platzhalter aus einem früheren Export sind keine gültigen DNS-Namen.
+  const stored = /^(https?:\/\/)([^/?#\\]+)(.*)$/i.exec(value);
+  const storedHost = stored?.[2].split(".").some((label) => maskedHostLabel.test(label)) ? stored?.[2] : undefined;
+  const url = URL.parse(storedHost && stored ? `${stored[1]}placeholder.invalid${stored[3]}` : value);
   if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
     return undefined;
   }
@@ -65,7 +90,7 @@ export function anonymizeLoginUrl(value: string): string | undefined {
     unknownKeys.set(key, number);
     return `k${number}=WERT`;
   });
-  return `${url.protocol}//${anonymizeHost(url.hostname)}${safePath}${names.length ? `?${names.join("&")}` : ""}`;
+  return `${url.protocol}//${anonymizeHost(storedHost ?? url.hostname, mask)}${safePath}${names.length ? `?${names.join("&")}` : ""}`;
 }
 
 export function observeProbe(

@@ -9,7 +9,7 @@ import { inspectionScript, inspectionWithObservationsScript, type Inspection, ty
 import { beginProjectionExport, endProjectionExport } from "../core/lpis/exploration-projection.js";
 import { texts } from "../renderer/texte.js";
 import type { ExplorationCommand, ExplorationPage, ExplorationReport, ExplorationState, PageObservations, PageResult, Probe, ProbeResult } from "../shared/exploration.js";
-import { anonymizeHost, anonymizeLoginUrl, observeAlert, observeProbe } from "./exploration-anonymizer.js";
+import { anonymizeHost, anonymizeLoginUrl, maskHostNumbers, observeAlert, observeProbe } from "./exploration-anonymizer.js";
 import { canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, lpisEntry } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -215,6 +215,8 @@ export function attachExploration(window: BrowserWindow): void {
   let invalidReport = false;
   const hosts = new Map<string, ExplorationReport["hosts"][number]>();
   const loginUrls = new Set<string>();
+  const unmappedHostLabels = new Map<string, number>();
+  let projectedIds = new Map<string, string>();
 
   const pathDigest = (root: string) => createHash("sha256").update(new URL(root).pathname).digest("hex");
 
@@ -278,7 +280,9 @@ export function attachExploration(window: BrowserWindow): void {
     try {
       return await work();
     } finally {
-      await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: endProjectionExport }]);
+      const entries: readonly (readonly [string, string])[] | undefined =
+        await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: endProjectionExport }]);
+      projectedIds = new Map(Array.isArray(entries) ? entries : []);
     }
   }
 
@@ -288,7 +292,7 @@ export function attachExploration(window: BrowserWindow): void {
     for (const { host, allowed } of stored.hosts) {
       rememberHost(host, allowed);
     }
-    stored.loginUrls.forEach(recordLoginUrl);
+    for (const url of stored.loginUrls) recordLoginUrl(url);
     loginAtMs = checkpoint.loginAtMs;
     lastPathDigest = checkpoint.lastPathDigest;
     report = stored;
@@ -300,9 +304,12 @@ export function attachExploration(window: BrowserWindow): void {
   }).catch(() => { invalidReport = true; });
 
   function reportForExport(): ExplorationReport {
+    const mask = maskHostNumbers(projectedIds, unmappedHostLabels);
+    const safeHosts = [...hosts.values()].map(({ host, allowed }) => ({ host: anonymizeHost(host, mask), allowed }));
+    const safeUrls = [...loginUrls].flatMap((url) => anonymizeLoginUrl(url, mask) ?? []);
     return {
       schemaVersion: 2, snapshots: report.snapshots, pages: report.pages, probes: report.probes,
-      observations: report.observations, hosts: [...hosts.values()], loginUrls: [...loginUrls],
+      observations: report.observations, hosts: safeHosts, loginUrls: safeUrls,
     };
   }
 

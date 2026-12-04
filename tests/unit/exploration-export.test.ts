@@ -336,16 +336,16 @@ test("Exportdatei verknüpft LV in href, Formularname und Text ohne Rohwert", as
   const lv = "7549";
   const reportPath = join(directory, "erkundung-zwischenstand.json");
   const output = join(directory, "export.json");
-  const html = `<table class="b3k-data"><tr><td class="ver_id">${lv}</td><td class="capacity"></td>` +
-    `<td class="action"><a href="DLVO?SPP=873;LV=${lv}"></a><form name="LVA_${lv}"></form></td></tr></table>`;
+  const html = `<table class="b3k-data"><tr><td class="ver_id"><a href="#LV${lv}">${lv}</a></td><td class="capacity"></td>` +
+    `<td class="action"><form name="LVA_${lv}" action="DLVO?SPP=873;ASPP=873"><input type="submit"></form></td></tr></table>`;
   try {
     await writeFile(reportPath, JSON.stringify({ report: { schemaVersion: 2, snapshots: [{ page: "course", html }] } }));
     electron.getPath.mockReturnValue(directory);
     electron.showSaveDialog.mockResolvedValue({ canceled: false, filePath: output });
     const template = { innerHTML: "", content: { childNodes: [
       element("table", { class: "b3k-data" }, element("tr", {},
-        element("td", { class: "ver_id" }, text(lv)), element("td", { class: "capacity" }),
-        element("td", { class: "action" }, element("a", { href: `DLVO?SPP=873;LV=${lv}` }), element("form", { name: `LVA_${lv}` })),
+        element("td", { class: "ver_id" }, element("a", { href: `#LV${lv}` }, text(lv))), element("td", { class: "capacity" }),
+        element("td", { class: "action" }, element("form", { name: `LVA_${lv}`, action: "DLVO?SPP=873;ASPP=873" }, element("input", { type: "submit" }))),
       )),
     ] } };
     const isolated = createContext({ document: { createElement: () => template } });
@@ -368,9 +368,60 @@ test("Exportdatei verknüpft LV in href, Formularname und Text ohne Rohwert", as
     expect(json.match(/&lt;lv1:4d&gt;/g)).toHaveLength(3);
     const exported: ExplorationReport = JSON.parse(json);
     const snapshot = exported.snapshots[0].html;
-    expect(snapshot).toContain('href="DLVO?SPP=&lt;spp1:3d&gt;;LV=&lt;lv1:4d&gt;"');
+    expect(snapshot).toContain('action="DLVO?SPP=&lt;spp1:3d&gt;;ASPP=&lt;spp1:3d&gt;"');
     expect(snapshot).toContain('name="LVA_&lt;lv1:4d&gt;"');
-    expect(snapshot).toContain('<td class="ver_id">&lt;lv1:4d&gt;</td>');
+    expect(snapshot).toContain('<td class="ver_id"><a href="#LV&lt;lv1:4d&gt;">&lt;lv1:4d&gt;</a></td>');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each([1, 2, 2026])("Export %s schützt LV-IDs auch in Hosts und Login-URLs", async (variant) => {
+  const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
+  const lv = variant === 2026 ? "2026" : "763491";
+  const host = `lv${lv}.wu.ac.at`;
+  const html = "Synthetische LV";
+  const output = join(directory, "export.json");
+  try {
+    const report = {
+      schemaVersion: variant === 1 ? 1 : 2, snapshots: [{ page: "course", html }],
+      hosts: [{ host, allowed: true }], loginUrls: [`https://${host}/common?LV=${lv}`],
+    };
+    await writeFile(join(directory, "erkundung-zwischenstand.json"), JSON.stringify(variant === 1 ? report : { report }));
+    electron.getPath.mockReturnValue(directory);
+    electron.showSaveDialog.mockResolvedValue({ canceled: false, filePath: output });
+    const template = { innerHTML: "", content: { childNodes: [
+      element("table", { class: "b3k-data" }, element("tr", {},
+        element("td", { class: "ver_id" }, element("a", { href: `#LV${lv}` }, text(lv))),
+        element("td", { class: "capacity" }), element("td", { class: "action" },
+          element("form", { name: `LVA_${lv}`, action: `DLVO?LV=${lv}` }, element("input", { type: "submit" })),
+          { ...element("span", { class: "timestamp" }, text("ab 03.12.2026 16:30")), textContent: "ab 03.12.2026 16:30" },
+        ),
+      )),
+    ] } };
+    const isolated = createContext({ document: { createElement: () => template } });
+    const mainFrame = {};
+    const webContents = {
+      mainFrame,
+      async executeJavaScriptInIsolatedWorld(_world: number, scripts: readonly { code: string }[]) {
+        return new Script(scripts[0].code).runInContext(isolated);
+      },
+    };
+    const attach = await loadExploration();
+    attach({ webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0]);
+    const run = electron.handle.mock.lastCall![1];
+    expect(await run({ sender: webContents, senderFrame: mainFrame }, { action: "export" })).toMatchObject({ result: "saved" });
+    const json = await readFile(output, "utf8");
+    const exported: ExplorationReport = JSON.parse(json);
+    expect(exported.hosts).toEqual([{ host: "<host-lv1>.wu.ac.at", allowed: true }]);
+    expect(exported.loginUrls).toEqual(variant === 1 ? [] : ["https://<host-lv1>.wu.ac.at/common?LV=WERT"]);
+    expect(exported.snapshots[0].html).toContain(`href="#LV&lt;lv1:${lv.length}d&gt;"`);
+    if (variant === 2026) {
+      expect(json.match(/2026/g)).toHaveLength(1);
+      expect(exported.snapshots[0].html).toContain("ab 03.12.2026 16:30");
+    } else {
+      expect(json).not.toContain(lv);
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
