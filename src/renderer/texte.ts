@@ -43,6 +43,7 @@ export const texts = {
     "job.session-unavailable": "Keine LPIS-Anmeldung möglich. Bitte im Login-Fenster anmelden.",
     "job.opening-rejected": "Die Öffnungszeit auf der Kursseite hat ein unerwartetes Format. Bitte die Öffnungszeit selbst eintragen.",
     "job.click-refused": "Platzhirsch konnte den Anmeldebutton nicht sicher prüfen. Bitte selbst in LPIS nachsehen.",
+    "job.synthetic-signature-live": "Für diese Aktion fehlt eine in LPIS bestätigte Schaltfläche. Der automatische Klick ist gesperrt. Bitte führe die Aktion selbst in LPIS aus.",
     "job.click-synthetic-signature": "Platzhirsch kennt diesen Anmeldebutton bisher nur aus dem Testsystem. Bitte melde dich selbst in LPIS an.",
     "job.click-outcome-unknown": "Der Anmeldetab ist während des Klicks abgestürzt. Bitte prüfe in LPIS, ob die Anmeldung geklappt hat.",
     "session.expired": "Die LPIS-Anmeldung ist abgelaufen.",

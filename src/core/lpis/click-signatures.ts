@@ -18,3 +18,15 @@ export const clickSignatures: readonly ClickSignature[] = [
   { formPrefix: "WLADD_", tag: "button", type: "submit", label: "eintragen", action: "waitlist", quelle: "synthetisch" },
   { formPrefix: "WLADD_", tag: "input", type: "submit", label: "eintragen", action: "waitlist", quelle: "synthetisch" },
 ];
+
+/** Warncode zum Scharfschalten, wenn für die Zielaktion eine erkundete Signatur fehlt. */
+export function liveSignatureWarning(
+  mode: ClickMode,
+  action: ClickAction,
+  signatures: readonly ClickSignature[] = clickSignatures,
+): "job.synthetic-signature-live" | null {
+  if (mode === "live" && !signatures.some((signature) => signature.action === action && signature.quelle === "erkundung")) {
+    return "job.synthetic-signature-live";
+  }
+  return null;
+}
