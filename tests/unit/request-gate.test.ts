@@ -431,3 +431,32 @@ describe("Feuer-Schleife: abgelehnte Promise aus dem Submit (LB-42, GP2)", () =>
     expect(log.loads).toHaveLength(1);
   });
 });
+
+describe("RequestGate: BUSY nach dem Submit, danach busy/invalid-state beim Lesen (LB-42-N1, PR-16 M1)", () => {
+  const scanErrors = [
+    ["busy", { code: "busy" }],
+    ["invalid-state", { code: "invalid-state", details: "stale-snapshot" }],
+  ] as const;
+
+  test.each(scanErrors)("scan → %s nach BUSY: click-outcome-unknown (Schritt 3), nicht „nicht geklickt“", async (_name, error) => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, { click: () => ({ ok: true, value: { kind: "BUSY" } }), scan: () => ({ ok: false, error }) });
+    expect(await new RequestGate(page, clock).submit({ snapshotId: 1, lv: "9001", action: "register" }))
+      .toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(log.clicks).toHaveLength(1);
+  });
+
+  test.each(scanErrors)("Feuer-Schleife: scan → %s nach BUSY → Klick gezählt, CLICK_REFUSED click-outcome-unknown, kein Folge-Load", async (_name, error) => {
+    const clock = new JumpClock(1000, 0);
+    let clicked = false;
+    const { page, log } = tab(clock, {
+      click: () => { clicked = true; return { ok: true, value: { kind: "BUSY" } }; },
+      scan: (index) => (clicked ? { ok: false, error } : { ok: true, value: open(100 + index) }),
+    });
+    const report = await runFireLoop({ url: "u", groups: ["9001"], fireAt: 1000, waitlist: "firstChoice" }, new RequestGate(page, clock), clock);
+    expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "click-outcome-unknown" });
+    expect(report.clicks).toBe(1);
+    expect(log.clicks).toHaveLength(1);
+    expect(log.loads).toHaveLength(1);
+  });
+});
