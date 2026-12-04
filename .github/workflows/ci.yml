@@ -50,7 +50,8 @@ jobs:
       # - run: npx playwright test --workers=1
 
   electron-smoke:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Auch auf Kandidatenzweigen (LB-CI2, D-077), damit der Netzriegel-Rauchtest vor dem Tag läuft.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/kandidat/'))
     needs: linux
     strategy:
       fail-fast: false
