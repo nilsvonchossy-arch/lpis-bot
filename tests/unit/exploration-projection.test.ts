@@ -225,6 +225,24 @@ describe("Projektion", () => {
     expect(result.html).not.toMatch(/Person|Muster|h12345678|demo@example\.invalid|Privatfeld|m[iï]rafiktiv|xlink|data-lpis-tag/i);
   });
 
+  test("behält neutrale Tag- und Attributnamen über Ansichten mit umgekehrter Reihenfolge", () => {
+    const alpha = el("x-alpha", { "data-alpha": "Marker" });
+    const beta = el("x-beta", { "data-beta": "Marker" });
+    const isolated = createContext({ first: fragment(alpha, beta), second: fragment(beta, alpha) });
+    const project = (key: string) => new Script(`(${createInspector.toString()})().inspectFragment(${key}).html`).runInContext(isolated) as string;
+    new Script(beginProjectionExport).runInContext(isolated);
+    const first = project("first");
+    const second = project("second");
+    new Script(endProjectionExport).runInContext(isolated);
+    const alphaToken = '<x-el1 data-attr1="⟨';
+    const betaToken = '<x-el2 data-attr2="⟨';
+    expect(first.indexOf(alphaToken)).toBeGreaterThan(-1);
+    expect(first.indexOf(betaToken)).toBeGreaterThan(first.indexOf(alphaToken));
+    expect(second.indexOf(betaToken)).toBeGreaterThan(-1);
+    expect(second.indexOf(alphaToken)).toBeGreaterThan(second.indexOf(betaToken));
+    expect(first + second).not.toMatch(/alpha|beta|Marker/);
+  });
+
   test("behält auf unbekannten Seiten nur feste Aktionsmerkmale und maskiert freie Werte", () => {
     const result = inspect(el("form", { class: "box", name: "WLDEL_9001", "data-note": "2" }, [
       el("input", { type: "hidden", name: "seed", value: "MusterSeed" }),

@@ -23,7 +23,9 @@ export interface Inspection {
 }
 
 /** Die Zuordnung lebt nur während eines Rundgangs oder beim erneuten Projizieren eines Zwischenstands. */
-export const beginProjectionExport = "globalThis.__lpisProjectionIds = { tokens: new Map(), kinds: new Map(), counts: { lv: 0, spp: 0, id: 0 } }; void 0";
+export const beginProjectionExport = `globalThis.__lpisProjectionIds = {
+  tokens: new Map(), kinds: new Map(), counts: { lv: 0, spp: 0, id: 0 }, tags: new Map(), attributes: new Map()
+}; void 0`;
 export const endProjectionExport = `(() => {
   const numbers = Array.from(globalThis.__lpisProjectionIds?.tokens ?? []).filter(([key]) => /^(?:lv|spp|id):\\d+(?:[./_-]\\d+)*$/.test(key));
   delete globalThis.__lpisProjectionIds;
@@ -39,13 +41,15 @@ export const endProjectionExport = `(() => {
  */
 export function createInspector(): { inspectFragment(fragment: InspectNode): Inspection } {
   type IdKind = "lv" | "spp" | "id";
-  interface Identifiers {
+  interface ProjectionScope {
     readonly tokens: Map<string, string>;
     readonly kinds: Map<string, IdKind | null>;
     readonly counts: Record<IdKind, number>;
+    readonly tags: Map<string, number>;
+    readonly attributes: Map<string, number>;
   }
-  const identifiers: Identifiers = (globalThis as { __lpisProjectionIds?: Identifiers }).__lpisProjectionIds ??
-    { tokens: new Map(), kinds: new Map(), counts: { lv: 0, spp: 0, id: 0 } };
+  const identifiers: ProjectionScope = (globalThis as { __lpisProjectionIds?: ProjectionScope }).__lpisProjectionIds ??
+    { tokens: new Map(), kinds: new Map(), counts: { lv: 0, spp: 0, id: 0 }, tags: new Map(), attributes: new Map() };
   const elementNode = 1;
   const textNode = 3;
   const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
@@ -182,8 +186,6 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     readonly courseRows: ReadonlySet<InspectElement>;
     readonly capacityEntries: ReadonlySet<InspectElement>;
     readonly registrationElements: ReadonlySet<InspectElement>;
-    readonly tagNames: Map<string, number>;
-    readonly attributeNames: Map<string, number>;
   }
   interface CourseContext {
     readonly row: boolean;
@@ -375,12 +377,12 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     if (originalTag === "meta" && node.hasAttribute(projectionHeader)) {
       return "";
     }
-    const tag = htmlNames.tags.has(originalTag) ? originalTag : `x-el${numberName(projection.tagNames, originalTag)}`;
+    const tag = htmlNames.tags.has(originalTag) ? originalTag : `x-el${numberName(identifiers.tags, originalTag)}`;
     const names = node.getAttributeNames();
     const attributes = names.map((name) => {
       const key = name.toLowerCase();
       const standard = htmlNames.attributes.has(key);
-      const attribute = standard ? key : `${key.startsWith("data-") ? "data-" : ""}attr${numberName(projection.attributeNames, key)}`;
+      const attribute = standard ? key : `${key.startsWith("data-") ? "data-" : ""}attr${numberName(identifiers.attributes, key)}`;
       const raw = node.getAttribute(name) ?? "";
       const value = standard ? attributeValue(node, key, raw, projection.page, projection.registrationElements.has(node)) : formToken(raw);
       return ` ${attribute}="${escape(value)}"`;
@@ -531,7 +533,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     const studyPlan = planForm && dataTable;
     const page = studyPlan ? "plan" : examForms.length ? "exam" : courseRows.size > 0 ? "course" : "unknown";
     discoverIdentifiers(elements, page, registrationElements);
-    const projection = { page, courseRows, registrationElements, capacityEntries, tagNames: new Map(), attributeNames: new Map() } satisfies Projection;
+    const projection = { page, courseRows, registrationElements, capacityEntries } satisfies Projection;
     const projected = Array.from(fragment.childNodes, (node) => project(node, projection)).join("");
     return {
       studyPlan,
