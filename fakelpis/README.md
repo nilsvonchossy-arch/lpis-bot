@@ -4,7 +4,7 @@
 
 Die JSON-Dateien ergänzen `scenarios/standard.json`. Abschnitte für Latenz, Session und Störungen werden zusammengeführt. Eine eigene Planpunktliste ersetzt die Standardliste. Die Zeitwerte in `fillCurve` beziehen sich in Sekunden auf die echte Öffnung. Jeder Punkt setzt die Zahl der durch andere belegten Plätze. Sinkende Werte simulieren frei werdende Plätze. Alle Kurse, Anmeldungen und Texte sind synthetisch.
 
-Die Öffnung fällt standardmäßig auf die volle Serverminute. Für kurze Messläufe kann das Szenario zum Beispiel `{ ...loadScenario("S01"), opensInSec: 3, openingAlignment: "exact" }` verwenden. `opensAtMs` liegt dann exakt drei Sekunden nach dem Start auf der verschobenen Serveruhr.
+Die Öffnung fällt standardmäßig auf die volle Serverminute. Für kurze Messläufe kann das Szenario zum Beispiel `{ ...loadScenario("S01"), opensInSec: 3, openingAlignment: "exact" }` verwenden. `opensAtMs` liegt dann exakt drei Sekunden nach dem Start auf der verschobenen Serveruhr. Liegt die Öffnung dann nicht auf einer vollen Minute, zeigt die Kursseite „ab TT.MM.JJJJ hh:mm:ss“ (bei Bruchteilen mit „,mmm“) statt der abgerundeten Minute davor (PR-08b Z4). Der Parser der Engine lehnt diesen Wert laut ab (D-047). Engine-Läufe gegen eine exakte Öffnung übergeben sie deshalb als `exactInstant(fake.opensAtMs / 1000)`.
 
 `app` und `expectedApp` beschreiben Eingaben und Sollverhalten für spätere App- und Engine-Tests. Die Servertests belegen die HTTP-Eigenschaften, die diese Fälle benötigen. Sie prüfen weder Zeitmessung und Disposition der Engine noch Betriebssystemalarme oder App-Neustarts.
 

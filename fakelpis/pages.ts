@@ -78,6 +78,24 @@ const viennaDateTime = new Intl.DateTimeFormat("de-AT", {
   hourCycle: "h23",
 });
 
+const viennaSeconds = new Intl.DateTimeFormat("de-AT", { timeZone: "Europe/Vienna", second: "2-digit" });
+
+/**
+ * „ab …“ der Kursseite. LPIS zeigt volle Minuten. Liegt die Öffnung nicht auf einer vollen Minute
+ * (`openingAlignment: "exact"`), zeigt der Fake Sekunden und gegebenenfalls Millisekunden statt der abgerundeten
+ * Minute davor (PR-08b Z4). Der Parser lehnt einen solchen Wert laut ab (D-047), statt bis zu 59 s zu früh zu feuern.
+ */
+export function openingStamp(opensAtMs: number): string {
+  const minute = viennaDateTime.format(opensAtMs).replace(/,\s*/, " ");
+  const remainderMs = ((opensAtMs % 60_000) + 60_000) % 60_000;
+  if (remainderMs === 0) {
+    return minute;
+  }
+  const seconds = viennaSeconds.format(opensAtMs).padStart(2, "0");
+  const millis = remainderMs % 1000 === 0 ? "" : `,${String(Math.floor(remainderMs % 1000)).padStart(3, "0")}`;
+  return `${minute}:${seconds}${millis}`;
+}
+
 function courseStatus(form: FormGrant | undefined): string {
   if (form?.action === "abmelden") {
     return '<td class="box active"><div>Angemeldet</div></td>';
@@ -127,7 +145,7 @@ export function courseMarkup(
 ): string {
   const timestamp = alreadyOpened
     ? closesAtMs === undefined ? "" : `bis ${viennaDateTime.format(closesAtMs).replace(/,\s*/, " ")}`
-    : `ab ${viennaDateTime.format(opensAtMs).replace(/,\s*/, " ")}`;
+    : `ab ${openingStamp(opensAtMs)}`;
   const table = rows.map((row) => {
     const waiting = row.position !== undefined
       ? `<div title="aktuelle Wartelistenposition / Anzahl Wartelisteneinträge">${row.position} / ${row.waiting}</div>`
