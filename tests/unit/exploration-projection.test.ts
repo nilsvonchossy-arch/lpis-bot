@@ -125,7 +125,8 @@ describe("Projektion", () => {
     expect(result.html).not.toMatch(/7 \/ 9|3 \/ 5|>2</);
   });
 
-  test("entfernt Text- und Attributmarker aus 2.200 Plan-, LV-, GP- und unbekannten Tabellen", () => {
+  // N-7 (PR-08a): 2.200 Fälle brauchen einzeln ~2 s, unter Parallellast bis ~12 s. Eigener Timeout statt weniger Fälle (Regel 6).
+  test("entfernt Text- und Attributmarker aus 2.200 Plan-, LV-, GP- und unbekannten Tabellen", { timeout: 60_000 }, () => {
     let seed = 0x2103b055;
     const pick = (limit: number) => {
       seed ^= seed << 13;
