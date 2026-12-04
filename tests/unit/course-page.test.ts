@@ -57,6 +57,30 @@ const page = root(
 );
 
 describe("Kursseite lesen", () => {
+  test("Positionsfeld und Status stammen aus derselben eindeutigen LV-Zeile", () => {
+    const marker = "aktuelle Wartelistenposition / Anzahl Wartelisteneinträge";
+    const course = (lv: string, ...positions: FakeElement[]) => el("tr", {}, [
+      el("td", { class: "ver_id" }, [text(lv)]),
+      el("td", { class: "box active" }, [text("Wartelisteneintrag")]),
+      el("td", { class: "capacity" }, positions),
+    ]);
+    const doc = root(el("table", { class: "b3k-data" }, [
+      course("9001", el("div", { title: marker }, [text(" 3 / 2 ")])),
+      course("9002", el("div", { title: `${marker}: 1 / 5` })),
+      course("9003", el("div", { title: "Anzahl Warteliste" }, [text("2 / 4")])),
+      course("9004", el("div", { title: marker }, [text("2 / 5")]), el("div", { title: marker }, [text("3 / 5")])),
+    ]));
+    const run = Function("document", `return (${courseScanScript("position")});`);
+    const { scan } = run(doc) as { scan: ReturnType<typeof reader.scan> };
+    if (scan.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+    expect(scan.rowsByLv["9001"]).toMatchObject({
+      status: "Wartelisteneintrag", waitlistPositionText: "3 / 2", waitlistPositionTitle: marker,
+    });
+    expect(scan.rowsByLv["9002"]).toMatchObject({ waitlistPositionText: "", waitlistPositionTitle: `${marker}: 1 / 5` });
+    expect(scan.rowsByLv["9003"]).not.toHaveProperty("waitlistPositionText");
+    expect(scan.rowsByLv["9004"]).not.toHaveProperty("waitlistPositionTitle");
+  });
+
   test("liest Zeilen, Urteile, freie Plätze, Öffnung (Wien) und Hinweis", () => {
     const scan = reader.scan(page);
     expect(scan.kind).toBe("GROUPS");
@@ -71,7 +95,7 @@ describe("Kursseite lesen", () => {
         form: [["name", "LVA_9001"]],
       },
     } });
-    expect(scan.rowsByLv["9002"]?.button).toMatchObject({ verdict: "refused", reason: "unknown-signature" });
+    expect(scan.rowsByLv["9002"]?.button).toMatchObject({ verdict: "allowed", action: "waitlist" });
     expect(scan.rowsByLv["9003"]?.button).toMatchObject({ verdict: "forbidden", action: "unregister" });
     expect(scan.rowsByLv["9004"]?.button).toMatchObject({ verdict: "forbidden", action: "leave-waitlist" });
     expect(scan.rowsByLv["9005"]?.button).toMatchObject({ verdict: "allowed", action: "register", label: "anmelden", enabled: false });
@@ -103,8 +127,8 @@ describe("Echter Klick (L1/L2)", () => {
   test("klickt nur aktive, erlaubte Absende-Elemente; Links nie (D-054)", () => {
     expect(clickAs(page, "9001", "register", token)).toBe("clicked");
     expect(register.submit.clicks).toBe(1);
-    expect(clickAs(page, "9002", "waitlist", token)).toBe("refused");
-    expect(waitlist.submit.clicks).toBe(0);
+    expect(clickAs(page, "9002", "waitlist", token)).toBe("clicked");
+    expect(waitlist.submit.clicks).toBe(1);
     expect(clickAs(page, "9007", "register", token)).toBe("refused");
     expect(link.clicks).toBe(0);
   });
@@ -260,6 +284,20 @@ describe("Zeilen-Urteil, deny wins (B1, L2)", () => {
 
 describe("PR-04: Formular und Zeile gehören zur Klicksignatur", () => {
   const table = (...rows: FakeElement[]) => el("table", { class: "b3k-data" }, rows);
+
+  test.each(["LV doppelt", "zwei Submits"])("D-087: WLADD bei %s → ambiguous, kein Klick", (collision) => {
+    const first = form("WLADD", "9001", "eintragen");
+    const second = form("WLADD", "9001", "eintragen");
+    const doc = collision === "LV doppelt"
+      ? root(table(row("9001", "0 / 25", first.form), row("9001", "0 / 25", second.form)))
+      : root(table(row("9001", "0 / 25", el("div", {}, [first.form, second.form]))));
+    const snapshot = snapshotFromScan(reader.scan(doc), 1);
+    expect(checkClick(snapshot, null, { snapshotId: 1, lv: "9001", action: "waitlist" })).toEqual({
+      ok: false, error: { code: "invalid-state", details: "ambiguous-button-text" },
+    });
+    expect(clickAs(doc, "9001", "waitlist", reader.stamp(doc, "scan"))).toBe("refused");
+    expect([first.submit.clicks, second.submit.clicks]).toEqual([0, 0]);
+  });
 
   test.each([null, "OTHER_9001"])("B1: Anmeldelabel ohne LVA-Aktionscode im Formular %s wird abgelehnt", (name) => {
     const submit = el("button", { type: "submit" }, [text("anmelden")]);

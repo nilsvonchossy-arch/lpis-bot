@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { courseMarkup } from "../../fakelpis/pages.js";
 import { evaluateDocument, type DocumentContext } from "../../src/core/engine/evaluate-document.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import { RequestGate } from "../../src/core/engine/request-gate.js";
@@ -6,6 +7,7 @@ import { courseReader, snapshotFromScan } from "../../src/core/lpis/course-page.
 import type { ButtonAction, GroupRow, PageSnapshot, RowControl } from "../../src/core/lpis/model.js";
 import type { PageAdapter, Result } from "../../src/core/ports.js";
 import { el, root, text } from "../gemeinsam/dom-nodes.js";
+import { parseHtml } from "../gemeinsam/html-tree.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { ambiguousMatrix, forbiddenMatrix, type MatrixElement } from "../gemeinsam/klick-matrix.js";
 import { rowControl } from "../gemeinsam/row-control.js";
@@ -67,9 +69,9 @@ describe("evaluateDocument: eine Auswertung für alle Kontexte (K1.2)", () => {
       .toEqual({ kind: "target", lv: "9002", action: "register" });
   });
 
-  test.each(contexts)("WLADD ohne Signatur wird nie Ziel und blockiert keine passende Alternativgruppe (%s)", (context) => {
+  test.each(contexts)("Wartelistenlabel mit XYZ-Präfix wird nie Ziel und blockiert keine passende Alternativgruppe (%s)", (context) => {
     const page = scanned({
-      tag: "input", attrs: { type: "submit", value: "eintragen" }, text: "", form: { name: "WLADD_9001" },
+      tag: "input", attrs: { type: "submit", value: "eintragen" }, text: "", form: { name: "XYZ_9001" },
     });
     expect(evaluateDocument(page, job, new Map(), context)).toEqual({ kind: "refused", lv: "9001", reason: "unknown-signature" });
     if (page.kind !== "GROUPS") throw new Error("keine Gruppenseite");
@@ -87,6 +89,41 @@ describe("evaluateDocument: eine Auswertung für alle Kontexte (K1.2)", () => {
 });
 
 describe("Einstufung der Zielzeile innerhalb der Auswertung (AC-09, vorher in outcomeOf)", () => {
+  test.each([
+    { displayed: "3 / 5", expected: { position: 3, total: 5 } },
+    { displayed: "3 / 2", expected: null },
+    { displayed: "03/02/2026", expected: null },
+    { displayed: "3,5 / 4", expected: null },
+    { displayed: null, expected: null },
+  ])("F1: Wartelistenposition aus Fake-Seitenpaar ($displayed)", ({ displayed, expected }) => {
+    const plan = { sppId: "900001", name: "Synthetischer Planpunkt", type: "PI", groups: [] } as const;
+    const group = { lv: "9001", free: 0, capacity: 25, waiting: 5 };
+    const form = { seed: "fake", fieldName: "arg", fieldValue: "fake", enabled: true };
+    const before = courseMarkup(plan, [{ ...group, form: { ...form, action: "eintragen" } }], 0, true, false);
+    const after = courseMarkup(plan, [
+      { ...group, position: displayed === null ? undefined : 3, form: { ...form, action: "austragen" } },
+      { ...group, lv: "9002", position: 2, form: { ...form, action: "austragen" } },
+    ], 0, true, false);
+    const first = snapshotFromScan(reader.scan(parseHtml(before)), 1);
+    expect(evaluateDocument(first, job, new Map(), "initial")).toEqual({ kind: "target", lv: "9001", action: "waitlist" });
+    const reply = snapshotFromScan(reader.scan(parseHtml(after.replace("3 / 5</div>", `${displayed}</div>`))), 2);
+    expect(evaluateDocument(reply, job, new Map(), "click-response")).toEqual({
+      kind: "settled", lv: "9001", row: "WAITLISTED", classification: { kind: "WAITLISTED", position: expected, alert: null },
+    });
+  });
+
+  test("F1: Wartelistenstatus der Zielzeile widerspricht einem Abmeldebutton", () => {
+    const plan = { sppId: "900001", name: "Synthetischer Planpunkt", type: "PI", groups: [] } as const;
+    const response = courseMarkup(plan, [{
+      lv: "9001", free: 0, capacity: 25, waiting: null,
+      form: { action: "abmelden", enabled: true, seed: "fake", fieldName: "arg", fieldValue: "fake" },
+    }], 0, true, false).replace("<div>Angemeldet</div>", "<div>Wartelisteneintrag</div>");
+    const reply = snapshotFromScan(reader.scan(parseHtml(response)), 2);
+    expect(evaluateDocument(reply, job, new Map(), "click-response")).toMatchObject({
+      kind: "settled", lv: "9001", classification: { kind: "UNCLEAR" },
+    });
+  });
+
   test.each([
     ["Abmeldebutton nach Klick mit Erfolgsmeldung", "unregister", "Testanmeldung erfolgreich.", "click-response", false, "REGISTERED"],
     ["Abmeldebutton schon beim ersten Laden", "unregister", null, "initial", false, "ALREADY_REGISTERED"],

@@ -36,9 +36,10 @@
         "action": "DLVO?SPP=900001"
       }
     },
-    "verdict": "refused",
+    "verdict": "allowed",
+    "action": "waitlist",
     "targetAction": "waitlist",
-    "refusal": "unknown-signature"
+    "refusal": null
   },
   {
     "name": "Value mit gemischter Schreibung und Leerraum",

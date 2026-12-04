@@ -155,6 +155,36 @@
     "expected": {"kind": "WAITLISTED", "position": {"position": 2, "total": 6}}
   },
   {
+    "name": "C2: Offene Warteliste bei aktiver Wartelistenbedienung",
+    "observation": {"alert": "The waiting list is open.", "button": {"action": "waitlist", "enabled": true}, "status": null, "pageChanged": false},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "C2: Wartelisteneintrag einer anderen Gruppe bei aktiver Anmeldung",
+    "observation": {"alert": "Sie stehen bereits auf der Warteliste einer anderen Gruppe dieses Planpunkts.", "button": {"action": "register", "enabled": true}, "status": null, "pageChanged": true},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "C2: Wartelisteneintrag nicht erlaubt bei aktiver Wartelistenbedienung",
+    "observation": {"alert": "Anmeldung zur Warteliste nicht erlaubt.", "button": {"action": "waitlist", "enabled": true}, "status": null, "pageChanged": true},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "C2: Aktive Anmeldung widerspricht Wartelistenstatus ohne Alert",
+    "observation": {"alert": null, "button": {"action": "register", "enabled": true}, "status": "Wartelisteneintrag", "pageChanged": false},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "C3: Austragebutton allein belegt bei Fehlermeldung keinen Eintrag",
+    "observation": {"alert": "Die Anmeldung ist fehlgeschlagen.", "button": {"action": "leave-waitlist", "enabled": true}, "status": null, "pageChanged": true},
+    "expected": {"kind": "UNCLEAR"}
+  },
+  {
+    "name": "C3: Zielzeile bestätigt Wartelisteneintrag trotz Fehlermeldung",
+    "observation": {"alert": "Die Anmeldung ist fehlgeschlagen.", "button": {"action": "leave-waitlist", "enabled": true}, "status": "Wartelisteneintrag", "pageChanged": true, "waitlistPositionText": "2 / 6"},
+    "expected": {"kind": "WAITLISTED", "position": {"position": 2, "total": 6}}
+  },
+  {
     "name": "Fehlermeldung bei widersprüchlichem Abmeldebutton",
     "observation": {"alert": "Anmeldung nicht möglich.", "button": {"action": "unregister", "enabled": true}, "status": null, "pageChanged": true},
     "expected": {"kind": "UNCLEAR"}

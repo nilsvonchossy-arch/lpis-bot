@@ -1,5 +1,6 @@
 import { engineConfig } from "../config.js";
 import { classify, type Classification } from "../lpis/classify.js";
+import type { CourseRow } from "../lpis/course-page.js";
 import type { ClickAction, GroupRow, PageSnapshot } from "../lpis/model.js";
 
 /** Wo das Dokument herkommt (Skizze §2, D-061 f). Die Regeln sind in allen Kontexten dieselben. */
@@ -79,14 +80,17 @@ export function evaluateDocument(
     return { kind: "refused", lv: unclear, reason: "ambiguous-button" };
   }
   for (const lv of job.groups) {
-    const button = rows[lv]?.button;
+    const row: CourseRow | undefined = rows[lv];
+    const button = row?.button;
     if (button?.verdict !== "forbidden") {
       continue;
     }
     const classification = classify({
       alert: snapshot.alert,
       button: { action: button.action, enabled: button.enabled },
-      status: null,
+      status: row?.status ?? null,
+      waitlistPositionText: row?.waitlistPositionText,
+      waitlistPositionTitle: row?.waitlistPositionTitle,
       pageChanged: context === "click-response" || clickedBefore,
     });
     return { kind: "settled", lv, row: button.action === "unregister" ? "REGISTERED" : "WAITLISTED", classification };

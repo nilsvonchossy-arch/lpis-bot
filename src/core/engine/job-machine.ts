@@ -129,6 +129,8 @@ export type JobTransition =
   | { readonly ok: true; readonly state: JobState; readonly effects: readonly JobEffect[] }
   | { readonly ok: false; readonly error: JobRejection };
 
+const disarmResult = "READY | UNCLEAR (Klick erfasst)";
+
 /**
  * Erlaubte Übergänge je Zustand (Ereignis → Folgezustand). Ein Paar außerhalb dieser Tabelle wird abgelehnt.
  * `*` steht für einen vom Ereignis abhängigen Folgezustand.
@@ -136,14 +138,14 @@ export type JobTransition =
 export const jobTransitionTable: Readonly<Record<JobPhase, Partial<Record<JobEventType, string>>>> = {
   DRAFT: { validate: "READY" },
   READY: { edit: "DRAFT", arm: "ARMED", fireNow: "PREFLIGHT" },
-  ARMED: { disarm: "READY", preflightDue: "PREFLIGHT", fireNow: "PREFLIGHT", problem: "NEEDS_ATTENTION" },
-  PREFLIGHT: { disarm: "READY", preflightOk: "HOLDING | FIRING (immediate)", problem: "NEEDS_ATTENTION", tabCrashed: "PREFLIGHT" },
-  HOLDING: { disarm: "READY", finalSyncDue: "FINAL_SYNC", problem: "NEEDS_ATTENTION", tabCrashed: "HOLDING" },
-  FINAL_SYNC: { disarm: "READY", fireDue: "FIRING", problem: "NEEDS_ATTENTION", tabCrashed: "FINAL_SYNC" },
+  ARMED: { disarm: disarmResult, preflightDue: "PREFLIGHT", fireNow: "PREFLIGHT", problem: "NEEDS_ATTENTION" },
+  PREFLIGHT: { disarm: disarmResult, preflightOk: "HOLDING | FIRING (immediate)", problem: "NEEDS_ATTENTION", tabCrashed: "PREFLIGHT" },
+  HOLDING: { disarm: disarmResult, finalSyncDue: "FINAL_SYNC", problem: "NEEDS_ATTENTION", tabCrashed: "HOLDING" },
+  FINAL_SYNC: { disarm: disarmResult, fireDue: "FIRING", problem: "NEEDS_ATTENTION", tabCrashed: "FINAL_SYNC" },
   FIRING: { finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "FIRING", stop: "GAVE_UP", clicked: "FIRING" },
   RECOVERING: { recovered: "FIRING", finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "RECOVERING", stop: "GAVE_UP" },
-  NEEDS_ATTENTION: { resume: "PREFLIGHT | RECOVERING", disarm: "READY" },
-  MISSED: { fireNow: "PREFLIGHT", disarm: "READY" },
+  NEEDS_ATTENTION: { resume: "PREFLIGHT | RECOVERING", disarm: disarmResult },
+  MISSED: { fireNow: "PREFLIGHT", disarm: disarmResult },
   REGISTERED: {},
   WAITLISTED: {},
   ALREADY_REGISTERED: {},
@@ -235,8 +237,22 @@ export function transitionJob(state: JobState, event: JobEvent): JobTransition {
         return guard(["plan-point-conflict"]);
       }
       return ok({ phase: "ARMED", immediate: false }, [{ type: "start-schedule" }]);
-    case "disarm":
-      return ok({ phase: "READY", immediate: false, attention: null }, [{ type: "cancel-schedule" }, notify("info", "job.disarmed")]);
+    case "disarm": {
+      // J1/H1: laut und anhalten. Ein erfasster Klick kann bereits wirksam sein, auch nach einem Neustart.
+      if (Object.values(state.clicksByGroup).some((clicks) => clicks > 0)) {
+        return ok(
+          { phase: "UNCLEAR", immediate: false, attention: null, outcome: { lv: null, position: null, alert: null } },
+          [{ type: "cancel-schedule" }, notify("alarm", "job.outcome.UNCLEAR"), { type: "archive" }],
+        );
+      }
+      const from = state.phase === "NEEDS_ATTENTION" ? state.attention?.from : undefined;
+      const interruptedFiring = from === "FIRING" || from === "RECOVERING";
+      // J1 ohne Klick: laut und anhalten. Der laufende Versuch endet, der Auftrag ist wieder bereit.
+      return ok(
+        { phase: "READY", immediate: false, attention: null },
+        [{ type: "cancel-schedule" }, notify(interruptedFiring ? "alarm" : "info", "job.disarmed")],
+      );
+    }
     case "preflightDue":
       return ok({ phase: "PREFLIGHT" }, [{ type: "run-preflight" }]);
     case "fireNow": {

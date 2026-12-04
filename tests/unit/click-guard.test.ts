@@ -52,9 +52,9 @@ function scanned(element: Case["element"]): PageSnapshot {
 }
 
 describe("Klicksperre (L1, L2), dünn", () => {
-  test("erlaubt eine passende Anmeldung und verweigert WLADD ohne Signatur", () => {
+  test("erlaubt eine aktive Anmelde- oder Warteliste-Bedienung im aktuellen Dokument", () => {
     expect(checkClick(current, null, target("1001"))).toEqual({ ok: true, value: row("1001", "register") });
-    expect(checkClick(current, 6, target("1002", "waitlist"))).toEqual({ ok: false, error: { code: "invalid-state", details: "unknown-signature" } });
+    expect(checkClick(current, 6, target("1002", "waitlist")).ok).toBe(true);
   });
 
   test.each([
@@ -67,7 +67,7 @@ describe("Klicksperre (L1, L2), dünn", () => {
     { name: "ohne Button", snapshot: current, last: null, wish: target("1006"), reason: "no-button" },
     { name: "auf abmelden", snapshot: current, last: null, wish: target("1004"), reason: "forbidden-action" },
     { name: "auf austragen", snapshot: current, last: null, wish: target("1005"), reason: "forbidden-action" },
-    { name: "bei falscher Aktion", snapshot: current, last: null, wish: target("1001", "waitlist"), reason: "action-mismatch" },
+    { name: "bei falscher Aktion", snapshot: current, last: null, wish: target("1002", "register"), reason: "action-mismatch" },
     { name: "auf deaktiviertem Button", snapshot: current, last: null, wish: target("1003"), reason: "button-disabled" },
   ])("verweigert den Klick $name", ({ snapshot, last, wish, reason }) => {
     expect(checkClick(snapshot, last, wish)).toEqual({ ok: false, error: { code: "invalid-state", details: reason } });
@@ -105,5 +105,21 @@ describe("Gemeinsame Klick-Fälle (tests/gemeinsam/klick-faelle.json)", () => {
       expect(checkClick(scanned(entry.element), null, target("9001", "register")).ok).toBe(false);
       expect(checkClick(scanned(entry.element), null, target("9001", "waitlist")).ok).toBe(false);
     }
+  });
+});
+
+describe("D-087: Wartelisten-Signaturen", () => {
+  test.each([
+    ["WLDEL", "eintragen", "waitlist", "forbidden-action"],
+    ["WLADD", "austragen", "waitlist", "forbidden-action"],
+    ["WLADD", "Weiter", "waitlist", "unknown-signature"],
+    ["WLADD", "Eintragen", "waitlist", "unknown-signature"],
+    ["WLADD", "eintragen", "register", "action-mismatch"],
+    ["LVA", "anmelden", "waitlist", "action-mismatch"],
+  ] as const)("%s/%s bei Ziel %s wird mit %s abgelehnt", (prefix, value, action, details) => {
+    const snapshot = scanned({
+      tag: "input", attrs: { type: "submit", value }, text: "", form: { name: `${prefix}_9001` },
+    } as Case["element"]);
+    expect(checkClick(snapshot, null, target("9001", action))).toEqual({ ok: false, error: { code: "invalid-state", details } });
   });
 });
