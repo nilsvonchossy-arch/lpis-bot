@@ -90,7 +90,7 @@ describe("Projektion", () => {
     expect(result.studyPlan).toBe(false);
     expect(result.html).not.toMatch(/7 \/ 9|>2<|h99887766|Testperson/);
     expect(result.html).toContain('<td>⟨N:1-2⟩</td>');
-    expect(result.html).toContain('data-demo="⟨');
+    expect(result.html).toContain('data-attr1="⟨');
   });
 
   test("behält Tabellenraster und Zellen bei ursprünglichem rowspan-Befund", () => {
@@ -123,6 +123,7 @@ describe("Projektion", () => {
         `Note ${1 + pick(5)} Prüfmarker ${trial}`,
         `fixture-${trial}@example.invalid`,
       ];
+      const nameMarker = `mirafiktiv${trial}é`;
       const assign = () => {
         const free = Array.from({ length: rowCount * width }, (_, index) => index);
         return new Map(markers.map((marker) => [free.splice(pick(free.length), 1)[0], marker]));
@@ -134,7 +135,7 @@ describe("Projektion", () => {
       const rows = Array.from({ length: rowCount }, (_, r) => el("tr", {}, headings.slice(0, width).map((heading, c) => {
         const index = r * width + c;
         const marker = attributeMarkers.get(index);
-        const attributes: Record<string, string> = marker ? { title: marker, "data-marker": marker } : {};
+        const attributes: Record<string, string> = marker ? { title: marker, [`data-${nameMarker}`]: marker } : {};
         if (r > 0 && mode === "course" && c < 3) {
           attributes.class = ["ver_id", "capacity", "action"][c] + (marker ? ` ${marker}` : "");
         }
@@ -149,6 +150,7 @@ describe("Projektion", () => {
         const children = [layout === 2 && r === 2 && c === 0
           ? el("table", {}, [el("tr", {}, [el("td", {}, [content])])]) : content];
         if (marker) {
+          children.push(el(`x-${nameMarker}`, { [`xlink:${nameMarker}`]: marker }));
           const encoded = encodeURIComponent(marker);
           const href = `/kdcs/${encoded}/${encoded}/DLVO?SPP=${encoded}&LV=9001&${encoded}=${encoded}#${encoded}`;
           children.push(el("a", { href, id: marker }));
@@ -166,6 +168,7 @@ describe("Projektion", () => {
       const html = inspect(...forms, el("table", { class: "b3k-data" }, [el("tbody", {}, rows)])).html ?? "";
       expect(html).toContain('<table class="b3k-data">');
       expect(html.match(/<tr>/g)?.length).toBeGreaterThanOrEqual(rowCount);
+      expect(html).not.toContain(nameMarker);
       for (const marker of markers) {
         expect(html, `Seed 0x2103b055, ${mode} ${trial}`).not.toContain(marker);
         expect(html).not.toContain(encodeURIComponent(marker));
@@ -202,18 +205,21 @@ describe("Projektion", () => {
     expect(tour.snapshots[0].html).not.toMatch(/1 \/ 2|>2<|title="2"/);
   });
 
-  test("erhält unbekannte Tag-Namen, Verschachtelung und Attributnamen", () => {
+  test("erhält die Verschachtelung und ersetzt unbekannte Tag- und Attributnamen stabil", () => {
     const result = inspect(el("div", { class: "b3k-data Testperson", "data-private": "Muster" }, [
       el("h1", {}, [text("Beispiel Person")]),
-      el("strong", {}, [el("custom-layout", {}, [text("h12345678")]), el("br")]),
+      el("strong", {}, [el("x-MIRAFIKTIV", { "data-mirafiktiv": "Muster", "xlink:Mirafiktiv": "Wert" }, [text("h12345678")]), el("br")]),
       el("ul", {}, [el("li", {}, [el("textarea", { name: "Privatfeld" }, [text("demo@example.invalid")])])]),
+      el("x-mirafiktiv", { "DATA-MIRAFIKTIV": "Zwei", "xlink:mirafiktiv": "Drei" }),
+      el("mïrafiktiv", { mïrafiktiv: "Vier", "data-lpis-tag": "Mirafiktiv" }),
       comment("Testperson"),
     ]));
-    expect(body(result.html)).toMatch(/<h1>⟨[^⟩]+⟩<\/h1><strong><custom-layout>⟨[^⟩]+⟩<\/custom-layout><br><\/strong>/);
+    expect(body(result.html)).toMatch(/<h1>⟨[^⟩]+⟩<\/h1><strong><x-el1 data-attr2="⟨[^⟩]+⟩" attr3="⟨[^⟩]+⟩">⟨[^⟩]+⟩<\/x-el1><br><\/strong>/);
     expect(body(result.html)).toContain('<ul><li><textarea name="⟨');
     expect(body(result.html)).toContain('class="b3k-data ⟨');
-    expect(body(result.html)).toContain('data-private="⟨');
-    expect(result.html).not.toMatch(/Person|Muster|h12345678|demo@example\.invalid|Privatfeld/);
+    expect(body(result.html)).toContain('data-attr1="⟨');
+    expect(body(result.html)).toMatch(/<x-el1 data-attr2="⟨[^⟩]+⟩" attr3="⟨[^⟩]+⟩"><\/x-el1><x-el2 attr4="⟨[^⟩]+⟩" data-attr5="⟨[^⟩]+⟩">/);
+    expect(result.html).not.toMatch(/Person|Muster|h12345678|demo@example\.invalid|Privatfeld|m[iï]rafiktiv|xlink|data-lpis-tag/i);
   });
 
   test("behält Formularaufbau und Aktionswörter, maskiert unbekannte Werte", () => {
@@ -223,7 +229,7 @@ describe("Projektion", () => {
       el("input", { type: "submit", value: "abmelden", disabled: "Muster" }),
       el("button", { onclick: "submit()", name: "LVDEL_9001", value: "abmelden" }, [text("Mustertext")]),
     ]));
-    expect(result.html).toContain('<form class="box" name="WLDEL_9001" data-note="⟨N:1-2⟩">');
+    expect(result.html).toContain('<form class="box" name="WLDEL_9001" data-attr1="⟨N:1-2⟩">');
     expect(result.html).toContain('<input type="hidden" name="seed" value="⟨');
     expect(result.html).toContain('<input type="submit" value="abmelden" disabled="">');
     expect(result.html).toMatch(/<button onclick="⟨[^⟩]+⟩" name="LVDEL_9001" value="abmelden">⟨/);

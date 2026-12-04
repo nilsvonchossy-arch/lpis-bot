@@ -33,6 +33,24 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   const elementNode = 1;
   const textNode = 3;
   const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+  const htmlNames = {
+    tags: new Set([
+      ...voidTags, "html", "head", "body", "div", "span", "table", "caption", "colgroup", "thead", "tbody", "tfoot", "tr", "td", "th",
+      "form", "button", "select", "option", "optgroup", "textarea", "fieldset", "legend", "label", "a", "p", "h1", "h2", "h3", "h4", "h5", "h6",
+      "ul", "ol", "li", "dl", "dt", "dd", "b", "strong", "i", "em", "u", "s", "small", "sub", "sup", "code", "pre", "mark", "abbr", "time",
+      "header", "footer", "main", "nav", "aside", "section", "article", "address", "details", "summary", "figure", "figcaption",
+      "script", "style", "title", "noscript", "iframe", "template", "audio", "video", "object", "canvas",
+    ]),
+    attributes: new Set([
+      "id", "class", "name", "type", "value", "href", "action", "method", "disabled", "readonly", "required", "multiple", "checked", "selected",
+      "title", "style", "src", "srcset", "alt", "for", "colspan", "rowspan", "scope", "headers", "target", "rel", "lang", "dir", "hidden", "tabindex",
+      "form", "formaction", "formmethod", "enctype", "accept-charset", "autocomplete", "autofocus", "placeholder", "maxlength", "minlength", "pattern",
+      "min", "max", "step", "size", "rows", "cols", "width", "height", "loading", "charset", "content", "http-equiv", "media", "sandbox",
+      "onclick", "onsubmit", "onchange", "oninput", "onload", "onerror", "onfocus", "onblur", "role", "aria-label", "aria-labelledby",
+      "aria-describedby", "aria-description", "aria-controls", "aria-expanded", "aria-hidden", "aria-selected", "aria-checked", "aria-disabled",
+      "aria-current", "aria-live", "aria-haspopup", "aria-pressed", "aria-required", "aria-invalid", "aria-sort", "aria-rowindex", "aria-colindex",
+    ]),
+  };
   const classes = new Set([
     "b3k-data", "b3k_alert_content", "ver_id", "ver_title", "box", "active", "possible",
     "capacity", "capacity_entry", "action", "timestamp",
@@ -48,7 +66,6 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   const paddingPattern = /(?:^|;)\s*padding-left\s*:\s*(\d{1,3}px)\s*(?=;|$)/i;
   const timestampPattern = /^(?:ab|bis) \d{2}\.\d{2}\.\d{4} (?:[01]\d|2[0-3]):[0-5]\d$/;
   const capacityPattern = /^\d{1,3}\s*\/\s*\d{1,3}$/;
-  const nameSyntax = /^[a-z][a-z0-9._:-]*$/i;
   const tokenSyntax = /^⟨[NT]:(?:0|1-2|3-4|5-9|10-20|21-40|41\+)(?:,A?a?L?9?S?x?)?⟩$/u;
   const projectionHeader = "data-lpis-projection";
   const csp = "default-src 'none'; form-action 'none'; base-uri 'none'";
@@ -105,6 +122,8 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     readonly page: Page;
     readonly courseRows: ReadonlySet<InspectElement>;
     readonly capacityCells: ReadonlySet<InspectElement>;
+    readonly tagNames: Map<string, number>;
+    readonly attributeNames: Map<string, number>;
   }
   interface CourseContext {
     readonly row: boolean;
@@ -113,6 +132,14 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     readonly timestamp: boolean;
   }
   const noCourse = { row: false, capacity: false, entry: false, timestamp: false };
+
+  function numberName(names: Map<string, number>, key: string): number {
+    const previous = names.get(key);
+    if (previous !== undefined) return previous;
+    const next = names.size + 1;
+    names.set(key, next);
+    return next;
+  }
 
   function attributeValue(element: InspectElement, name: string, value: string, page: Page): string {
     const tag = element.localName;
@@ -167,20 +194,21 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     if (!isElement(node)) {
       return Array.from(node.childNodes, (child) => project(child, projection, parent)).join("");
     }
-    const originalTag = node.localName;
+    const originalTag = node.localName.toLowerCase();
     if (originalTag === "meta" && node.hasAttribute(projectionHeader)) {
       return "";
     }
-    // plaintext hat keinen HTML-Endtag. Den Namen in diesem Sonderfall als Strukturmerkmal ausgeben.
-    const tag = nameSyntax.test(originalTag) && originalTag !== "plaintext" ? originalTag : "lpis-element";
-    const tagName = tag === originalTag ? "" : ` data-lpis-tag="${escape(originalTag)}"`;
+    const tag = htmlNames.tags.has(originalTag) ? originalTag : `x-el${numberName(projection.tagNames, originalTag)}`;
     const names = node.getAttributeNames();
-    const attributes = names.map((name, index) => {
-      const attribute = nameSyntax.test(name) ? name : `data-lpis-attribute-${index}`;
-      const value = attributeValue(node, name, node.getAttribute(name) ?? "", projection.page);
+    const attributes = names.map((name) => {
+      const key = name.toLowerCase();
+      const standard = htmlNames.attributes.has(key);
+      const attribute = standard ? key : `${key.startsWith("data-") ? "data-" : ""}attr${numberName(projection.attributeNames, key)}`;
+      const raw = node.getAttribute(name) ?? "";
+      const value = standard ? attributeValue(node, key, raw, projection.page) : formToken(raw);
       return ` ${attribute}="${escape(value)}"`;
     }).join("");
-    const start = `<${tag}${tagName}${attributes}>`;
+    const start = `<${tag}${attributes}>`;
     if (voidTags.has(tag)) {
       return start;
     }
@@ -291,7 +319,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     }
     const studyPlan = planForm && dataTable;
     const page = studyPlan ? "plan" : examForm ? "exam" : courseRows.size > 0 ? "course" : "unknown";
-    const projection = { page, courseRows, capacityCells } satisfies Projection;
+    const projection = { page, courseRows, capacityCells, tagNames: new Map(), attributeNames: new Map() } satisfies Projection;
     const projected = Array.from(fragment.childNodes, (node) => project(node, projection)).join("");
     return {
       studyPlan,
