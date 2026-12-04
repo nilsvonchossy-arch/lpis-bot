@@ -96,7 +96,8 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   const idKeys: ReadonlyMap<string, IdKind> = new Map([["SPP", "spp"], ["ASPP", "spp"], ["LV", "lv"], ["GP", "id"], ["ID", "id"]]);
   const paddingPattern = /(?:^|;)\s*padding-left\s*:\s*(\d{1,3}px)\s*(?=;|$)/i;
   const timestampPattern = /^(?:ab|bis) \d{2}\.\d{2}\.\d{4} (?:[01]\d|2[0-3]):[0-5]\d$/;
-  const capacityPattern = /^\d{1,3}\s*\/\s*\d{1,3}$/;
+  const capacityPattern = /^\d{1,4} \/ \d{1,4}$/;
+  const waitlistCounterTitle = "Anzahl Warteliste";
   const tokenSyntax = /^⟨[NT]:(?:0|1-2|3-4|5-9|10-20|21-40|41\+)(?:,A?a?L?9?S?x?)?⟩$/u;
   const projectionHeader = "data-lpis-projection";
   const csp = "default-src 'none'; form-action 'none'; base-uri 'none'";
@@ -185,13 +186,15 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     readonly page: Page;
     readonly courseRows: ReadonlySet<InspectElement>;
     readonly capacityEntries: ReadonlySet<InspectElement>;
+    readonly capacityCells: ReadonlySet<InspectElement>;
     readonly registrationElements: ReadonlySet<InspectElement>;
   }
   interface CourseContext {
     readonly row: boolean;
+    readonly blockedCapacity: boolean;
     readonly reference?: IdKind;
   }
-  const noCourse: CourseContext = { row: false };
+  const noCourse: CourseContext = { row: false, blockedCapacity: false };
 
   function numberName(names: Map<string, number>, key: string): number {
     const previous = names.get(key);
@@ -374,6 +377,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     if (node.nodeType === textNode) {
       const raw = node.textContent ?? "";
       const value = normalize(raw);
+      if (parent.blockedCapacity) return value ? formToken(value) : " ";
       if (allowText) return escape(raw.normalize("NFC").replace(/\s+/gu, " "));
       return projectText(value, projection.page, parent.reference);
     }
@@ -399,19 +403,21 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       return start;
     }
     const row = projection.page === "course" && (tag === "tr" ? projection.courseRows.has(node) : tag !== "table" && parent.row);
+    const blockedCapacity = parent.blockedCapacity || (tag === "td" && hasClass(node, "capacity") &&
+      (projection.page === "plan" || projection.page === "exam" || !projection.capacityCells.has(node)));
     const label = anchorPattern.exec(node.getAttribute("id") ?? "") ?? anchorPattern.exec((node.getAttribute("href") ?? "").replace(/^#/, ""));
     const reference = label ? anchorKind(label[1]) : row && tag === "td" && hasClass(node, "ver_id") ? "lv" : parent.reference;
-    const context: CourseContext = { row, reference };
+    const context: CourseContext = { row, blockedCapacity, reference };
     const wholeText = normalize(node.textContent ?? "");
     // Zahlenpaare bedeuten nur in der Kapazitätsbox einer LV-Zeile Plätze. Plan und GP können Antritte enthalten.
-    const visibleValue = (row && projection.capacityEntries.has(node) && capacityPattern.test(wholeText)) ||
+    const visibleValue = projection.capacityEntries.has(node) ||
       (row && hasClass(node, "timestamp") && timestampPattern.test(wholeText)) ||
       ((tag === "button" || tag === "a") && actionValues.has(wholeText.toLowerCase())) ||
       (tag === "th" && projection.page !== "unknown" && (headers.has(wholeText.toLowerCase()) ||
         (projection.page === "course" && capacityHeaders.has(wholeText.toLowerCase()))));
     const children = Array.from(node.content?.childNodes ?? node.childNodes);
     // Nur den geprüften Textbaum freigeben. Template-Inhalte gehören nicht zum textContent des Elements.
-    const visible = allowText || (visibleValue && !node.content && children.every(inlineTextOnly));
+    const visible = !blockedCapacity && (allowText || (visibleValue && !node.content && children.every(inlineTextOnly)));
     return `${start}${children.map((child) => project(child, projection, context, visible)).join("")}</${tag}>`;
   }
 
@@ -434,6 +440,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     const elements: InspectElement[] = [];
     const courseRows = new Set<InspectElement>();
     const capacityEntries = new Set<InspectElement>();
+    const capacityCells = new Set<InspectElement>();
     const registrationElements = new Set<InspectElement>();
     const formOf = new Map<InspectElement, InspectElement>();
     const examForms: InspectElement[] = [];
@@ -458,9 +465,9 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       const ownerForm = form ? node : currentForm;
       if (ownerForm) formOf.set(node, ownerForm);
       if (form && routePattern.exec(node.getAttribute("action") ?? "")?.[2].toUpperCase() === "GP") examForms.push(node);
-      const owner = tag === "table" ? (table ? node : undefined) : currentTable;
+      const owner = tag === "table" ? node : currentTable;
       const heading = tag === "table" ? false : inHead || tag === "thead";
-      if (table) tableRows.set(node, []);
+      if (tag === "table") tableRows.set(node, []);
       if (owner && tag === "tr") {
         const cells = Array.from(node.childNodes).filter(isElement).filter((child) => child.localName === "td" || child.localName === "th");
         tableRows.get(owner)?.push({ cells, header: heading || cells.some((cell) => cell.localName === "th"), row: node });
@@ -505,24 +512,40 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     }
 
     for (const form of examForms) registerControls(form);
-    function findCapacityEntries(node: InspectElement, knownHeading: boolean): void {
-      if (node.localName === "table") return;
-      if (hasClass(node, "capacity_entry")) {
-        const labels = [node.getAttribute("title"), node.getAttribute("aria-label")].filter((value) => value !== null);
-        if (labels.length ? labels.every((value) => capacityHeaders.has(normalize(value).toLowerCase())) : knownHeading) {
-          capacityEntries.add(node);
+    function findCapacityEntries(cell: InspectElement): InspectElement[] {
+      const entries: InspectElement[] = [];
+      for (const child of cell.childNodes) {
+        if (child.nodeType === 8 || (child.nodeType === textNode && !normalize(child.textContent ?? ""))) continue;
+        if (!isElement(child) || child.localName !== "div" || Array.from(child.childNodes).some(isElement)) return [];
+        const value = normalize(child.textContent ?? "");
+        if (hasClass(child, "capacity_entry")) {
+          const labels = [child.getAttribute("title"), child.getAttribute("aria-label")];
+          if (!capacityPattern.test(value) || labels.some((label) => label !== null && !capacityHeaders.has(normalize(label).toLowerCase()))) return [];
+          entries.push(child);
+        } else if (child.getAttribute("title") !== waitlistCounterTitle || !/^\d{1,4}$/.test(value)) {
+          return [];
         }
       }
-      for (const child of node.childNodes) {
-        if (isElement(child)) findCapacityEntries(child, knownHeading);
-      }
+      return entries;
     }
-    for (const rows of tableRows.values()) {
+    for (const [table, rows] of tableRows) {
       const headingRows = rows.filter(({ header }) => header);
       const ambiguous = rows.some(({ cells }) => cells.some((cell) =>
         ["colspan", "rowspan"].some((attribute) => cell.hasAttribute(attribute) && cell.getAttribute(attribute) !== "1")));
       for (const { cells, row, header } of rows) {
         if (header) continue;
+        if (!ambiguous) {
+          for (const [column, cell] of cells.entries()) {
+            if (cell.localName !== "td" || !hasClass(cell, "capacity")) continue;
+            if (!headingRows.every((heading) => heading.cells.length === cells.length &&
+              capacityHeaders.has(normalize(heading.cells[column]?.textContent ?? "").toLowerCase()))) continue;
+            const entries = findCapacityEntries(cell);
+            if (!entries.length) continue;
+            capacityCells.add(cell);
+            for (const entry of entries) capacityEntries.add(entry);
+          }
+        }
+        if (!hasClass(table, "b3k-data")) continue;
         const [id, capacity, action] = ["ver_id", "capacity", "action"].map((name) => cells.find((cell) => hasClass(cell, name)));
         if (!id || !capacity || !action || new Set([id, capacity, action]).size !== 3) continue;
         const anchor = descendants(id).some((element) => {
@@ -531,16 +554,12 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
         });
         if (!anchor || !registerControls(action)) continue;
         courseRows.add(row);
-        const column = cells.indexOf(capacity);
-        const knownHeading = headingRows.length > 0 && headingRows.every((heading) =>
-          heading.cells.length === cells.length && capacityHeaders.has(normalize(heading.cells[column]?.textContent ?? "").toLowerCase()));
-        if (!ambiguous && (knownHeading || headingRows.length === 0)) findCapacityEntries(capacity, knownHeading);
       }
     }
     const studyPlan = planForm && dataTable;
     const page = studyPlan ? "plan" : examForms.length ? "exam" : courseRows.size > 0 ? "course" : "unknown";
     discoverIdentifiers(elements, page, registrationElements);
-    const projection = { page, courseRows, registrationElements, capacityEntries } satisfies Projection;
+    const projection = { page, courseRows, registrationElements, capacityEntries, capacityCells } satisfies Projection;
     const projected = Array.from(fragment.childNodes, (node) => project(node, projection)).join("");
     return {
       studyPlan,

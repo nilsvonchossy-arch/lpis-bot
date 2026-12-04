@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { createContext, Script } from "node:vm";
+import { DOMParser } from "@xmldom/xmldom";
 import { describe, expect, test } from "vitest";
 import { beginProjectionExport, createInspector, endProjectionExport, type InspectElement, type InspectNode } from "../../src/core/lpis/exploration-projection.js";
 import { runReadOnlyTour } from "../../src/main/exploration-tour.js";
@@ -10,7 +12,7 @@ function el(localName: string, attributes: Record<string, string> = {}, children
     localName,
     childNodes: children,
     get textContent() {
-      return children.map((child) => child.textContent ?? "").join("");
+      return children.filter((child) => child.nodeType !== 8).map((child) => child.textContent ?? "").join("");
     },
     classList: (attributes.class ?? "").split(/\s+/).filter(Boolean),
     getAttributeNames: () => Object.keys(attributes),
@@ -23,6 +25,25 @@ const comment = (value: string): InspectNode => ({ nodeType: 8, textContent: val
 const fragment = (...children: InspectNode[]): InspectNode => ({ nodeType: 11, textContent: null, childNodes: children });
 const body = (html: string | null) => html?.replace(/^.*<body>/, "").replace(/<\/body><\/html>$/, "");
 const inspect = (...children: InspectNode[]) => createInspector().inspectFragment(fragment(...children));
+
+function inspectLvFixture(name: "lv-offen" | "lv-gesperrt" | "lv-gebucht") {
+  // Der bereits im Lockfile vorhandene Parser liest nur die synthetischen Testdateien.
+  const source = readFileSync(new URL(`../fixtures/lpis/synthetisch/${name}.html`, import.meta.url), "utf8");
+  const document = new DOMParser({ errorHandler: (_level, message) => { throw new Error(message); } }).parseFromString(source, "text/html");
+  function nodeFromFixture(node: Node): InspectNode {
+    if (node.nodeType === 1) {
+      const element = node as Element;
+      const attributes = Object.fromEntries(Array.from(element.attributes, ({ name, value }) => [name, value]));
+      return el(element.localName, attributes, Array.from(element.childNodes, nodeFromFixture));
+    }
+    return { nodeType: node.nodeType, textContent: node.textContent, childNodes: [] };
+  }
+  // Ein HTML-Fragment im Template enthält die Kinder von head/body ohne diese Dokumenthüllen.
+  const head = document.getElementsByTagName("head").item(0);
+  const body = document.getElementsByTagName("body").item(0);
+  if (!head || !body) throw new Error(`Unvollständige LV-Fixture ${name}`);
+  return inspect(...Array.from(head.childNodes, nodeFromFixture), ...Array.from(body.childNodes, nodeFromFixture));
+}
 
 describe("Links", () => {
   test("ordnet LV-, Prüfungs- und Nummerneingabe-Links zu und ignoriert andere", () => {
@@ -400,7 +421,7 @@ describe("Projektion", () => {
       expect(misleading.html).toContain('<div class="capacity_entry">⟨');
       expect(misleading.html).not.toContain("7 / 9");
     }
-    expect(inspect(el("table", { class: "b3k-data" }, [row])).html).not.toContain("7 / 9");
+    expect(inspect(el("table", { class: "b3k-data" }, [row])).html).toContain('<div class="capacity_entry">7 / 9</div>');
   });
 
   test("leere LV-Zeile und leeres GP-Formular schalten fremde Bedienelemente nicht frei", () => {
@@ -450,7 +471,41 @@ describe("Projektion", () => {
     ])])).html;
     expect(render(null)).not.toContain("7 / 9");
     expect(render("Antrittsversuche")).not.toContain("7 / 9");
-    expect(render("Kapazität")).toContain('title="Kapazität">7 / 9<');
+    expect(render("Kapazität")).not.toContain("7 / 9");
+  });
+});
+
+describe("D-080 Kapazität", () => {
+  const counter = (value: string) => el("div", { class: "capacity_entry" }, [text(value)]);
+  function capacityTable(contents: InspectNode[], heading?: string) {
+    const header = heading === undefined ? [] : [el("tr", {}, [el("th", {}, [text(heading)])])];
+    return el("table", {}, [...header, el("tr", {}, [el("td", { class: "capacity" }, contents)])]);
+  }
+
+  test.each([
+    ["Antrittsversuche", [counter("19 / 25"), text("Antrittsversuche")], undefined],
+    ["Spaltenkopf Note", [counter("19 / 25")], "Note"],
+    ["Spaltenkopf Versuch", [counter("19 / 25")], "Versuch"],
+    ["freier Zusatztext im Div", [counter("19 / 25 Max Muster")], undefined],
+    ["Klasse capacity_entry_x", [el("div", { class: "capacity_entry_x" }, [text("19 / 25")])], undefined],
+    ["verschachteltes Kind im Div", [el("div", { class: "capacity_entry" }, [el("span", {}, [text("19 / 25")])])], undefined],
+    ["verschachtelter Zähler", [el("div", {}, [counter("19 / 25")])], undefined],
+    ["Zähler ohne capacity_entry", [text("19 / 25")], undefined],
+    ["nicht exakter Wartelistentitel", [counter("19 / 25"), el("div", { title: "Anzahl Warteliste zusätzlicher Text" }, [text("2")])], undefined],
+    ["fremder Wartelisteninhalt", [counter("19 / 25"), el("div", { title: "Anzahl Warteliste" }, [text("2 Max Muster")])], undefined],
+  ] as const)("maskiert die ganze Kapazitätszelle bei %s", (_label, contents, heading) => {
+    const html = inspect(capacityTable([...contents, counter("26 / 30")], heading)).html;
+    expect(html).toContain('<td class="capacity">');
+    expect(html).not.toMatch(/19 \/ 25|26 \/ 30|Antrittsversuche|Max Muster/);
+  });
+
+  test("erhält normalisierte vierstellige Zähler und exakte Klassen", () => {
+    const html = inspect(capacityTable([el("div", { class: "box capacity_entry" }, [text("1234\u00a0 /\t 5678")])], "Plätze")).html;
+    expect(html).toContain('<div class="box capacity_entry">1234 / 5678</div>');
+  });
+
+  test.each([["lv-offen", "19 / 25"], ["lv-gesperrt", "25 / 25"]] as const)("gibt die Kapazität aus der unveränderten Fixture %s aus", (name, value) => {
+    expect(inspectLvFixture(name).html).toContain(`<div class="capacity_entry">${value}</div>`);
   });
 });
 
