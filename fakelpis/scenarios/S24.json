@@ -15,8 +15,7 @@
           "capacity": 25,
           "free": 25,
           "fillCurve": [],
-          "waitlist": true,
-          "actionLink": true
+          "waitlist": true
         },
         {
           "lv": "9002",

@@ -263,19 +263,22 @@ const checks = {
     expect(page.body).not.toContain('class="timestamp"');
     expect((await submit(fake, path, page.body, "9001")).body).toContain('name="LVDEL_9001"');
   },
-  async S24(fake) {
-    const base = await login(fake);
-    const page = await fake.request(courses(base));
+  async S24(fake, scenario) {
+    const path = courses(await login(fake));
+    const page = await fake.request(path);
     expect(page.body).toContain('class="timestamp"><span>bis ');
     expect(page.body).not.toContain('class="timestamp"><span>ab ');
-    expect(page.body).toContain('href="DLVO?SPP=900001&amp;LV=9001">anmelden');
-    const confirmation = await fake.request(base + "DLVO?SPP=900001&LV=9001");
-    expect(parseForm(confirmation.body, "9001").get("action")).toBe("anmelden");
-    fake.moveTo(1_800_000);
-    const closed = await fake.request(courses(base));
+    expect(page.body).toContain('<form name="LVA_9001" method="post"');
+    expect(page.body).toContain('<input type="submit" name="action" value="anmelden">');
+    expect((await submit(fake, path, page.body, "9001")).body).toContain('name="LVDEL_9001"');
+
+    const closedFake = setup(scenario);
+    const closedPath = courses(await login(closedFake));
+    closedFake.moveTo(1_800_000);
+    const closed = await closedFake.request(closedPath);
     expect(closed.body).toContain('class="timestamp"><span>bis ');
     expect(closed.body).toContain('value="anmelden" disabled');
-    expect(fake.getRequests().every(({ method }) => method !== "POST")).toBe(true);
+    expect(closedFake.getRequests().every(({ method }) => method !== "POST")).toBe(true);
   },
   async S25(fake) {
     const base = await login(fake);
