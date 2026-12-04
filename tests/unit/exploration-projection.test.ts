@@ -222,18 +222,18 @@ describe("Projektion", () => {
     expect(result.html).not.toMatch(/Person|Muster|h12345678|demo@example\.invalid|Privatfeld|m[iï]rafiktiv|xlink|data-lpis-tag/i);
   });
 
-  test("behält Formularaufbau und Aktionswörter, maskiert unbekannte Werte", () => {
+  test("behält Formularaufbau auf unbekannter Seite und maskiert auch bekannte Aktionswerte", () => {
     const result = inspect(el("form", { class: "box", name: "WLDEL_9001", "data-note": "2" }, [
       el("input", { type: "hidden", name: "seed", value: "MusterSeed" }),
       el("input", { type: "password", name: "Muster", value: "Musterpasswort" }),
       el("input", { type: "submit", value: "abmelden", disabled: "Muster" }),
       el("button", { onclick: "submit()", name: "LVDEL_9001", value: "abmelden" }, [text("Mustertext")]),
     ]));
-    expect(result.html).toContain('<form class="box" name="WLDEL_9001" data-attr1="⟨N:1-2⟩">');
-    expect(result.html).toContain('<input type="hidden" name="seed" value="⟨');
-    expect(result.html).toContain('<input type="submit" value="abmelden" disabled="">');
-    expect(result.html).toMatch(/<button onclick="⟨[^⟩]+⟩" name="LVDEL_9001" value="abmelden">⟨/);
-    expect(result.html).not.toMatch(/Muster|submit\(\)/);
+    expect(result.html).toMatch(/<form class="box" name="⟨[^⟩]+⟩" data-attr1="⟨N:1-2⟩">/);
+    expect(result.html).toMatch(/<input type="hidden" name="⟨[^⟩]+⟩" value="⟨/);
+    expect(result.html).toMatch(/<input type="submit" value="⟨[^⟩]+⟩" disabled="">/);
+    expect(result.html).toMatch(/<button onclick="⟨[^⟩]+⟩" name="⟨[^⟩]+⟩" value="⟨[^⟩]+⟩">⟨/);
+    expect(result.html).not.toMatch(/WLDEL_9001|LVDEL_9001|seed|abmelden|Muster|submit\(\)/);
     expect(result.html).toContain("default-src 'none'; form-action 'none'; base-uri 'none'");
   });
 

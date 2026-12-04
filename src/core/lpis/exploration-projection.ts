@@ -170,7 +170,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       }
       return projectReference(value) ?? formToken(value);
     }
-    if (name === "name" && (tag === "form" || tag === "input" || tag === "button") && formName.test(value)) {
+    if (page !== "unknown" && name === "name" && (tag === "form" || tag === "input" || tag === "button") && formName.test(value)) {
       return value;
     }
     if (name === "type" && (tag === "input" || tag === "button") && inputTypes.has(value.toLowerCase())) {
@@ -179,7 +179,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     if (name === "disabled" && (tag === "input" || tag === "button" || tag === "select" || tag === "textarea" || tag === "option")) {
       return "";
     }
-    if (name === "value" && (tag === "button" || (tag === "input" && /^(?:submit|button)$/i.test(element.getAttribute("type") ?? ""))) &&
+    if (page !== "unknown" && name === "value" && (tag === "button" || (tag === "input" && /^(?:submit|button)$/i.test(element.getAttribute("type") ?? ""))) &&
       actionValues.has(normalize(value).toLowerCase())) {
       return normalize(value);
     }
