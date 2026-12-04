@@ -24,7 +24,11 @@ export interface Inspection {
 
 /** Die Zuordnung lebt nur während eines Rundgangs oder beim erneuten Projizieren eines Zwischenstands. */
 export const beginProjectionExport = "globalThis.__lpisProjectionIds = { tokens: new Map(), kinds: new Map(), counts: { lv: 0, spp: 0, id: 0 } }; void 0";
-export const endProjectionExport = "delete globalThis.__lpisProjectionIds; void 0";
+export const endProjectionExport = `(() => {
+  const numbers = Array.from(globalThis.__lpisProjectionIds?.tokens ?? []).filter(([key]) => /^\\d/.test(key));
+  delete globalThis.__lpisProjectionIds;
+  return numbers;
+})()`;
 
 /**
  * Konservative Projektion fremden LPIS-HTMLs: liest nur, ruft keine Methode auf, die etwas auslöst
