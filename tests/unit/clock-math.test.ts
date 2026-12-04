@@ -190,3 +190,36 @@ describe("Unsicherheitsgrenze nach allen Zuschlägen (B7, D-023 Auflage b)", () 
     expect(visibleClockWarnings(result)).toContain("ntp-imprecise");
   });
 });
+
+/** U1 (PR-03a/PR-03b, D-061 a): Den Alarm bestimmt das Ergebnis, nicht die Quelle. Schwelle 150 ms als Vertragswert. */
+describe("U1: Alarm nach wirksamer Unsicherheit und Quelle", () => {
+  const alarmThreshold = 0.15;
+
+  test("ntp-imprecise mit guter Web-Uhr → nur Hinweis (PR-03b-Gegenprobe: 1,2 s NTP-RTT, Web-Unsicherheit klein)", () => {
+    const result = combineClockSamples([
+      { t0: 100, t1: 100.02, server: 100 },
+      { t0: 100.97, t1: 100.99, server: 100 },
+      { t0: 101.01, t1: 101.03, server: 101 },
+    ], [{ offset: 0.3, rtt: 1.2 }]);
+    expect(result.source).toBe("web");
+    expect(result.warnings).toContain("ntp-imprecise");
+    expect(result.uncertainty).toBeLessThanOrEqual(alarmThreshold);
+    expect(clockNeedsAlarm(result)).toBe(false);
+    expect(visibleClockWarnings(result)).toContain("ntp-imprecise");
+  });
+
+  test("ntp-imprecise mit schwacher Web-Uhr (Unsicherheit > 150 ms) → Alarm", () => {
+    expect(clockNeedsAlarm({ warnings: ["ntp-imprecise"], source: "web", uncertainty: alarmThreshold + 0.01 })).toBe(true);
+    expect(clockNeedsAlarm({ warnings: ["ntp-imprecise"], source: "web", uncertainty: alarmThreshold })).toBe(false);
+  });
+
+  test("PC-Uhr als Quelle → Alarm, auch ohne Warnung", () => {
+    expect(clockNeedsAlarm(combineClockSamples([], [{ offset: 0, rtt: 1.2 }]))).toBe(true);
+    expect(clockNeedsAlarm({ warnings: [], source: "local", uncertainty: 0 })).toBe(true);
+  });
+
+  test("die Schwelle steht zentral in der Konfiguration (P-004) und weicht nicht vom Vertragswert ab", async () => {
+    const { clockConfig } = await import("../../src/core/config.js");
+    expect(clockConfig.clockAlarmUncertainty).toBe(alarmThreshold);
+  });
+});

@@ -281,9 +281,15 @@ export function combineClockSamples(
   };
 }
 
-/** true, wenn der Abgleich laut gemeldet werden muss (L5), etwa beim Fallback auf die PC-Uhr. */
-export function clockNeedsAlarm(sync: Pick<ClockSync, "warnings">): boolean {
-  return sync.warnings.some((warning) => clockWarningLevels[warning] === "alarm");
+/**
+ * true, wenn der Abgleich laut gemeldet werden muss (L5). Den Alarm bestimmt das Ergebnis (U1, D-061 a): wirksame
+ * Unsicherheit über `clockAlarmUncertainty`, die PC-Uhr als Quelle oder eine Warnung der Stufe `alarm`. Eine verworfene
+ * NTP-Messung (`ntp-imprecise`) allein ist kein Alarm, solange die Web-Uhr genau genug ist (keine Alarmmüdigkeit).
+ */
+export function clockNeedsAlarm(sync: Pick<ClockSync, "warnings"> & Partial<Pick<ClockSync, "uncertainty" | "source">>): boolean {
+  return sync.warnings.some((warning) => clockWarningLevels[warning] === "alarm") ||
+    sync.source === "local" ||
+    (sync.uncertainty !== undefined && sync.uncertainty > clockConfig.clockAlarmUncertainty);
 }
 
 /** Warnungen, die Nutzer sehen müssen (`alarm` und `notice`), in fester Reihenfolge. */

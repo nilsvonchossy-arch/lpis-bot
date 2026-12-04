@@ -7,6 +7,11 @@ export const clockConfig = {
   localUncertainty: 0.5,
   /** SAFETY_MARGIN (04 §4.3): fester Zuschlag auf fireAt, damit nie vor der Öffnung angekommen wird (D-037 Auflage 3). */
   safetyMargin: 0.02,
+  /**
+   * Wirksame Unsicherheit, ab der der Uhrabgleich laut gemeldet wird (U1, D-061 a). Den Alarm bestimmt das Ergebnis,
+   * nicht die Quelle einer Warnung: darüber oder bei PC-Uhr Alarm, sonst nur sichtbarer Hinweis.
+   */
+  clockAlarmUncertainty: 0.15,
   /** Offset-Änderung zwischen zwei Messungen, ab der „PC-Uhr instabil“ gewarnt wird. */
   driftWarnThreshold: 0.25,
   /** Zuschlag auf die Mittelpunkt-Schätzung der Serveruhr für unsymmetrische Wege (D-037, Auflage 3). */
