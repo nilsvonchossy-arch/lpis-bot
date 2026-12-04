@@ -319,6 +319,12 @@
       "expected": { "phase": "READY", "effects": ["cancel-schedule", "notify:info:job.disarmed"] }
     },
     {
+      "name": "H1: Entschärfen aus MISSED mit erfasstem Klick endet laut in UNCLEAR",
+      "from": { "phase": "MISSED", "attention": null, "clicksByGroup": { "9001": 1 } },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "UNCLEAR", "attention": null, "immediate": false, "clicksByGroup": { "9001": 1 }, "outcome": { "lv": null, "position": null, "alert": null }, "effects": ["cancel-schedule", "notify:alarm:job.outcome.UNCLEAR", "archive"] }
+    },
+    {
       "name": "AC-29: Tab-Absturz während HOLDING wird neu erzeugt, Zustand bleibt",
       "from": { "phase": "HOLDING" },
       "event": { "type": "tabCrashed" },

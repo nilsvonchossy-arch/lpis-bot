@@ -159,6 +159,12 @@ describe("Wiederaufnahme nach Neustart (04 §9.1)", () => {
     expect(result.effects.map(effectKey)).toEqual(effects);
   });
 
+  test.each(["FIRING", "RECOVERING"] as const)("H1: nach Neustart aus %s und erfasstem Klick führt Entschärfen zu UNCLEAR", (phase) => {
+    const restored = restoreJob(state({ phase, opensAt: 1796400000, clicksByGroup: { "9001": 1 } }), 1796400010);
+    expect(restored.state).toMatchObject({ phase: "MISSED", attention: null, clicksByGroup: { "9001": 1 } });
+    expect(transitionJob(restored.state, sampleEvents.disarm)).toMatchObject({ ok: true, state: { phase: "UNCLEAR" } });
+  });
+
   test("der wiederhergestellte Zustand erlaubt nur zulässige Folgeereignisse", () => {
     const missed = restoreJob(state({ phase: "FIRING", opensAt: 1796400000 }), 1796400010).state;
     expect(Object.keys(jobTransitionTable[missed.phase]).sort()).toEqual(["disarm", "fireNow"]);
