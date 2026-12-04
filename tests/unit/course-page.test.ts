@@ -57,6 +57,30 @@ const page = root(
 );
 
 describe("Kursseite lesen", () => {
+  test("Positionsfeld und Status stammen aus derselben eindeutigen LV-Zeile", () => {
+    const marker = "aktuelle Wartelistenposition / Anzahl Wartelisteneinträge";
+    const course = (lv: string, ...positions: FakeElement[]) => el("tr", {}, [
+      el("td", { class: "ver_id" }, [text(lv)]),
+      el("td", { class: "box active" }, [text("Wartelisteneintrag")]),
+      el("td", { class: "capacity" }, positions),
+    ]);
+    const doc = root(el("table", { class: "b3k-data" }, [
+      course("9001", el("div", { title: marker }, [text(" 3 / 2 ")])),
+      course("9002", el("div", { title: `${marker}: 1 / 5` })),
+      course("9003", el("div", { title: "Anzahl Warteliste" }, [text("2 / 4")])),
+      course("9004", el("div", { title: marker }, [text("2 / 5")]), el("div", { title: marker }, [text("3 / 5")])),
+    ]));
+    const run = Function("document", `return (${courseScanScript("position")});`);
+    const { scan } = run(doc) as { scan: ReturnType<typeof reader.scan> };
+    if (scan.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+    expect(scan.rowsByLv["9001"]).toMatchObject({
+      status: "Wartelisteneintrag", waitlistPositionText: "3 / 2", waitlistPositionTitle: marker,
+    });
+    expect(scan.rowsByLv["9002"]).toMatchObject({ waitlistPositionText: "", waitlistPositionTitle: `${marker}: 1 / 5` });
+    expect(scan.rowsByLv["9003"]).not.toHaveProperty("waitlistPositionText");
+    expect(scan.rowsByLv["9004"]).not.toHaveProperty("waitlistPositionTitle");
+  });
+
   test("liest Zeilen, Urteile, freie Plätze, Öffnung (Wien) und Hinweis", () => {
     const scan = reader.scan(page);
     expect(scan.kind).toBe("GROUPS");

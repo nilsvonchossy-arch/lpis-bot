@@ -4,6 +4,12 @@ import type { InspectElement, InspectNode } from "./exploration-projection.js";
 import type { ClickAction, ElementFacts, GroupRow, PageSnapshot } from "./model.js";
 import { pageOpening } from "./opening.js";
 
+export interface CourseRow extends GroupRow {
+  readonly status?: string;
+  readonly waitlistPositionText?: string;
+  readonly waitlistPositionTitle?: string;
+}
+
 /** Ergebnis des In-Page-Scans; `snapshotId` vergibt der Adapter. */
 export type CourseScan =
   | {
@@ -11,7 +17,7 @@ export type CourseScan =
     readonly opensAt: number | null;
     /** „ab …“-Text, der nicht minutengenau war (z. B. mit Sekunden); laut melden, nie runden (D-047, L5). */
     readonly openingRejected: string | null;
-    readonly rowsByLv: Readonly<Record<string, GroupRow>>;
+    readonly rowsByLv: Readonly<Record<string, CourseRow>>;
     readonly alert: string | null;
   }
   | { readonly kind: "BUSY" | "NO_TABLE" };
@@ -107,6 +113,24 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
     return id ? /(?<!\d)(\d{4})(?!\d)/.exec(text(id))?.[1] ?? null : null;
   }
 
+  function rowStatus(row: InspectElement) {
+    const cells = Array.from(row.childNodes).filter((child): child is InspectElement =>
+      isElement(child) && child.localName === "td" && classes(child).includes("box"));
+    const status = cells.length === 1 ? cells[0] : undefined;
+    return status ? { status: text(status) } : {};
+  }
+
+  function waitlistPositionFields(row: InspectElement) {
+    const cells = Array.from(row.childNodes).filter((child): child is InspectElement =>
+      isElement(child) && child.localName === "td" && classes(child).includes("capacity"));
+    const fields = cells.flatMap((cell) => [cell, ...descendants(cell)]).filter((element) =>
+      /^(?:aktuelle\s+)?wartelistenposition(?:\s*\/\s*anzahl wartelisteneinträge)?\s*(?::|$)/iu
+        .test(element.getAttribute("title")?.trim() ?? ""));
+    const field = fields.length === 1 ? fields[0] : undefined;
+    // Mehrdeutiges oder fehlendes Positionsfeld: laut und weiter, die Auswertung meldet WAITLISTED ohne Position.
+    return field ? { waitlistPositionText: text(field), waitlistPositionTitle: field.getAttribute("title") ?? "" } : {};
+  }
+
   /** LV-Zeilen auf der gesamten Seite zählen. Klickziele kommen aus Kurstabellen. */
   function rows(root: InspectNode) {
     const byLv = new Map<string, { courseRow: InspectElement | null; forms: readonly InspectElement[]; count: number }>();
@@ -147,7 +171,7 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
       pins = new Map<string, InspectElement>();
       Object.defineProperty(root, pinnedNodesKey, { value: pins });
     }
-    const rowsByLv: Record<string, GroupRow> = {};
+    const rowsByLv: Record<string, CourseRow> = {};
     let opensAt: number | null = null;
     let openingRejected: string | null = null;
     for (const [lv, { courseRow: row, forms, count }] of rows(root)) {
@@ -164,7 +188,7 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
       rowsByLv[lv] = {
         lv, free: free === undefined ? null : Number(free),
         button: found?.control ?? null,
-        ...(count > 1 ? { ambiguous: "duplicate-lv" } as const : {}),
+        ...(count > 1 ? { ambiguous: "duplicate-lv" } as const : { ...rowStatus(row), ...waitlistPositionFields(row) }),
       };
       const stamp = find(row, (element) => classes(element).includes("timestamp"));
       const opening = stamp && /^ab /.test(text(stamp)) ? viennaToUnix(text(stamp)) : null;
