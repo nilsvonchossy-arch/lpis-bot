@@ -271,6 +271,64 @@ test("der Export hält Login und alle drei Proben ohne Rohwerte fest", async () 
   }
 });
 
+test("Schema 2 projiziert auch gespeichertes HTML erneut und exportiert nur erlaubte Felder", async () => {
+  const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
+  const marker = "Mira Fiktiv";
+  const html = `<p>${marker}</p>`;
+  const output = join(directory, "export.json");
+  const reportPath = join(directory, "erkundung-zwischenstand.json");
+  try {
+    await writeFile(reportPath, JSON.stringify({ report: {
+      schemaVersion: 2, extra: marker,
+      snapshots: [{ page: marker, html }, { page: "course", html, extra: marker }],
+      pages: [{ page: "course", result: "captured", name: marker }, { page: marker, result: marker }],
+      probes: {
+        restart: { result: "direct", minutesSinceLogin: 2, durationMs: 42, sessionPathChanged: true, extra: marker },
+        silent: { result: marker }, [marker]: marker,
+      },
+      hosts: [{ host: "mira-fiktiv.example.invalid", allowed: false, extra: marker }],
+      loginUrls: ["https://login.microsoftonline.com/common?state=Mira%20Fiktiv"],
+      observations: [{
+        snapshotIndex: 1, extra: marker,
+        alerts: [{ category: "UNCLEAR", ruleId: "alert-insufficient-evidence", text: marker }, { category: marker, ruleId: marker }],
+        actionCells: [[{ element: "span", token: "abmeld", text: marker }, { element: "text", token: marker }]],
+      }],
+    } }));
+    electron.getPath.mockReturnValue(directory);
+    electron.showSaveDialog.mockResolvedValue({ canceled: false, filePath: output });
+    const mainFrame = {};
+    const webContents = {
+      mainFrame,
+      async executeJavaScriptInIsolatedWorld(_world: number, scripts: readonly { code: string }[]) {
+        const template = { innerHTML: "", content: { childNodes: [element("p", {}, text(marker))] } };
+        const document = { createElement: () => template };
+        const result: unknown = new Script(scripts[0].code).runInNewContext({ document });
+        expect(template.innerHTML).toBe(html);
+        return result;
+      },
+    };
+    const attach = await loadExploration();
+    attach({ webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0]);
+    const run = electron.handle.mock.lastCall![1];
+    expect(await run({ sender: webContents, senderFrame: mainFrame }, { action: "export" })).toMatchObject({ result: "saved" });
+    const json = await readFile(output, "utf8");
+    expect(json).not.toMatch(/Mira|Fiktiv/i);
+    const exported: ExplorationReport = JSON.parse(json);
+    expect(exported).toEqual({
+      schemaVersion: 2,
+      snapshots: [{ page: "course", html: expect.stringContaining("<p>⟨T:") }],
+      pages: [{ page: "course", result: "captured" }],
+      probes: { restart: { result: "direct", minutesSinceLogin: 2, durationMs: 42, sessionPathChanged: true } },
+      hosts: [{ host: "example.invalid", allowed: false }],
+      loginUrls: ["https://login.microsoftonline.com/common?state=WERT"],
+      observations: [{ snapshotIndex: 0, alerts: [{ category: "UNCLEAR", ruleId: "alert-insufficient-evidence" }], actionCells: [[{ element: "span", token: "abmeld" }]] }],
+    });
+    expect(JSON.parse(await readFile(reportPath, "utf8"))).toEqual({ report: exported });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("Aktionsbeobachtung unterscheidet passiven Text und spans von interaktiven Elementen", () => {
   const cells = [{}, {}].map((cell) => ({ contains: (node: object) => node !== cell }));
   const node = (content: string, span: boolean, interactive: boolean) => {

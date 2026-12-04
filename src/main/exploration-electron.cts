@@ -7,7 +7,7 @@ import {
 } from "electron";
 import { inspectionScript, inspectionWithObservationsScript, type Inspection, type InspectionWithObservations } from "../core/lpis/exploration-dom.js";
 import { texts } from "../renderer/texte.js";
-import type { ExplorationCommand, ExplorationReport, ExplorationState, PageObservations, Probe, ProbeResult } from "../shared/exploration.js";
+import type { ExplorationCommand, ExplorationPage, ExplorationReport, ExplorationState, PageObservations, PageResult, Probe, ProbeResult } from "../shared/exploration.js";
 import { anonymizeHost, anonymizeLoginUrl, observeAlert, observeProbe } from "./exploration-anonymizer.js";
 import { canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, lpisEntry } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
@@ -27,31 +27,91 @@ interface Checkpoint {
   readonly report: ExplorationReport;
   readonly loginAtMs?: number;
   readonly lastPathDigest?: string;
-  readonly legacy?: true;
 }
 
-async function loadCheckpoint(filename: string): Promise<Checkpoint> {
+type StoredCheckpoint = Omit<Checkpoint, "report"> & { readonly report: Record<string, unknown> };
+const pageKinds = ["plan", "course", "exam", "number-entry"] as const satisfies readonly ExplorationPage[];
+const pageResults = ["captured", "not-found", "blocked", "unavailable"] as const satisfies readonly PageResult[];
+const probeKinds = ["restart", "silent", "idle"] as const satisfies readonly Probe[];
+const probeResults = ["direct", "silent", "manual-required", "expired", "unavailable"] as const satisfies readonly ProbeResult[];
+
+const object = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const array = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
+const allowed = <T>(value: unknown, values: readonly T[]): value is T => values.some((entry) => entry === value);
+const nonnegative = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+async function loadCheckpoint(filename: string): Promise<StoredCheckpoint> {
   try {
-    const value: unknown = JSON.parse(await readFile(filename, "utf8"));
-    if (typeof value === "object" && value !== null) {
-      if ("report" in value && typeof value.report === "object" && value.report !== null &&
-        "schemaVersion" in value.report && value.report.schemaVersion === 2 &&
-        (!("loginAtMs" in value) || (typeof value.loginAtMs === "number" && Number.isFinite(value.loginAtMs))) &&
-        (!("lastPathDigest" in value) || (typeof value.lastPathDigest === "string" && /^[a-f\d]{64}$/.test(value.lastPathDigest)))) {
-        return value as Checkpoint;
-      }
-      if ("schemaVersion" in value && value.schemaVersion === 1 && "snapshots" in value && Array.isArray(value.snapshots) &&
-        "pages" in value && Array.isArray(value.pages) && "hosts" in value && Array.isArray(value.hosts)) {
-        return { legacy: true, report: { ...emptyReport, snapshots: value.snapshots, pages: value.pages, hosts: value.hosts } };
-      }
+    const stored = object(JSON.parse(await readFile(filename, "utf8")));
+    const report = object(stored.report);
+    if (report.schemaVersion === 2) {
+      return {
+        report,
+        loginAtMs: nonnegative(stored.loginAtMs) ? stored.loginAtMs : undefined,
+        lastPathDigest: typeof stored.lastPathDigest === "string" && /^[a-f\d]{64}$/.test(stored.lastPathDigest)
+          ? stored.lastPathDigest : undefined,
+      };
     }
+    if (stored.schemaVersion === 1) return { report: stored };
     throw new Error("Invalid exploration report");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return { report: emptyReport };
+      return { report: {} };
     }
     throw error;
   }
+}
+
+async function sanitizeStoredReport(stored: Record<string, unknown>, inspect: ReadTransport["inspect"]): Promise<ExplorationReport> {
+  const snapshots: ExplorationReport["snapshots"][number][] = [];
+  const indices = new Map<number, number>();
+  for (const [index, raw] of array(stored.snapshots).entries()) {
+    const { page, html } = object(raw);
+    if (!allowed(page, pageKinds) || typeof html !== "string") continue;
+    const projected = await inspect(html);
+    if (projected.html === null) continue;
+    indices.set(index, snapshots.length);
+    snapshots.push({ page, html: projected.html });
+  }
+  const pages = array(stored.pages).flatMap((raw) => {
+    const { page, result } = object(raw);
+    return allowed(page, pageKinds) && allowed(result, pageResults) ? [{ page, result }] : [];
+  });
+  const hosts = array(stored.hosts).flatMap((raw) => {
+    const { host, allowed: permit } = object(raw);
+    return typeof host === "string" && typeof permit === "boolean" ? [{ host, allowed: permit }] : [];
+  });
+  const probes: Partial<Record<Probe, ExplorationReport["probes"][Probe]>> = {};
+  const observations: PageObservations[] = [];
+  if (stored.schemaVersion === 2) {
+    const savedProbes = object(stored.probes);
+    for (const probe of probeKinds) {
+      const { result, minutesSinceLogin, durationMs, sessionPathChanged } = object(savedProbes[probe]);
+      if (allowed(result, probeResults) && nonnegative(minutesSinceLogin) && nonnegative(durationMs) && typeof sessionPathChanged === "boolean") {
+        probes[probe] = { result, minutesSinceLogin, durationMs, sessionPathChanged };
+      }
+    }
+    for (const raw of array(stored.observations)) {
+      const entry = object(raw);
+      const snapshotIndex = typeof entry.snapshotIndex === "number" ? indices.get(entry.snapshotIndex) : undefined;
+      if (snapshotIndex === undefined) continue;
+      const alerts: PageObservations["alerts"][number][] = [];
+      for (const alert of array(entry.alerts)) {
+        const { category, ruleId } = object(alert);
+        if ((category === "WAITLISTED" && ruleId === "alert-waitlist") || (category === "UNCLEAR" && ruleId === "alert-insufficient-evidence")) {
+          alerts.push({ category, ruleId });
+        }
+      }
+      const actionCells = array(entry.actionCells).filter(Array.isArray).map((cell: readonly unknown[]) => cell.flatMap((rawToken) => {
+        const { token, element } = object(rawToken);
+        return allowed(token, ["abmeld", "austrag", "wldel"] as const) && allowed(element, ["text", "span"] as const) ? [{ token, element }] : [];
+      }));
+      observations.push({ snapshotIndex, alerts, actionCells });
+    }
+  }
+  const loginUrls = stored.schemaVersion === 2 ? array(stored.loginUrls).filter((value): value is string => typeof value === "string") : [];
+  return { schemaVersion: 2, snapshots, pages, probes, hosts, loginUrls, observations };
 }
 
 async function saveJson(filename: string, value: ExplorationReport | Checkpoint): Promise<void> {
@@ -210,24 +270,19 @@ export function attachExploration(window: BrowserWindow): void {
   };
 
   const ready = loaded.then(async (checkpoint) => {
-    const { report: stored } = checkpoint;
-    // Frühere Berichte können von einer weniger strengen Projektion stammen.
-    const snapshots = checkpoint.legacy ? await Promise.all(stored.snapshots.map(async (snapshot) => {
-      const projection = await transport.inspect(snapshot.html);
-      if (projection.html === null) {
-        throw new Error("Invalid stored snapshot");
-      }
-      return { ...snapshot, html: projection.html };
-    })) : stored.snapshots;
+    const stored = await sanitizeStoredReport(checkpoint.report, transport.inspect);
     for (const { host, allowed } of stored.hosts) {
       rememberHost(host, allowed);
     }
     stored.loginUrls.forEach(recordLoginUrl);
     loginAtMs = checkpoint.loginAtMs;
     lastPathDigest = checkpoint.lastPathDigest;
-    report = { ...stored, snapshots, hosts: [...hosts.values()], loginUrls: [...loginUrls] };
+    report = stored;
+    report = reportForExport();
     canProbeRestart = loginAtMs !== undefined;
-    if (checkpoint.legacy) await saveJson(reportPath, { report });
+    if (Object.hasOwn(checkpoint.report, "schemaVersion") && JSON.stringify(checkpoint.report) !== JSON.stringify(report)) {
+      await saveJson(reportPath, { report, loginAtMs, lastPathDigest });
+    }
   }).catch(() => { invalidReport = true; });
 
   function reportForExport(): ExplorationReport {
