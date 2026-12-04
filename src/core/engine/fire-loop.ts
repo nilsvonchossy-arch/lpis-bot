@@ -5,6 +5,7 @@ import type { PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger } from "../ports.js";
 import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
 import { nextLoadAt, retryPause, type RequestGate } from "./request-gate.js";
+import type { OpeningKey } from "./session-brake.js";
 
 export { chooseTarget, nextLoadAt, retryPause };
 
@@ -13,6 +14,8 @@ export interface FireJob {
   /** Wunschgruppen (LV-Nummern) in Reihenfolge. */
   readonly groups: readonly string[];
   readonly fireAt: number;
+  /** Schlüssel der Öffnung für die Session-Bremse (B12), aus `opensAt` des Auftrags, nie aus dem gestaffelten fireAt. */
+  readonly opening?: OpeningKey;
   readonly waitlist: "firstChoice" | "none";
   /** Warnungen der Uhrmessung, aus der fireAt stammt (B8); landen unverändert im Bericht. */
   readonly clockWarnings?: readonly ClockWarning[];
@@ -58,7 +61,7 @@ export async function runFireLoop(
   logger?: Logger,
 ): Promise<FireReport> {
   await waitUntil(job.fireAt);
-  gate.openWindow(job.fireAt);
+  gate.openWindow(job.fireAt, job.opening);
   const tries = new Map<string, number>(Object.entries(job.clicksByGroup ?? {}));
   const clickedEarlier = [...tries.values()].some((count) => count > 0);
   const deadline = job.fireAt + engineConfig.giveUpAfter;

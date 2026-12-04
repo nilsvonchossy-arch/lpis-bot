@@ -9,16 +9,21 @@ import { engineConfig } from "../config.js";
  * Im Normalbetrieb greift sie nie, weil jedes Gate selbst höchstens das Budget verbraucht; sie fängt nur Fehler wie
  * doppelte Schleifen ab. Sie ist kein Netzweg: Sie zählt nur, was die Gates ihr melden.
  */
+/**
+ * Schlüssel einer Öffnung für die Bremse (B12). Er kommt aus `opensAt` des Auftrags (LPIS-Zeit), nie aus dem
+ * gestaffelten Feuerzeitpunkt: Aufträge derselben Öffnung teilen ihn unabhängig von Versatz und Uhrmessung. Ohne
+ * `opensAt` („Jetzt anmelden“) gilt ein eigener Schlüssel je Auftrag; eine doppelte Schleife desselben Auftrags teilt ihn.
+ */
+export type OpeningKey = `opens:${number}` | `now:${string}`;
+
+export function openingKey(opensAt: number | null, jobId: string): OpeningKey {
+  return opensAt === null ? `now:${jobId}` : `opens:${opensAt}`;
+}
+
 export class SessionBrake {
-  private readonly openings = new Map<number, { readonly jobs: Set<string>; readonly gates: Set<symbol>; count: number; tripped: boolean }>();
+  private readonly openings = new Map<OpeningKey, { readonly jobs: Set<string>; readonly gates: Set<symbol>; count: number; tripped: boolean }>();
 
-  /** Öffnungen fallen auf dieselbe Sekunde (Staffel ≤ 9 ms); verschiedene Öffnungen liegen Minuten auseinander. */
-  private static key(fireAt: number): number {
-    return Math.round(fireAt);
-  }
-
-  private entry(fireAt: number) {
-    const key = SessionBrake.key(fireAt);
+  private entry(key: OpeningKey) {
     let entry = this.openings.get(key);
     if (!entry) {
       entry = { jobs: new Set(), gates: new Set(), count: 0, tripped: false };
@@ -28,29 +33,29 @@ export class SessionBrake {
   }
 
   /** Ein Auftrag (Gate) beginnt sein Öffnungsfenster. */
-  register(jobId: string, gate: symbol, fireAt: number): void {
-    const entry = this.entry(fireAt);
+  register(jobId: string, gate: symbol, opening: OpeningKey): void {
+    const entry = this.entry(opening);
     entry.jobs.add(jobId);
     entry.gates.add(gate);
   }
 
   /** Grenze der Öffnung: aktive Aufträge × Budget, höchstens `maxParallelJobs` × Budget. */
-  limit(fireAt: number): number {
-    const jobs = Math.min(this.entry(fireAt).jobs.size, engineConfig.maxParallelJobs);
+  limit(opening: OpeningKey): number {
+    const jobs = Math.min(this.entry(opening).jobs.size, engineConfig.maxParallelJobs);
     return jobs * engineConfig.openingLoadBudget;
   }
 
-  isTripped(fireAt: number): boolean {
-    return this.entry(fireAt).tripped;
+  isTripped(opening: OpeningKey): boolean {
+    return this.entry(opening).tripped;
   }
 
   /** Zählt eine Navigation im Öffnungsfenster; `false`: Grenze erreicht, die Navigation findet nicht statt. */
-  admit(fireAt: number): boolean {
-    const entry = this.entry(fireAt);
+  admit(opening: OpeningKey): boolean {
+    const entry = this.entry(opening);
     if (entry.tripped) {
       return false;
     }
-    if (entry.count + 1 > this.limit(fireAt)) {
+    if (entry.count + 1 > this.limit(opening)) {
       entry.tripped = true;
       return false;
     }
@@ -58,7 +63,7 @@ export class SessionBrake {
     return true;
   }
 
-  count(fireAt: number): number {
-    return this.entry(fireAt).count;
+  count(opening: OpeningKey): number {
+    return this.entry(opening).count;
   }
 }

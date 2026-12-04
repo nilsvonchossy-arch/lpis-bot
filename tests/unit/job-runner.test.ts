@@ -9,7 +9,7 @@ import type { EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, Tim
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
 import { rowControl } from "../gemeinsam/row-control.js";
-import { SessionBrake } from "../../src/core/engine/session-brake.js";
+import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
 import type { Classification } from "../../src/core/lpis/classify.js";
 
 const site = "https://lpis.fake.test";
@@ -416,7 +416,7 @@ describe("D-049 a: Session-Fehlerbremse", () => {
     }
     expect(env.codes()).toContain("job.attention.load-brake");
     expect(env.events).toContain("job.session-brake");
-    expect(brake.isTripped(opensAt + 1) || brake.isTripped(opensAt)).toBe(true);
+    expect(brake.isTripped(openingKey(opensAt, spec.id))).toBe(true);
     const loadsAtTrip = env.urls.length;
     await Promise.resolve();
     expect(env.urls).toHaveLength(loadsAtTrip);

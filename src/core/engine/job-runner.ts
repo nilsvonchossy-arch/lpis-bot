@@ -6,7 +6,7 @@ import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../por
 import { evaluateDocument } from "./evaluate-document.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
 import { RequestGate } from "./request-gate.js";
-import type { SessionBrake } from "./session-brake.js";
+import { openingKey, type SessionBrake } from "./session-brake.js";
 import {
   initialJobState, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
 } from "./job-machine.js";
@@ -298,6 +298,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
 
     let sync: MeasuredSync;
     let fireAt: number;
+    // B12: Die Öffnung für die Session-Bremse kommt aus opensAt des Auftrags, nicht aus dem gestaffelten fireAt.
+    const opening = openingKey(openNow ? null : opensAt, spec.id);
     if (openNow) {
       // „Jetzt anmelden“ (AC-26): offen ohne „ab …“-Zeitstempel, Button aktiv → PREFLIGHT → FIRING sofort.
       if (!step({ type: "fireNow", opensAt: snapshot.opensAt, buttonActive: true, conflicts })) {
@@ -368,7 +370,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const previous: FireReport | null = fire;
       fire = await runFireLoop(
         {
-          url, groups: spec.groups, fireAt: fireAt + (deps.fireOffset ?? 0), waitlist: spec.waitlist, clockWarnings: sync.warnings,
+          url, groups: spec.groups, fireAt: fireAt + (deps.fireOffset ?? 0), opening, waitlist: spec.waitlist, clockWarnings: sync.warnings,
           clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
         },
         gate, clock, (deadline) => clockService.waitPrecisely(deadline), logger,

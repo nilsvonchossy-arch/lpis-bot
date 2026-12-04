@@ -1,7 +1,7 @@
 import { engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger, PageAdapter, Result } from "../ports.js";
-import type { SessionBrake } from "./session-brake.js";
+import { openingKey, type OpeningKey, type SessionBrake } from "./session-brake.js";
 
 const burstEnd = engineConfig.retryPauses[0].until;
 const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
@@ -58,6 +58,7 @@ export interface GateStats {
  */
 export class RequestGate {
   private fireAt: number | null = null;
+  private opening: OpeningKey | null = null;
   private lastStarted = Number.NEGATIVE_INFINITY;
   private active = false;
   private counts = { loads: 0, submits: 0, inWindow: 0, selfNavigations: 0 };
@@ -87,14 +88,20 @@ export class RequestGate {
     return this.busySettled;
   }
 
-  /** Beginn des Öffnungsfensters (fireAt); ab hier gelten Burst, Budget und Backoff nach AC-08. */
-  openWindow(fireAt: number): void {
+  /**
+   * Beginn des Öffnungsfensters (fireAt); ab hier gelten Burst, Budget und Backoff nach AC-08. `opening` ist der
+   * Schlüssel der Öffnung für die Session-Bremse (B12, aus `opensAt` des Auftrags); ohne ihn gilt einer je Auftrag.
+   */
+  openWindow(fireAt: number, opening?: OpeningKey): void {
     // Dieselbe Öffnung nach einer Erholung: das Budget läuft weiter, es beginnt nicht von vorn (L3 über die Erholung).
     if (this.fireAt !== fireAt) {
       this.fireAt = fireAt;
       this.counts.inWindow = 0;
     }
-    this.brake?.brake.register(this.brake.jobId, this.identity, fireAt);
+    if (this.brake) {
+      this.opening = opening ?? openingKey(null, this.brake.jobId);
+      this.brake.brake.register(this.brake.jobId, this.identity, this.opening);
+    }
   }
 
   /** Frühester Start der nächsten Navigation. */
@@ -202,15 +209,15 @@ export class RequestGate {
    * Navigation in die Session-Summe. Liefert die Ablehnung oder null.
    */
   private braked(): Result<PageSnapshot> | null {
-    if (!this.brake || this.fireAt === null) {
+    if (!this.brake || this.opening === null) {
       return null;
     }
     const { brake } = this.brake;
-    const refused = brake.isTripped(this.fireAt) || (this.inOpeningWindow(this.clock.now()) && !brake.admit(this.fireAt));
+    const refused = brake.isTripped(this.opening) || (this.inOpeningWindow(this.clock.now()) && !brake.admit(this.opening));
     if (!refused) {
       return null;
     }
-    this.logger?.log("gate.session-brake", { count: brake.count(this.fireAt), limit: brake.limit(this.fireAt) });
+    this.logger?.log("gate.session-brake", { count: brake.count(this.opening), limit: brake.limit(this.opening) });
     return { ok: false, error: { code: "invalid-state", details: "session-brake" } };
   }
 
