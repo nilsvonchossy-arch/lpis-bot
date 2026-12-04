@@ -31,6 +31,11 @@ const electron = {
 };
 
 class LoginWindow extends EventEmitter {
+  static last: LoginWindow | undefined;
+  constructor() {
+    super();
+    LoginWindow.last = this;
+  }
   readonly contentView = { addChildView() {} };
   removeMenu() {}
   getContentSize() { return [900, 720]; }
@@ -476,4 +481,108 @@ test("Aktionsbeobachtung unterscheidet passiven Text und spans von interaktiven 
   const inspection: unknown = new Script(inspectionWithObservationsScript("")).runInNewContext({ document, NodeFilter: { SHOW_TEXT: 4 } });
   expect(inspection).toMatchObject({ actionCells: [[{ element: "text", token: "abmeld" }, { element: "span", token: "austrag" }], []] });
   expect(JSON.stringify(inspection)).not.toContain("MARKER");
+});
+
+/** LB-46: Fake-Login-Kette wie bei Nils (Keycloak → Microsoft → KMSI → Keycloak → LPIS mit OIDC-Query). */
+async function loginChain(oidcReturn: string, reachSession: boolean) {
+  const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
+  const output = join(directory, "export.json");
+  electron.getPath.mockReturnValue(directory);
+  electron.showSaveDialog.mockResolvedValue({ canceled: false, filePath: output });
+  const decisions: [string, boolean][] = [];
+  const prevented: string[] = [];
+  electron.openLogin.mockImplementation((contents) => {
+    const filter = electron.onBeforeRequest.mock.lastCall![0];
+    const send = (url: string, method: string, resourceType: string) =>
+      filter({ url, method, resourceType, webContentsId: 21 }, ({ cancel }) => decisions.push([`${method} ${resourceType} ${url}`, !cancel]));
+    const navigate = (url: string, isMainFrame = true) => {
+      let stopped = false;
+      contents.emit("will-redirect", { url, isMainFrame, preventDefault: () => { stopped = true; prevented.push(url); } });
+      return !stopped;
+    };
+    send("https://lpis.wu.ac.at/lpis", "GET", "mainFrame");
+    send("https://bach-id.wu.ac.at/realms/PRIVATE-REALM/protocol/openid-connect/auth?client_id=lpis&state=PRIVATE-STATE", "GET", "mainFrame");
+    send("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x", "GET", "mainFrame");
+    send("https://aadcdn.msauth.net/shared/PRIVATE-ASSET.js", "GET", "script");
+    send("https://browser.events.data.microsoft.com/OneCollector/1.0/", "POST", "xhr");
+    send("https://login.microsoftonline.com/kmsi", "POST", "mainFrame");
+    send("https://bach-id.wu.ac.at/realms/PRIVATE-REALM/broker/wu/endpoint", "POST", "mainFrame");
+    if (navigate(oidcReturn)) send(oidcReturn, "GET", "mainFrame");
+    if (reachSession) contents.emit("did-navigate", {}, root, 200);
+    else LoginWindow.last?.close();
+  });
+  const mainFrame = {};
+  const webContents = { mainFrame, executeJavaScriptInIsolatedWorld: isolatedWorld({ PLAN: planNodes, COURSE: courseNodes }) };
+  requests({ [root]: "PLAN", [`${root}DLVO?SPP=900001`]: "COURSE" }, () => undefined);
+  const attach = await loadExploration();
+  attach({ webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0]);
+  const run = (command: ExplorationCommand) => electron.handle.mock.lastCall![1]({ sender: webContents, senderFrame: mainFrame }, command);
+  try {
+    const state = await run({ action: "login" });
+    expect(await run({ action: "export" })).toMatchObject({ result: "saved" });
+    const json = await readFile(output, "utf8");
+    return { state, json, exported: JSON.parse(json) as ExplorationExportV3, decisions, prevented };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+const privateMarkers = ["PRIVATE", "wu.ac.at", "microsoft.com", "microsoftonline", "msauth", "OneCollector", "kmsi", "state=", "code=", "/lpispd", "/kdcs"];
+
+test("LB-46 Ende zu Ende: OIDC-Rückleitung zu /lpispd wird durchgelassen, die Session erreicht und gelesen", async () => {
+  const oidcReturn = "https://lpis.wu.ac.at/lpispd?state=PRIVATE-STATE&session_state=PRIVATE-SESSION-STATE&code=PRIVATE-CODE";
+  const { state, json, exported, decisions, prevented } = await loginChain(oidcReturn, true);
+  expect(prevented).toEqual([]);
+  expect(decisions.find(([request]) => request === `GET mainFrame ${oidcReturn}`)).toEqual([`GET mainFrame ${oidcReturn}`, true]);
+  expect(decisions.filter(([, allowed]) => !allowed).map(([request]) => request)).toEqual([
+    "POST xhr https://browser.events.data.microsoft.com/OneCollector/1.0/",
+  ]);
+  expect(state.result).toBeUndefined();
+  expect(exported.schemaVersion).toBe(4);
+  expect(exported.loginOutcome).toBe("session-reached");
+  expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
+  expect(exported.blocked).toEqual([{ hostClass: "other", resource: "xhr", method: "POST", microsoftDomain: true, count: 1 }]);
+  expect(exported.network).toContainEqual({ hostClass: "lpis", allowed: true, count: 2 });
+  expect(foreignWords(exported)).toEqual([]);
+  for (const marker of privateMarkers) expect(json, marker).not.toContain(marker);
+});
+
+test("LB-46 Gegenfall: Rückleitung mit fremdem Query-Schlüssel bleibt gesperrt → stuck-lpis-blocked mit Diagnose ohne Inhalte", async () => {
+  const oidcReturn = "https://lpis.wu.ac.at/lpispd?state=PRIVATE-STATE&code=PRIVATE-CODE&redirect=PRIVATE-TARGET";
+  const { state, json, exported, prevented } = await loginChain(oidcReturn, false);
+  expect(prevented).toEqual([oidcReturn]);
+  expect(state.result).toBe("login-closed");
+  expect(exported.loginOutcome).toBe("stuck-lpis-blocked");
+  expect(exported.blocked).toEqual(expect.arrayContaining([
+    { hostClass: "lpis", resource: "mainFrame", method: "other", lpisPath: "lpispd", query: "other", count: 1 },
+    { hostClass: "other", resource: "xhr", method: "POST", microsoftDomain: true, count: 1 },
+  ]));
+  expect(exported.network).toContainEqual({ hostClass: "lpis", allowed: false, count: 1 });
+  expect(exported.structures).toEqual([]);
+  expect(foreignWords(exported)).toEqual([]);
+  for (const marker of privateMarkers) expect(json, marker).not.toContain(marker);
+});
+
+test("LB-46: Login endet beim Microsoft-Schritt → stuck-auth", async () => {
+  electron.openLogin.mockImplementation(() => {
+    const filter = electron.onBeforeRequest.mock.lastCall![0];
+    filter({ url: "https://login.microsoftonline.com/kmsi", method: "POST", resourceType: "mainFrame", webContentsId: 21 }, () => {});
+    LoginWindow.last?.close();
+  });
+  const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
+  try {
+    const output = join(directory, "export.json");
+    electron.getPath.mockReturnValue(directory);
+    electron.showSaveDialog.mockResolvedValue({ canceled: false, filePath: output });
+    const mainFrame = {};
+    const webContents = { mainFrame, executeJavaScriptInIsolatedWorld: isolatedWorld({}) };
+    const attach = await loadExploration();
+    attach({ webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0]);
+    const run = (command: ExplorationCommand) => electron.handle.mock.lastCall![1]({ sender: webContents, senderFrame: mainFrame }, command);
+    expect(await run({ action: "login" })).toMatchObject({ result: "login-closed" });
+    await run({ action: "export" });
+    expect(JSON.parse(await readFile(output, "utf8"))).toMatchObject({ loginOutcome: "stuck-auth", blocked: [] });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
