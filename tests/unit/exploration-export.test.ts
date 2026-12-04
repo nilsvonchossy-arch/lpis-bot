@@ -143,9 +143,9 @@ test("der fertige Export und der Zwischenstand maskieren alte Planwerte und unbe
     });
     const exported: ExplorationReport = JSON.parse(await readFile(exportPath, "utf8"));
     expect(exported.snapshots[0].html).toContain(
-      '<td><a id="S900001"></a>PI</td><td>DEMO-ANGABE</td><td>DEMO-ANGABE</td>',
+      '<table class="b3k-data"><tbody><tr><td>DEMO-ANGABE</td></tr></tbody></table>',
     );
-    expect(exported.snapshots[0].html).not.toMatch(/1 \/ 2|>2</);
+    expect(exported.snapshots[0].html).not.toMatch(/1 \/ 2|>2<|S900001/);
     expect(exported.hosts).toHaveLength(2);
     expect(exported.hosts).toEqual(expect.arrayContaining([
       { host: "login.microsoftonline.com", allowed: true },

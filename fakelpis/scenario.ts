@@ -20,12 +20,27 @@ export interface PlanPoint {
   readonly groups: readonly Group[];
 }
 
+export interface OpeningLoad {
+  readonly fromMs: number;
+  readonly toMs: number;
+  readonly waitMs: readonly [number, number];
+  readonly decideAt: "processing" | "arrival";
+  readonly foreign?: {
+    readonly count: number;
+    readonly fromMs: number;
+    readonly toMs: number;
+    readonly sppId: string;
+    readonly lv: string;
+  };
+}
+
 export interface Scenario {
   readonly name: string;
   readonly serverClockOffsetMs: number;
   readonly opensInSec: number;
   readonly openingAlignment?: "minute" | "exact";
   readonly processingMsBeforeDate?: number | readonly [number, number];
+  readonly openingLoad?: OpeningLoad;
   readonly latency: {
     readonly normalMs: readonly number[];
     readonly atOpeningMs: readonly number[];
@@ -86,7 +101,7 @@ export const standardScenario: Scenario = {
 };
 
 export function loadScenario(id: string): MatrixScenario {
-  if (!/^S(?:0[1-9]|1\d|2[0-7])$/.test(id)) {
+  if (!/^S(?:0[1-9]|[12]\d|30)$/.test(id)) {
     throw new RangeError("Unknown Fake-LPIS scenario");
   }
   const file: ScenarioFile = JSON.parse(readFileSync(new URL(`./scenarios/${id}.json`, import.meta.url), "utf8"));

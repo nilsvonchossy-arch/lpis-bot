@@ -43,6 +43,17 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   const namePattern = /^(?:ea_stupl|seed|(?:LVA|LVDEL|WLADD|WLDEL)\d*_\d{1,6})$/;
   const typePattern = /^(?:text|number|hidden|submit|button)$/;
   const paddingPattern = /(?:^|;)\s*padding(?:-left)?\s*:\s*(\d{1,3}px)\b/i;
+  const maskedCell = "DEMO-ANGABE";
+  // Nur bekannte Überschriften mit eng begrenztem Datenformat dürfen Zelltext freigeben.
+  // Freitextfelder wie Titel können Personennamen enthalten. Private Spalten bleiben maskiert.
+  const planColumns = new Map([
+    ["lv-nr.", { label: "LV-Nr.", format: /^\d{4}$/ }],
+    ["typ", { label: "Typ", format: /^(?:PI|VUE|LVP)$/ }],
+    ["termin", { label: "Termin", format: /^(?:Mo|Di|Mi|Do|Fr|Sa|So) (?:[01]\d|2[0-3]):[0-5]\d$/ }],
+    ["plätze", { label: "Plätze", format: /^\d{1,3} \/ \d{1,3}$/ }],
+    ["status", { label: "Status", format: /^(?:Anmeldung|Angemeldet|Anmeldung nicht möglich|Warteliste|Wartelisteneintrag)$/ }],
+  ]);
+  const maskedPlanHeaders = new Set(["titel", "antritte", "antrittsversuche", "ergebnis", "note", "datum", maskedCell.toLowerCase()]);
 
   const isElement = (node: InspectNode): node is InspectElement => node.nodeType === elementNode;
   const hasClass = (element: InspectElement, name: string) => Array.from(element.classList).includes(name);
@@ -107,20 +118,60 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     return result;
   }
 
-  function readColspan(cell: InspectElement): number | undefined {
-    const raw = cell.getAttribute("colspan");
-    if (raw === null) {
-      return 1;
+  function hasAmbiguousGrid(node: InspectNode): boolean {
+    if (isElement(node) && (node.localName === "table" || node.hasAttribute("rowspan") || node.hasAttribute("colspan"))) {
+      return true;
     }
-    const span = Number(raw);
-    if (/^[\t\n\f\r ]*\d+[\t\n\f\r ]*$/.test(raw) && span >= 1 && span <= 1000) {
-      return span;
-    }
+    return Array.from(node.childNodes).some(hasAmbiguousGrid);
   }
 
-  const colspanAttribute = (span = 1) => span > 1 ? ` colspan="${span}"` : "";
+  const normalizedText = (node: InspectNode) => (node.textContent ?? "").trim().replace(/\s+/gu, " ");
 
-  function project(node: InspectNode, studyPlan: boolean, inPlanTable = false, colspan = 1): string {
+  function projectPlanTable(table: InspectElement): string {
+    const tableStart = hasClass(table, "b3k-data") ? '<table class="b3k-data">' : "<table>";
+    const mask = `${tableStart}<tbody><tr><td>${maskedCell}</td></tr></tbody></table>`;
+    const children = Array.from(table.childNodes);
+    if (children.some(hasAmbiguousGrid)) {
+      return mask;
+    }
+    const sections = children.filter(isElement);
+    if (sections.some(({ localName }, index) =>
+      localName !== "tr" && localName !== "tbody" && !(localName === "thead" && index === 0))) {
+      return mask;
+    }
+    if (sections[0]?.localName === "thead" && Array.from(sections[0].childNodes).filter(isElement).length !== 1) {
+      return mask;
+    }
+    const rows = sections.flatMap((section) => section.localName === "tr" ? [section] : Array.from(section.childNodes).filter(isElement));
+    if (rows.some(({ localName }) => localName !== "tr")) {
+      return mask;
+    }
+    const [header, ...data] = rows.map((row) => Array.from(row.childNodes).filter(isElement));
+    if (!header?.length || header.some(({ localName }) => localName !== "th") ||
+      data.some((row) => row.length !== header.length || row.some(({ localName }) => localName !== "td"))) {
+      return mask;
+    }
+    const headings = header.map((cell) => normalizedText(cell).toLowerCase());
+    const namedHeadings = headings.filter((heading) => heading !== maskedCell.toLowerCase());
+    if (new Set(namedHeadings).size !== namedHeadings.length ||
+      headings.some((heading) => !planColumns.has(heading) && !maskedPlanHeaders.has(heading))) {
+      return mask;
+    }
+
+    const rules = headings.map((heading) => planColumns.get(heading));
+    const headingHtml = rules.map((rule) => `<th>${rule?.label ?? maskedCell}</th>`).join("");
+    const rowHtml = data.map((row) => {
+      const cells = row.map((cell, index) => {
+        const value = normalizedText(cell);
+        const content = rules[index]?.format.test(value) ? escape(value) : maskedCell;
+        return `<td>${content}</td>`;
+      });
+      return `<tr>${cells.join("")}</tr>`;
+    }).join("");
+    return `${tableStart}<thead><tr>${headingHtml}</tr></thead><tbody>${rowHtml}</tbody></table>`;
+  }
+
+  function project(node: InspectNode, studyPlan: boolean): string {
     if (node.nodeType === textNode) {
       // Abstände erhalten, damit benachbarte Beschriftungen getrennt bleiben.
       return escape(safeText(node.textContent ?? "") || " ");
@@ -129,26 +180,13 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       return "";
     }
     const tag = node.localName;
-    const attributeText = colspanAttribute(colspan) + attributes(node)
+    if (studyPlan && tag === "table") {
+      return projectPlanTable(node);
+    }
+    const attributeText = attributes(node)
       .map(([name, value]) => ` ${name}="${escape(value)}"`)
       .join("");
-    // Jede Zeile zählt neu. Die rekursive Projektion vererbt die Maske an innere Tabellen.
-    const planTable = inPlanTable || (studyPlan && tag === "table" && hasClass(node, "b3k-data"));
-    let lastColumn = 0;
-    let columnsKnown = true;
-    const children = Array.from(node.childNodes, (child) => {
-      if (!planTable || tag !== "tr" || !isElement(child) || (child.localName !== "td" && child.localName !== "th")) {
-        return project(child, studyPlan, planTable);
-      }
-      const span = readColspan(child);
-      const firstColumn = lastColumn + 1;
-      lastColumn += span ?? 1;
-      columnsKnown &&= span !== undefined;
-      if (!columnsKnown || (firstColumn <= 3 && lastColumn >= 2)) {
-        return `<${child.localName}${colspanAttribute(span)}>DEMO-ANGABE</${child.localName}>`;
-      }
-      return project(child, studyPlan, planTable, span);
-    }).join("");
+    const children = Array.from(node.childNodes, (child) => project(child, studyPlan)).join("");
     return voidTags.has(tag) ? `<${tag}${attributeText}>` : `<${tag}${attributeText}>${children}</${tag}>`;
   }
 

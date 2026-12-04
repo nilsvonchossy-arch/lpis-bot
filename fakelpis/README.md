@@ -50,6 +50,20 @@ const fake = await startFakeLpis({
 
 Bei `HEAD /` und Kurs-GETs erfasst der Server die Ankunft nach dem Hinweg. Er wartet die im Rohrecord als `processingMs` ausgewiesene Verarbeitungszeit vor dem Date-Stempel und startet dann den Rückweg. Der HTTP-Date-Header gibt die Zeit in ganzen Sekunden aus. `arrivedAtMs` und `relativeToOpeningMs` bezeichnen den Ankunftszeitpunkt.
 
+## Lastfenster und FIFO-Schlange
+
+`openingLoad` ist eine optionale Szenario- oder Startoption. Das Fenster `[fromMs, toMs)` gilt relativ zur tatsächlichen Öffnung und bezieht sich auf die Ankunft nach dem Hinweg. Im Fenster erhalten Kurs-GETs und POSTs eine aus `waitMs: [min, max]` gezogene Mindestwartezeit von 0 bis 40.000 ms. Die vorhandene `random`-Quelle steuert die Ziehung. Ein späterer Request wartet mindestens bis die älteren Einträge verarbeitet sind. Nach dem Fenster wird die Schlange in derselben Reihenfolge abgebaut. Die Netzwerk-RTT fällt zusätzlich an.
+
+`decideAt: "processing"` (H-A) beurteilt die Öffnung beim Beginn der Verarbeitung nach der Wartezeit. `decideAt: "arrival"` (H-B) verwendet dafür die Ankunft. Die verfügbare Platzzahl und die Vergabe richten sich in beiden Modi nach der Verarbeitungsreihenfolge. Ein gesperrtes Formular bleibt gesperrt.
+
+Mit `foreign: { count, fromMs, toMs, sppId, lv }` lassen sich zusätzliche Hand-Nutzer für eine synthetische Gruppe einplanen. Ihre Ankünfte sind im angegebenen Zeitraum gleichverteilt. Bei Zeitgleichheit haben bereits eingeplante Fremd-Requests Vorrang. Jeder Fremd-Request versucht, bei der Verarbeitung einen Fixplatz zu nehmen. Diese rein serverseitigen Einträge erscheinen mit `foreign: true` im Rohrecord. Der Sanftheitszähler zählt die HTTP-Requests der Aufträge.
+
+`getRequests()` weist für Kurszugriffe im Modell `queuePosition` (Rang bei Eintritt, ab 1, sonst `null`), `processingStartedAtMs`, `decision` (`open` oder `locked`), `responseAtMs` (Date-Stempel vor dem Rückweg) und gegebenenfalls `placement` aus. `completedAtMs` bezeichnet den HTTP-Abschluss. Der Abruf führt die serverseitigen Fremd-Requests bis zur aktuellen Fake-Uhr nach.
+
+```ts
+const fake = await startFakeLpis({ scenario: loadScenario("S29") });
+```
+
 ## Szenarien und Servertests
 
 Die Szenario-Tests stehen in [`tests/integration/fake-lpis-scenarios.test.ts`](../tests/integration/fake-lpis-scenarios.test.ts). Jeder Test prüft auch den Sanftheitszähler.
@@ -83,5 +97,8 @@ Die Szenario-Tests stehen in [`tests/integration/fake-lpis-scenarios.test.ts`](.
 | S25 · Prüflauf | [S25.json](scenarios/S25.json) | `S25 Serververhalten und Sanftheit` |
 | S26 · Neustart während scharf | [S26.json](scenarios/S26.json) | `S26 Serververhalten und Sanftheit` |
 | S27 · Falsch beschrifteter Abmeldebutton (K1) | [S27.json](scenarios/S27.json) | `S27 Serververhalten und Sanftheit` |
+| S28 · Ladezeit 35 s | [S28.json](scenarios/S28.json) | `S28 Serververhalten und Sanftheit` |
+| S29 · Schlange H-A, Entscheidung beim Verarbeiten | [S29.json](scenarios/S29.json) | `S29 Serververhalten und Sanftheit` |
+| S30 · Schlange H-B, Entscheidung bei Ankunft | [S30.json](scenarios/S30.json) | `S30 Serververhalten und Sanftheit` |
 
 Die Grenzfälle für 15 und 16 Aufrufe, 120 Sekunden Keepalive-Abstand und überlappende Requests stehen in [`tests/unit/fake-lpis-gentleness.test.ts`](../tests/unit/fake-lpis-gentleness.test.ts).
