@@ -116,7 +116,7 @@ describe("Messziel und Stichproben (K2, D-037 Auflage 2)", () => {
   test("fireAt verweigert eine Kurs-URL eines anderen Hosts, Ports oder Schemas", () => {
     const clock = new JumpClock();
     const service = new ClockService(clock, transport(clock, { offset: 0, rtt: 0 }), probe);
-    const sync = { offset: 0, trip: 0, uncertainty: 0, source: "web" as const };
+    const sync = { offset: 0, trip: 0, uncertainty: 0, tripOrigin: probe.origin };
     expect(service.fireAt(100, sync, "https://lpis.fake.test/kdcs/other/DLVO?SPP=1")).toBeCloseTo(100.02, 9);
     for (const url of ["https://andere.fake.test/kdcs/abc/DLVO", "https://lpis.fake.test:8443/kdcs/abc/DLVO", "http://lpis.fake.test/kdcs/abc/DLVO", "kein-url"]) {
       expect(() => service.fireAt(100, sync, url)).toThrow(RangeError);
@@ -125,33 +125,42 @@ describe("Messziel und Stichproben (K2, D-037 Auflage 2)", () => {
   });
 });
 
-describe("Ursprungsprüfung nur für Web-Offsets (D-037 Präzisierung b)", () => {
-  test("NTP-, ntp-clamped- und PC-Fallback-Offset mit fremdem fireUrl werfen nicht", async () => {
+describe("Ursprungsprüfung an der Quelle von trip (D-037 b′, ersetzt Präzisierung b)", () => {
+  const foreign = "https://andere.fake.test/kdcs/abc/DLVO";
+
+  test("NTP-, ntp-clamped- und Web-Offset mit gemessenem trip und fremdem fireUrl werfen", async () => {
     const clock = new JumpClock();
-    const foreign = "https://andere.fake.test/kdcs/abc/DLVO";
-    const ntpService = new ClockService(clock, transport(clock, { offset: -1.5, rtt: 0.05, ntp: -1.501 }), probe, ["a"]);
-    const ntp = await ntpService.measure();
-    expect(ntp.source).toBe("ntp");
-    expect(() => ntpService.fireAt(100, ntp, foreign)).not.toThrow();
-
-    const clampedService = new ClockService(clock, transport(clock, { offset: 0.3, rtt: 0.04, ntp: 0.38 }), probe, ["a"]);
-    const clamped = await clampedService.measure();
-    expect(clamped.source).toBe("ntp");
-    expect(clamped.warnings).toContain("ntp-clamped");
-    expect(() => clampedService.fireAt(100, clamped, foreign)).not.toThrow();
-
-    const localService = new ClockService(clock, transport(clock, { offset: 0, rtt: 0.05, failHttp: true }), probe);
-    const local = await localService.measure();
-    expect(local.source).toBe("local");
-    expect(localService.fireAt(100, local, foreign)).toBeCloseTo(100 - 0 - local.trip / 2 + 0.5 + 0.02, 9);
+    const sources: string[] = [];
+    const clamped: boolean[] = [];
+    for (const state of [{ offset: -1.5, rtt: 0.05, ntp: -1.501 }, { offset: 0.3, rtt: 0.04, ntp: 0.38 }, { offset: 0.3, rtt: 0.04 }]) {
+      const service = new ClockService(clock, transport(clock, state), probe, state.ntp === undefined ? [] : ["a"]);
+      const sync = await service.measure();
+      sources.push(sync.source);
+      clamped.push(sync.warnings.includes("ntp-clamped"));
+      expect(sync.tripOrigin).toBe("https://lpis.fake.test");
+      expect(sync.warnings).not.toContain("trip-default");
+      expect(() => service.fireAt(100, sync, foreign), sync.source).toThrow(RangeError);
+      expect(() => service.fireAt(100, sync, courseUrl)).not.toThrow();
+    }
+    expect(sources).toEqual(["ntp", "ntp", "web"]);
+    expect(clamped).toEqual([false, true, false]);
   });
 
-  test("ein Web-Offset mit fremdem fireUrl wirft weiterhin", async () => {
+  test("ohne trip-Messung (Rückfall 0,05 s) wirft fireAt nicht; Warnung trip-default über Port, Ergebnis und Log", async () => {
     const clock = new JumpClock();
-    const service = new ClockService(clock, transport(clock, { offset: 0.3, rtt: 0.04 }), probe);
-    const web = await service.measure();
-    expect(web.source).toBe("web");
-    expect(() => service.fireAt(100, web, "https://andere.fake.test/kdcs/abc/DLVO")).toThrow(RangeError);
+    const notices: EngineNotice[] = [];
+    const events: string[] = [];
+    for (const state of [{ offset: 0, rtt: 0.05, failHttp: true }, { offset: 0, rtt: 0.05, failHttp: true, ntp: 0.2 }]) {
+      const service = new ClockService(clock, transport(clock, state), probe, state.ntp === undefined ? [] : ["a"],
+        { log: (event) => events.push(event) }, { report: (notice) => notices.push(notice) });
+      const sync = await service.measure();
+      expect(sync.tripOrigin).toBeNull();
+      expect(sync.trip).toBe(clockConfig.defaultTrip);
+      expect(sync.warnings).toContain("trip-default");
+      expect(() => service.fireAt(100, sync, foreign)).not.toThrow();
+    }
+    expect(notices.every((notice) => notice.warnings.includes("trip-default") && notice.visible.includes("trip-default"))).toBe(true);
+    expect(events.filter((event) => event === "clock.trip-default")).toHaveLength(2);
   });
 });
 
@@ -163,7 +172,7 @@ describe("Präzises Warten (K-8)", () => {
     expect(clock.sleeps).toEqual([20 - clockConfig.spinLead]);
     expect(late).toBeGreaterThanOrEqual(0);
     expect(late).toBeLessThan(0.001);
-    expect(service.fireAt(100, { offset: 0, trip: 0, uncertainty: 0, source: "web" }, courseUrl)).toBeCloseTo(100.02, 9);
+    expect(service.fireAt(100, { offset: 0, trip: 0, uncertainty: 0, tripOrigin: probe.origin }, courseUrl)).toBeCloseTo(100.02, 9);
   });
 
   test("weist ungültige Fristen zurück", async () => {
@@ -178,7 +187,7 @@ describe("Warnungen nach außen (B8, D-023 Auflage b)", () => {
     const notices: EngineNotice[] = [];
     const service = new ClockService(clock, transport(clock, { offset: 0, rtt: 0.05, failHttp: true }), probe, [], undefined, { report: (notice) => notices.push(notice) });
     const sync = await service.measure();
-    expect(notices).toEqual([{ kind: "clock-warnings", measuredAt: sync.measuredAt, warnings: ["web-unavailable", "local-fallback"], visible: ["local-fallback"], alarm: true }]);
+    expect(notices).toEqual([{ kind: "clock-warnings", measuredAt: sync.measuredAt, warnings: ["web-unavailable", "local-fallback", "trip-default"], visible: ["local-fallback", "trip-default"], alarm: true }]);
   });
 
   test("auch ohne Warnung wird gemeldet (Anzeige zurücksetzen); Warnungen stehen zusätzlich im Ergebnis", async () => {

@@ -25,8 +25,13 @@ export function clockProbeFor(fireUrl: string): ClockProbe {
 
 /** true, wenn der Reload dieselbe Gegenstelle trifft wie die Messung. */
 export function probeMatches(probe: ClockProbe, fireUrl: string): boolean {
+  return originMatches(probe.origin, fireUrl);
+}
+
+/** true, wenn `fireUrl` denselben Ursprung (Schema, Host, Port) hat wie `origin`. */
+export function originMatches(origin: string, fireUrl: string): boolean {
   try {
-    return originOf(fireUrl) === probe.origin;
+    return originOf(fireUrl) === origin;
   } catch {
     return false;
   }

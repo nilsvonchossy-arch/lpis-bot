@@ -1,11 +1,18 @@
 import { clockConfig } from "../config.js";
 import type { Clock, EngineEventSink, HttpDateSample, Logger, NtpSample, TimeTransport } from "../ports.js";
-import { clockNeedsAlarm, combineClockSamples, driftExceeded, fireAt, httpDateBounds, visibleClockWarnings, type ClockSync } from "./clock-math.js";
-import { probeMatches, type ClockProbe } from "./clock-probe.js";
+import {
+  clockNeedsAlarm, combineClockSamples, driftExceeded, fireAt, httpDateBounds, visibleClockWarnings, type ClockSync, type ClockWarning,
+} from "./clock-math.js";
+import { originMatches, type ClockProbe } from "./clock-probe.js";
 
 export interface MeasuredSync extends ClockSync {
   /** Zeitpunkt der Messung auf der Engine-Uhr. */
   readonly measuredAt: number;
+  /**
+   * Ursprung (Schema, Host, Port), gegen den `trip` gemessen wurde (D-037 b′); null, wenn keine HTTP-Laufzeit
+   * gemessen wurde und `trip` der Rückfallwert ist.
+   */
+  readonly tripOrigin: string | null;
 }
 
 /**
@@ -81,10 +88,14 @@ export class ClockService {
     const sync = combineClockSamples(httpSamples, ntpSamples);
     const previous = this.last;
     const drift = previous !== null && driftExceeded(previous, sync);
+    // trip stammt nur dann aus einer Messung, wenn gültige HTTP-Stichproben vorliegen; sonst Rückfallwert (D-037 b′).
+    const tripMeasured = httpDateBounds(httpSamples).trips.length > 0;
+    const extra: ClockWarning[] = [...(drift ? ["clock-drift" as const] : []), ...(tripMeasured ? [] : ["trip-default" as const])];
     const measured: MeasuredSync = {
       ...sync,
-      warnings: drift ? [...sync.warnings, "clock-drift"] : sync.warnings,
+      warnings: [...sync.warnings, ...extra],
       measuredAt: this.clock.now(),
+      tripOrigin: tripMeasured ? this.probe.origin : null,
     };
     this.last = measured;
     this.logger?.log("clock.measured", {
@@ -116,13 +127,16 @@ export class ClockService {
   }
 
   /**
-   * Feuerzeitpunkt für den Reload von `fireUrl`. Ein Offset aus der Web-Uhr gilt nur für dieselbe Gegenstelle: Ein
-   * anderer Host hätte eine andere Uhr und Laufzeit (D-037 Auflage 2), daher RangeError. Stammt der Offset aus NTP
-   * (auch ntp-clamped) oder dem PC-Rückfall, hängt er nicht am Host und wirft nicht (D-037 Präzisierung b).
+   * Feuerzeitpunkt für den Reload von `fireUrl` (D-037 b′, ersetzt Präzisierung b). `trip` gilt nur für den Ursprung,
+   * gegen den er gemessen wurde; deshalb wirft fireAt bei fremdem Ursprung, unabhängig von der Quelle des Offsets
+   * (web, ntp, ntp-clamped, local). Ohne trip-Messung (Rückfallwert) wirft es nicht; die Warnung `trip-default`
+   * steht dann schon in der Messung (Port und Ergebnis) und wird hier zusätzlich protokolliert (L5).
    */
-  fireAt(opensAt: number, sync: Pick<ClockSync, "offset" | "trip" | "uncertainty" | "source">, fireUrl: string): number {
-    if (sync.source === "web" && !probeMatches(this.probe, fireUrl)) {
-      throw new RangeError("Clock was measured against a different host");
+  fireAt(opensAt: number, sync: Pick<MeasuredSync, "offset" | "trip" | "uncertainty" | "tripOrigin">, fireUrl: string): number {
+    if (sync.tripOrigin === null) {
+      this.logger?.log("clock.trip-default", { fireUrl });
+    } else if (!originMatches(sync.tripOrigin, fireUrl)) {
+      throw new RangeError("Clock trip was measured against a different host");
     }
     return fireAt(opensAt, sync);
   }

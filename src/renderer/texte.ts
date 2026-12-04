@@ -8,6 +8,7 @@ export const texts = {
       "clock-drift": "Die PC-Uhr ist instabil: Sie hat sich zwischen zwei Messungen deutlich verstellt.",
       "web-clamped": "Die Schätzung der LPIS-Serverzeit lag außerhalb der sicheren Grenzen und wurde angepasst. Der Klick kommt eher etwas später.",
       "web-outliers": "Einzelne Zeitmessungen bei LPIS wichen ab und wurden verworfen.",
+      "trip-default": "Die Laufzeit zu LPIS ließ sich nicht messen. Es gilt ein Schätzwert, der Klick kann etwas früher oder später ankommen.",
       "ntp-imprecise": "Der Zeitserver antwortete zu langsam für eine genaue Messung und wurde nicht verwendet.",
       "ntp-rejected": "Der Zeitserver widerspricht der LPIS-Serverzeit. Es gilt die LPIS-Serverzeit.",
       "web-unavailable": "LPIS-Serverzeit nicht messbar, es gilt der Zeitserver.",

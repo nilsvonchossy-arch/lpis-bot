@@ -35,6 +35,8 @@ export type ClockWarning =
   | "web-imprecise"
   /** NTP widerspricht der Serveruhr und wurde verworfen (Serveruhr hat Vorrang). */
   | "ntp-rejected"
+  /** Keine HTTP-Laufzeit gemessen: `trip` ist der Rückfallwert, der Ursprung wird nicht geprüft (D-037 b′). */
+  | "trip-default"
   /** Alle NTP-Stichproben waren zu ungenau (Unsicherheit über der Grenze) und wurden verworfen (B7). */
   | "ntp-imprecise"
   /** NTP lag knapp außerhalb der Serverschranken und wurde auf sie begrenzt. */
@@ -57,6 +59,7 @@ export const clockWarningLevels: Readonly<Record<ClockWarning, "alarm" | "notice
   "web-clamped": "notice",
   "ntp-rejected": "notice",
   "ntp-imprecise": "notice",
+  "trip-default": "notice",
   "web-unavailable": "log",
   "ntp-clamped": "log",
 };
