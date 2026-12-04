@@ -5,7 +5,7 @@ import { createInspector, type InspectElement, type InspectNode } from "../../sr
  * LB-CI4 (Schritt 2a): Nachbau des Snapshots aus tests/e2e/electron-smoke.spec.ts:41–52 ohne Electron.
  * Die Knoten entsprechen dem, was `template.innerHTML` in Chromium aus dem Spec-HTML erzeugt (inertes Template,
  * Skript nicht ausgeführt). Prüft die Inhaltsmarker. Die Strukturnamen `onsubmit` und `script` bleiben nach D-065
- * absichtlich erhalten; das ist der Kriterienkonflikt mit spec:52 (siehe Rückgabe LB-CI4).
+ * absichtlich erhalten; spec:52 prüft seit D-083 dieselben drei Erwartungen wie dieser Test.
  */
 function el(localName: string, attributes: Record<string, string> = {}, children: InspectNode[] = []): InspectElement {
   return {
@@ -43,6 +43,9 @@ describe("Electron-Smoke-Snapshot ohne Electron (LB-CI4)", () => {
     const snapshot = createInspector().inspectFragment(smokeFragment());
     expect(snapshot.studyPlan).toBe(true);
     expect(snapshot.html).toContain('class="b3k-data"');
+    // Strukturnamen erlaubt nach D-065 B2, Inhalte nie (D-083).
     expect(snapshot.html).not.toMatch(/TEST-SECRET|Beispiel Person|document\.title|invalid/);
+    expect(snapshot.html).toContain('onsubmit="⟨');
+    expect(snapshot.html).toContain('<script>⟨');
   });
 });

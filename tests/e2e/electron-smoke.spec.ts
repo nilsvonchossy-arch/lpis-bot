@@ -49,7 +49,10 @@ test("Erkundungsmodus zeigt den Rundgang und verarbeitet nur inertes HTML", asyn
     }, inspectionScript(html));
     expect(snapshot.studyPlan).toBe(true);
     expect(snapshot.html).toContain('class="b3k-data"');
-    expect(snapshot.html).not.toMatch(/TEST-SECRET|Beispiel Person|onsubmit|<script/);
+    // Strukturnamen erlaubt nach D-065 B2, Inhalte nie (D-083).
+    expect(snapshot.html).not.toMatch(/TEST-SECRET|Beispiel Person|document\.title|invalid/);
+    expect(snapshot.html).toContain('onsubmit="⟨');
+    expect(snapshot.html).toContain('<script>⟨');
     await expect(window).toHaveTitle("Platzhirsch");
 
     for (const colorScheme of ["light", "dark"] as const) {
