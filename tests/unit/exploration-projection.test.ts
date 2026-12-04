@@ -246,6 +246,23 @@ describe("Projektion", () => {
     expect(result.html).not.toMatch(/7 \/ 9|>2</);
   });
 
+  test("erhält geprüfte Überschrift und Zeitstempel über Textknotengrenzen ohne Nachbartext freizugeben", () => {
+    const result = inspect(el("table", { class: "b3k-data" }, [
+      el("tr", {}, [el("th", {}, [text("LV-"), el("b", {}, [text("Nr.")])]), el("th", {}, [text("Plätze")]), el("th", {}, [text("Status")])]),
+      el("tr", {}, [
+        el("td", { class: "ver_id" }), el("td", { class: "capacity" }),
+        el("td", { class: "action" }, [
+          el("div", { class: "timestamp" }, [text("ab "), el("b", {}, [text("03.12.2026")]), text(" 16:30")]),
+          el("span", {}, [text("Mira Fiktiv")]),
+          el("div", { class: "timestamp" }, [text("Mira Fiktiv "), el("b", {}, [text("ab 01.01.2026 10:11")])]),
+        ]),
+      ]),
+    ]));
+    expect(result.html).toContain("<th>LV-<b>Nr.</b></th>");
+    expect(result.html).toContain('<div class="timestamp">ab <b>03.12.2026</b> 16:30</div><span>⟨');
+    expect(result.html).not.toMatch(/Mira Fiktiv|01\.01\.2026/);
+  });
+
   test("exportiert Pfadmuster mit erlaubten Parametern, ohne Sitzungssegmente oder unbekannte Werte", () => {
     const href = "/kdcs/DEMO-INSTANZ/DEMO-SESSION/DLVO?SPP=900001&LV=9001&GP=h12345678&DemoPerson=Testmarker#privat";
     const result = plan(el("tr", {}, [el("td", { style: "padding-left: 16px; color: Testmarker" }, [

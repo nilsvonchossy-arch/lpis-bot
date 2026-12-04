@@ -58,6 +58,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   const actionValues = new Set(["anmelden", "abmelden", "eintragen", "austragen", "warteliste", "anmeldung"]);
   const headers = new Set(["lv-nr.", "typ", "titel", "termin", "plätze", "status", "antritte", "antrittsversuche", "ergebnis", "note", "datum", "prüfung"]);
   const capacityHeaders = new Set(["plätze", "kapazität", "freie plätze / gesamt"]);
+  const inlineTextTags = new Set(["span", "b", "strong", "i", "em", "u", "small", "sub", "sup", "mark", "abbr", "time", "br"]);
   const titles = new Set(["Lehrveranstaltungsanmeldung", "Anzahl Warteliste", "aktuelle Wartelistenposition / Anzahl Wartelisteneinträge"]);
   const inputTypes = new Set(["text", "number", "hidden", "submit", "button", "password", "reset", "checkbox", "radio"]);
   const formName = /^(?:ea_stupl|seed|(?:LVA|LVDEL|WLADD|WLDEL)\d{0,6}_\d{1,6})$/;
@@ -128,10 +129,8 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   interface CourseContext {
     readonly row: boolean;
     readonly capacity: boolean;
-    readonly entry: boolean;
-    readonly timestamp: boolean;
   }
-  const noCourse = { row: false, capacity: false, entry: false, timestamp: false };
+  const noCourse = { row: false, capacity: false };
 
   function numberName(names: Map<string, number>, key: string): number {
     const previous = names.get(key);
@@ -186,10 +185,16 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     return formToken(value);
   }
 
+  function inlineTextOnly(node: InspectNode): boolean {
+    return !isElement(node) || (inlineTextTags.has(node.localName) && Array.from(node.childNodes).every(inlineTextOnly));
+  }
+
   function project(node: InspectNode, projection: Projection, parent = noCourse, allowText = false): string {
     if (node.nodeType === textNode) {
-      const value = normalize(node.textContent ?? "");
-      return value ? (allowText ? escape(value) : formToken(value)) : " ";
+      const raw = node.textContent ?? "";
+      const value = normalize(raw);
+      if (allowText) return escape(raw.normalize("NFC").replace(/\s+/gu, " "));
+      return value ? formToken(value) : " ";
     }
     if (!isElement(node)) {
       return Array.from(node.childNodes, (child) => project(child, projection, parent)).join("");
@@ -214,21 +219,17 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     }
     const row = projection.page === "course" && (tag === "tr" ? projection.courseRows.has(node) : tag !== "table" && parent.row);
     const capacity = row && (tag === "td" ? projection.capacityCells.has(node) : parent.capacity);
-    const context: CourseContext = {
-      row,
-      capacity,
-      entry: capacity && (parent.entry || hasClass(node, "capacity_entry")),
-      timestamp: row && (parent.timestamp || hasClass(node, "timestamp")),
-    };
+    const context: CourseContext = { row, capacity };
     const wholeText = normalize(node.textContent ?? "");
     // Zahlenpaare bedeuten nur in der Kapazitätsbox einer LV-Zeile Plätze. Plan und GP können Antritte enthalten.
-    const visible = allowText || (context.entry && capacityPattern.test(wholeText)) ||
-      (context.timestamp && timestampPattern.test(wholeText)) ||
+    const visibleValue = (capacity && hasClass(node, "capacity_entry") && capacityPattern.test(wholeText)) ||
+      (row && hasClass(node, "timestamp") && timestampPattern.test(wholeText)) ||
       (tag === "th" && projection.page !== "unknown" && (headers.has(wholeText.toLowerCase()) ||
         (projection.page === "course" && capacityHeaders.has(wholeText.toLowerCase()))));
-    const children = Array.from(node.content?.childNodes ?? node.childNodes, (child) =>
-      project(child, projection, context, visible && normalize(child.textContent ?? "") === wholeText)).join("");
-    return `${start}${children}</${tag}>`;
+    const children = Array.from(node.content?.childNodes ?? node.childNodes);
+    // Nur den geprüften Textbaum freigeben. Template-Inhalte gehören nicht zum textContent des Elements.
+    const visible = allowText || (visibleValue && !node.content && children.every(inlineTextOnly));
+    return `${start}${children.map((child) => project(child, projection, context, visible)).join("")}</${tag}>`;
   }
 
   function linkPage(link: InspectElement, href: string): Exclude<ExplorationPage, "plan"> | null {
