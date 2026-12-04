@@ -545,6 +545,26 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     expect(env.urls.some((url) => url.includes("/s2/"))).toBe(false);
   });
 
+  test("H1 (PR-17): zweites LOGGED_OUT in der Erholung, zweiter Re-Login über das Fensterende → 0 Navigationen danach, GAVE_UP mit recovery-deadline", async () => {
+    let loginDone = -1;
+    const env = setup({
+      load: (index, url, now) => ({ ok: true, value: (url.includes("/s1/") && now >= opensAt) || url.includes("/s2/") ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      login: (index) => {
+        if (index >= 3) env.clock.advance(200);
+        loginDone = env.urls.length;
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
+      },
+    });
+    const report = await run(env);
+    expect(env.logins()).toBe(3);
+    expect(env.urls.some((url) => url.includes("/s2/"))).toBe(true);
+    expect(report.state).toMatchObject({ phase: "GAVE_UP", clicksByGroup: {} });
+    expect(env.codes()).toEqual(expect.arrayContaining(["job.recovery-deadline", "job.outcome.GAVE_UP"]));
+    expect(env.codes()).not.toContain("job.click-outcome-unknown");
+    expect(env.urls.length).toBe(loginDone);
+    expect(env.urls.some((url) => url.includes("/s3/"))).toBe(false);
+  });
+
   test("K1 (PR-17): Klick, Antwort LOGGED_OUT, Re-Login 200 s → UNCLEAR mit Alarm statt „kein Platz“, 0 Navigationen nach dem Login", async () => {
     let loginDone = -1;
     let clicks = 0;
