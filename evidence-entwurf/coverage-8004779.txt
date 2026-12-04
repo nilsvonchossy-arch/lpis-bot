@@ -1,0 +1,40 @@
+SHA: 8004779a586f50de04f28f719d5febea32314262
+Befehl: FAKELPIS_ALLOW_SKIP_TCP=1 npm run test:coverage
+node --version: v26.13.1
+Exitcode: 0
+
+
+> lpis-bot@0.1.0 test:coverage
+> vitest run --coverage
+
+
+ RUN  v5.1.1 /home/nilsvc/projekte/lpis-bot-worker-1
+      Coverage enabled with v8
+
+
+ Test Files  20 passed (20)
+      Tests  386 passed | 1 skipped (387)
+   Start at  07:19:23
+   Duration  2.70s (tests 57%, import 27%, worker 12%, transform 4%)
+
+    Isolate  20 workers spawned · ~221ms startup each (spawn + environment, per file)
+             at least ~411ms faster with isolate: false — reuses workers across files instead of one per file
+
+ % Coverage report from v8
+-------------------|---------|----------|---------|---------|-------------------
+File               | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
+-------------------|---------|----------|---------|---------|-------------------
+All files          |      98 |    93.09 |   96.66 |   98.14 |
+ core/clock        |     100 |    98.78 |     100 |     100 |
+  clock-math.ts    |     100 |    98.71 |     100 |     100 | 99
+ core/lpis         |    97.1 |    91.71 |   94.73 |   97.33 |
+  ...ration-dom.ts |      25 |      100 |      50 |      25 | 10-12
+  ...projection.ts |   97.48 |    88.23 |   95.83 |   97.94 | 64,83,170
+-------------------|---------|----------|---------|---------|-------------------
+
+=============================== Coverage summary ===============================
+Statements   : 98% ( 343/350 )
+Branches     : 93.09% ( 391/420 )
+Functions    : 96.66% ( 58/60 )
+Lines        : 98.14% ( 318/324 )
+================================================================================
