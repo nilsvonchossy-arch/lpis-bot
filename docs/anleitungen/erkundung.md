@@ -1,5 +1,7 @@
 # LPIS-Erkundung auf Windows
 
+Ohne Installer (Weg B, E-024): Starte Platzhirsch wie in [erkundung-ohne-installer.md](erkundung-ohne-installer.md) beschrieben und mach dann hier ab Schritt 2 weiter.
+
 Führe die Erkundung nach Freigabe E-004 auf deinem Windows-Rechner durch. Plane etwa 40 Minuten ein. Halte LPIS während der Prüfung auf diesem Rechner in Platzhirsch geöffnet und schließe andere LPIS-Fenster und Sitzungen auf weiteren Geräten.
 
 1. Öffne PowerShell. Tippe `& `, ziehe die installierte Datei `Platzhirsch.exe` in das Fenster, ergänze dahinter ` --erkundung` und drücke die Eingabetaste. Platzhirsch zeigt **LPIS-Erkundung** an.
