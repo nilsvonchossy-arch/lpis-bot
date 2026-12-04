@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import { RequestGate } from "../../src/core/engine/request-gate.js";
+import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import type { Logger, PageAdapter, Result } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
@@ -44,6 +45,21 @@ function tab(clock: JumpClock, options: {
 const inWindow = (times: readonly number[], fireAt: number) => times.filter((time) => time >= fireAt && time < fireAt + acWindow).length;
 
 describe("RequestGate: ein Budget für Laden und Absenden (L3.1, AC-08)", () => {
+  test("B6: ein Submit wahrt die drei reservierten Plätze bis zum Burst-Ende", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, { duration: 0, click: () => ({ ok: true, value: open(13) }) });
+    const gate = new RequestGate(page, clock);
+    gate.openWindow(1000);
+    for (let n = 0; n < 12; n++) expect((await gate.load("u")).ok).toBe(true);
+    const target = { snapshotId: 12, lv: "9001", action: "register" } as const;
+    expect(clock.time).toBeLessThan(1002);
+    expect(await gate.submit(target)).toEqual({ ok: false, error: { code: "invalid-state", details: "budget" } });
+    expect(gate.stats.inWindow).toBe(12);
+    clock.time = 1002;
+    expect((await gate.submit(target)).ok).toBe(true);
+    expect(log.clicks).toEqual([1002]);
+  });
+
   test("Laden und Absenden im Wechsel: zusammen ≤ 15 in 10 s; ist das Budget erschöpft, wird nicht abgesendet", async () => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = tab(clock);
@@ -159,6 +175,35 @@ describe("RequestGate: Warteseite ohne neues Laden (L3.2, S12)", () => {
 });
 
 describe("RequestGate: abgestürzter Tab (AC-29)", () => {
+  test("B5: ein Crash am Fensterlimit erlaubt den Ersatz-Load erst nach dem Fenster", async () => {
+    const clock = new JumpClock(1000, 0);
+    const original = tab(clock, {
+      duration: 0,
+      load: (index) => index === acLoadLimit - 1 ? { ok: false, error: { code: "crashed" } } : { ok: true, value: open(index) },
+    });
+    const fresh = tab(clock);
+    const brake = new SessionBrake();
+    const gate = new RequestGate(original.page, clock, undefined, () => fresh.page, { brake, jobId: "job" });
+    gate.openWindow(1000, openingKey(1000, "job"));
+    for (let n = 0; n < acLoadLimit; n++) expect((await gate.load("u")).ok).toBe(true);
+    expect(inWindow([...original.log.loads, ...fresh.log.loads], 1000)).toBe(acLoadLimit);
+    expect(fresh.log.loads[0]).toBeGreaterThanOrEqual(1000 + acWindow);
+    expect(gate.stats.inWindow).toBe(brake.count(openingKey(1000, "job")));
+  });
+
+  test("B5: die Session-Bremse verweigert auch den Ersatz-Load", async () => {
+    const clock = new JumpClock(1000, 0);
+    const original = tab(clock, { load: () => ({ ok: false, error: { code: "crashed" } }) });
+    const fresh = tab(clock);
+    const brake = new SessionBrake();
+    const gate = new RequestGate(original.page, clock, undefined, () => fresh.page, { brake, jobId: "job" });
+    gate.openWindow(1000, openingKey(1000, "job"));
+    for (let n = 1; n < acLoadLimit; n++) expect(brake.admit(openingKey(1000, "job"))).toBe(true);
+    expect(await gate.load("u")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(fresh.log.loads).toHaveLength(0);
+    expect(gate.stats.loads).toBe(1);
+  });
+
   test("Laden: neuer Tab, erneutes Laden zählt als Navigation; Absenden: nie blind wiederholt", async () => {
     const clock = new JumpClock(1000, 0);
     const crashed = tab(clock, { load: () => ({ ok: false, error: { code: "crashed" } }), click: () => ({ ok: false, error: { code: "crashed" } }) });
@@ -175,6 +220,36 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
     expect(other.stats.submits).toBe(1);
     expect(fresh.log.clicks).toHaveLength(0);
     expect(recreated).toBe(1);
+  });
+
+  test("B10: wirft der Klick eine Ausnahme, bleibt der Submit gezählt und der Ausgang unklar", async () => {
+    const clock = new JumpClock(1000, 0);
+    const page: PageAdapter = {
+      loadAndScan: async () => ({ ok: true, value: open(1) }),
+      clickAndWait: async () => {
+        throw new Error("Klickantwort fehlt");
+      },
+      scan: async () => ({ ok: true, value: open(2) }),
+    };
+    const gate = new RequestGate(page, clock);
+    gate.openWindow(1000);
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" })).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(gate.stats).toMatchObject({ submits: 1, inWindow: 1 });
+  });
+
+  test("B10: Absturz beim Abwarten der Warteseite nach dem Klick → unklar, kein erneutes Laden", async () => {
+    const clock = new JumpClock(1000, 0);
+    const busy = tab(clock, {
+      click: () => ({ ok: true, value: { kind: "BUSY" } }),
+      scan: () => ({ ok: false, error: { code: "crashed" } }),
+    });
+    const fresh = tab(clock);
+    const gate = new RequestGate(busy.page, clock, undefined, () => fresh.page);
+    gate.openWindow(1000);
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" })).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(gate.stats).toMatchObject({ loads: 0, submits: 1 });
+    expect(fresh.log.loads).toHaveLength(0);
+    expect(fresh.log.clicks).toHaveLength(0);
   });
 });
 

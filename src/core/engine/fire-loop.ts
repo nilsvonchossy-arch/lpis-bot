@@ -5,6 +5,7 @@ import type { PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger } from "../ports.js";
 import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
 import { nextLoadAt, retryPause, type RequestGate } from "./request-gate.js";
+import type { OpeningKey } from "./session-brake.js";
 
 export { chooseTarget, nextLoadAt, retryPause };
 
@@ -13,6 +14,8 @@ export interface FireJob {
   /** Wunschgruppen (LV-Nummern) in Reihenfolge. */
   readonly groups: readonly string[];
   readonly fireAt: number;
+  /** Schlüssel der Öffnung für die Session-Bremse (B12), aus `opensAt` des Auftrags, nie aus dem gestaffelten fireAt. */
+  readonly opening?: OpeningKey;
   readonly waitlist: "firstChoice" | "none";
   /** Warnungen der Uhrmessung, aus der fireAt stammt (B8); landen unverändert im Bericht. */
   readonly clockWarnings?: readonly ClockWarning[];
@@ -58,7 +61,7 @@ export async function runFireLoop(
   logger?: Logger,
 ): Promise<FireReport> {
   await waitUntil(job.fireAt);
-  gate.openWindow(job.fireAt);
+  gate.openWindow(job.fireAt, job.opening);
   const tries = new Map<string, number>(Object.entries(job.clicksByGroup ?? {}));
   const clickedEarlier = [...tries.values()].some((count) => count > 0);
   const deadline = job.fireAt + engineConfig.giveUpAfter;
@@ -122,16 +125,20 @@ export async function runFireLoop(
       logger?.log("fire.click-skipped", { lv: verdict.lv, reason: after.error.details });
       return null;
     }
-    if (!after.ok && after.error.code === "invalid-state") {
-      const reason = after.error.details ?? "invalid-state";
+    if (!after.ok && (after.error.code === "busy" ||
+      (after.error.code === "invalid-state" && after.error.details !== "click-outcome-unknown"))) {
+      const reason = after.error.details ?? after.error.code;
       logger?.log("fire.click-refused", { lv: verdict.lv, action: verdict.action, reason });
       return { kind: "CLICK_REFUSED", lv: verdict.lv, reason };
     }
     clicks += 1;
     job.onClick?.(verdict.lv);
     logger?.log("fire.click", { lv: verdict.lv, action: verdict.action, ok: after.ok });
-    // Eine Warteseite nach dem Klick hat das Gate schon ohne neues Laden abgewartet (L3.2).
-    return after.ok ? handle(after.value, "click-response") : null;
+    // Nach Übertragungsfehlern oder weiterem BUSY kann der Submit weiterhin verarbeitet werden (B7/B10).
+    if (!after.ok || after.value.kind === "BUSY") {
+      return { kind: "CLICK_REFUSED", lv: verdict.lv, reason: "click-outcome-unknown" };
+    }
+    return handle(after.value, "click-response");
   }
 
   while (clock.now() < deadline) {

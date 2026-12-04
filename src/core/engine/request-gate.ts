@@ -1,7 +1,11 @@
 import { engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger, PageAdapter, Result } from "../ports.js";
-import type { SessionBrake } from "./session-brake.js";
+import { openingKey, type OpeningKey, type SessionBrake } from "./session-brake.js";
+
+const burstEnd = engineConfig.retryPauses[0].until;
+const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
+const unknownClick = { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } } as const;
 
 /** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
 export function retryPause(sinceFire: number): number {
@@ -22,8 +26,6 @@ export function nextLoadAt(fireAt: number, lastStarted: number, now: number, loa
   if (now >= windowEnd) {
     return paced;
   }
-  const burstEnd = engineConfig.retryPauses[0]?.until ?? 0;
-  const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
   if (since < burstEnd && loadsInWindow < burstLimit) {
     return paced;
   }
@@ -53,12 +55,13 @@ export interface GateStats {
  * `PageAdapter` nicht; ein Statik-Test belegt, dass seine Methoden nur hier aufgerufen werden.
  *
  * Absenden zählt ins Budget (L3.1), wird aber nicht durch den Grundtakt verzögert (der Klick folgt dem Laden desselben
- * Versuchs sofort); ist das Fensterbudget erschöpft, wird nicht abgesendet. Liefert Laden oder Absenden eine
+ * Versuchs sofort); der Burst und das gesamte Fenster begrenzen auch den Submit. Liefert Laden oder Absenden eine
  * Warteseite, liest das Gate dasselbe Dokument erneut, ohne neu zu laden (L3.2, B4). Ein abgestürzter Tab wird über
  * `onCrash` neu erzeugt (AC-29).
  */
 export class RequestGate {
   private fireAt: number | null = null;
+  private opening: OpeningKey | null = null;
   private lastStarted = Number.NEGATIVE_INFINITY;
   private active = false;
   private counts = { loads: 0, submits: 0, inWindow: 0, selfNavigations: 0 };
@@ -88,14 +91,20 @@ export class RequestGate {
     return this.busySettled;
   }
 
-  /** Beginn des Öffnungsfensters (fireAt); ab hier gelten Burst, Budget und Backoff nach AC-08. */
-  openWindow(fireAt: number): void {
+  /**
+   * Beginn des Öffnungsfensters (fireAt); ab hier gelten Burst, Budget und Backoff nach AC-08. `opening` ist der
+   * Schlüssel der Öffnung für die Session-Bremse (B12, aus `opensAt` des Auftrags); ohne ihn gilt einer je Auftrag.
+   */
+  openWindow(fireAt: number, opening?: OpeningKey): void {
     // Dieselbe Öffnung nach einer Erholung: das Budget läuft weiter, es beginnt nicht von vorn (L3 über die Erholung).
     if (this.fireAt !== fireAt) {
       this.fireAt = fireAt;
       this.counts.inWindow = 0;
     }
-    this.brake?.brake.register(this.brake.jobId, this.identity, fireAt);
+    if (this.brake) {
+      this.opening = opening ?? openingKey(null, this.brake.jobId);
+      this.brake.brake.register(this.brake.jobId, this.identity, this.opening);
+    }
   }
 
   /** Frühester Start der nächsten Navigation. */
@@ -109,25 +118,33 @@ export class RequestGate {
   /** Lädt die Seite frisch, frühestens zu `nextAt()`; eine Warteseite wird ohne neues Laden abgewartet. */
   async load(url: string, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
-      await this.clock.sleepUntil(this.nextAt());
-      const braked = this.braked();
-      if (braked) {
-        return braked;
-      }
-      this.started("load");
-      let result = await this.page.loadAndScan(url);
+      let result = await this.loadOnce(url, busyUntil);
       if (this.crashed(result)) {
-        this.started("load");
-        result = await this.page.loadAndScan(url);
+        result = await this.loadOnce(url, busyUntil);
       }
       return this.settleBusy(result, busyUntil);
     });
   }
 
+  private async loadOnce(url: string, deadline: number): Promise<Result<PageSnapshot>> {
+    await this.clock.sleepUntil(Math.min(this.nextAt(), deadline));
+    if (this.clock.now() >= deadline) {
+      return { ok: false, error: { code: "timeout" } };
+    }
+    const braked = this.braked();
+    if (braked) {
+      return braked;
+    }
+    this.started("load");
+    return this.page.loadAndScan(url);
+  }
+
   /** Echter Klick über den Adapter (dort `checkClick` und frisches Urteil); zählt ins Budget (L3.1). */
   async submit(target: ClickTarget, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
-      if (this.inOpeningWindow(this.clock.now()) && this.counts.inWindow >= engineConfig.openingLoadBudget) {
+      const now = this.clock.now();
+      const limit = this.fireAt !== null && now - this.fireAt < burstEnd ? burstLimit : engineConfig.openingLoadBudget;
+      if (this.inOpeningWindow(now) && this.counts.inWindow >= limit) {
         this.logger?.log("gate.budget-exhausted", { inWindow: this.counts.inWindow });
         return { ok: false, error: { code: "invalid-state", details: "budget" } };
       }
@@ -136,13 +153,27 @@ export class RequestGate {
         return braked;
       }
       this.started("submit");
-      const result = await this.page.clickAndWait(target);
-      return this.clickOutcome(await this.settleBusy(result, busyUntil));
+      // LB-INT3: B10 (worker-3) und N1 (worker-2) vereinigt. Eine Ausnahme, jeder Lesefehler nach einer BUSY-Antwort
+      // und jeder Fehler außer invalid-state/busy (Adapter hat sicher nicht geklickt) gelten als unklarer Klickausgang.
+      let result: Result<PageSnapshot>;
+      try {
+        result = await this.page.clickAndWait(target);
+      } catch (error) {
+        this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: error instanceof Error ? error.message : String(error) });
+        return unknownClick;
+      }
+      const settled = await this.settleBusy(result, busyUntil);
+      if (result.ok && !settled.ok) {
+        // Nach einer BUSY-Antwort kann ein Lesefehler kein sicherer Klickabbruch mehr sein (B10).
+        this.logger?.log("gate.click-outcome-unknown", { code: settled.error.code, details: settled.error.details ?? "after-busy" });
+        return unknownClick;
+      }
+      return this.clickOutcome(settled);
     });
   }
 
   /**
-   * B10/N1 (LB-31): Nur invalid-state und busy belegen, dass der Adapter nicht geklickt hat. Jeder andere Fehler
+   * B10/N1 (LB-27, LB-31): Nur invalid-state und busy belegen, dass der Adapter nicht geklickt hat. Jeder andere Fehler
    * (crashed, io, timeout …, auch beim Abwarten einer Warteseite danach) kann nach einem ausgelösten Klick kommen:
    * dann unklar statt eines zweiten Klicks. Der Submit bleibt im Budget, der Tab wird hier nicht neu erzeugt.
    */
@@ -151,7 +182,7 @@ export class RequestGate {
       return result;
     }
     this.logger?.log("gate.click-outcome-unknown", { code: result.error.code, details: result.error.details ?? "" });
-    return { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } };
+    return unknownClick;
   }
 
   /** Liest das aktuelle Dokument erneut, ohne Netz (kein Budget). */
@@ -198,15 +229,15 @@ export class RequestGate {
    * Navigation in die Session-Summe. Liefert die Ablehnung oder null.
    */
   private braked(): Result<PageSnapshot> | null {
-    if (!this.brake || this.fireAt === null) {
+    if (!this.brake || this.opening === null) {
       return null;
     }
     const { brake } = this.brake;
-    const refused = brake.isTripped(this.fireAt) || (this.inOpeningWindow(this.clock.now()) && !brake.admit(this.fireAt));
+    const refused = brake.isTripped(this.opening) || (this.inOpeningWindow(this.clock.now()) && !brake.admit(this.opening));
     if (!refused) {
       return null;
     }
-    this.logger?.log("gate.session-brake", { count: brake.count(this.fireAt), limit: brake.limit(this.fireAt) });
+    this.logger?.log("gate.session-brake", { count: brake.count(this.opening), limit: brake.limit(this.opening) });
     return { ok: false, error: { code: "invalid-state", details: "session-brake" } };
   }
 

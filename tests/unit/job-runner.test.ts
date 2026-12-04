@@ -9,7 +9,7 @@ import type { EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, Tim
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
 import { rowControl } from "../gemeinsam/row-control.js";
-import { SessionBrake } from "../../src/core/engine/session-brake.js";
+import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
 import type { Classification } from "../../src/core/lpis/classify.js";
 
 const site = "https://lpis.fake.test";
@@ -149,6 +149,39 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     expect(env.codes()).toContain(`job.attention.${reason}`);
   });
 
+  const holdingFailures = [
+    ["opening-changed", "Öffnung verschoben", { ok: true, value: groups(0, "register", false, opensAt + 60) }],
+    ["layout", "Tabelle weg", { ok: true, value: { kind: "NO_TABLE" } }],
+    ["lv-missing", "Wunsch-LV fehlt", { ok: true, value: { ...groups(0, null, false, opensAt), rowsByLv: {} } }],
+    ["network", "Netzfehler", { ok: false, error: { code: "io" } }],
+  ] as const;
+  test.each([
+    ...holdingFailures.map(([reason, name, page]) => ["HOLDING", reason, name, page] as const),
+    ...holdingFailures.map(([reason, name, page]) => ["FINAL_SYNC", reason, name, page] as const),
+  ])("N-2: %s-Reload prüft wie der Preflight: %s (%s) → NEEDS_ATTENTION, kein weiterer Request", async (phase, reason, _name, page) => {
+    let failedAt: number | null = null;
+    let clicks = 0;
+    const env = setup({
+      load: (index, _url, now) => {
+        // Preflight bei opensAt − 600; erster Keepalive 120 s später; FINAL_SYNC ab opensAt − 45.
+        const hit = phase === "HOLDING" ? index === 2 : now >= opensAt - 45;
+        if (hit && failedAt === null) failedAt = index;
+        return failedAt !== null ? page : { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) };
+      },
+      click: () => {
+        clicks += 1;
+        return { ok: true, value: groups(99, "unregister", true, opensAt) };
+      },
+    });
+    const report = await run(env);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason, from: phase } });
+    expect(env.codes()).toContain(`job.attention.${reason}`);
+    expect(failedAt).not.toBeNull();
+    expect(env.urls).toHaveLength((failedAt ?? 0) + 1);
+    expect(clicks).toBe(0);
+    expect(report.fire).toBeNull();
+  });
+
   test("Preflight bleibt trotz Erholung ausgeloggt → NEEDS_ATTENTION login", async () => {
     const env = setup({ load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : { kind: "LOGGED_OUT" } }) });
     const report = await run(env);
@@ -208,10 +241,22 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     expect(env.events).toContain("job.sink-failed");
   });
 
+  test("B7: BUSY über der Wartefrist nach dem Submit → UNCLEAR ohne Reload", async () => {
+    const env = setup({
+      load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }),
+      click: () => ({ ok: true, value: { kind: "BUSY" } }),
+    });
+    const report = await run(env, { page: { ...env.page, scan: async () => ({ ok: true, value: { kind: "BUSY" } }) } });
+    expect(report.state).toMatchObject({ phase: "UNCLEAR", clicksByGroup: { "9001": 1 } });
+    expect(report.fire).toMatchObject({ loads: 1, clicks: 1 });
+    expect(env.urls).toHaveLength(2); // Validierung und der erste Load in FIRING.
+    expect(env.codes()).toContain("job.click-outcome-unknown");
+  });
+
   test.each([
-    ["synthetic-signature", "job.click-synthetic-signature"],
-    ["click-outcome-unknown", "job.click-outcome-unknown"],
-  ])("Klickabbruch %s meldet Alarm %s", async (details, code) => {
+    ["synthetic-signature", "job.click-synthetic-signature", 0],
+    ["click-outcome-unknown", "job.click-outcome-unknown", 1],
+  ] as const)("Klickabbruch %s meldet Alarm %s", async (details, code, clicks) => {
     const env = setup({
       load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
       click: () => ({ ok: false, error: { code: "invalid-state", details } }),
@@ -219,7 +264,25 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     const report = await run(env);
     expect(report.state.phase).toBe("UNCLEAR");
     expect(env.notices).toContainEqual(expect.objectContaining({ kind: "notify", level: "alarm", code }));
-    expect(report.fire).toMatchObject({ loads: 1, clicks: 0 });
+    expect(report.fire).toMatchObject({ loads: 1, clicks });
+  });
+
+  test.each(["crashed", "io", "timeout", "exception"] as const)("B10: unklarer dritter Submit (%s) zählt und beendet den Lauf", async (code) => {
+    let attempts = 0;
+    const env = setup({
+      load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }),
+      click: (target) => {
+        attempts += 1;
+        if (attempts < 3) return { ok: true, value: groups(target.snapshotId + 100, "register", true, null) };
+        if (code === "exception") throw new Error("Klickantwort fehlt");
+        return { ok: false, error: { code } };
+      },
+    });
+    const report = await run(env);
+    expect(report.state).toMatchObject({ phase: "UNCLEAR", clicksByGroup: { "9001": 3 } });
+    expect(report.fire).toMatchObject({ loads: 3, clicks: 3 });
+    expect(attempts).toBe(3);
+    expect(env.codes()).toContain("job.click-outcome-unknown");
   });
 
   test("D-056: Seite bleibt nach dem Re-Login ausgeloggt → Erholung scheitert laut (NEEDS_ATTENTION), kein endloses Erholen", async () => {
@@ -309,6 +372,32 @@ describe("D-056: RECOVERING → FIRING", () => {
     expect(report.phases.slice(report.phases.indexOf("FIRING"))).toEqual(["FIRING", "NEEDS_ATTENTION", "RECOVERING", "FIRING", "REGISTERED"]);
   });
 
+  test.each([
+    ["Wunsch-LV fehlt", { ...groups(0, null, false, opensAt), rowsByLv: {} }],
+    ["Warteseite über die Frist", { kind: "BUSY" } as const],
+  ] as const)("B11: Mini-Vorprüfung ohne Zielzeile (%s) → NEEDS_ATTENTION lv-missing, kein Klick", async (_name, page) => {
+    let clicks = 0;
+    let loggedOut = false;
+    const env = setup({
+      load: (index, _url, now) => {
+        if (firingStarted(now) && !loggedOut) {
+          loggedOut = true;
+          return { ok: true, value: { kind: "LOGGED_OUT" } };
+        }
+        return { ok: true, value: loggedOut ? page : groups(index + 1, "register", false, opensAt) };
+      },
+      click: () => {
+        clicks += 1;
+        return { ok: true, value: groups(99, "unregister", true, opensAt) };
+      },
+    });
+    const report = await run(env);
+    expect(clicks).toBe(0);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "lv-missing", from: "FIRING" } });
+    expect(report.phases.slice(report.phases.indexOf("FIRING"))).toEqual(["FIRING", "NEEDS_ATTENTION", "RECOVERING", "NEEDS_ATTENTION"]);
+    expect(env.codes()).toContain("job.attention.lv-missing");
+  });
+
   test("Erholung scheitert (kein stiller Login) → laut NEEDS_ATTENTION, kein Klick", async () => {
     let clicks = 0;
     const env = setup({
@@ -360,7 +449,7 @@ describe("D-049 a: Session-Fehlerbremse", () => {
     }
     expect(env.codes()).toContain("job.attention.load-brake");
     expect(env.events).toContain("job.session-brake");
-    expect(brake.isTripped(opensAt + 1) || brake.isTripped(opensAt)).toBe(true);
+    expect(brake.isTripped(openingKey(opensAt, spec.id))).toBe(true);
     const loadsAtTrip = env.urls.length;
     await Promise.resolve();
     expect(env.urls).toHaveLength(loadsAtTrip);

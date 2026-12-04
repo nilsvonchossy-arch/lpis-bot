@@ -6,7 +6,7 @@ import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../por
 import { evaluateDocument } from "./evaluate-document.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
 import { RequestGate } from "./request-gate.js";
-import type { SessionBrake } from "./session-brake.js";
+import { openingKey, type SessionBrake } from "./session-brake.js";
 import {
   initialJobState, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
 } from "./job-machine.js";
@@ -135,8 +135,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   };
   const done = (): JobRunReport => ({ state, phases, fire });
 
-  // Tab-Absturz (AC-29): neuen Tab erzeugen und fortsetzen. Ein Klick, dessen Tab abstürzte, gilt als veraltet: die
-  // Feuer-Schleife lädt neu und prüft, statt blind erneut zu klicken (kein Doppelklick, L1/L3). Jede Navigation dieses
+  // Tab-Absturz beim Laden (AC-29): neuen Tab erzeugen und über das Gate fortsetzen. Ein möglicher Klick beim
+  // Absturz zählt und beendet den Lauf unklar (B10). Jede Navigation dieses
   // Auftrags läuft über ein einziges RequestGate (L3.1/L3.2); den PageAdapter selbst ruft der JobRunner nie auf.
   const gate = new RequestGate(deps.page, clock, logger, () => {
     if (!deps.recreatePage) {
@@ -223,37 +223,59 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           notify("alarm", "job.click-refused");
           finish("UNCLEAR", verdict.lv, null, clockWarnings);
           return "done";
-        default:
+        default: {
+          // B11: „recovered“ nur mit gefundener Zielzeile, sonst laut wie in der regulären Vorprüfung (lv-missing).
+          const page = loaded.value;
+          if (page.kind !== "GROUPS" || !spec.groups.some((lv) => page.rowsByLv[lv])) {
+            step({ type: "problem", reason: "lv-missing", details: page.kind === "GROUPS" ? null : page.kind });
+            return "failed";
+          }
           return step({ type: "recovered" }) ? "fire" : "failed";
+        }
       }
     }
     step({ type: "problem", reason: "login" });
     return "failed";
   };
+  /**
+   * Prüfung einer schon geladenen Seite vor dem Feuern (Preflight, Keepalive, FINAL_SYNC; 04 §9, L5): Netzfehler,
+   * Layout, fehlende Wunsch-LV und verschobene Öffnung → NEEDS_ATTENTION (laut). Lädt selbst nichts (L3).
+   * Liefert die Seite, „logged-out“ (Erholung beim Aufrufer) oder null (Problem gemeldet).
+   */
+  const checkPage = (loaded: Result<PageSnapshot>, opensAt: Opening | null): Groups | "logged-out" | null => {
+    if (!loaded.ok) {
+      step({ type: "problem", reason: "network", details: loaded.error.code });
+      return null;
+    }
+    const snapshot = loaded.value;
+    if (snapshot.kind === "LOGGED_OUT") {
+      return "logged-out";
+    }
+    if (snapshot.kind !== "GROUPS") {
+      step({ type: "problem", reason: "layout", details: snapshot.kind });
+      return null;
+    }
+    if (!spec.groups.some((lv) => snapshot.rowsByLv[lv])) {
+      step({ type: "problem", reason: "lv-missing" });
+      return null;
+    }
+    if (opensAt !== null && snapshot.opensAt !== null && snapshot.opensAt !== opensAt) {
+      step({ type: "problem", reason: "opening-changed" });
+      return null;
+    }
+    return snapshot;
+  };
   /** Preflight-Prüfung der Seite; nach Erholung erneut. Liefert die Seite oder null (dann NEEDS_ATTENTION). */
   const preflight = async (opensAt: Opening | null): Promise<Groups | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const loaded = await gate.load(url);
-      if (loaded.ok && loaded.value.kind === "LOGGED_OUT") {
+      const checked = checkPage(await gate.load(url), opensAt);
+      if (checked === "logged-out") {
         if (!(await recover("login"))) {
           return null;
         }
         continue;
       }
-      if (!loaded.ok || loaded.value.kind !== "GROUPS") {
-        step({ type: "problem", reason: "layout" });
-        return null;
-      }
-      const snapshot = loaded.value;
-      if (!spec.groups.some((lv) => snapshot.rowsByLv[lv])) {
-        step({ type: "problem", reason: "lv-missing" });
-        return null;
-      }
-      if (opensAt !== null && snapshot.opensAt !== null && snapshot.opensAt !== opensAt) {
-        step({ type: "problem", reason: "opening-changed" });
-        return null;
-      }
-      return snapshot;
+      return checked;
     }
     step({ type: "problem", reason: "login" });
     return null;
@@ -291,6 +313,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
 
     let sync: MeasuredSync;
     let fireAt: number;
+    // B12: Die Öffnung für die Session-Bremse kommt aus opensAt des Auftrags, nicht aus dem gestaffelten fireAt.
+    const opening = openingKey(openNow ? null : opensAt, spec.id);
     if (openNow) {
       // „Jetzt anmelden“ (AC-26): offen ohne „ab …“-Zeitstempel, Button aktiv → PREFLIGHT → FIRING sofort.
       if (!step({ type: "fireNow", opensAt: snapshot.opensAt, buttonActive: true, conflicts })) {
@@ -315,12 +339,15 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (!step({ type: "preflightOk" })) {
         return;
       }
-      // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle und Öffnungszeit prüfen (04 §9).
+      // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle, Wunsch-LV, Öffnungszeit und Netz prüfen (04 §9, N-2).
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
       for (let next = clock.now() + timeline.keepaliveEvery; next < finalSyncAt(); next += timeline.keepaliveEvery) {
         await clock.sleepUntil(next);
-        const kept = await gate.load(url);
-        if (kept.ok && kept.value.kind === "LOGGED_OUT") {
+        const kept = checkPage(await gate.load(url), opensAt);
+        if (kept === null) {
+          return;
+        }
+        if (kept === "logged-out") {
           if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
             return;
           }
@@ -344,8 +371,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         }
       }
       sync = await clockService.measure();
-      const last = await gate.load(url);
-      if (last.ok && last.value.kind === "LOGGED_OUT") {
+      // Letzter Reload mit derselben Prüfung wie Preflight und Keepalive (N-2).
+      const last = checkPage(await gate.load(url), opensAt);
+      if (last === null) {
+        return;
+      }
+      if (last === "logged-out") {
         if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" }) || !step({ type: "finalSyncDue" })) {
           return;
         }
@@ -361,7 +392,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const previous: FireReport | null = fire;
       fire = await runFireLoop(
         {
-          url, groups: spec.groups, fireAt: fireAt + (deps.fireOffset ?? 0), waitlist: spec.waitlist, clockWarnings: sync.warnings,
+          url, groups: spec.groups, fireAt: fireAt + (deps.fireOffset ?? 0), opening, waitlist: spec.waitlist, clockWarnings: sync.warnings,
           clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
         },
         gate, clock, (deadline) => clockService.waitPrecisely(deadline), logger,
