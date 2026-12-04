@@ -67,6 +67,69 @@ describe("Studienplan-Erkennung", () => {
 });
 
 describe("Projektion", () => {
+  test("F8-1: zählt Kopf- und Datenzellen zur Studienplanspalte", () => {
+    const result = inspect(
+      el("form", { name: "ea_stupl" }),
+      el("table", { class: "b3k-data" }, [el("tr", {}, [
+        el("th", {}, [text("PI")]),
+        el("td", {}, [text("1 / 3")]),
+        el("th", { title: "2" }, [text("2")]),
+        el("td", {}, [text("2026")]),
+      ])]),
+    );
+    expect(body(result.html)).toContain("<tr><th>PI</th><td>DEMO-ANGABE</td><th>DEMO-ANGABE</th><td>2026</td></tr>");
+    expect(result.html).not.toMatch(/1 \/ 3|title="2"/);
+  });
+
+  test("F8-1: maskiert eine Zelle vollständig, wenn ihr colspan eine sensible Spalte berührt", () => {
+    const result = inspect(
+      el("form", { name: "ea_stupl" }),
+      el("table", { class: "b3k-data" }, [el("tr", {}, [
+        el("th", { colspan: "2", title: "1 / 3" }, [text("1 / 3")]),
+        el("td", {}, [text("2")]),
+        el("td", { colspan: "2" }, [text("2026")]),
+      ])]),
+    );
+    expect(body(result.html)).toContain('<tr><th colspan="2">DEMO-ANGABE</th><td>DEMO-ANGABE</td><td colspan="2">2026</td></tr>');
+  });
+
+  test("F8-1: maskiert bei mehrdeutigem colspan die betroffene Zelle und ihre Nachfolger", () => {
+    const result = inspect(
+      el("form", { name: "ea_stupl" }),
+      el("table", { class: "b3k-data" }, [el("tr", {}, [
+        el("th", { colspan: "2x" }, [text("1 / 3")]),
+        el("td", {}, [text("2")]),
+        el("td", {}, [text("3")]),
+        el("td", {}, [text("4")]),
+      ])]),
+    );
+    expect(body(result.html)).toContain(
+      "<tr><th>DEMO-ANGABE</th><td>DEMO-ANGABE</td><td>DEMO-ANGABE</td><td>DEMO-ANGABE</td></tr>",
+    );
+  });
+
+  test("F8-2: eine verschachtelte Tabelle erbt die Maske und zählt ihre Spalten separat", () => {
+    const nested = el("table", {}, [el("tr", {}, [
+      el("th", {}, [text("PI")]),
+      el("td", {}, [text("2 / 3")]),
+      el("td", {}, [text("2")]),
+    ])]);
+    const result = inspect(
+      el("form", { name: "ea_stupl" }),
+      el("table", { class: "b3k-data" }, [el("tr", {}, [
+        el("td", {}, [nested]),
+        el("td", {}, [text("1 / 4")]),
+        el("td", {}, [text("3")]),
+        el("td", {}, [text("2026")]),
+      ])]),
+    );
+    expect(body(result.html)).toContain(
+      "<tr><td><table><tr><th>PI</th><td>DEMO-ANGABE</td><td>DEMO-ANGABE</td></tr></table></td>" +
+      "<td>DEMO-ANGABE</td><td>DEMO-ANGABE</td><td>2026</td></tr>",
+    );
+    expect(result.html).not.toMatch(/2 \/ 3|1 \/ 4/);
+  });
+
   test("maskiert Antritte und Note im Rundgang auch bei später erkanntem Studienplanformular", async () => {
     const plan = inspect(
       el("table", { class: "b3k-data" }, [el("tbody", {}, [el("tr", {}, [
