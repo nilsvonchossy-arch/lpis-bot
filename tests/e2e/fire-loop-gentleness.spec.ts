@@ -91,7 +91,8 @@ test("D-043: Dauer-Navigation (jeder Klick trifft ein neues Dokument) → Server
     console.log(JSON.stringify({ result: report.result, loads: report.loads, clicks: report.clicks, navigations, firstTen: firstTen.length,
       courseGets: courseGets.length, lastMs: Math.max(...courseGets.map((entry) => entry.relativeToOpeningMs)), gentleness }));
     expect(report).toMatchObject({ result: { kind: "GAVE_UP" }, clicks: 0 });
-    expect(navigations).toBe(report.loads);
+    // L3.1: Absenden zählt ins Gate-Budget; ist es im Fenster erschöpft, wird ein Klickversuch gar nicht erst gemacht.
+    expect(navigations).toBeLessThanOrEqual(report.loads);
     expect(firstTen.length).toBeLessThanOrEqual(15);
     expect(requests.filter((entry) => entry.method === "POST")).toHaveLength(0);
     expect(requests.some((entry) => entry.path.includes("zz-stale"))).toBe(false);

@@ -19,9 +19,11 @@ test("S27: falsch beschrifteter Abmeldebutton wird im Browser gesperrt, kein POS
     const loaded = await adapter.loadAndScan(course);
     expect(loaded.ok && loaded.value.kind).toBe("GROUPS");
     if (!loaded.ok || loaded.value.kind !== "GROUPS") return;
-    expect(loaded.value.rowsByLv["9001"]?.button).toMatchObject({
-      action: "unregister", label: "anmelden", value: "abmelden", formName: "LVDEL_9001",
-    });
+    // Erhebung über alle Attribute im echten DOM (NamedNodeMap, K1.1): Wert und Formularname kommen ohne Feldliste an.
+    const button = loaded.value.rowsByLv["9001"]?.button;
+    expect(button).toMatchObject({ verdict: "ambiguous", action: "unregister", label: "anmelden" });
+    expect(button?.facts.attrs).toEqual(expect.arrayContaining([["value", "abmelden"]]));
+    expect(button?.facts.form).toEqual(expect.arrayContaining([["name", "LVDEL_9001"]]));
     const refused = await adapter.clickAndWait({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" });
     expect(refused).toEqual({ ok: false, error: { code: "invalid-state", details: "forbidden-action" } });
     expect(fake.getRequests().some(({ method }) => method === "POST")).toBe(false);
