@@ -73,6 +73,7 @@ function element(localName: string, attributes: Record<string, string>, ...child
   return {
     nodeType: 1, localName, childNodes, textContent: null,
     classList: (attributes.class ?? "").split(/\s+/).filter(Boolean),
+    getAttributeNames: () => Object.keys(attributes),
     getAttribute: (name) => attributes[name] ?? null,
     hasAttribute: (name) => Object.hasOwn(attributes, name),
   };
@@ -142,9 +143,9 @@ test("der fertige Export und der Zwischenstand maskieren alte Planwerte und unbe
       canProbeRestart: true,
     });
     const exported: ExplorationReport = JSON.parse(await readFile(exportPath, "utf8"));
-    expect(exported.snapshots[0].html).toContain(
-      '<table class="b3k-data"><tbody><tr><td>DEMO-ANGABE</td></tr></tbody></table>',
-    );
+    expect(exported.snapshots[0].html).toContain('<table class="b3k-data"><tbody><tr>');
+    expect(exported.snapshots[0].html.match(/<td>/g)).toHaveLength(3);
+    expect(exported.snapshots[0].html).toContain("<td>⟨N:1-2⟩</td>");
     expect(exported.snapshots[0].html).not.toMatch(/1 \/ 2|>2<|S900001/);
     expect(exported.hosts).toHaveLength(2);
     expect(exported.hosts).toEqual(expect.arrayContaining([

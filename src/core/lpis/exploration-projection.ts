@@ -10,6 +10,8 @@ export interface InspectNode {
 export interface InspectElement extends InspectNode {
   readonly localName: string;
   readonly classList: Iterable<string>;
+  readonly content?: Pick<InspectNode, "childNodes">;
+  getAttributeNames(): string[];
   getAttribute(name: string): string | null;
   hasAttribute(name: string): boolean;
 }
@@ -30,164 +32,92 @@ export interface Inspection {
 export function createInspector(): { inspectFragment(fragment: InspectNode): Inspection } {
   const elementNode = 1;
   const textNode = 3;
-  const tags = new Set(["table", "thead", "tbody", "tr", "th", "td", "div", "span", "a", "form", "select", "option", "input", "button", "label", "p"]);
-  const voidTags = new Set(["input"]);
-  const classes = new Set(["b3k-data", "b3k_alert_content", "ver_id", "ver_title", "box", "active", "possible", "capacity", "action", "timestamp"]);
-  const labels = new Set([
-    "Anmelden", "Anmeldung", "Anmeldung nicht möglich", "Angemeldet", "Warteliste", "Wartelisteneintrag",
-    "Anzahl Warteliste", "aktuelle Wartelistenposition / Anzahl Wartelisteneinträge", "Lehrveranstaltungsanmeldung",
-    "anmelden", "eintragen", "abmelden", "austragen", "Nummerneingabe", "PI", "VUE", "LVP",
+  const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+  const classes = new Set([
+    "b3k-data", "b3k_alert_content", "ver_id", "ver_title", "box", "active", "possible",
+    "capacity", "capacity_entry", "action", "timestamp",
   ]);
-  const safePattern = /^(?:\d{1,6}(?:\s*\/\s*\d{1,6})?|(?:WS|SS) \d{4}|(?:ab|bis) \d{1,2}\.\d{1,2}\.\d{4} \d{1,2}:\d{2})$/;
-  const hrefPattern = /^(?:DLVO|GP)(?:\?(?:(?:ASPP|SPP|GP)=\d{1,6})(?:[;&](?:ASPP|SPP|GP)=\d{1,6})*)?$/;
-  const namePattern = /^(?:ea_stupl|seed|(?:LVA|LVDEL|WLADD|WLDEL)\d*_\d{1,6})$/;
-  const typePattern = /^(?:text|number|hidden|submit|button)$/;
-  const paddingPattern = /(?:^|;)\s*padding(?:-left)?\s*:\s*(\d{1,3}px)\b/i;
-  const maskedCell = "DEMO-ANGABE";
-  // Nur bekannte Überschriften mit eng begrenztem Datenformat dürfen Zelltext freigeben.
-  // Freitextfelder wie Titel können Personennamen enthalten. Private Spalten bleiben maskiert.
-  const planColumns = new Map([
-    ["lv-nr.", { label: "LV-Nr.", format: /^\d{4}$/ }],
-    ["typ", { label: "Typ", format: /^(?:PI|VUE|LVP)$/ }],
-    ["termin", { label: "Termin", format: /^(?:Mo|Di|Mi|Do|Fr|Sa|So) (?:[01]\d|2[0-3]):[0-5]\d$/ }],
-    ["plätze", { label: "Plätze", format: /^\d{1,3} \/ \d{1,3}$/ }],
-    ["status", { label: "Status", format: /^(?:Anmeldung|Angemeldet|Anmeldung nicht möglich|Warteliste|Wartelisteneintrag)$/ }],
-  ]);
-  const maskedPlanHeaders = new Set(["titel", "antritte", "antrittsversuche", "ergebnis", "note", "datum", maskedCell.toLowerCase()]);
+  const actionValues = new Set(["anmelden", "abmelden", "eintragen", "austragen", "warteliste", "anmeldung"]);
+  const inputTypes = new Set(["text", "number", "hidden", "submit", "button", "password", "reset", "checkbox", "radio"]);
+  const formName = /^(?:ea_stupl|seed|(?:LVA|LVDEL|WLADD|WLDEL)\d*_\d{1,6})$/;
+  const nameSyntax = /^[a-z][a-z0-9._:-]*$/i;
+  const tokenSyntax = /^⟨[NT]:(?:0|1-2|3-4|5-9|10-20|21-40|41\+)(?:,A?a?L?9?S?x?)?⟩$/u;
+  const projectionHeader = "data-lpis-projection";
+  const csp = "default-src 'none'; form-action 'none'; base-uri 'none'";
 
   const isElement = (node: InspectNode): node is InspectElement => node.nodeType === elementNode;
   const hasClass = (element: InspectElement, name: string) => Array.from(element.classList).includes(name);
-  const escape = (value: string) => value.replace(/[&<>" ]/g, (character) => (
-    { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", " ": "&nbsp;" }[character] ?? character
+  const normalize = (value: string) => value.normalize("NFC").trim().replace(/\s+/gu, " ");
+  const escape = (value: string) => value.replace(/[&<>"]/g, (character) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[character] ?? character
   ));
 
-  function safeText(value: string): string {
-    const text = value.trim().replace(/\s+/g, " ");
-    if (!text || labels.has(text) || safePattern.test(text)) {
-      return text;
+  function formToken(value: string): string {
+    if (tokenSyntax.test(value)) {
+      return value;
     }
-    return text.includes("/") ? "DEMO-STUDIUM / DEMO-ABSCHNITT" : "DEMO-TEXT";
+    const length = Array.from(value).length;
+    const size = length === 0 ? "0" : length <= 2 ? "1-2" : length <= 4 ? "3-4" : length <= 9 ? "5-9" :
+      length <= 20 ? "10-20" : length <= 40 ? "21-40" : "41+";
+    if (/^\p{Nd}+$/u.test(value)) {
+      return `⟨N:${size}⟩`;
+    }
+    const features = [
+      [/\p{Lu}/u, "A"], [/\p{Ll}/u, "a"], [/[\p{Lo}\p{Lt}\p{Lm}]/u, "L"],
+      [/\p{Nd}/u, "9"], [/\s/u, "S"], [/[^\p{L}\p{Nd}\s]/u, "x"],
+    ] as const;
+    const letters = features.filter(([pattern]) => pattern.test(value)).map(([, feature]) => feature).join("");
+    return `⟨T:${size}${letters ? `,${letters}` : ""}⟩`;
   }
 
-  function attributes(element: InspectElement): [string, string][] {
+  function attributeValue(element: InspectElement, name: string, value: string): string {
     const tag = element.localName;
-    const result: [string, string][] = [];
-    const kept = Array.from(element.classList).filter((value) => classes.has(value) || /^capacity_entry\w{0,12}$/.test(value));
-    if (kept.length) {
-      result.push(["class", kept.join(" ")]);
+    if (name === "class") {
+      return Array.from(element.classList, (item) => classes.has(item) ? item : formToken(item)).join(" ");
     }
-    const title = element.getAttribute("title");
-    if (title) {
-      result.push(["title", safeText(title)]);
+    if (name === "name" && (tag === "form" || tag === "input" || tag === "button") && formName.test(value)) {
+      return value;
     }
-    const id = element.getAttribute("id") ?? "";
-    if (tag === "a" && /^S\d{1,6}$/.test(id)) {
-      result.push(["id", id]);
+    if (name === "type" && (tag === "input" || tag === "button") && inputTypes.has(value.toLowerCase())) {
+      return value.toLowerCase();
     }
-    if (tag === "a") {
-      const href = element.getAttribute("href") ?? "";
-      const local = href.slice(href.lastIndexOf("/") + 1);
-      if (hrefPattern.test(local)) {
-        result.push(["href", local]);
-      }
-    }
-    if (tag === "td") {
-      const padding = paddingPattern.exec(element.getAttribute("style") ?? "");
-      if (padding) {
-        result.push(["style", `padding-left: ${padding[1]};`]);
-      }
-    }
-    if (tag === "form" || tag === "select" || tag === "input") {
-      const name = element.getAttribute("name");
-      if (name) {
-        result.push(["name", namePattern.test(name) ? name : "demo_feld"]);
-      }
-    }
-    if (tag === "input") {
-      const kind = element.getAttribute("type") ?? "text";
-      if (typePattern.test(kind)) {
-        result.push(["type", kind]);
-      }
-      if (kind === "submit" || kind === "button") {
-        result.push(["value", safeText(element.getAttribute("value") ?? "")]);
-      }
-    }
-    if (element.hasAttribute("disabled")) {
-      result.push(["disabled", ""]);
-    }
-    return result;
-  }
-
-  function hasAmbiguousGrid(node: InspectNode): boolean {
-    if (isElement(node) && (node.localName === "table" || node.hasAttribute("rowspan") || node.hasAttribute("colspan"))) {
-      return true;
-    }
-    return Array.from(node.childNodes).some(hasAmbiguousGrid);
-  }
-
-  const normalizedText = (node: InspectNode) => (node.textContent ?? "").trim().replace(/\s+/gu, " ");
-
-  function projectPlanTable(table: InspectElement): string {
-    const tableStart = hasClass(table, "b3k-data") ? '<table class="b3k-data">' : "<table>";
-    const mask = `${tableStart}<tbody><tr><td>${maskedCell}</td></tr></tbody></table>`;
-    const children = Array.from(table.childNodes);
-    if (children.some(hasAmbiguousGrid)) {
-      return mask;
-    }
-    const sections = children.filter(isElement);
-    if (sections.some(({ localName }, index) =>
-      localName !== "tr" && localName !== "tbody" && !(localName === "thead" && index === 0))) {
-      return mask;
-    }
-    if (sections[0]?.localName === "thead" && Array.from(sections[0].childNodes).filter(isElement).length !== 1) {
-      return mask;
-    }
-    const rows = sections.flatMap((section) => section.localName === "tr" ? [section] : Array.from(section.childNodes).filter(isElement));
-    if (rows.some(({ localName }) => localName !== "tr")) {
-      return mask;
-    }
-    const [header, ...data] = rows.map((row) => Array.from(row.childNodes).filter(isElement));
-    if (!header?.length || header.some(({ localName }) => localName !== "th") ||
-      data.some((row) => row.length !== header.length || row.some(({ localName }) => localName !== "td"))) {
-      return mask;
-    }
-    const headings = header.map((cell) => normalizedText(cell).toLowerCase());
-    const namedHeadings = headings.filter((heading) => heading !== maskedCell.toLowerCase());
-    if (new Set(namedHeadings).size !== namedHeadings.length ||
-      headings.some((heading) => !planColumns.has(heading) && !maskedPlanHeaders.has(heading))) {
-      return mask;
-    }
-
-    const rules = headings.map((heading) => planColumns.get(heading));
-    const headingHtml = rules.map((rule) => `<th>${rule?.label ?? maskedCell}</th>`).join("");
-    const rowHtml = data.map((row) => {
-      const cells = row.map((cell, index) => {
-        const value = normalizedText(cell);
-        const content = rules[index]?.format.test(value) ? escape(value) : maskedCell;
-        return `<td>${content}</td>`;
-      });
-      return `<tr>${cells.join("")}</tr>`;
-    }).join("");
-    return `${tableStart}<thead><tr>${headingHtml}</tr></thead><tbody>${rowHtml}</tbody></table>`;
-  }
-
-  function project(node: InspectNode, studyPlan: boolean): string {
-    if (node.nodeType === textNode) {
-      // Abstände erhalten, damit benachbarte Beschriftungen getrennt bleiben.
-      return escape(safeText(node.textContent ?? "") || " ");
-    }
-    if (!isElement(node) || !tags.has(node.localName)) {
+    if (name === "disabled" && (tag === "input" || tag === "button" || tag === "select" || tag === "textarea" || tag === "option")) {
       return "";
     }
-    const tag = node.localName;
-    if (studyPlan && tag === "table") {
-      return projectPlanTable(node);
+    if (name === "value" && (tag === "button" || (tag === "input" && /^(?:submit|button)$/i.test(element.getAttribute("type") ?? ""))) &&
+      actionValues.has(normalize(value).toLowerCase())) {
+      return normalize(value);
     }
-    const attributeText = attributes(node)
-      .map(([name, value]) => ` ${name}="${escape(value)}"`)
-      .join("");
-    const children = Array.from(node.childNodes, (child) => project(child, studyPlan)).join("");
-    return voidTags.has(tag) ? `<${tag}${attributeText}>` : `<${tag}${attributeText}>${children}</${tag}>`;
+    return formToken(value);
+  }
+
+  function project(node: InspectNode): string {
+    if (node.nodeType === textNode) {
+      const value = normalize(node.textContent ?? "");
+      return value ? formToken(value) : " ";
+    }
+    if (!isElement(node)) {
+      return Array.from(node.childNodes, project).join("");
+    }
+    const originalTag = node.localName;
+    if (originalTag === "meta" && node.hasAttribute(projectionHeader)) {
+      return "";
+    }
+    // plaintext hat keinen HTML-Endtag. Den Namen in diesem Sonderfall als Strukturmerkmal ausgeben.
+    const tag = nameSyntax.test(originalTag) && originalTag !== "plaintext" ? originalTag : "lpis-element";
+    const tagName = tag === originalTag ? "" : ` data-lpis-tag="${escape(originalTag)}"`;
+    const names = node.getAttributeNames();
+    const attributes = names.map((name, index) => {
+      const attribute = nameSyntax.test(name) ? name : `data-lpis-attribute-${index}`;
+      const value = attributeValue(node, name, node.getAttribute(name) ?? "");
+      return ` ${attribute}="${escape(value)}"`;
+    }).join("");
+    const start = `<${tag}${tagName}${attributes}>`;
+    if (voidTags.has(tag)) {
+      return start;
+    }
+    const children = Array.from(node.content?.childNodes ?? node.childNodes, project).join("");
+    return `${start}${children}</${tag}>`;
   }
 
   function linkPage(link: InspectElement, href: string): Exclude<ExplorationPage, "plan"> | null {
@@ -206,15 +136,13 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
 
   function inspectFragment(fragment: InspectNode): Inspection {
     const links: Inspection["links"][number][] = [];
-    const captured: InspectElement[] = [];
     let planForm = false;
     let dataTable = false;
 
-    // Ein Durchlauf in Dokumentreihenfolge; `inAction` entspricht closest("form, td.action").
-    function walk(node: InspectNode, inAction: boolean, inCapture: boolean): void {
+    function walk(node: InspectNode, inAction: boolean): void {
       if (!isElement(node)) {
         for (const child of node.childNodes) {
-          walk(child, inAction, inCapture);
+          walk(child, inAction);
         }
         return;
       }
@@ -233,23 +161,19 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
         }
       }
 
-      const capture = form || table || hasClass(node, "b3k_alert_content");
-      if (capture && !inCapture) {
-        captured.push(node);
-      }
       for (const child of node.childNodes) {
-        walk(child, action, inCapture || capture);
+        walk(child, action);
       }
     }
 
-    walk(fragment, false, false);
+    walk(fragment, false);
     const studyPlan = planForm && dataTable;
-    const projected = captured.map((node) => project(node, studyPlan)).join("");
+    const projected = Array.from(fragment.childNodes, project).join("");
     return {
       studyPlan,
       links,
-      html: projected
-        ? `<!doctype html><html lang="de"><head><meta charset="utf-8"></head><body>${projected}</body></html>`
+      html: projected.trim()
+        ? `<!doctype html><html lang="de"><head><meta charset="utf-8" ${projectionHeader}=""><meta http-equiv="Content-Security-Policy" content="${csp}" ${projectionHeader}=""></head><body>${projected}</body></html>`
         : null,
     };
   }

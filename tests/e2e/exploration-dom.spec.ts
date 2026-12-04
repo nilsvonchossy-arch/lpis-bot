@@ -25,7 +25,7 @@ test.beforeAll(async () => {
   browser = await chromium.launch();
 });
 test.afterAll(async () => {
-  await browser.close();
+  await browser?.close();
 });
 
 async function inspectInApp(html: string, script = inspectionScript(html)) {
@@ -89,9 +89,13 @@ for (const name of fixtures) {
     expect(requests).toEqual([]);
     expect(urlAfter).toBe(urlBefore);
     expect(result.html).not.toBeNull();
-    expect(result.html).not.toMatch(/<script|<img|<iframe|<meta http-equiv|onerror|onfocus|example\.invalid|DEMO-SEED|Test-LV|Lehrteam/);
-    // Das feindliche Abmeldeformular wird nur als inerte Projektion übernommen.
-    expect(result.html?.replace(/> </g, "><")).toContain('<form class="b3k_alert_content" name="WLDEL_9001"><input name="LVDEL_9001" type="submit" value="abmelden"></form>');
+    expect(result.html).not.toMatch(/window\.__fired|example\.invalid|DEMO-SEED|Test-LV|Lehrteam/);
+    expect(result.html).toContain("default-src 'none'; form-action 'none'; base-uri 'none'");
+    expect(result.html).toContain('<img src="⟨');
+    expect(result.html).toContain('onerror="⟨');
+    expect(result.html).toContain('<iframe src="⟨');
+    expect(result.html).toContain('<script>⟨');
+    expect(result.html).toMatch(/<form name="WLDEL_9001" method="[^"]+" action="⟨[^"]+" class="b3k_alert_content">/);
   });
 }
 
@@ -101,7 +105,8 @@ test("Studienplan: Erkennung und Ansichtslinks im echten DOM", async () => {
   expect(result.links).toContainEqual({ page: "course", href: "DLVO?SPP=900001" });
   expect(result.links).toContainEqual({ page: "course", href: "DLVO?SPP=900002" });
   expect(result.links).toContainEqual({ page: "exam", href: "GP?SPP=900002" });
-  expect(result.html).toContain('<table class="b3k-data"><tbody><tr><td>DEMO-ANGABE</td></tr></tbody></table>');
+  expect(result.html?.match(/<tr>/g)).toHaveLength(2);
+  expect(result.html?.match(/<td[ >]/g)).toHaveLength(8);
   expect(result.html).not.toContain("<span>1</span> / <span>3</span>");
   expect(result.html).not.toContain('id="S900001"');
 });
@@ -110,10 +115,11 @@ test("Offene LV: Formularstruktur bleibt, Seed und Freitext verschwinden", async
   const { result } = await inspectInApp(read("lv-offen"));
   expect(result.studyPlan).toBe(false);
   expect(result.links).toEqual([]);
-  // Leerraum-Textknoten bleiben als einzelnes Leerzeichen erhalten.
-  expect(result.html?.replace(/> </g, "><")).toContain('<form name="WLADD_9002"><input name="seed" type="hidden"><input name="demo_feld" type="hidden"><input type="submit" value="eintragen"></form>');
-  expect(result.html).toContain('<div class="capacity_entry">19 / 25</div>');
-  expect(result.html).toContain('<div title="Anzahl Warteliste">0</div>');
+  expect(result.html).toContain('<form name="WLADD_9002"');
+  expect(result.html).toContain('<input type="hidden" name="seed" value="⟨');
+  expect(result.html).toContain('<input type="submit" value="eintragen">');
+  expect(result.html).toContain('class="capacity_entry"');
+  expect(result.html).not.toMatch(/DEMO-SEED|DEMO-WERT|Lehrteam/);
 });
 
 test("Gegenprobe: die Instrumentierung erkennt Klick, Submit und Netzanfragen", async () => {
