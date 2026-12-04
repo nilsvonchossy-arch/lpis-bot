@@ -107,7 +107,20 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     return result;
   }
 
-  function project(node: InspectNode, studyPlan: boolean, inPlanTable = false): string {
+  function readColspan(cell: InspectElement): number | undefined {
+    const raw = cell.getAttribute("colspan");
+    if (raw === null) {
+      return 1;
+    }
+    const span = Number(raw);
+    if (/^[\t\n\f\r ]*\d+[\t\n\f\r ]*$/.test(raw) && span >= 1 && span <= 1000) {
+      return span;
+    }
+  }
+
+  const colspanAttribute = (span = 1) => span > 1 ? ` colspan="${span}"` : "";
+
+  function project(node: InspectNode, studyPlan: boolean, inPlanTable = false, colspan = 1): string {
     if (node.nodeType === textNode) {
       // Abstände erhalten, damit benachbarte Beschriftungen getrennt bleiben.
       return escape(safeText(node.textContent ?? "") || " ");
@@ -116,19 +129,25 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       return "";
     }
     const tag = node.localName;
-    const attributeText = attributes(node)
+    const attributeText = colspanAttribute(colspan) + attributes(node)
       .map(([name, value]) => ` ${name}="${escape(value)}"`)
       .join("");
-    const planTable = tag === "table" ? studyPlan && hasClass(node, "b3k-data") : inPlanTable;
-    let column = 0;
+    // Jede Zeile zählt neu. Die rekursive Projektion vererbt die Maske an innere Tabellen.
+    const planTable = inPlanTable || (studyPlan && tag === "table" && hasClass(node, "b3k-data"));
+    let lastColumn = 0;
+    let columnsKnown = true;
     const children = Array.from(node.childNodes, (child) => {
-      if (planTable && tag === "tr" && isElement(child) && child.localName === "td") {
-        column++;
-        if (column === 2 || column === 3) {
-          return "<td>DEMO-ANGABE</td>";
-        }
+      if (!planTable || tag !== "tr" || !isElement(child) || (child.localName !== "td" && child.localName !== "th")) {
+        return project(child, studyPlan, planTable);
       }
-      return project(child, studyPlan, planTable);
+      const span = readColspan(child);
+      const firstColumn = lastColumn + 1;
+      lastColumn += span ?? 1;
+      columnsKnown &&= span !== undefined;
+      if (!columnsKnown || (firstColumn <= 3 && lastColumn >= 2)) {
+        return `<${child.localName}${colspanAttribute(span)}>DEMO-ANGABE</${child.localName}>`;
+      }
+      return project(child, studyPlan, planTable, span);
     }).join("");
     return voidTags.has(tag) ? `<${tag}${attributeText}>` : `<${tag}${attributeText}>${children}</${tag}>`;
   }
