@@ -1,0 +1,46 @@
+SHA: 4d71d45a0269b97eccd3d3d4f12194041893e925
+Befehl: FAKELPIS_ALLOW_SKIP_TCP=1 npm run test:coverage
+node --version: v26.13.1
+Exitcode: 0
+Quellen: unverändertes git archive von 4d71d45. node_modules aus agent/worker-1 per Symlink, Lockfiles bytegleich.
+
+
+> lpis-bot@0.1.0 test:coverage
+> vitest run --coverage
+
+
+ RUN  v5.1.1 /tmp/lb14.MHT9JF/ac27-4d71d45
+      Coverage enabled with v8
+
+
+ Test Files  22 passed (22)
+      Tests  667 passed | 1 skipped (668)
+   Start at  01:12:36
+   Duration  3.06s (tests 34%, transform 28%, import 26%, worker 12%)
+
+    Isolate  22 workers spawned · ~315ms startup each (spawn + environment, per file)
+             at least ~675ms faster with isolate: false — reuses workers across files instead of one per file
+
+ % Coverage report from v8
+-------------------|---------|----------|---------|---------|-------------------
+File               | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
+-------------------|---------|----------|---------|---------|-------------------
+All files          |   99.07 |       96 |   98.56 |   99.14 |
+ core/clock        |     100 |    97.63 |     100 |     100 |
+  clock-math.ts    |     100 |    98.83 |     100 |     100 | 105
+  clock-service.ts |     100 |    93.93 |     100 |     100 | 75,151
+ core/engine       |     100 |       97 |     100 |     100 |
+  fire-loop.ts     |     100 |    94.31 |     100 |     100 | 35,95,139,179,190
+  job-machine.ts   |     100 |    98.82 |     100 |     100 | 298
+ core/lpis         |   97.97 |    94.84 |    97.1 |   98.07 |
+  course-page.ts   |   97.94 |       90 |     100 |   97.58 | 88,123,143
+  ...ration-dom.ts |      25 |      100 |      50 |      25 | 10-12
+  ...projection.ts |   99.09 |    95.12 |   93.33 |     100 | ...01,113,137,172
+-------------------|---------|----------|---------|---------|-------------------
+
+=============================== Coverage summary ===============================
+Statements   : 99.07% ( 751/758 )
+Branches     : 96% ( 649/676 )
+Functions    : 98.56% ( 137/139 )
+Lines        : 99.14% ( 697/703 )
+================================================================================
