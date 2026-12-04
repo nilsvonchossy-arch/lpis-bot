@@ -354,6 +354,16 @@ describe("Projektion", () => {
     expect(result.html).not.toMatch(/0632|632|873|Mira|Fiktiv/);
   });
 
+  test("SPP, LV und GP mit derselben Rohnummer haben artgetrennte Tokens", () => {
+    const { html } = inspect(el("table", { class: "b3k-data" }, [el("tr", {}, [
+      el("td", { class: "ver_id" }, [el("a", { href: "#LV7634" }, [text("7634")])]), el("td", { class: "capacity" }),
+      el("td", { class: "action" }, [el("form", { name: "LVA_7634", action: "DLVO?SPP=7634&LV=7634&GP=7634" }, [el("input", { type: "submit" })])]),
+    ])]));
+    expect(html).toContain('href="#LV&lt;lv1:4d&gt;">&lt;lv1:4d&gt;</a>');
+    expect(html).toContain('name="LVA_&lt;lv1:4d&gt;" action="DLVO?SPP=&lt;spp1:4d&gt;&amp;LV=&lt;lv1:4d&gt;&amp;GP=&lt;id1:4d&gt;"');
+    expect(html).not.toContain("7634");
+  });
+
   test("gibt Plätze und Zeitstempel im LV-Kontext frei, auch bei gleicher Beschriftung auf GP nur als Formtoken", () => {
     const row = el("tr", {}, [
       el("td", { class: "ver_id" }, [el("a", { href: "#LV9001" }, [text("9001")])]),

@@ -31,9 +31,14 @@ function escapeRegex(value: string): string {
 export function maskHostNumbers(identifiers: ReadonlyMap<string, string>, fallback: Map<string, number>): HostLabelMask {
   return (label) => {
     if (maskedHostLabel.test(label) || !/\d/.test(label)) return label;
+    const labelled = /^(lv|spp|id)[-_]?\d/.exec(label)?.[1];
+    const types = labelled ? [labelled] : ["lv", "spp", "id"];
     for (const [digits] of label.matchAll(/\d+/g)) {
-      const token = identifiers.get(digits.replace(/^0+(?=\d)/, ""));
-      if (token) return `<host-${token}>`;
+      const number = digits.replace(/^0+(?=\d)/, "");
+      for (const type of types) {
+        const token = identifiers.get(`${type}:${number}`);
+        if (token) return `<host-${token}>`;
+      }
     }
     const assigned = fallback.get(label) ?? fallback.size + 1;
     fallback.set(label, assigned);

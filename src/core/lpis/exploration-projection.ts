@@ -25,7 +25,7 @@ export interface Inspection {
 /** Die Zuordnung lebt nur während eines Rundgangs oder beim erneuten Projizieren eines Zwischenstands. */
 export const beginProjectionExport = "globalThis.__lpisProjectionIds = { tokens: new Map(), kinds: new Map(), counts: { lv: 0, spp: 0, id: 0 } }; void 0";
 export const endProjectionExport = `(() => {
-  const numbers = Array.from(globalThis.__lpisProjectionIds?.tokens ?? []).filter(([key]) => /^\\d/.test(key));
+  const numbers = Array.from(globalThis.__lpisProjectionIds?.tokens ?? []).filter(([key]) => /^(?:lv|spp|id):\\d+(?:[./_-]\\d+)*$/.test(key));
   delete globalThis.__lpisProjectionIds;
   return numbers;
 })()`;
@@ -41,7 +41,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   type IdKind = "lv" | "spp" | "id";
   interface Identifiers {
     readonly tokens: Map<string, string>;
-    readonly kinds: Map<string, IdKind>;
+    readonly kinds: Map<string, IdKind | null>;
     readonly counts: Record<IdKind, number>;
   }
   const identifiers: Identifiers = (globalThis as { __lpisProjectionIds?: Identifiers }).__lpisProjectionIds ??
@@ -126,13 +126,15 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   function identifier(value: string, knownKind?: IdKind): string | undefined {
     const saved = tokenPattern.exec(value);
     if (!saved && !numberPattern.test(value)) return undefined;
-    const key = saved ? `${saved[1]}${saved[2]}` : numberKey(value);
+    const number = numberKey(value);
+    const kind = knownKind ?? (saved ? saved[1] as IdKind : identifiers.kinds.get(number));
+    if (!kind) return undefined;
+    const key = saved ? `${kind}:saved:${saved[1]}${saved[2]}` : `${kind}:${number}`;
     let token = identifiers.tokens.get(key);
     if (!token) {
-      const kind = saved ? saved[1] as IdKind : identifiers.kinds.get(key) ?? knownKind;
-      if (!kind) return undefined;
       token = `${kind}${++identifiers.counts[kind]}`;
       identifiers.tokens.set(key, token);
+      if (!saved && !identifiers.kinds.has(number)) identifiers.kinds.set(number, kind);
     }
     const format = saved ? saved[3] : value.replace(/\d+/g, (digits) => `${digits.length}d`);
     return `<${token}${format ? `:${format}` : ""}>`;
@@ -223,7 +225,8 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     const declare = (value: string | undefined, kind: IdKind) => {
       if (!value || !numberPattern.test(value)) return;
       const key = numberKey(value);
-      if (!identifiers.kinds.has(key)) identifiers.kinds.set(key, kind);
+      const previous = identifiers.kinds.get(key);
+      identifiers.kinds.set(key, previous === undefined || previous === kind ? kind : null);
     };
     for (const element of elements) {
       const { localName: tag } = element;
@@ -259,7 +262,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     for (const element of elements) {
       if (isControl(element.localName) && !registrationElements.has(element)) continue;
       const objectId = objectNamePattern.exec(element.getAttribute("id") ?? "")?.[1];
-      declare(objectId, "id");
+      if (objectId && !identifiers.kinds.has(numberKey(objectId))) declare(objectId, "id");
     }
   }
 
@@ -325,7 +328,9 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     }
     if (page !== "unknown" && (!isControl(tag) || registration) && (name === "id" || name === "name" || name === "value")) {
       const objectId = objectNamePattern.exec(value)?.[1];
-      if (objectId && (name === "id" || identifiers.kinds.has(numberKey(objectId)))) return identifier(objectId, "id") ?? formToken(value);
+      if (objectId && (name === "id" || identifiers.kinds.has(numberKey(objectId)))) {
+        return identifier(objectId, name === "id" ? "id" : undefined) ?? formToken(value);
+      }
       if (name === "id" && value && !tokenSyntax.test(value)) return opaqueId(value);
     }
     return formToken(value);
