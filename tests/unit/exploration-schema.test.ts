@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createContext, Script } from "node:vm";
 import { describe, expect, test } from "vitest";
 import {
-  emptyExport, exportSpec, limits, parseExport, parseStructure, saturate, schemaWords, toJsonSchema, vocabulary,
+  emptyExport, exportSpec, limits, parseExport, parseStructure, saturate, schemaTestAccess, schemaWords, toJsonSchema, vocabulary,
   type ExplorationExportV3, type PageStructure,
 } from "../../src/shared/exploration-schema.js";
 
@@ -180,6 +180,24 @@ function integerMaxima(schema: unknown, path = "$"): { path: string; maximum: un
   return [...own, ...Object.entries(record).flatMap(([key, item]) => integerMaxima(item, `${path}.${key}`))];
 }
 const tooLarge = (schema: unknown) => integerMaxima(schema).filter(({ maximum }) => typeof maximum !== "number" || maximum > 999);
+
+describe("H2 forbiddenKeys", () => {
+  // Die echte Spec erklärt keines dieser Felder, dort weist schon `hasOwn(fields, key)` ab. Deshalb erklärt diese
+  // Test-Spec sie ausdrücklich (optional): Abgewiesen werden sie dann nur noch von der eigenen Prüfung forbiddenKeys.
+  const { parse, obj, optional, bool } = schemaTestAccess;
+  const declared = obj(Object.fromEntries([["ok", bool], ...["__proto__", "constructor", "prototype"].map((key) => [key, optional(bool)])]));
+
+  test("Test-Spec erklärt die Schlüssel wirklich als eigene Felder, ein Wert ohne sie wird angenommen", () => {
+    for (const key of ["__proto__", "constructor", "prototype"]) expect(Object.hasOwn(declared.fields, key), key).toBe(true);
+    expect(parse(declared, { ok: true })).toEqual({ ok: true, value: { ok: true } });
+  });
+
+  test.each(["__proto__", "constructor", "prototype"])("%s ist ein Fehler, auch wenn die Spec das Feld erklärt", (key) => {
+    const value: unknown = JSON.parse(`{"ok":true,${JSON.stringify(key)}:true}`);
+    expect(Object.hasOwn(value as object, key)).toBe(true);
+    expect(parse(declared, value)).toEqual({ ok: false, path: `$.${key}` });
+  });
+});
 
 describe("T2 Vokabular", () => {
   test("T2 statisch: jedes Ganzzahl-Maximum im JSON Schema ist ≤ 999, also höchstens 3 Stellen (D-096, D-105)", () => {

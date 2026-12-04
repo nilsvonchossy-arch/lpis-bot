@@ -91,7 +91,10 @@ test("Erkundungsexport v3: structureScript im Isolated World ergibt eine gültig
     const report = parseExport({ ...emptyExport, structures: [structure.value] });
     expect(report.ok).toBe(true);
     const json = JSON.stringify(report);
-    expect(json).not.toMatch(/TEST-SECRET|Beispiel Person|document\.title|invalid|4711|900001|7 \/ 9|03\.12\.2026/);
+    // H3 (PR-10, D-083 Auflage 2): jeder Marker einzeln, damit ein Treffer ihn benennt.
+    for (const marker of ["TEST-SECRET", "Beispiel Person", "document.title", "invalid", "4711", "900001", "7 / 9", "03.12.2026"]) {
+      expect(json, marker).not.toContain(marker);
+    }
     expect(structure.value.rows[0]).toMatchObject({
       forms: [{ prefix: { class: "WLADD" }, seedInput: true }], submits: [{ tag: "input", label: "eintragen" }],
       capacity: { counterFormat: true }, timestamp: { format: "ab-exact" },

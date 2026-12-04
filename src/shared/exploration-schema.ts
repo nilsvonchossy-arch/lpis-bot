@@ -301,6 +301,12 @@ function parse<S extends Spec>(spec: S, value: unknown): ParseResult<Infer<S>> {
   }
 }
 
+/**
+ * Nur für Tests (H2, PR-10): Mit der echten Spec deckt `hasOwn(fields, key)` die verbotenen Schlüssel schon ab. Damit
+ * die eigene Prüfung `forbiddenKeys` getrennt belegt werden kann, braucht der Test eine Spec, die solche Felder erklärt.
+ */
+export const schemaTestAccess = { parse, obj, optional, bool } as const;
+
 /** Prüft eine Seitenstruktur und liefert eine frische Kopie nur aus Spec-Feldern. */
 export const parseStructure = (value: unknown): ParseResult<PageStructure> => parse(structureSpec, value);
 /** Prüft den ganzen Export bzw. Zwischenstand; läuft vor jedem Schreiben (A2). */
