@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { chromium, expect, test } from "@playwright/test";
+import { chromium, expect, test } from "./riegel.js";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
 import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapter.js";

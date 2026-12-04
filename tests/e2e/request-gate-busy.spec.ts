@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { chromium, expect, test } from "@playwright/test";
+import { chromium, expect, test } from "./riegel.js";
 import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapter.js";
 import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { RequestGate } from "../../src/core/engine/request-gate.js";
