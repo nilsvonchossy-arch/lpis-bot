@@ -70,3 +70,49 @@ test("PR-04: Absturz nach Auslösen des Klicks im Adapter → Lauf bricht mit un
   expect(gate.stats).toMatchObject({ loads: 1, submits: 1, inWindow: 2 });
   expect(submit.clicks).toBe(1);
 });
+
+/** LB-40b R3: spätester Start am Navigationsaufruf, auch nach verzögerter Tab-Bereitstellung (LazyAdapter). */
+function countingPage(clock: JumpClock, gotoSeconds = 0) {
+  const { page } = pageWithSubmit();
+  const gotos: number[] = [];
+  (page as unknown as { goto: () => Promise<null> }).goto = async () => {
+    gotos.push(clock.time);
+    clock.advance(gotoSeconds);
+    return null;
+  };
+  return { page, gotos };
+}
+
+test("R3: mayStart false → keine Navigation, timeout late-start", async () => {
+  const clock = new JumpClock(1000, 0);
+  const { page, gotos } = countingPage(clock);
+  const adapter = new PlaywrightPageAdapter(page, undefined, "fake");
+  expect(await adapter.loadAndScan("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1", () => false)).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
+  expect(gotos).toHaveLength(0);
+});
+
+test("R3: Gate lässt kurz vor der Frist zu, Tab wird erst nach der Frist bereit → keine Navigation nach der Frist", async () => {
+  const clock = new JumpClock(1000, 0);
+  const { page, gotos } = countingPage(clock);
+  const inner = new PlaywrightPageAdapter(page, undefined, "fake");
+  // Wie LazyAdapter: erst auf den Tab warten (hier 2 s), dann den eigentlichen Ladeweg aufrufen.
+  const lazy = {
+    loadAndScan: async (url: string, mayStart?: () => boolean) => { clock.advance(2); return inner.loadAndScan(url, mayStart); },
+    scan: () => inner.scan(),
+    clickAndWait: (target: Parameters<typeof inner.clickAndWait>[0]) => inner.clickAndWait(target),
+  };
+  const gate = new RequestGate(lazy, clock);
+  const result = await gate.load("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1", 1001);
+  expect(result).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
+  expect(gotos).toHaveLength(0);
+});
+
+test("R3: fristgerecht gestartete Navigation darf später liefern", async () => {
+  const clock = new JumpClock(1000, 0);
+  const { page, gotos } = countingPage(clock, 5);
+  const gate = new RequestGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock);
+  const result = await gate.load("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1", 1001);
+  expect(gotos).toEqual([1000]);
+  expect(clock.time).toBeGreaterThan(1001);
+  expect(result.ok).toBe(true);
+});

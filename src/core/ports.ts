@@ -26,7 +26,12 @@ export interface Clock {
  * während einer läuft, wird nicht eingereiht, sondern sofort mit `busy` abgelehnt (L3, L5).
  */
 export interface PageAdapter {
-  loadAndScan(url: string): Promise<Result<PageSnapshot>>;
+  /**
+   * Lädt die Seite und liest sie. `mayStart` (R3, LB-W1-GP2): unmittelbar vor dem Navigationsaufruf geprüft, auch nach
+   * einer verzögerten Tab-Bereitstellung; liefert es false, wird nicht navigiert, sondern `timeout` (`late-start`)
+   * gemeldet. Eine fristgerecht gestartete Navigation darf ihr Ergebnis später liefern.
+   */
+  loadAndScan(url: string, mayStart?: () => boolean): Promise<Result<PageSnapshot>>;
   scan(): Promise<Result<PageSnapshot>>;
   /**
    * Echter DOM-Klick (L1) auf den Button der Zielzeile im aktuell geladenen Dokument, danach Warten auf

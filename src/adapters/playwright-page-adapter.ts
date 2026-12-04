@@ -44,8 +44,12 @@ export class PlaywrightPageAdapter implements PageAdapter {
     });
   }
 
-  loadAndScan(url: string): Promise<Result<PageSnapshot>> {
+  loadAndScan(url: string, mayStart?: () => boolean): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
+      // R3: spätester Start direkt am Navigationsaufruf (nach jeder Wartezeit davor, z. B. Tab-Bereitstellung).
+      if (mayStart && !mayStart()) {
+        return { ok: false, error: { code: "timeout", details: "late-start" } };
+      }
       this.base = sessionBaseOf(url);
       this.ownNavigations += 1;
       await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });

@@ -156,7 +156,8 @@ export class RequestGate {
       return braked;
     }
     this.started("load");
-    return this.page.loadAndScan(url);
+    // R3: Die Frist reicht bis zum Navigationsaufruf im Adapter (nach Zählern, Logger und Tab-Bereitstellung).
+    return Number.isFinite(deadline) ? this.page.loadAndScan(url, () => this.clock.now() < deadline) : this.page.loadAndScan(url);
   }
 
   /** Echter Klick über den Adapter (dort `checkClick` und frisches Urteil); zählt ins Budget (L3.1). */

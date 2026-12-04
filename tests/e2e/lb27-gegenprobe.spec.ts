@@ -37,7 +37,7 @@ class LazyAdapter implements PageAdapter {
     // Wird der Tab nie gebraucht, schließt der Test den Browser vorher; das ist kein Fehler des Falls.
     this.inner.catch(() => undefined);
   }
-  async loadAndScan(url: string) { return (await this.inner).loadAndScan(url); }
+  async loadAndScan(url: string, mayStart?: () => boolean) { return (await this.inner).loadAndScan(url, mayStart); }
   async scan() { return (await this.inner).scan(); }
   async clickAndWait(target: Parameters<PlaywrightPageAdapter["clickAndWait"]>[0]) { return (await this.inner).clickAndWait(target); }
 }
