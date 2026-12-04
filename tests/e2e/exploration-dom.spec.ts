@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { chromium, expect, test, type Browser } from "@playwright/test";
-import { inspectionScript } from "../../src/core/lpis/exploration-dom.js";
+import { inspectionWithObservationsScript, type InspectionWithObservations } from "../../src/core/lpis/exploration-dom.js";
 import type { Inspection } from "../../src/core/lpis/exploration-projection.js";
 
 // D-024: In-Page-Hülle im echten Chromium (Playwright 1.65.1) gegen synthetische Fixtures, ohne jsdom.
@@ -28,7 +28,7 @@ test.afterAll(async () => {
   await browser?.close();
 });
 
-async function inspectInApp(html: string, script = inspectionScript(html)) {
+async function inspectInApp(html: string, script = inspectionWithObservationsScript(html)) {
   const page = await browser.newPage();
   const appUrl = "https://platzhirsch-app.invalid/";
   const requests: string[] = [];
@@ -169,4 +169,18 @@ test("Gegenprobe: die Instrumentierung erkennt Klick, Submit und Netzanfragen", 
   const { observed, requests } = await inspectInApp("", misbehaving);
   expect(observed.events).toEqual(expect.arrayContaining(["click", "submit", "requestSubmit"]));
   expect(requests.length).toBeGreaterThan(0);
+});
+
+test("Aktionszellen erfassen nur Token in passivem Text und passiven spans", async () => {
+  const input = `<table><tr><td class="action">Abmeldung bis MARKER
+    <span>austragen</span><span onclick="alert(1)">WLDEL</span><span role="button">WLDEL</span>
+    <button><span>WLDEL</span></button><a href="/WLDEL">WLDEL</a></td><td class="action"><span>Neutral</span></td></tr></table>`;
+  const { result, observed, requests, urlBefore, urlAfter } = await inspectInApp(input);
+  expect((result as InspectionWithObservations).actionCells).toEqual([
+    [{ element: "text", token: "abmeld" }, { element: "span", token: "austrag" }], [],
+  ]);
+  expect(result.html).not.toContain("MARKER");
+  expect(observed.events).toEqual([]);
+  expect(requests).toEqual([]);
+  expect(urlBefore).toBe(urlAfter);
 });

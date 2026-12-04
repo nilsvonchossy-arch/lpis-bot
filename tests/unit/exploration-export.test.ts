@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -5,13 +6,14 @@ import { fileURLToPath } from "node:url";
 import { Script } from "node:vm";
 import { build } from "vite";
 import { expect, test, vi } from "vitest";
+import { inspectionWithObservationsScript } from "../../src/core/lpis/exploration-dom.js";
 import type { InspectElement, InspectNode } from "../../src/core/lpis/exploration-projection.js";
 import type { attachExploration as AttachExploration } from "../../src/main/exploration-electron.cjs";
-import type { ExplorationReport, ExplorationState } from "../../src/shared/exploration.js";
+import type { ExplorationCommand, ExplorationReport, ExplorationState } from "../../src/shared/exploration.js";
 
-type ExportHandler = (event: unknown, command: { action: "export" }) => Promise<ExplorationState>;
+type ExportHandler = (event: unknown, command: ExplorationCommand) => Promise<ExplorationState>;
 type RequestHandler = (
-  details: { url: string; method: string; resourceType: string },
+  details: { url: string; method: string; resourceType: string; webContentsId?: number },
   decide: (result: { cancel: boolean }) => void,
 ) => void;
 
@@ -20,12 +22,38 @@ const electron = {
   showSaveDialog: vi.fn<() => Promise<{ canceled: boolean; filePath: string }>>(),
   handle: vi.fn<(channel: string, handler: ExportHandler) => void>(),
   onBeforeRequest: vi.fn<(handler: RequestHandler) => void>(),
+  request: vi.fn<(options: { url: string }) => EventEmitter>(),
+  openLogin: vi.fn<(contents: EventEmitter) => void>(),
 };
 
+class LoginWindow extends EventEmitter {
+  readonly contentView = { addChildView() {} };
+  removeMenu() {}
+  getContentSize() { return [900, 720]; }
+  setTitle() {}
+  close() { this.emit("closed"); }
+}
+
+class LoginContents extends EventEmitter {
+  readonly id = 21;
+  setWindowOpenHandler() {}
+  isDestroyed() { return false; }
+  close() {}
+  async loadURL() { electron.openLogin(this); }
+}
+
+class LoginView {
+  readonly webContents = new LoginContents();
+  setBounds() {}
+}
+
 const electronModule = {
+  BrowserWindow: LoginWindow,
+  WebContentsView: LoginView,
   app: { getPath: electron.getPath },
   dialog: { showSaveDialog: electron.showSaveDialog },
   ipcMain: { handle: electron.handle },
+  net: { request: electron.request },
   session: {
     fromPartition: () => ({
       getUserAgent: () => "",
@@ -38,7 +66,7 @@ const electronModule = {
   },
 };
 
-async function loadExploration(): Promise<typeof AttachExploration> {
+async function loadExploration(clock: Pick<Performance, "now" | "timeOrigin"> = performance): Promise<typeof AttachExploration> {
   // Das Electron-Modul lokal als CommonJS bauen, da Vitest seine .cts-Datei nicht transformiert.
   const entry = fileURLToPath(new URL("../../src/main/exploration-electron.cts", import.meta.url));
   const bundled = await build({
@@ -60,6 +88,11 @@ async function loadExploration(): Promise<typeof AttachExploration> {
   const require = createRequire(import.meta.url);
   new Script(chunk.code).runInNewContext({
     URL,
+    Error,
+    performance: clock,
+    setTimeout,
+    clearTimeout,
+    Buffer,
     exports,
     require: (name: string) => name === "electron" ? electronModule : require(name),
   });
@@ -88,7 +121,7 @@ test("der fertige Export und der Zwischenstand maskieren alte Planwerte und unbe
   try {
     const html = '<form name="ea_stupl"></form><table class="b3k-data"><tbody>' +
       '<tr><td><a id="S900001"></a>PI</td><td>1 / 2</td><td>2</td></tr></tbody></table>';
-    const stored: ExplorationReport = {
+    const stored = {
       schemaVersion: 1,
       snapshots: [{ page: "plan", html }],
       pages: [{ page: "plan", result: "captured" }],
@@ -140,7 +173,7 @@ test("der fertige Export und der Zwischenstand maskieren alte Planwerte und unbe
     const run = electron.handle.mock.lastCall?.[1];
     expect(await run?.({ sender: webContents, senderFrame: mainFrame }, { action: "export" })).toMatchObject({
       result: "saved",
-      canProbeRestart: true,
+      canProbeRestart: false,
     });
     const exported: ExplorationReport = JSON.parse(await readFile(exportPath, "utf8"));
     expect(exported.snapshots[0].html).toContain('<table class="b3k-data"><tbody><tr>');
@@ -151,10 +184,115 @@ test("der fertige Export und der Zwischenstand maskieren alte Planwerte und unbe
     expect(exported.hosts).toHaveLength(2);
     expect(exported.hosts).toEqual(expect.arrayContaining([
       { host: "login.microsoftonline.com", allowed: true },
-      { host: "HOST-MASKIERT", allowed: false },
+      { host: "example.invalid", allowed: false },
     ]));
-    expect(JSON.parse(await readFile(reportPath, "utf8"))).toEqual(exported);
+    expect(JSON.parse(await readFile(reportPath, "utf8"))).toMatchObject({ report: { schemaVersion: 2, snapshots: exported.snapshots } });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("der Export hält Login und alle drei Proben ohne Rohwerte fest", async () => {
+  const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
+  try {
+    const root = "https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/";
+    const newRoot = "https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/NEW-SESSION/";
+    const tenant = "12345678-1234-4000-8000-0123456789ab";
+    const login = `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/authorize?login_hint=PRIVATE-QUERY`;
+    const alert = "Auf der Warteliste. PRIVATE-ALERT";
+    const output = join(directory, "export.json");
+    electron.getPath.mockReturnValue(directory);
+    electron.showSaveDialog.mockResolvedValue({ canceled: false, filePath: output });
+    electron.openLogin.mockImplementation((contents) => {
+      electron.onBeforeRequest.mock.lastCall?.[0](
+        { url: login, method: "GET", webContentsId: 21, resourceType: "mainFrame" },
+        vi.fn(),
+      );
+      contents.emit("did-navigate", {}, root, 200);
+    });
+    let tick = 2_000;
+    const timeOrigin = 1_798_000_000_000;
+    const mainFrame = {};
+    const webContents = {
+      mainFrame,
+      async executeJavaScriptInIsolatedWorld() {
+        return { html: "<div>⟨T:10-20,Aa⟩</div>", studyPlan: true, links: [], alerts: [alert], actionCells: [[{ element: "span", token: "abmeld" }], []] };
+      },
+    };
+    const attach = await loadExploration({ timeOrigin, now: () => tick });
+    const window = { webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0];
+    let target: string | undefined;
+    electron.request.mockImplementation(({ url }) => {
+      const request = new EventEmitter();
+      return Object.assign(request, {
+        setHeader() {},
+        abort() { request.emit("close"); },
+        end() {
+          tick += 12;
+          if (url.endsWith("/lpis") && target) {
+            request.emit("redirect", 302, "GET", target);
+          } else {
+            const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: { "content-type": "text/html" } });
+            request.emit("response", response);
+            response.emit("data", Buffer.from("<div>d</div>"));
+            response.emit("end");
+          }
+          request.emit("close");
+        },
+      });
+    });
+    attach(window);
+    const run = (command: ExplorationCommand) => electron.handle.mock.lastCall![1]({ sender: webContents, senderFrame: mainFrame }, command);
+    expect(await run({ action: "login", names: [] })).toMatchObject({ canProbeSilent: true });
+    attach(window);
+    target = newRoot;
+    tick = 62_000;
+    await run({ action: "restart" });
+    tick = 122_000;
+    await run({ action: "silent" });
+    tick = 2_222_024;
+    await run({ action: "idle" });
+    expect(await run({ action: "export" })).toMatchObject({ result: "saved" });
+    const json = await readFile(output, "utf8");
+    for (const marker of [tenant, "PRIVATE-QUERY", "PRIVATE-INSTANCE", "PRIVATE-SESSION", "NEW-SESSION", alert, "loginAtMs", "lastPathDigest", String(timeOrigin + 2000)]) {
+      expect(json).not.toContain(marker);
+    }
+    const exported: ExplorationReport = JSON.parse(json);
+    expect(exported.loginUrls).toContain("https://login.microsoftonline.com/TENANT/oauth2/v2.0/authorize?login_hint=WERT");
+    expect(exported.hosts).toContainEqual({ host: "login.microsoftonline.com", allowed: true });
+    expect(exported.observations).toEqual([{ snapshotIndex: 0, alerts: [{ category: "WAITLISTED", ruleId: "alert-waitlist" }], actionCells: [[{ element: "span", token: "abmeld" }], []] }]);
+    expect(exported.probes).toEqual({
+      restart: { result: "direct", minutesSinceLogin: 1, durationMs: 24, sessionPathChanged: true },
+      silent: { result: "direct", minutesSinceLogin: 2, durationMs: 24, sessionPathChanged: false },
+      idle: { result: "direct", minutesSinceLogin: 37, durationMs: 12, sessionPathChanged: false },
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Aktionsbeobachtung unterscheidet passiven Text und spans von interaktiven Elementen", () => {
+  const cells = [{}, {}].map((cell) => ({ contains: (node: object) => node !== cell }));
+  const node = (content: string, span: boolean, interactive: boolean) => {
+    const parent = {
+      nodeType: 1,
+      closest(selector: string): object | null {
+        if (selector === "td.action") return cells[0];
+        if (selector === "span") return span ? this : null;
+        return interactive ? this : null;
+      },
+    };
+    return { textContent: content, nodeType: 3, parentElement: parent };
+  };
+  const fragment = { childNodes: [], querySelectorAll: (selector: string) => selector === "td.action" ? cells : [] };
+  const document = {
+    createElement: () => ({ innerHTML: "", content: fragment }),
+    createTreeWalker(cell: object) {
+      const inputs = cell === cells[0] ? [node("Abmeldefrist MARKER", false, false), node("Austragen", true, false), node("WLDEL", true, true)] : [];
+      return { nextNode: () => inputs.shift() };
+    },
+  };
+  const inspection: unknown = new Script(inspectionWithObservationsScript("")).runInNewContext({ document, NodeFilter: { SHOW_TEXT: 4 } });
+  expect(inspection).toMatchObject({ actionCells: [[{ element: "text", token: "abmeld" }, { element: "span", token: "austrag" }], []] });
+  expect(JSON.stringify(inspection)).not.toContain("MARKER");
 });

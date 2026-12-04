@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { anonymize, anonymizeHost } from "../../src/main/exploration-anonymizer.js";
+import { anonymize, anonymizeHost, anonymizeLoginUrl, observeAlert, observeProbe } from "../../src/main/exploration-anonymizer.js";
 
 test("ersetzt Namen, Matrikelnummer, Mailadresse und beide Sessionsegmente", () => {
   const text = '<p>Beispiel Person (h00000001), demo@example.invalid</p><a href="/kdcs/DEMO-INSTANZ/DEMO-SESSION/DLVO?SPP=900001">';
@@ -41,10 +41,34 @@ test.each([
   ["LOGIN.MICROSOFTONLINE.COM", "login.microsoftonline.com"],
   ["short.wu.ac.at", "short.wu.ac.at"],
   ["logincdn.msauth.net", "logincdn.msauth.net"],
-  ["demo-person.example.invalid", "HOST-MASKIERT"],
-  ["demo-person.login.microsoftonline.com", "HOST-MASKIERT"],
-  ["login.microsoftonline.com.example.invalid", "HOST-MASKIERT"],
+  ["aadcdn.msftauthimages.net", "aadcdn.msftauthimages.net"],
+  ["catalog.wu.ac.at", "catalog.wu.ac.at"],
+  ["login.demo-person.example.co.uk", "example.co.uk"],
+  ["demo-person.example.invalid", "example.invalid"],
+  ["demo-person.login.microsoftonline.com", "microsoftonline.com"],
+  ["login.microsoftonline.com.example.invalid", "example.invalid"],
+  ["demo-person.sharepoint.com", "sharepoint.com"],
   ["127.0.0.1", "HOST-MASKIERT"],
 ])("maskiert Hostnamen für S-09 anhand bekannter Diensthosts (%s)", (host, expected) => {
   expect(anonymizeHost(host)).toBe(expected);
+});
+
+test("behält Login-Parameternamen und maskiert Tenant, Werte, Pfad, Fragment und Zugangsdaten", () => {
+  const guid = "12345678-1234-4000-8000-0123456789ab";
+  const url = `https://demo:pass@login.microsoftonline.com/${guid}/oauth2/v2.0/authorize/demo-person?login_hint=NAME%40example.invalid&state=MARKeR&state=2#SECRET`;
+  expect(anonymizeLoginUrl(url)).toBe("https://login.microsoftonline.com/TENANT/oauth2/v2.0/authorize/PFAD?login_hint=WERT&state=WERT&state=WERT");
+  expect(anonymizeLoginUrl("https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/")).toBe("https://lpis.wu.ac.at/kdcs/INSTANZ/SESSION/");
+  expect(anonymizeLoginUrl("data:text/plain,TEST")).toBeUndefined();
+});
+
+test("Proben geben Start und Dauer relativ aus und prüfen den Wechsel nur bei zwei bekannten Pfaden", () => {
+  const result = observeProbe("silent", 1_000_000, 1_135_000, 10.6, "old", "new");
+  expect(result).toEqual({ result: "silent", minutesSinceLogin: 2.25, durationMs: 11, sessionPathChanged: true });
+  expect(observeProbe("direct", 0, 0, 1, "same", "same").sessionPathChanged).toBe(false);
+  expect(observeProbe("expired", 0, 0, 1, "old", undefined).sessionPathChanged).toBe(false);
+});
+
+test("passive Alerts enthalten nur die Kategorie und die Regel-ID", () => {
+  expect(observeAlert("Auf der Warteliste. DEMO-ALERT")).toEqual({ category: "WAITLISTED", ruleId: "alert-waitlist" });
+  expect(observeAlert("DEMO-ALERT")).toEqual({ category: "UNCLEAR", ruleId: "alert-insufficient-evidence" });
 });

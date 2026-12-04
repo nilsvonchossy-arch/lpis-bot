@@ -1,16 +1,82 @@
+import { classify } from "../core/lpis/classify.js";
+import type { AlertObservation, ProbeObservation, ProbeResult } from "../shared/exploration.js";
 import { isKnownExplorationHost } from "./exploration-policy.js";
 
 const email = /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(?:@|%40|&#0*64;|&#x0*40;)[\p{L}\p{N}.-]+\.[\p{L}]{2,}/giu;
 const studentId = /(?<![\p{L}\p{N}])h?\d{7,8}(?![\p{L}\p{N}])/giu;
 const sessionPath = /\/kdcs\/[^/\s"'<>?#]+\/[^/\s"'<>?#]+(?=\/|[\s"'<>?#]|$)/giu;
+const tenant = /[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/i;
+const studentHost = /(?:^|\.)h?\d{7,8}(?:\.|$)/i;
+
+const reportConfig = {
+  publicHostSuffix: ".wu.ac.at",
+  // Häufige Mehrteil-Suffixe im Erkundungsumfeld. Bei unklaren Länder-Suffixen kürzer ausgeben.
+  multiPartSuffixes: new Set(["ac.at", "co.at", "or.at", "gv.at", "co.uk", "ac.uk", "org.uk", "com.au", "net.au", "co.nz", "co.jp", "com.br", "co.in"]),
+  privateSuffixes: new Set(["github.io", "azurewebsites.net", "sharepoint.com", "onmicrosoft.com", "vercel.app", "netlify.app", "pages.dev"]),
+  loginPathParts: new Set(["lpis", "lpispd", "common", "organizations", "consumers", "oauth2", "v2.0", "authorize", "login", "saml2", "wsfed", "GetCredentialType"]),
+};
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 export function anonymizeHost(value: string): string {
-  const host = value.toLowerCase();
-  return isKnownExplorationHost(host) ? host : "HOST-MASKIERT";
+  const host = value.toLowerCase().replace(/\.$/, "");
+  const labels = host.split(".");
+  const tld = labels.at(-1) ?? "";
+  if (labels.length < 2 || !/^[a-z]{2,}$/.test(tld) ||
+    !labels.every((label) => /^[a-z\d](?:[a-z\d-]*[a-z\d])?$/.test(label)) ||
+    /^(?:local|localhost|test|internal|onion)$/.test(tld)) {
+    return "HOST-MASKIERT";
+  }
+  if (!tenant.test(host) && !studentHost.test(host) && (isKnownExplorationHost(host) || host.endsWith(reportConfig.publicHostSuffix))) {
+    return host;
+  }
+  const suffix = labels.slice(-2).join(".");
+  if (reportConfig.privateSuffixes.has(suffix)) {
+    return suffix;
+  }
+  const domain = labels.slice(reportConfig.multiPartSuffixes.has(suffix) ? -3 : -2).join(".");
+  return tenant.test(domain) || studentHost.test(domain) || domain.endsWith(".wu.ac.at")
+    ? "HOST-MASKIERT" : domain;
+}
+
+export function anonymizeLoginUrl(value: string): string | undefined {
+  const url = URL.parse(value);
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
+    return undefined;
+  }
+  const path = url.pathname.replace(sessionPath, "/kdcs/INSTANZ/SESSION").split("/");
+  const sessionPrefix = path[1] === "kdcs" && path[2] === "INSTANZ" && path[3] === "SESSION";
+  const safePath = path.map((part, index) => {
+    if (!part || (sessionPrefix && index < 4) || reportConfig.loginPathParts.has(part)) return part;
+    return tenant.test(part) || part === "TENANT" ? "TENANT" : "PFAD";
+  }).join("/");
+  const names = Array.from(url.searchParams.keys(), (key) => {
+    const name = /^[a-z][a-z\d_.-]{0,63}$/i.test(key) && !tenant.test(key) && !/\d{7,}/.test(key) ? key : "PARAMETER";
+    return `${name}=WERT`;
+  });
+  return `${url.protocol}//${anonymizeHost(url.hostname)}${safePath}${names.length ? `?${names.join("&")}` : ""}`;
+}
+
+export function observeProbe(
+  result: ProbeResult, loginAtMs: number, startedAtMs: number, durationMs: number,
+  previousPath: string | undefined, currentPath: string | undefined,
+): ProbeObservation {
+  return {
+    result,
+    minutesSinceLogin: Math.round(Math.max(0, startedAtMs - loginAtMs) / 60) / 1000,
+    durationMs: Math.max(0, Math.round(durationMs)),
+    sessionPathChanged: previousPath !== undefined && currentPath !== undefined && previousPath !== currentPath,
+  };
+}
+
+export function observeAlert(alert: string): AlertObservation {
+  // Ein passiv gelesener Alert lässt sich keiner Zielzeile für eine Anmeldung zuordnen.
+  const result = classify({ alert, button: null, status: null, pageChanged: false });
+  return result.kind === "WAITLISTED"
+    ? { category: result.kind, ruleId: "alert-waitlist" }
+    : { category: "UNCLEAR", ruleId: "alert-insufficient-evidence" };
 }
 
 export function anonymize(value: string, names: readonly string[] = []): string {

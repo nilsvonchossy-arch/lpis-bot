@@ -3,17 +3,41 @@ export type Probe = "restart" | "silent" | "idle";
 export type ProbeResult = "direct" | "silent" | "manual-required" | "expired" | "unavailable";
 export type PageResult = "captured" | "not-found" | "blocked" | "unavailable";
 
+export interface ProbeObservation {
+  readonly result: ProbeResult;
+  readonly minutesSinceLogin: number;
+  readonly durationMs: number;
+  readonly sessionPathChanged: boolean;
+}
+
+export type AlertObservation =
+  | { readonly category: "WAITLISTED"; readonly ruleId: "alert-waitlist" }
+  | { readonly category: "UNCLEAR"; readonly ruleId: "alert-insufficient-evidence" };
+
+export interface ActionCellToken {
+  readonly token: "abmeld" | "austrag" | "wldel";
+  readonly element: "text" | "span";
+}
+
+export interface PageObservations {
+  readonly snapshotIndex: number;
+  readonly alerts: readonly AlertObservation[];
+  readonly actionCells: readonly (readonly ActionCellToken[])[];
+}
+
 export interface Snapshot {
   readonly page: ExplorationPage;
   readonly html: string;
 }
 
 export interface ExplorationReport {
-  readonly schemaVersion: 1;
+  readonly schemaVersion: 2;
   readonly snapshots: readonly Snapshot[];
   readonly pages: readonly { readonly page: ExplorationPage; readonly result: PageResult }[];
-  readonly probes: Readonly<Partial<Record<Probe, ProbeResult>>>;
+  readonly probes: Readonly<Partial<Record<Probe, ProbeObservation>>>;
   readonly hosts: readonly { readonly host: string; readonly allowed: boolean }[];
+  readonly loginUrls: readonly string[];
+  readonly observations: readonly PageObservations[];
 }
 
 export interface ExplorationState {
@@ -21,8 +45,8 @@ export interface ExplorationState {
   readonly probes: ExplorationReport["probes"];
   readonly hasReport: boolean;
   readonly canProbeRestart: boolean;
-  readonly idleSince: number | null;
-  readonly idleWaitMs: number;
+  readonly canProbeSilent: boolean;
+  readonly idleRemainingMs: number | null;
   readonly result?: "error" | "login-closed" | "saved" | "not-ready";
 }
 
