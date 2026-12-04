@@ -130,7 +130,10 @@ export async function runFireLoop(
     clicks += 1;
     job.onClick?.(verdict.lv);
     logger?.log("fire.click", { lv: verdict.lv, action: verdict.action, ok: after.ok });
-    // Eine Warteseite nach dem Klick hat das Gate schon ohne neues Laden abgewartet (L3.2).
+    // Liefert das Gate nach dem lokalen Warten noch BUSY, kann der Submit weiterhin verarbeitet werden (B7).
+    if (after.ok && after.value.kind === "BUSY") {
+      return { kind: "CLICK_REFUSED", lv: verdict.lv, reason: "click-outcome-unknown" };
+    }
     return after.ok ? handle(after.value, "click-response") : null;
   }
 

@@ -208,6 +208,18 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     expect(env.events).toContain("job.sink-failed");
   });
 
+  test("B7: BUSY über der Wartefrist nach dem Submit → UNCLEAR ohne Reload", async () => {
+    const env = setup({
+      load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }),
+      click: () => ({ ok: true, value: { kind: "BUSY" } }),
+    });
+    const report = await run(env, { page: { ...env.page, scan: async () => ({ ok: true, value: { kind: "BUSY" } }) } });
+    expect(report.state).toMatchObject({ phase: "UNCLEAR", clicksByGroup: { "9001": 1 } });
+    expect(report.fire).toMatchObject({ loads: 1, clicks: 1 });
+    expect(env.urls).toHaveLength(2); // Validierung und der erste Load in FIRING.
+    expect(env.codes()).toContain("job.click-outcome-unknown");
+  });
+
   test.each([
     ["synthetic-signature", "job.click-synthetic-signature"],
     ["click-outcome-unknown", "job.click-outcome-unknown"],
