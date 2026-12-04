@@ -100,5 +100,6 @@ Die Szenario-Tests stehen in [`tests/integration/fake-lpis-scenarios.test.ts`](.
 | S28 · Ladezeit 35 s | [S28.json](scenarios/S28.json) | `S28 Serververhalten und Sanftheit` |
 | S29 · Schlange H-A, Entscheidung beim Verarbeiten | [S29.json](scenarios/S29.json) | `S29 Serververhalten und Sanftheit` |
 | S30 · Schlange H-B, Entscheidung bei Ankunft | [S30.json](scenarios/S30.json) | `S30 Serververhalten und Sanftheit` |
+| S31 · Zeile nur mit Link (Anmeldung per Link statt Formular, D-054; App: früh erkennen und laut ablehnen, 0 POST, 0 Link-GET) | [S31.json](scenarios/S31.json) | `S31 Serververhalten und Sanftheit` |
 
-Die Grenzfälle für 15 und 16 Aufrufe, 120 Sekunden Keepalive-Abstand und überlappende Requests stehen in [`tests/unit/fake-lpis-gentleness.test.ts`](../tests/unit/fake-lpis-gentleness.test.ts).
+Die Grenzfälle für 15 und 16 Aufrufe, 15 GET + 1 POST (Z1), 120 Sekunden Keepalive-Abstand und überlappende Requests stehen in [`tests/unit/fake-lpis-gentleness.test.ts`](../tests/unit/fake-lpis-gentleness.test.ts).
