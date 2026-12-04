@@ -159,7 +159,7 @@ describe("Ursprungsprüfung an der Quelle von trip (D-037 b′, ersetzt Präzisi
       expect(sync.warnings).toContain("trip-default");
       expect(() => service.fireAt(100, sync, foreign)).not.toThrow();
     }
-    expect(notices.every((notice) => notice.warnings.includes("trip-default") && notice.visible.includes("trip-default"))).toBe(true);
+    expect(notices.every((notice) => notice.kind === "clock-warnings" && notice.warnings.includes("trip-default") && notice.visible.includes("trip-default"))).toBe(true);
     expect(events.filter((event) => event === "clock.trip-default")).toHaveLength(2);
   });
 });

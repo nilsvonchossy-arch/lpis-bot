@@ -1,0 +1,123 @@
+import { describe, expect, test } from "vitest";
+import { loadScenario, type MatrixScenario } from "../../fakelpis/scenario.js";
+import { runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
+import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
+
+/** AC-08: höchstens 15 Seitenaufrufe je Auftrag in den ersten 10 s (Sanftheitszähler des Fake-LPIS). */
+const acLoadLimit = 15;
+const latency = { normalMs: [20, 20], atOpeningMs: [20, 20], spikeSec: 0 };
+const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001", "9002"], waitlist: "firstChoice" };
+
+/**
+ * Öffnung auf voller Minute (Standardausrichtung, wie LPIS): Die Kursseite zeigt „ab …“ nur minutengenau, der
+ * JobRunner liest die Öffnung von dort. `exact` ergäbe eine Öffnung mitten in der Minute, die die Seite nicht zeigt.
+ */
+function scenario(id: string, overrides: Partial<MatrixScenario> = {}): MatrixScenario {
+  return { ...loadScenario(id), latency, ...overrides };
+}
+
+function run(h: ReturnType<typeof engineHarness>) {
+  return runJob(spec, { clock: h.clock, page: h.page, session: h.session, clockService: h.clockService, sink: h.sink, logger: h.logger });
+}
+
+function expectGentle(h: ReturnType<typeof engineHarness>) {
+  const report = h.fake.getGentleness();
+  expect(report.length).toBeGreaterThan(0);
+  for (const entry of report) {
+    expect(entry.jobPageLoadsFirst10s).toBeLessThanOrEqual(acLoadLimit);
+    expect(entry.maxConcurrentRequests).toBeLessThanOrEqual(1);
+    expect(entry.passed).toBe(true);
+  }
+}
+
+const codes = (h: ReturnType<typeof engineHarness>) =>
+  h.notices.flatMap((notice) => (notice.kind === "notify" ? [`${notice.level}:${notice.code}`] : []));
+const posts = (h: ReturnType<typeof engineHarness>) => h.fake.getRequests().filter((entry) => entry.method === "POST" && entry.path.includes("DLVO"));
+
+describe("JobRunner gegen den Fake-LPIS (Fake-Uhr, Speicherstreams)", () => {
+  test("S14: Session läuft in HOLDING ab → still neu anmelden, Kurs-URL ersetzen, weiter → REGISTERED", async () => {
+    const h = engineHarness(scenario("S14", { opensInSec: 400 }));
+    const report = await run(h);
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(report.phases).toEqual(expect.arrayContaining(["ARMED", "PREFLIGHT", "HOLDING", "NEEDS_ATTENTION", "FINAL_SYNC", "FIRING", "REGISTERED"]));
+    const attention = report.phases.indexOf("NEEDS_ATTENTION");
+    expect(report.phases.slice(attention, attention + 3)).toEqual(["NEEDS_ATTENTION", "PREFLIGHT", "HOLDING"]);
+    expect(codes(h)).toContain("alarm:job.attention.login");
+    expect(codes(h)).toContain("result:job.outcome.REGISTERED");
+    const sessions = new Set(h.fake.getRequests().map((entry) => entry.sessionId).filter(Boolean));
+    expect(sessions.size).toBeGreaterThanOrEqual(2);
+    expect(posts(h)).toHaveLength(1);
+    expect(h.notices).toContainEqual(expect.objectContaining({ kind: "job-finished", outcome: "REGISTERED", lv: "9001", alert: "Testanmeldung erfolgreich." }));
+    expectGentle(h);
+  });
+
+  test("S15: Re-Login nur interaktiv → Alarm, Login-Fenster, nach Nutzer-Login automatisch weiter → REGISTERED", async () => {
+    const h = engineHarness(scenario("S15", { opensInSec: 400 }));
+    let finished = false;
+    const running = run(h).finally(() => {
+      finished = true;
+    });
+    // Der Nutzer meldet sich bei jeder Aufforderung im Fenster an (S15: jeder Re-Login ist interaktiv).
+    let logins = 0;
+    for (let turn = 0; turn < 100_000 && !finished; turn++) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (h.session.current.phase === "INTERACTIVE_REQUIRED") {
+        const base = await h.userLogin();
+        expect(base).not.toBeNull();
+        h.session.userLoggedIn(base ?? "", h.clock.now());
+        logins += 1;
+      }
+    }
+    const report = await running;
+    expect(logins).toBeGreaterThanOrEqual(1);
+    expect(codes(h).filter((code) => code === "alarm:session.interactive-required")).toHaveLength(logins);
+    expect(codes(h)).toContain("alarm:session.show-login-window");
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(report.phases).toContain("NEEDS_ATTENTION");
+    expect(codes(h)).toContain("info:session.hide-login-window");
+    expect(posts(h)).toHaveLength(1);
+    expectGentle(h);
+  });
+
+  test("S16: Fremd-Login während FIRING → laut (Alarm), neu anmelden, weiter → REGISTERED", async () => {
+    const h = engineHarness(scenario("S16", { opensInSec: 400 }));
+    h.beforeNextClick(async () => {
+      // Ein zweiter Login woanders entwertet den Session-Pfad zwischen Scan und Klick.
+      await h.navigate("/lpis");
+    });
+    const report = await run(h);
+    expect(report.state.phase).toBe("REGISTERED");
+    const firing = report.phases.indexOf("FIRING");
+    expect(report.phases.slice(firing)).toEqual(["FIRING", "NEEDS_ATTENTION", "FIRING", "REGISTERED"]);
+    expect(codes(h)).toContain("alarm:job.attention.login");
+    // Der erste Klick ging an die entwertete Session und wurde vom Server umgeleitet; erst danach die Anmeldung.
+    const submitted = posts(h);
+    expect(submitted).toHaveLength(2);
+    expect(submitted[0]?.sessionId).not.toBe(submitted[1]?.sessionId);
+    expectGentle(h);
+  });
+
+  test("S23: bereits offen ohne ab-Zeitstempel → Jetzt anmelden: PREFLIGHT → FIRING sofort → REGISTERED", async () => {
+    const h = engineHarness(scenario("S23"));
+    const started = h.clock.now();
+    const report = await run(h);
+    expect(report.phases).toEqual(["READY", "PREFLIGHT", "FIRING", "REGISTERED"]);
+    expect(report.state).toMatchObject({ phase: "REGISTERED", immediate: true, opensAt: null });
+    expect(report.fire?.firstLoadLate).toBeLessThan(1);
+    expect(h.clock.now() - started).toBeLessThan(5);
+    expect(posts(h)).toHaveLength(1);
+    expectGentle(h);
+  });
+
+  test("S24: nur bis-Frist → keine Öffnung daraus; offen → Jetzt anmelden über Aktionslink und Bestätigung → REGISTERED", async () => {
+    const h = engineHarness(scenario("S24"));
+    const report = await run(h);
+    expect(report.phases).toEqual(["READY", "PREFLIGHT", "FIRING", "REGISTERED"]);
+    expect(report.state).toMatchObject({ phase: "REGISTERED", immediate: true, opensAt: null });
+    const course = h.fake.getRequests().filter((entry) => entry.path.includes("DLVO"));
+    expect(course.some((entry) => entry.path.includes("LV=9001"))).toBe(true);
+    expect(posts(h)).toHaveLength(1);
+    expect(report.fire?.clicks).toBe(2);
+    expectGentle(h);
+  });
+});

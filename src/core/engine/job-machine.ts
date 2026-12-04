@@ -43,6 +43,10 @@ export type AttentionReason =
   | "network"
   | "exception";
 
+export const attentionReasons: readonly AttentionReason[] = [
+  "login", "lv-missing", "layout", "opening-changed", "lpis-status", "clock", "network", "exception",
+];
+
 export type ValidationProblem = "plan-point-missing" | "no-groups" | "no-opening" | "plan-point-conflict";
 
 export interface JobState {

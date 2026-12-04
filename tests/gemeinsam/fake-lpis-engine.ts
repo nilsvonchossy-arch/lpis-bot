@@ -1,0 +1,212 @@
+import { createServer } from "node:http";
+import { createFakeLpis } from "../../fakelpis/server.js";
+import type { Scenario } from "../../fakelpis/scenario.js";
+import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
+import { ClockService } from "../../src/core/clock/clock-service.js";
+import { SessionManager } from "../../src/core/engine/session-manager.js";
+import { checkClick } from "../../src/core/lpis/click-guard.js";
+import { createCourseReader } from "../../src/core/lpis/course-page.js";
+import type { ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
+import { leftSession, sessionBaseOf } from "../../src/core/lpis/session-path.js";
+import type { EngineNotice, PageAdapter, Result, SessionPort, TimeTransport } from "../../src/core/ports.js";
+import { exchange, initialClientTime } from "./fake-lpis-http.js";
+import { elements, parseHtml, type TreeElement } from "./html-tree.js";
+import { JumpClock } from "./jump-clock.js";
+
+export const origin = "http://127.0.0.1";
+const pathOf = (url: string) => {
+  const parsed = new URL(url, origin);
+  return parsed.pathname + parsed.search;
+};
+
+/**
+ * Fake-Uhr-Integration (LB-15): Fake-LPIS über HTTP-Speicherstreams, Engine-Uhr und Server-Uhr sind dieselbe
+ * virtuelle Zeit. Der Seiten-Adapter folgt Redirects wie ein Browser (auch der stillen Login-Kette), löst echte
+ * Formulare und Links aus und erzwingt `checkClick`, Dokument-Token und „ein Aufruf zur Zeit“ wie der
+ * PlaywrightPageAdapter.
+ */
+export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab-1" }) {
+  const clock = new JumpClock(initialClientTime / 1000, 0.0001);
+  const fake = createFakeLpis({
+    scenario,
+    random: () => 0.5,
+    nowMs: () => clock.time * 1000,
+    sleep: async (ms) => clock.sleepUntil(clock.time + ms / 1000),
+  });
+  const server = createServer(fake.handleRequest);
+  const notices: EngineNotice[] = [];
+  const events: string[] = [];
+  const logger = { log: (event: string) => events.push(event) };
+
+  /** Folgt Redirects (303/302) und liefert Endadresse, Status und Text. */
+  async function navigate(target: string, method = "GET", body = "", headers: Record<string, string> = {}) {
+    let url = new URL(target, origin).href;
+    let verb = method;
+    let payload = body;
+    for (let hop = 0; hop < 10; hop++) {
+      const response = await exchange(server, pathOf(url), verb, payload, headers);
+      const location = response.headers.location;
+      if (response.status >= 300 && response.status < 400 && location) {
+        url = new URL(location, url).href;
+        verb = "GET";
+        payload = "";
+        continue;
+      }
+      return { url, status: response.status, body: response.body, date: response.headers.date };
+    }
+    throw new Error("Zu viele Redirects");
+  }
+
+  const reader = createCourseReader();
+  const jobHeaders = { "x-fake-job": job.id, "x-fake-tab": job.tab };
+  let beforeClick: (() => Promise<void>) | null = null;
+
+  class HttpPage implements PageAdapter {
+    private busy = false;
+    private nextId = 1;
+    private url = "";
+    private base: string | null = null;
+    private root: ReturnType<typeof parseHtml> | null = null;
+    private token: string | null = null;
+    private current: PageSnapshot | null = null;
+    private lastClicked: number | null = null;
+
+    loadAndScan(url: string) {
+      return this.exclusive(async () => {
+        this.base = sessionBaseOf(url);
+        await this.show(url);
+        return this.read();
+      });
+    }
+
+    scan() {
+      return this.exclusive(async () => this.read());
+    }
+
+    clickAndWait(target: ClickTarget) {
+      return this.exclusive(async () => {
+        const allowed = checkClick(this.current, this.lastClicked, target);
+        if (!allowed.ok) {
+          return allowed;
+        }
+        const hook = beforeClick;
+        beforeClick = null;
+        await hook?.();
+        const root = this.root;
+        if (!root || this.token === null) {
+          return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } } as const;
+        }
+        this.lastClicked = target.snapshotId;
+        const outcome = reader.click(root, target.lv, target.action, this.token, allowed.value.button);
+        const clicked = [...elements(root)].find((element) => element.clicked);
+        if (outcome !== "clicked" || !clicked) {
+          return { ok: false, error: { code: "invalid-state", details: outcome } } as const;
+        }
+        if (clicked.localName === "a") {
+          await this.show(new URL(clicked.getAttribute("href") ?? "", this.url).href);
+        } else {
+          let form: TreeElement | null = clicked.parent;
+          while (form && form.localName !== "form") {
+            form = form.parent;
+          }
+          if (!form) {
+            return { ok: false, error: { code: "invalid-state", details: "no-form" } } as const;
+          }
+          const fields = new URLSearchParams();
+          for (const input of elements(form)) {
+            if (input.localName === "input" && input.getAttribute("type") === "hidden" && input.hasAttribute("name")) {
+              fields.append(input.getAttribute("name") ?? "", input.getAttribute("value") ?? "");
+            }
+          }
+          if (clicked.hasAttribute("name")) {
+            fields.append(clicked.getAttribute("name") ?? "", clicked.getAttribute("value") ?? "");
+          }
+          const action = clicked.getAttribute("formaction") ?? form.getAttribute("action") ?? this.url;
+          await this.show(new URL(action, this.url).href, form.getAttribute("method")?.toUpperCase() ?? "GET", fields.toString());
+        }
+        return this.read();
+      });
+    }
+
+    private async show(url: string, method = "GET", body = "") {
+      const response = await navigate(url, method, body, jobHeaders);
+      this.url = response.url;
+      this.root = parseHtml(response.body);
+      this.token = null;
+    }
+
+    private read(): Result<PageSnapshot> {
+      if (!this.root || leftSession(this.url, this.base)) {
+        this.current = { kind: "LOGGED_OUT" };
+        return { ok: true, value: this.current };
+      }
+      const candidate = `doc-${this.nextId}`;
+      const token = reader.stamp(this.root, candidate);
+      const id = token === this.token && this.current?.kind === "GROUPS" ? this.current.snapshotId : this.nextId++;
+      this.token = token;
+      const scan = reader.scan(this.root);
+      const snapshot: PageSnapshot = scan.kind === "GROUPS" ? { ...scan, snapshotId: id } : scan;
+      this.current = snapshot;
+      return { ok: true, value: snapshot };
+    }
+
+    private async exclusive(run: () => Promise<Result<PageSnapshot>>): Promise<Result<PageSnapshot>> {
+      if (this.busy) {
+        return { ok: false, error: { code: "busy" } };
+      }
+      this.busy = true;
+      try {
+        return await run();
+      } finally {
+        this.busy = false;
+      }
+    }
+  }
+
+  const sessionPort: SessionPort = {
+    async check() {
+      return { ok: true, value: { kind: "UNKNOWN" } };
+    },
+    async silentLogin() {
+      const landed = await navigate("/lpis");
+      const base = sessionBaseOf(landed.url);
+      if (base) {
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: base, since: clock.now() } };
+      }
+      return landed.status === 200 && pathOf(landed.url).startsWith("/login/")
+        ? { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } }
+        : { ok: false, error: { code: "unavailable", details: String(landed.status) } };
+    },
+  };
+
+  const transport: TimeTransport = {
+    async measureHttpDate(probe) {
+      const t0 = clock.now();
+      const response = await exchange(server, probe.path, probe.method, "", {});
+      const t1 = clock.now();
+      const date = response.headers.date;
+      return date ? { ok: true, value: { t0, t1, server: Date.parse(date) / 1000 } } : { ok: false, error: { code: "io" } };
+    },
+    async measureNtp() {
+      return { ok: false, error: { code: "unavailable" } };
+    },
+  };
+
+  const sink = { report: (notice: EngineNotice) => notices.push(notice) };
+  const session = new SessionManager(sessionPort, sink, logger);
+  const clockService = new ClockService(clock, transport, clockProbeFor(`${origin}/`), [], logger, sink);
+  const page = new HttpPage();
+
+  return {
+    clock, fake, page, session, clockService, notices, events, logger, sink, navigate,
+    /** Einmaliger Eingriff unmittelbar vor dem nächsten Klick (z. B. Fremd-Login, S16). */
+    beforeNextClick(hook: () => Promise<void>) {
+      beforeClick = hook;
+    },
+    /** Der Nutzer meldet sich im sichtbaren Fenster an (interaktiv, S15); liefert den neuen Session-Pfad. */
+    async userLogin(): Promise<string | null> {
+      const landed = await navigate("/login/microsoft", "POST");
+      return sessionBaseOf(landed.url);
+    },
+  };
+}

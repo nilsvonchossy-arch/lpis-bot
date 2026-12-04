@@ -27,6 +27,8 @@ export interface FireReport {
   readonly firstLoadLate: number | null;
   /** Uhrwarnungen des Laufs (B8), damit sie mit dem Ergebnis angezeigt werden können. */
   readonly clockWarnings: readonly ClockWarning[];
+  /** Letztes gelesenes Gruppen-Dokument und ob es die Antwort auf einen Klick war (für classify, AC-09, LB-15). */
+  readonly last: { readonly snapshot: Groups; readonly afterClick: boolean } | null;
 }
 
 /** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
@@ -123,9 +125,10 @@ export async function runFireLoop(
   let loadsInWindow = 0;
   let clicks = 0;
   let firstLoadLate: number | null = null;
+  let last: FireReport["last"] = null;
   const report = (result: FireResult): FireReport => {
     logger?.log("fire.finished", { kind: result.kind, loads, clicks });
-    return { result, loads, clicks, firstLoadLate, clockWarnings: job.clockWarnings ?? [] };
+    return { result, loads, clicks, firstLoadLate, clockWarnings: job.clockWarnings ?? [], last };
   };
 
   /** Warteseite: dasselbe Dokument erneut lesen (kein Netz), bis die Tabelle steht oder `busyTimeout` abläuft. */
@@ -151,6 +154,10 @@ export async function runFireLoop(
     if (snapshot.kind !== "GROUPS") {
       return null;
     }
+    // Ein frisch geladenes Dokument; die Klickantwort (rekursiver Aufruf) ist schon als afterClick vermerkt.
+    if (last?.snapshot !== snapshot) {
+      last = { snapshot, afterClick: false };
+    }
     // B1/L5: Ein mehrdeutiger Button einer Wunschgruppe ist weder Erfolg noch Klickziel; laut abbrechen.
     const unclear = job.groups.find((lv) => snapshot.rowsByLv[lv]?.button?.ambiguous === true);
     if (unclear !== undefined) {
@@ -173,6 +180,11 @@ export async function runFireLoop(
       return { kind: "GAVE_UP" };
     }
     tries.set(target.lv, (tries.get(target.lv) ?? 0) + 1);
+    // Ein Aktionslink lädt per GET eine Bestätigungsseite (S24); das zählt wie ein Seitenaufruf ins Budget (L3).
+    const viaLink = typeof snapshot.rowsByLv[target.lv]?.button?.href === "string";
+    if (viaLink && clock.now() < job.fireAt + engineConfig.openingWindow) {
+      loadsInWindow += 1;
+    }
     const after = await page.clickAndWait({ snapshotId: snapshot.snapshotId, ...target });
     if (!after.ok && after.error.code === "invalid-state" && after.error.details === "stale-snapshot") {
       // Das Dokument hat sich seit dem Scan geändert, es wurde nicht geklickt (B2): neu laden, Versuch zählt nicht.
@@ -187,7 +199,14 @@ export async function runFireLoop(
     }
     clicks += 1;
     logger?.log("fire.click", { lv: target.lv, action: target.action, ok: after.ok });
-    return after.ok && after.value.kind === "GROUPS" ? settled(after.value.rowsByLv, job.groups) : null;
+    if (!after.ok || after.value.kind !== "GROUPS") {
+      return null;
+    }
+    last = { snapshot: after.value, afterClick: true };
+    const result = settled(after.value.rowsByLv, job.groups);
+    // Bestätigungsseite nach einem Aktionslink: im selben Versuch auf dem neuen Dokument weiter (begrenzt durch
+    // TRIES_PER_GROUP); nach einem Formular-Klick dagegen erst nach der Retry-Pause neu laden (L3).
+    return result ?? (viaLink ? handle(after.value) : null);
   }
 
   while (clock.now() < deadline) {
