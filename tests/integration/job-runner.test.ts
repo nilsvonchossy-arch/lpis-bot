@@ -125,6 +125,16 @@ describe("JobRunner gegen den Fake-LPIS (Fake-Uhr, Speicherstreams)", () => {
     expectGentle(h);
   });
 
+  test("D-054: unverändertes S24 mit Aktionslink → Link nie geklickt (0 POST, 0 Link-GET), Lauf endet laut", async () => {
+    const h = engineHarness(scenario("S24"));
+    const report = await run(h);
+    expect(report.state.phase).not.toBe("REGISTERED");
+    expect(posts(h)).toHaveLength(0);
+    expect(h.fake.getRequests().filter((entry) => entry.path.includes("LV=9001"))).toHaveLength(0);
+    expect(codes(h).some((code) => code.startsWith("alarm:"))).toBe(true);
+    expectGentle(h);
+  });
+
   test("D-048: kurze absolute TTL → Erneuerung schon bei FINAL_SYNC, POST ≤ +60 ms; ohne Prüfung käme die Erholung erst in FIRING", async () => {
     const outcome = async (sessionTtl: number) => {
       const h = engineHarness(scenario("S14", { opensInSec: 400, session: { ttlSec: 150, mode: "silent", expiry: "absolute" } }));

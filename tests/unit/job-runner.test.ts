@@ -9,6 +9,7 @@ import type { EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, Tim
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
 import { rowControl } from "../gemeinsam/row-control.js";
+import type { Classification } from "../../src/core/lpis/classify.js";
 
 const site = "https://lpis.fake.test";
 const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
@@ -223,12 +224,13 @@ describe("outcomeOf: Endzustand aus Feuer-Schleife und Zielzeile (K7-3, AC-09)",
   const base = { loads: 1, clicks: 1, firstLoadLate: 0, clockWarnings: [] };
   const report = (result: FireReport["result"], last: FireReport["last"] = null): FireReport => ({ ...base, result, last });
 
+  const settled = (kind: "REGISTERED" | "WAITLISTED", classification: Classification): FireReport["result"] => ({ kind, lv: "9001", classification });
   test.each([
-    ["REGISTERED nach Klick", report({ kind: "REGISTERED", lv: "9001" }, { snapshot: groups(2, "unregister", true, null, "Testanmeldung erfolgreich."), afterClick: true }), "REGISTERED"],
-    ["Abmeldebutton schon beim Laden → bereits angemeldet", report({ kind: "REGISTERED", lv: "9001" }, { snapshot: groups(1, "unregister", true, null), afterClick: false }), "ALREADY_REGISTERED"],
-    ["Warteliste", report({ kind: "WAITLISTED", lv: "9001" }, { snapshot: groups(2, "leave-waitlist", true, null, "Testeintrag auf der Warteliste."), afterClick: true }), "WAITLISTED"],
-    ["Fehlermeldung trotz Abmeldebutton → unklar", report({ kind: "REGISTERED", lv: "9001" }, { snapshot: groups(2, "unregister", true, null, "Anmeldung nicht möglich."), afterClick: true }), "UNCLEAR"],
-    ["ohne Dokument → unklar", report({ kind: "REGISTERED", lv: "9001" }), "UNCLEAR"],
+    ["Einstufung REGISTERED", report(settled("REGISTERED", { kind: "REGISTERED", alert: "ok" })), "REGISTERED"],
+    ["Einstufung ALREADY_REGISTERED", report(settled("REGISTERED", { kind: "ALREADY_REGISTERED", alert: null })), "ALREADY_REGISTERED"],
+    ["Einstufung WAITLISTED", report(settled("WAITLISTED", { kind: "WAITLISTED", alert: null, position: null })), "WAITLISTED"],
+    ["Einstufung UNCLEAR", report(settled("REGISTERED", { kind: "UNCLEAR", alert: "Anmeldung nicht möglich." })), "UNCLEAR"],
+    ["Einstufung NOT_REGISTERED_RETRY → unklar", report(settled("REGISTERED", { kind: "NOT_REGISTERED_RETRY", alert: null })), "UNCLEAR"],
     ["nie geöffnet", report({ kind: "NEVER_OPENED" }), "NEVER_OPENED"],
     ["aufgegeben", report({ kind: "GAVE_UP" }), "GAVE_UP"],
     ["Layout", report({ kind: "LAYOUT" }), "UNCLEAR"],
@@ -236,10 +238,5 @@ describe("outcomeOf: Endzustand aus Feuer-Schleife und Zielzeile (K7-3, AC-09)",
     ["ausgeloggt (letzter Ausweg)", report({ kind: "LOGGED_OUT" }), "UNCLEAR"],
   ] as const)("%s", (_name, fire, outcome) => {
     expect(outcomeOf(fire).outcome).toBe(outcome);
-  });
-
-  test("ein aktiver Anmeldebutton nach dem Klick zählt nie als Erfolg", () => {
-    const fire = report({ kind: "REGISTERED", lv: "9001" }, { snapshot: groups(2, "register", true, null), afterClick: false });
-    expect(outcomeOf(fire).outcome).toBe("UNCLEAR");
   });
 });

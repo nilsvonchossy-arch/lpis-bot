@@ -1,7 +1,11 @@
 import type { ClockWarning } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
-import type { GroupRow, PageSnapshot } from "../lpis/model.js";
+import type { Classification } from "../lpis/classify.js";
+import type { PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger, PageAdapter, Result } from "../ports.js";
+import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
+
+export { chooseTarget };
 
 export interface FireJob {
   readonly url: string;
@@ -14,7 +18,8 @@ export interface FireJob {
 }
 
 export type FireResult =
-  | { readonly kind: "REGISTERED" | "WAITLISTED"; readonly lv: string }
+  /** Zeile zeigt Fixplatz bzw. Warteliste; `classification` stammt aus `evaluateDocument` (AC-09, K1.2). */
+  | { readonly kind: "REGISTERED" | "WAITLISTED"; readonly lv: string; readonly classification: Classification }
   | { readonly kind: "NEVER_OPENED" | "GAVE_UP" | "LAYOUT" | "LOGGED_OUT" }
   /** Die Klicksperre (oder der In-Page-Klick) hat verweigert: sofort und laut abbrechen, nie wiederholen (L2, L5). */
   | { readonly kind: "CLICK_REFUSED"; readonly lv: string; readonly reason: string };
@@ -38,49 +43,6 @@ export function retryPause(sinceFire: number): number {
 }
 
 type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
-
-function settled(rows: Groups["rowsByLv"], groups: readonly string[]): FireResult | null {
-  for (const lv of groups) {
-    const button = rows[lv]?.button;
-    const action = button?.verdict === "forbidden" ? button.action : null;
-    if (action === "unregister") {
-      return { kind: "REGISTERED", lv };
-    }
-    if (action === "leave-waitlist") {
-      return { kind: "WAITLISTED", lv };
-    }
-  }
-  return null;
-}
-
-/** Gruppenwahl (04 §7, vereinfacht): erste Wunschgruppe mit Platz, sonst Warteliste der Erstwahl. */
-export function chooseTarget(
-  job: Pick<FireJob, "groups" | "waitlist">,
-  rows: Groups["rowsByLv"],
-  tries: ReadonlyMap<string, number>,
-): { readonly lv: string; readonly action: "register" | "waitlist" } | null {
-  const candidates = job.groups.filter((lv) => {
-    const row = rows[lv];
-    return row?.button?.verdict === "allowed" && row.button.enabled && (tries.get(lv) ?? 0) < engineConfig.triesPerGroup;
-  });
-  const seat = candidates.find((lv) => {
-    const row = rows[lv] as GroupRow;
-    return row.button?.action === "register" && (row.free === null || row.free > 0);
-  });
-  if (seat) {
-    return { lv: seat, action: "register" };
-  }
-  const first = job.groups[0];
-  if (job.waitlist === "firstChoice" && first !== undefined && candidates.includes(first) &&
-    rows[first]?.button?.action === "waitlist") {
-    return { lv: first, action: "waitlist" };
-  }
-  return null;
-}
-
-function allLocked(rows: Groups["rowsByLv"], groups: readonly string[]): boolean {
-  return groups.every((lv) => rows[lv]?.button?.verdict !== "allowed" || rows[lv]?.button?.enabled !== true);
-}
 
 /**
  * Zeitpunkt des nächsten Seitenaufrufs (L3, AC-08). Grundtakt `retryPause` ab Start des letzten Aufrufs. In den
@@ -144,70 +106,59 @@ export async function runFireLoop(
     return current;
   }
 
-  /** Behandelt ein gelesenes Dokument; liefert ein Ergebnis, wenn der Lauf endet. */
-  async function handle(snapshot: PageSnapshot): Promise<FireResult | null> {
-    if (snapshot.kind === "LOGGED_OUT") {
-      return { kind: "LOGGED_OUT" };
+  /**
+   * Behandelt ein gelesenes Dokument über die einzige Auswertung `evaluateDocument` (K1.2); liefert ein Ergebnis,
+   * wenn der Lauf endet. Kein eigener Weg zu einem Endzustand, auch nicht für die Klickantwort.
+   */
+  async function handle(snapshot: PageSnapshot, context: DocumentContext): Promise<FireResult | null> {
+    if (snapshot.kind === "GROUPS") {
+      last = { snapshot, afterClick: context === "click-response" };
     }
-    if (snapshot.kind === "NO_TABLE") {
-      return { kind: "LAYOUT" };
+    const verdict = evaluateDocument(snapshot, job, tries, context, clicks > 0);
+    logger?.log("fire.verdict", { context, kind: verdict.kind });
+    switch (verdict.kind) {
+      case "logged-out":
+        return { kind: "LOGGED_OUT" };
+      case "layout":
+        return { kind: "LAYOUT" };
+      case "busy":
+        return null;
+      case "settled":
+        return { kind: verdict.row, lv: verdict.lv, classification: verdict.classification };
+      case "refused":
+        // L2/L5: mehrdeutige Bedienung oder Anmeldung nur per Link (D-054) — laut abbrechen, nie klicken.
+        logger?.log("fire.refused", { lv: verdict.lv, reason: verdict.reason });
+        return { kind: "CLICK_REFUSED", lv: verdict.lv, reason: verdict.reason };
+      case "none":
+        return verdict.allLocked && clock.now() > job.fireAt + engineConfig.giveUpIfLocked ? { kind: "NEVER_OPENED" } : null;
+      case "target":
+        break;
     }
-    if (snapshot.kind !== "GROUPS") {
+    if (snapshot.kind !== "GROUPS" || context === "click-response") {
+      // Nach einem Klick nie im selben Durchlauf erneut klicken; erst nach der Retry-Pause neu laden (L1, L3).
       return null;
-    }
-    // Ein frisch geladenes Dokument; die Klickantwort (rekursiver Aufruf) ist schon als afterClick vermerkt.
-    if (last?.snapshot !== snapshot) {
-      last = { snapshot, afterClick: false };
-    }
-    // B1/L5: Ein mehrdeutiger Button einer Wunschgruppe ist weder Erfolg noch Klickziel; laut abbrechen.
-    const unclear = job.groups.find((lv) => snapshot.rowsByLv[lv]?.button?.verdict === "ambiguous");
-    if (unclear !== undefined) {
-      logger?.log("fire.ambiguous", { lv: unclear });
-      return { kind: "CLICK_REFUSED", lv: unclear, reason: "ambiguous-button" };
-    }
-    const done = settled(snapshot.rowsByLv, job.groups);
-    if (done) {
-      return done;
-    }
-    const target = chooseTarget(job, snapshot.rowsByLv, tries);
-    if (!target) {
-      return allLocked(snapshot.rowsByLv, job.groups) && clock.now() > job.fireAt + engineConfig.giveUpIfLocked
-        ? { kind: "NEVER_OPENED" }
-        : null;
     }
     // B6 (AC-08): Die Frist gilt auch unmittelbar vor dem Klick, nicht nur vor dem Laden.
     if (clock.now() >= deadline) {
-      logger?.log("fire.deadline-before-click", { lv: target.lv });
+      logger?.log("fire.deadline-before-click", { lv: verdict.lv });
       return { kind: "GAVE_UP" };
     }
-    tries.set(target.lv, (tries.get(target.lv) ?? 0) + 1);
-    // Ein Aktionslink lädt per GET eine Bestätigungsseite (S24); das zählt wie ein Seitenaufruf ins Budget (L3).
-    const viaLink = snapshot.rowsByLv[target.lv]?.button?.verdict === "link";
-    if (viaLink && clock.now() < job.fireAt + engineConfig.openingWindow) {
-      loadsInWindow += 1;
-    }
-    const after = await page.clickAndWait({ snapshotId: snapshot.snapshotId, ...target });
+    tries.set(verdict.lv, (tries.get(verdict.lv) ?? 0) + 1);
+    const after = await page.clickAndWait({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action });
     if (!after.ok && after.error.code === "invalid-state" && after.error.details === "stale-snapshot") {
       // Das Dokument hat sich seit dem Scan geändert, es wurde nicht geklickt (B2): neu laden, Versuch zählt nicht.
-      tries.set(target.lv, (tries.get(target.lv) ?? 1) - 1);
-      logger?.log("fire.click-stale", { lv: target.lv });
+      tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
+      logger?.log("fire.click-stale", { lv: verdict.lv });
       return null;
     }
     if (!after.ok && after.error.code === "invalid-state") {
       const reason = after.error.details ?? "invalid-state";
-      logger?.log("fire.click-refused", { lv: target.lv, action: target.action, reason });
-      return { kind: "CLICK_REFUSED", lv: target.lv, reason };
+      logger?.log("fire.click-refused", { lv: verdict.lv, action: verdict.action, reason });
+      return { kind: "CLICK_REFUSED", lv: verdict.lv, reason };
     }
     clicks += 1;
-    logger?.log("fire.click", { lv: target.lv, action: target.action, ok: after.ok });
-    if (!after.ok || after.value.kind !== "GROUPS") {
-      return null;
-    }
-    last = { snapshot: after.value, afterClick: true };
-    const result = settled(after.value.rowsByLv, job.groups);
-    // Bestätigungsseite nach einem Aktionslink: im selben Versuch auf dem neuen Dokument weiter (begrenzt durch
-    // TRIES_PER_GROUP); nach einem Formular-Klick dagegen erst nach der Retry-Pause neu laden (L3).
-    return result ?? (viaLink ? handle(after.value) : null);
+    logger?.log("fire.click", { lv: verdict.lv, action: verdict.action, ok: after.ok });
+    return after.ok ? handle(after.value, "click-response") : null;
   }
 
   while (clock.now() < deadline) {
@@ -219,11 +170,13 @@ export async function runFireLoop(
       loadsInWindow += 1;
     }
     logger?.log("fire.load", { dt: clock.now() - started, ok: loaded.ok, kind: loaded.ok ? loaded.value.kind : loaded.error.code });
+    let context: DocumentContext = "initial";
     if (loaded.ok && loaded.value.kind === "BUSY") {
       loaded = await waitWhileBusy(loaded);
+      context = "after-busy";
     }
     if (loaded.ok) {
-      const result = await handle(loaded.value);
+      const result = await handle(loaded.value, context);
       if (result) {
         return report(result);
       }

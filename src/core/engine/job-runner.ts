@@ -1,9 +1,9 @@
 import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
-import { classify, type Classification } from "../lpis/classify.js";
 import type { PageSnapshot } from "../lpis/model.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
+import { evaluateDocument } from "./evaluate-document.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
 import {
   initialJobState, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
@@ -67,15 +67,10 @@ export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string |
   switch (result.kind) {
     case "REGISTERED":
     case "WAITLISTED": {
-      const row = last?.snapshot.rowsByLv[result.lv];
-      const classified: Classification = classify({
-        alert: last?.snapshot.alert ?? null,
-        button: row?.button ? { action: row.button.action, enabled: row.button.enabled } : null,
-        status: null,
-        pageChanged: last?.afterClick ?? false,
-      });
-      const outcome: JobOutcome = classified.kind === "NOT_REGISTERED_RETRY" ? "UNCLEAR" : classified.kind;
-      return { outcome, lv: result.lv, alert: classified.alert };
+      // Die Einstufung stammt aus der einzigen Auswertung `evaluateDocument` (K1.2); hier nur Abbildung.
+      const { classification } = result;
+      const outcome: JobOutcome = classification.kind === "NOT_REGISTERED_RETRY" ? "UNCLEAR" : classification.kind;
+      return { outcome, lv: result.lv, alert: classification.alert };
     }
     case "NEVER_OPENED":
     case "GAVE_UP":
@@ -228,9 +223,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     }
     const scanned = await loadFresh();
     const snapshot = scanned.ok && scanned.value.kind === "GROUPS" ? scanned.value : null;
+    // „Jetzt anmelden“ nur, wenn die einzige Auswertung ein Klickziel findet (K1.2): offen, erlaubte aktive Bedienung.
     const openNow = snapshot !== null && snapshot.opensAt === null &&
-      spec.groups.some((lv) => snapshot.rowsByLv[lv]?.button?.enabled === true &&
-        (snapshot.rowsByLv[lv]?.button?.action === "register" || snapshot.rowsByLv[lv]?.button?.action === "waitlist"));
+      evaluateDocument(snapshot, spec, new Map(), "initial").kind === "target";
     if (snapshot?.openingRejected && (spec.opensAt ?? null) === null) {
       // D-047/L5: Ein nicht minutengenauer „ab …“-Wert wird nie gerundet, sondern laut gemeldet.
       logger?.log("job.opening-rejected", { text: snapshot.openingRejected });

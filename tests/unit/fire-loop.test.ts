@@ -59,7 +59,7 @@ describe("Feuer-Schleife", () => {
     const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
       (target) => ({ ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) }));
     const report = await runFireLoop(job, page, clock);
-    expect(report.result).toEqual({ kind: "REGISTERED", lv: "9001" });
+    expect(report.result).toMatchObject({ kind: "REGISTERED", lv: "9001" });
     expect(log.loadTimes[0]).toBeGreaterThanOrEqual(job.fireAt);
     expect(log.clicks).toEqual([{ snapshotId: 1, lv: "9001", action: "register" }]);
     expect(report).toMatchObject({ loads: 1, clicks: 1 });
@@ -72,7 +72,7 @@ describe("Feuer-Schleife", () => {
       const { page, log } = adapter(clock, () => ({ ok: true, value: groups(1, { "9002": [action, true, 0] }) }), () => {
         throw new Error("kein Klick erwartet");
       });
-      expect((await runFireLoop(job, page, clock)).result).toEqual({ kind, lv: "9002" });
+      expect((await runFireLoop(job, page, clock)).result).toMatchObject({ kind, lv: "9002", classification: { kind: kind === "REGISTERED" ? "ALREADY_REGISTERED" : "WAITLISTED" } });
       expect(log.clicks).toEqual([]);
     }
   });
@@ -82,7 +82,7 @@ describe("Feuer-Schleife", () => {
     const full = () => groups(1, { "9001": ["waitlist", true, 0], "9002": ["register", true, 0] });
     const { page, log } = adapter(clock, () => ({ ok: true, value: full() }),
       () => ({ ok: true, value: groups(2, { "9001": ["leave-waitlist", true, 0] }) }));
-    expect((await runFireLoop(job, page, clock)).result).toEqual({ kind: "WAITLISTED", lv: "9001" });
+    expect((await runFireLoop(job, page, clock)).result).toMatchObject({ kind: "WAITLISTED", lv: "9001" });
     expect(log.clicks[0]?.action).toBe("waitlist");
   });
 
@@ -255,8 +255,8 @@ describe("Feuer-Schleife", () => {
     expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "forbidden-action" });
     expect(report).toMatchObject({ loads: 1, clicks: 0 });
     expect(log.clicks).toHaveLength(1);
-    expect(events.map(({ event }) => event)).toEqual(["fire.load", "fire.click-refused", "fire.finished"]);
-    expect(events[1]?.data).toEqual({ lv: "9001", action: "register", reason: "forbidden-action" });
+    expect(events.map(({ event }) => event)).toEqual(["fire.load", "fire.verdict", "fire.click-refused", "fire.finished"]);
+    expect(events[2]?.data).toEqual({ lv: "9001", action: "register", reason: "forbidden-action" });
   });
 
   test("B2: veraltetes Dokument beim Klick → kein Klick gezählt, neu laden und im frischen Dokument klicken", async () => {
@@ -269,7 +269,7 @@ describe("Feuer-Schleife", () => {
         : { ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) };
     });
     const report = await runFireLoop({ ...job, groups: ["9001"] }, page, clock);
-    expect(report.result).toEqual({ kind: "REGISTERED", lv: "9001" });
+    expect(report.result).toMatchObject({ kind: "REGISTERED", lv: "9001" });
     expect(report).toMatchObject({ loads: 2, clicks: 1 });
     expect(log.clicks.map(({ snapshotId }) => snapshotId)).toEqual([1, 2]);
   });
