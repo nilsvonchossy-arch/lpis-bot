@@ -11,7 +11,7 @@ const studentHost = /(?:^|\.)h?\d{7,8}(?:\.|$)/i;
 const reportConfig = {
   publicHostSuffix: ".wu.ac.at",
   // Häufige Mehrteil-Suffixe im Erkundungsumfeld. Bei unklaren Länder-Suffixen kürzer ausgeben.
-  multiPartSuffixes: new Set(["ac.at", "co.at", "or.at", "gv.at", "co.uk", "ac.uk", "org.uk", "com.au", "net.au", "co.nz", "co.jp", "com.br", "co.in"]),
+  multiPartSuffixes: new Set(["ac.at", "co.at", "or.at", "gv.at", "co.uk", "ac.uk", "org.uk", "com.au", "net.au", "co.nz", "co.jp", "com.br", "co.in", "co.za"]),
   privateSuffixes: new Set(["github.io", "azurewebsites.net", "sharepoint.com", "onmicrosoft.com", "vercel.app", "netlify.app", "pages.dev"]),
   loginPathParts: new Set(["lpis", "lpispd", "common", "organizations", "consumers", "oauth2", "v2.0", "authorize", "login", "saml2", "wsfed", "GetCredentialType"]),
   loginQueryKeys: new Set([

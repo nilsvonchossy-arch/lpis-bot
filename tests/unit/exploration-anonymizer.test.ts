@@ -44,6 +44,8 @@ test.each([
   ["aadcdn.msftauthimages.net", "aadcdn.msftauthimages.net"],
   ["catalog.wu.ac.at", "catalog.wu.ac.at"],
   ["login.demo-person.example.co.uk", "example.co.uk"],
+  ["tenant.customer.co.za", "customer.co.za"],
+  ["co.za", "co.za"],
   ["demo-person.example.invalid", "example.invalid"],
   ["demo-person.login.microsoftonline.com", "microsoftonline.com"],
   ["login.microsoftonline.com.example.invalid", "example.invalid"],
