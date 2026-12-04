@@ -7,7 +7,7 @@ import { Script } from "node:vm";
 import { build } from "vite";
 import { expect, test, vi } from "vitest";
 import { inspectionWithObservationsScript } from "../../src/core/lpis/exploration-dom.js";
-import type { InspectElement, InspectNode } from "../../src/core/lpis/exploration-projection.js";
+import { beginProjectionExport, endProjectionExport, type InspectElement, type InspectNode } from "../../src/core/lpis/exploration-projection.js";
 import type { attachExploration as AttachExploration } from "../../src/main/exploration-electron.cjs";
 import type { ExplorationCommand, ExplorationReport, ExplorationState } from "../../src/shared/exploration.js";
 
@@ -151,6 +151,7 @@ test("der fertige Export und der Zwischenstand maskieren alte Planwerte und unbe
     const webContents = {
       mainFrame,
       async executeJavaScriptInIsolatedWorld(_world: number, scripts: readonly { code: string }[]) {
+        if ([beginProjectionExport, endProjectionExport].includes(scripts[0].code)) return undefined;
         const document = { createElement: (tag: string) => {
           expect(tag).toBe("template");
           return template;
@@ -300,6 +301,7 @@ test("Schema 2 projiziert auch gespeichertes HTML erneut und exportiert nur erla
     const webContents = {
       mainFrame,
       async executeJavaScriptInIsolatedWorld(_world: number, scripts: readonly { code: string }[]) {
+        if ([beginProjectionExport, endProjectionExport].includes(scripts[0].code)) return undefined;
         const template = { innerHTML: "", content: { childNodes: [element("p", {}, text(marker))] } };
         const document = { createElement: () => template };
         const result: unknown = new Script(scripts[0].code).runInNewContext({ document });

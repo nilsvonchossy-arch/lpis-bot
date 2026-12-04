@@ -95,7 +95,7 @@ for (const name of fixtures) {
     expect(result.html).toContain('onerror="⟨');
     expect(result.html).toContain('<iframe src="⟨');
     expect(result.html).toContain('<script>⟨');
-    expect(result.html).toMatch(/<form name="WLDEL_9001" method="[^"]+" action="⟨[^"]+" class="b3k_alert_content">/);
+    expect(result.html).toMatch(/<form name="(?:WLDEL_&lt;lv\d+&gt;|⟨[^⟩]+⟩)" method="[^"]+" action="⟨[^"]+" class="b3k_alert_content">/);
   });
 }
 
@@ -119,7 +119,7 @@ test("Offene LV: Formularstruktur bleibt, Seed und Freitext verschwinden", async
   const { result } = await inspectInApp(read("lv-offen"));
   expect(result.studyPlan).toBe(false);
   expect(result.links).toEqual([]);
-  expect(result.html).toContain('<form name="WLADD_9002"');
+  expect(result.html).toMatch(/<form name="other_&lt;lv\d+&gt;"/);
   expect(result.html).toContain('<input type="hidden" name="seed" value="⟨');
   expect(result.html).toContain('<input type="submit" value="eintragen">');
   expect(result.html).toContain('<div class="capacity_entry">19 / 25</div>');
@@ -131,13 +131,13 @@ test("Offene LV: Formularstruktur bleibt, Seed und Freitext verschwinden", async
 
 test("Gesperrte und gebuchte LVs erhalten Buttonzustand und Formularmerkmale", async () => {
   const { result: closed } = await inspectInApp(read("lv-gesperrt"));
-  expect(closed.html).toContain('<form name="LVA_9001" method="post" action="DLVO?SPP=900001">');
+  expect(closed.html).toContain('<form name="LVA_&lt;lv1&gt;" method="post" action="DLVO?SPP=900001">');
   expect(closed.html).toContain('<input type="submit" value="anmelden" disabled="">');
   expect(closed.html).toContain('<div class="capacity_entry">25 / 25</div>');
   expect(closed.html).toContain('<span>ab 03.12.2026 16:30</span>');
   const { result: booked } = await inspectInApp(read("lv-gebucht"));
   expect(booked.html).toContain('<td class="box active">');
-  expect(booked.html).toContain('<form name="WLDEL_9002" method="post" action="DLVO?SPP=900001">');
+  expect(booked.html).toMatch(/<form name="WLDEL_&lt;lv\d+&gt;" method="post" action="DLVO\?SPP=900001">/);
   expect(booked.html).toContain('<input type="submit" value="austragen">');
 });
 

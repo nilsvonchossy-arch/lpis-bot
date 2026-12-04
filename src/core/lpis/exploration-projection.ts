@@ -22,6 +22,10 @@ export interface Inspection {
   readonly links: readonly { readonly page: Exclude<ExplorationPage, "plan">; readonly href: string }[];
 }
 
+/** Die Zuordnung lebt nur während eines Rundgangs oder beim erneuten Projizieren eines Zwischenstands. */
+export const beginProjectionExport = "globalThis.__lpisProjectionIds = new Map(); void 0";
+export const endProjectionExport = "delete globalThis.__lpisProjectionIds; void 0";
+
 /**
  * Konservative Projektion fremden LPIS-HTMLs: liest nur, ruft keine Methode auf, die etwas auslöst
  * (kein click, kein submit), und erzeugt die Ausgabe als Zeichenkette.
@@ -30,6 +34,7 @@ export interface Inspection {
  * außerhalb ihres eigenen Rumpfs verwenden – keine Importe, keine Modulkonstanten.
  */
 export function createInspector(): { inspectFragment(fragment: InspectNode): Inspection } {
+  const identifierNames = (globalThis as { __lpisProjectionIds?: Map<string, number> }).__lpisProjectionIds ?? new Map<string, number>();
   const elementNode = 1;
   const textNode = 3;
   const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
@@ -61,7 +66,8 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   const inlineTextTags = new Set(["span", "b", "strong", "i", "em", "u", "small", "sub", "sup", "mark", "abbr", "time", "br"]);
   const titles = new Set(["Lehrveranstaltungsanmeldung", "Anzahl Warteliste", "aktuelle Wartelistenposition / Anzahl Wartelisteneinträge"]);
   const inputTypes = new Set(["text", "number", "hidden", "submit", "button", "password", "reset", "checkbox", "radio"]);
-  const formName = /^(?:ea_stupl|seed|(?:LVA|LVDEL|WLADD|WLDEL)\d{0,6}_\d{1,6})$/;
+  const signatureClasses = new Set(["LVA", "WLDEL", "LVDEL"]);
+  const signaturePattern = /^(?:([a-z]+)\d{0,6}_)?(\d{1,6}|<lv[1-9]\d*>)$/i;
   const routePattern = /^((?:https?:\/\/[^/?#\\]+)?\/kdcs\/[^/?#\\]+\/[^/?#\\]+\/|\/)?(DLVO|GP|Nummerneingabe)(?:\?([^#]*))?(?:#(.*))?$/i;
   const parameterNames = new Set(["SPP", "ASPP", "LV", "GP"]);
   const paddingPattern = /(?:^|;)\s*padding-left\s*:\s*(\d{1,3}px)\s*(?=;|$)/i;
@@ -140,6 +146,14 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     return next;
   }
 
+  function signature(value: string): string | undefined {
+    const match = signaturePattern.exec(value);
+    if (!match) return undefined;
+    const [, prefix = "", number] = match;
+    const kind = signatureClasses.has(prefix.toUpperCase()) ? prefix.toUpperCase() : "other";
+    return `${kind}_<lv${numberName(identifierNames, number)}>`;
+  }
+
   function attributeValue(element: InspectElement, name: string, value: string, page: Page): string {
     const tag = element.localName;
     if (name === "class") {
@@ -169,7 +183,9 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       }
       return projectReference(value) ?? formToken(value);
     }
-    if (page !== "unknown" && name === "name" && (tag === "form" || tag === "input" || tag === "button") && formName.test(value)) {
+    const registration = page === "course" || page === "exam";
+    if (name === "name" && ((page === "plan" && tag === "form" && value === "ea_stupl") ||
+      (registration && tag === "input" && value === "seed"))) {
       return value;
     }
     if (name === "type" && (tag === "input" || tag === "button") && inputTypes.has(value.toLowerCase())) {
@@ -178,9 +194,14 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     if (name === "disabled" && (tag === "input" || tag === "button" || tag === "select" || tag === "textarea" || tag === "option")) {
       return "";
     }
-    if (page !== "unknown" && name === "value" && (tag === "button" || (tag === "input" && /^(?:submit|button)$/i.test(element.getAttribute("type") ?? ""))) &&
+    const actionElement = tag === "button" || (tag === "input" && /^(?:submit|button)$/i.test(element.getAttribute("type") ?? ""));
+    if (registration && name === "value" && actionElement &&
       actionValues.has(normalize(value).toLowerCase())) {
       return normalize(value);
+    }
+    if (registration && (tag === "form" || tag === "button" || tag === "input") &&
+      (name === "name" || name === "id" || (name === "value" && actionElement))) {
+      return signature(value) ?? formToken(value);
     }
     return formToken(value);
   }
@@ -224,6 +245,8 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     // Zahlenpaare bedeuten nur in der Kapazitätsbox einer LV-Zeile Plätze. Plan und GP können Antritte enthalten.
     const visibleValue = (capacity && hasClass(node, "capacity_entry") && capacityPattern.test(wholeText)) ||
       (row && hasClass(node, "timestamp") && timestampPattern.test(wholeText)) ||
+      ((projection.page === "course" || projection.page === "exam") &&
+        (tag === "button" || (tag === "a" && row)) && actionValues.has(wholeText.toLowerCase())) ||
       (tag === "th" && projection.page !== "unknown" && (headers.has(wholeText.toLowerCase()) ||
         (projection.page === "course" && capacityHeaders.has(wholeText.toLowerCase()))));
     const children = Array.from(node.content?.childNodes ?? node.childNodes);

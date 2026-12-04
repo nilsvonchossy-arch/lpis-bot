@@ -6,6 +6,7 @@ import {
   type IncomingMessage, type IpcMainInvokeEvent, type Session,
 } from "electron";
 import { inspectionScript, inspectionWithObservationsScript, type Inspection, type InspectionWithObservations } from "../core/lpis/exploration-dom.js";
+import { beginProjectionExport, endProjectionExport } from "../core/lpis/exploration-projection.js";
 import { texts } from "../renderer/texte.js";
 import type { ExplorationCommand, ExplorationPage, ExplorationReport, ExplorationState, PageObservations, PageResult, Probe, ProbeResult } from "../shared/exploration.js";
 import { anonymizeHost, anonymizeLoginUrl, observeAlert, observeProbe } from "./exploration-anonymizer.js";
@@ -272,8 +273,18 @@ export function attachExploration(window: BrowserWindow): void {
     },
   };
 
+  async function withProjectionExport<T>(work: () => Promise<T>): Promise<T> {
+    await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: beginProjectionExport }]);
+    try {
+      return await work();
+    } finally {
+      await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: endProjectionExport }]);
+    }
+  }
+
   const ready = loaded.then(async (checkpoint) => {
-    const stored = await sanitizeStoredReport(checkpoint.report, transport.inspect);
+    const sanitize = () => sanitizeStoredReport(checkpoint.report, transport.inspect);
+    const stored = array(checkpoint.report.snapshots).length ? await withProjectionExport(sanitize) : await sanitize();
     for (const { host, allowed } of stored.hosts) {
       rememberHost(host, allowed);
     }
@@ -297,7 +308,7 @@ export function attachExploration(window: BrowserWindow): void {
 
   async function collectTour(root: string, names: readonly string[]): Promise<void> {
     const observations: PageObservations[] = [];
-    const tour = await runReadOnlyTour(root, names, {
+    const tour = await withProjectionExport(() => runReadOnlyTour(root, names, {
       ...transport,
       async inspect(html) {
         const inspection: InspectionWithObservations = await window.webContents.executeJavaScriptInIsolatedWorld(
@@ -312,7 +323,7 @@ export function attachExploration(window: BrowserWindow): void {
         }
         return inspection;
       },
-    });
+    }));
     report = { ...report, ...tour, probes: {}, observations: tour.snapshots.length ? observations : [] };
   }
 

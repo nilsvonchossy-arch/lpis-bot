@@ -1,5 +1,6 @@
+import { createContext, Script } from "node:vm";
 import { describe, expect, test } from "vitest";
-import { createInspector, type InspectElement, type InspectNode } from "../../src/core/lpis/exploration-projection.js";
+import { beginProjectionExport, createInspector, endProjectionExport, type InspectElement, type InspectNode } from "../../src/core/lpis/exploration-projection.js";
 import { runReadOnlyTour } from "../../src/main/exploration-tour.js";
 
 // Handgeschriebene Knoten mit der minimalen Sicht der Projektion (kein jsdom, D-024).
@@ -237,6 +238,38 @@ describe("Projektion", () => {
     expect(result.html).toContain("default-src 'none'; form-action 'none'; base-uri 'none'");
   });
 
+  test("projiziert dieselbe LV als Signaturklasse mit gemeinsamem Token über zwei Ansichten", () => {
+    const marker = "Mira Fiktiv";
+    const row = (...actions: InspectNode[]) => el("tr", {}, [
+      el("td", { class: "ver_id" }), el("td", { class: "capacity" }), el("td", { class: "action" }, actions),
+    ]);
+    const table = (...rows: InspectNode[]) => el("table", { class: "b3k-data" }, rows);
+    const outside = el("form", { name: "LVA12_7634", id: "LVA_7634" }, [table(row(
+      el("button", { type: "submit", name: "LVDEL_7634", value: "abmelden" }, [text("Abmelden")]),
+      el("input", { type: "submit", id: "WLDEL_7634", value: "WLDEL_7634" }),
+      el("input", { type: "hidden", name: "seed", value: "h87654321" }),
+    ), row(el("input", { type: "submit", name: "LVA_7634", value: "eintragen" })))]);
+    const inside = table(row(el("form", { name: "LVA_4825" })), row(el("form", { name: "WLADD_7634" }, [
+      el("input", { type: "submit", name: "7634", value: "Warteliste" }),
+      el("button", { type: "button", id: marker, value: marker }, [text(marker)]),
+    ])));
+    const context = createContext({ first: fragment(outside), second: fragment(inside) });
+    new Script(beginProjectionExport).runInContext(context);
+    const project = (key: string) => new Script(`(${createInspector.toString()})().inspectFragment(${key}).html`).runInContext(context) as string;
+    const first = project("first");
+    const second = project("second");
+    new Script(endProjectionExport).runInContext(context);
+    const token = "&lt;lv1&gt;";
+    expect(first).toContain(`<form name="LVA_${token}" id="LVA_${token}"><table`);
+    expect(first).toContain(`<button type="submit" name="LVDEL_${token}" value="abmelden">Abmelden</button>`);
+    expect(first).toContain(`<input type="submit" id="WLDEL_${token}" value="WLDEL_${token}">`);
+    expect(first.match(/<tr>.*?<\/tr>/g)?.map((line) => line.match(/type="submit"/g)?.length)).toEqual([2, 1]);
+    expect(second).toContain('<td class="action"><form name="LVA_&lt;lv2&gt;">');
+    expect(second).toContain(`<td class="action"><form name="other_${token}"><input type="submit" name="other_${token}" value="Warteliste">`);
+    expect((first + second).match(/&lt;lv1&gt;/g)).toHaveLength(8);
+    expect(first + second).not.toMatch(/7634|4825|h87654321|Mira Fiktiv|LVA12/);
+  });
+
   test("normalisiert die Planüberschrift in NFC und maskiert Zahlenpaare auch unter Plätze", () => {
     const result = plan(
       el("tr", {}, [el("th", {}, [el("span", {}, [text("Pla\u0308tze")])]), el("th", {}, [text("Note")])]),
@@ -335,8 +368,8 @@ describe("Nützlichkeit der synthetischen Erkundungs-Fixtures", () => {
       ]),
     ])]));
     for (const fragment of [
-      'href="DLVO?SPP=900001&amp;LV=9001"', '<form name="LVA_9001" action="DLVO?SPP=900001" method="post">',
-      '<button type="submit" name="LVA_9001" value="anmelden" disabled="">',
+      'href="DLVO?SPP=900001&amp;LV=9001"', '<form name="LVA_&lt;lv1&gt;" action="DLVO?SPP=900001" method="post">',
+      '<button type="submit" name="LVA_&lt;lv1&gt;" value="anmelden" disabled="">',
       'name="seed" value="⟨', 'class="box possible"', 'class="capacity_entry">19 / 25<',
       '<div class="timestamp"><span>ab 03.12.2026 16:30</span></div>',
     ]) {
