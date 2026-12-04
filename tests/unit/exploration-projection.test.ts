@@ -223,19 +223,39 @@ describe("Projektion", () => {
     expect(result.html).not.toMatch(/Person|Muster|h12345678|demo@example\.invalid|Privatfeld|m[iï]rafiktiv|xlink|data-lpis-tag/i);
   });
 
-  test("behält Formularaufbau auf unbekannter Seite und maskiert auch bekannte Aktionswerte", () => {
+  test("behält auf unbekannten Seiten nur feste Aktionsmerkmale und maskiert freie Werte", () => {
     const result = inspect(el("form", { class: "box", name: "WLDEL_9001", "data-note": "2" }, [
       el("input", { type: "hidden", name: "seed", value: "MusterSeed" }),
       el("input", { type: "password", name: "Muster", value: "Musterpasswort" }),
       el("input", { type: "submit", value: "abmelden", disabled: "Muster" }),
-      el("button", { onclick: "submit()", name: "LVDEL_9001", value: "abmelden" }, [text("Mustertext")]),
+      el("button", { onclick: "submit()", name: "LVDEL_9001", value: "abmelden" }, [text("abmelden Mustertext")]),
+      el("input", { type: "submit", name: "Vorname_WLDEL_9001", value: "Muster austragen" }),
     ]));
-    expect(result.html).toMatch(/<form class="box" name="⟨[^⟩]+⟩" data-attr1="⟨N:1-2⟩">/);
+    expect(result.html).toContain('<form class="box" name="WLDEL_&lt;lv1:4d&gt;" data-attr1="⟨N:1-2⟩">');
     expect(result.html).toMatch(/<input type="hidden" name="⟨[^⟩]+⟩" value="⟨/);
-    expect(result.html).toMatch(/<input type="submit" value="⟨[^⟩]+⟩" disabled="">/);
-    expect(result.html).toMatch(/<button onclick="⟨[^⟩]+⟩" name="⟨[^⟩]+⟩" value="⟨[^⟩]+⟩">⟨/);
-    expect(result.html).not.toMatch(/WLDEL_9001|LVDEL_9001|seed|abmelden|Muster|submit\(\)/);
+    expect(result.html).toContain('<input type="submit" value="abmelden" disabled="">');
+    expect(result.html).toMatch(/<button onclick="⟨[^⟩]+⟩" name="LVDEL_&lt;lv1:4d&gt;" value="abmelden">⟨/);
+    expect(result.html).toMatch(/<input type="submit" name="⟨[^⟩]+⟩" value="⟨[^⟩]+⟩">/);
+    expect(result.html).not.toMatch(/9001|seed|Vorname|Muster|austragen|>abmelden|submit\(\)/);
     expect(result.html).toContain("default-src 'none'; form-action 'none'; base-uri 'none'");
+  });
+
+  test.each(["LV", "Plan", "unbekannt"])("Fall 1 behält WLDEL und LVDEL auf %s vor der ID-Maske", (kind) => {
+    const forms = ["WLDEL", "LVDEL"].map((prefix, index) => el("form", {
+      name: `${prefix}_7634`, method: "post", action: "https://example.invalid/del", class: "b3k_alert_content",
+    }, [el("input", { type: "submit", name: `${prefix}_7634`, value: index === 0 ? "austragen" : "abmelden" })]));
+    const table = el("table", { class: "b3k-data" }, [el("tr", {}, [
+      el("td", { class: "ver_id" }, [el("a", { href: "#LV7634" }, [text("7634")])]),
+      el("td", { class: "capacity" }), el("td", { class: "action" }, kind === "LV" ? forms : []),
+    ])]);
+    const nodes = kind === "LV" ? [table] : kind === "Plan" ? [el("form", { name: "ea_stupl" }), table, ...forms] : forms;
+    const { html } = inspect(...nodes);
+    expect(html).toMatch(/<form name="(?:WLDEL_&lt;lv\d+:4d&gt;|⟨[^⟩]+⟩)" method="[^"]+" action="⟨[^"]+" class="b3k_alert_content">/);
+    for (const prefix of ["WLDEL", "LVDEL"]) {
+      expect(html).toMatch(new RegExp(`<form name="${prefix}_&lt;lv\\d+:4d&gt;"`));
+      expect(html).toMatch(new RegExp(`<input type="submit" name="${prefix}_&lt;lv\\d+:4d&gt;"`));
+    }
+    expect(html).not.toContain("7634");
   });
 
   test("projiziert dieselbe LV als Signaturklasse mit gemeinsamem Token über zwei Ansichten", () => {

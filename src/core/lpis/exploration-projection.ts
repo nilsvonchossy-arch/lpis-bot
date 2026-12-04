@@ -193,13 +193,15 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     return next;
   }
 
-  function signature(value: string): string | undefined {
+  function signature(value: string, registration: boolean): string | undefined {
+    if (value.endsWith("_") && signatureClasses.has(value.slice(0, -1).toUpperCase())) return value.toUpperCase();
     const match = signaturePattern.exec(value);
     if (!match) return undefined;
     const [, prefix = "", number] = match;
     const saved = tokenPattern.exec(number);
     if (!prefix && saved && saved[1] !== "lv") return undefined;
     const label = signatureClasses.has(prefix.toUpperCase()) ? prefix.toUpperCase() : "other";
+    if (label === "other" && !registration) return undefined;
     return `${label}_${identifier(number, "lv")}`;
   }
 
@@ -303,13 +305,12 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       return "";
     }
     const actionElement = tag === "button" || (tag === "input" && /^(?:submit|button)$/i.test(element.getAttribute("type") ?? ""));
-    if (registration && name === "value" && actionElement &&
-      actionValues.has(normalize(value).toLowerCase())) {
+    if (name === "value" && actionElement && actionValues.has(normalize(value).toLowerCase())) {
       return normalize(value);
     }
-    if (registration && (tag === "form" || tag === "button" || tag === "input") &&
+    if ((tag === "form" || tag === "button" || tag === "input") &&
       (name === "name" || name === "id" || (name === "value" && (actionElement || tag === "form")))) {
-      const signed = signature(value);
+      const signed = signature(value, registration);
       if (signed) return signed;
     }
     if (page !== "unknown" && (name === "id" || name === "name" || name === "value")) {
@@ -382,8 +383,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     // Zahlenpaare bedeuten nur in der Kapazitätsbox einer LV-Zeile Plätze. Plan und GP können Antritte enthalten.
     const visibleValue = (capacity && hasClass(node, "capacity_entry") && capacityPattern.test(wholeText)) ||
       (row && hasClass(node, "timestamp") && timestampPattern.test(wholeText)) ||
-      ((projection.page === "course" || projection.page === "exam") &&
-        (tag === "button" || (tag === "a" && row)) && actionValues.has(wholeText.toLowerCase())) ||
+      ((tag === "button" || tag === "a") && actionValues.has(wholeText.toLowerCase())) ||
       (tag === "th" && projection.page !== "unknown" && (headers.has(wholeText.toLowerCase()) ||
         (projection.page === "course" && capacityHeaders.has(wholeText.toLowerCase()))));
     const children = Array.from(node.content?.childNodes ?? node.childNodes);
