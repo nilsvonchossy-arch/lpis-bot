@@ -24,7 +24,7 @@ async function run(scenario: Parameters<typeof startFakeLpis>[0], groups: string
     await page.goto(`${fake.baseUrl}/lpis`, { waitUntil: "domcontentloaded" });
     const course = `${page.url()}DLVO?SPP=900001`;
     const clock = new EngineClock({ timeOrigin: performance.timeOrigin, now: () => performance.now() });
-    const report = await runFireLoop({ url: course, groups, fireAt: fake.opensAtMs / 1000 + 0.02, waitlist }, new RequestGate(new PlaywrightPageAdapter(page), clock), clock);
+    const report = await runFireLoop({ url: course, groups, fireAt: fake.opensAtMs / 1000 + 0.02, waitlist }, new RequestGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock), clock);
     return { report, requests: fake.getRequests(), gentleness: fake.getGentleness() };
   } finally {
     await browser.close();
@@ -69,7 +69,7 @@ test("D-043: Dauer-Navigation (jeder Klick trifft ein neues Dokument) → Server
     // Eigenständige Navigation am Adapter vorbei: Playwright beantwortet sie lokal, der Fake-LPIS sieht sie nie.
     let html = "";
     await page.route("**/zz-stale-*", (route) => route.fulfill({ status: 200, contentType: "text/html", body: html }));
-    const real = new PlaywrightPageAdapter(page);
+    const real = new PlaywrightPageAdapter(page, undefined, "fake");
     let navigations = 0;
     const adapter: PageAdapter = {
       loadAndScan: (url) => real.loadAndScan(url),

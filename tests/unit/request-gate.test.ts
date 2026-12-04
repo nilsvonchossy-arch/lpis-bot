@@ -171,7 +171,8 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
     expect((await gate.load("u")).ok).toBe(true);
     expect(gate.stats.loads).toBe(2);
     const other = new RequestGate(crashed.page, clock, undefined, () => fresh.page);
-    expect(await other.submit({ snapshotId: 1, lv: "9001", action: "register" })).toEqual({ ok: false, error: { code: "invalid-state", details: "stale-snapshot" } });
+    expect(await other.submit({ snapshotId: 1, lv: "9001", action: "register" })).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(other.stats.submits).toBe(1);
     expect(fresh.log.clicks).toHaveLength(0);
     expect(recreated).toBe(1);
   });

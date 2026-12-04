@@ -15,7 +15,7 @@ test("S27: falsch beschrifteter Abmeldebutton wird im Browser gesperrt, kein POS
     await page.goto(`${fake.baseUrl}/lpis`, { waitUntil: "domcontentloaded" });
     const course = `${page.url()}DLVO?SPP=900001`;
     await page.waitForTimeout(Math.max(0, fake.opensAtMs - Date.now()) + 300);
-    const adapter = new PlaywrightPageAdapter(page);
+    const adapter = new PlaywrightPageAdapter(page, undefined, "fake");
     const loaded = await adapter.loadAndScan(course);
     expect(loaded.ok && loaded.value.kind).toBe("GROUPS");
     if (!loaded.ok || loaded.value.kind !== "GROUPS") return;

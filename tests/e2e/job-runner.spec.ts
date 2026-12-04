@@ -53,7 +53,7 @@ async function run(id: "S14" | "S23", timeline?: JobTimeline) {
     const clockService = new ClockService(clock, transport, probe, [], undefined, sink);
     const report = await runJob(
       { id: "job-1", sppId: "900001", groups: ["9001", "9002"], waitlist: "firstChoice" },
-      { clock, page: new PlaywrightPageAdapter(page), session, clockService, sink, ...(timeline ? { timeline } : {}) },
+      { clock, page: new PlaywrightPageAdapter(page, undefined, "fake"), session, clockService, sink, ...(timeline ? { timeline } : {}) },
     );
     return { report, notices, requests: fake.getRequests(), gentleness: fake.getGentleness() };
   } finally {

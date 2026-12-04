@@ -36,10 +36,9 @@
         "action": "DLVO?SPP=900001"
       }
     },
-    "verdict": "allowed",
-    "action": "waitlist",
+    "verdict": "refused",
     "targetAction": "waitlist",
-    "refusal": null
+    "refusal": "unknown-signature"
   },
   {
     "name": "Value mit gemischter Schreibung und Leerraum",
@@ -57,10 +56,9 @@
         "action": "DLVO?SPP=900001"
       }
     },
-    "verdict": "allowed",
-    "action": "register",
+    "verdict": "refused",
     "targetAction": "register",
-    "refusal": null
+    "refusal": "unknown-signature"
   },
   {
     "name": "<button> ohne type mit Text anmelden ist ein Absende-Element",
@@ -74,10 +72,9 @@
         "action": "DLVO?SPP=900001"
       }
     },
-    "verdict": "allowed",
-    "action": "register",
+    "verdict": "refused",
     "targetAction": "register",
-    "refusal": null
+    "refusal": "unknown-signature"
   },
   {
     "name": "title gleich der Beschriftung widerspricht nicht",
@@ -115,10 +112,9 @@
         "name": "XYZ_9001"
       }
     },
-    "verdict": "allowed",
-    "action": "waitlist",
+    "verdict": "refused",
     "targetAction": "waitlist",
-    "refusal": null
+    "refusal": "unknown-signature"
   },
   {
     "name": "Deaktivierter Anmeldebutton wird nie ausgelöst",

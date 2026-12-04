@@ -4,7 +4,7 @@ import { checkClick } from "../../src/core/lpis/click-guard.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import { el, root, text, type FakeElement } from "../gemeinsam/dom-nodes.js";
 
-const reader = courseReader();
+const reader = courseReader("fake");
 
 /** Bedienung der Zeile laut Scan, wie sie der Adapter nach checkClick an den Klick weitergibt. */
 function buttonOf(doc: Parameters<typeof reader.scan>[0], lv: string) {
@@ -71,11 +71,11 @@ describe("Kursseite lesen", () => {
         form: [["name", "LVA_9001"]],
       },
     } });
-    expect(scan.rowsByLv["9002"]?.button).toMatchObject({ verdict: "allowed", action: "waitlist" });
+    expect(scan.rowsByLv["9002"]?.button).toMatchObject({ verdict: "refused", reason: "unknown-signature" });
     expect(scan.rowsByLv["9003"]?.button).toMatchObject({ verdict: "forbidden", action: "unregister" });
     expect(scan.rowsByLv["9004"]?.button).toMatchObject({ verdict: "forbidden", action: "leave-waitlist" });
     expect(scan.rowsByLv["9005"]?.button).toMatchObject({ verdict: "allowed", action: "register", label: "anmelden", enabled: false });
-    expect(scan.rowsByLv["9006"]).toMatchObject({ lv: "9006", free: null, button: { verdict: "allowed", action: "waitlist", label: "eintragen" } });
+    expect(scan.rowsByLv["9006"]).toMatchObject({ lv: "9006", free: null, button: { verdict: "refused", reason: "unknown-signature", label: "eintragen" } });
     expect(scan.rowsByLv["9007"]?.button).toMatchObject({ verdict: "link", action: "register", label: "anmelden", enabled: false });
     expect(scan.rowsByLv["9008"]?.button).toBeNull();
     expect(scan.rowsByLv["9009"]?.button).toBeNull();
@@ -103,7 +103,8 @@ describe("Echter Klick (L1/L2)", () => {
   test("klickt nur aktive, erlaubte Absende-Elemente; Links nie (D-054)", () => {
     expect(clickAs(page, "9001", "register", token)).toBe("clicked");
     expect(register.submit.clicks).toBe(1);
-    expect(clickAs(page, "9002", "waitlist", token)).toBe("clicked");
+    expect(clickAs(page, "9002", "waitlist", token)).toBe("refused");
+    expect(waitlist.submit.clicks).toBe(0);
     expect(clickAs(page, "9007", "register", token)).toBe("refused");
     expect(link.clicks).toBe(0);
   });
@@ -126,7 +127,7 @@ describe("Echter Klick (L1/L2)", () => {
   });
 
   test("In-Page-Skripte sind selbstenthalten (Leser und Urteils-Kit werden mitübertragen)", () => {
-    expect(courseScanScript("t")).toMatch(/^\(\(\) => \{ const reader = \(function createCourseReader\(kit\)[\s\S]*\(\(function createElementJudge\(\)[\s\S]*reader\.stamp\(document, "t"\)[\s\S]*\}\)\(\)$/);
+    expect(courseScanScript("t")).toMatch(/^\(\(\) => \{ const reader = \(function createCourseReader\(kit, mode[^)]*\)[\s\S]*\(\(function createElementJudge\(signatures[^)]*\)[\s\S]*reader\.stamp\(document, "t"\)[\s\S]*\}\)\(\)$/);
     expect(courseClickScript("9001", "register", "t", "9001/1/input", null)).toMatch(/\.click\(document, "9001", "register", "t", "9001\/1\/input", null\)$/);
   });
 });
@@ -177,6 +178,7 @@ describe("Frisches Urteil vor dem Klick (D-061 b)", () => {
   test("andere Element-Identität (Pfad) → changed, kein Klick", () => {
     const submit = el("input", { type: "submit", value: "anmelden" });
     const doc = cellWith(formWith("LVA_9001", submit));
+    buttonOf(doc, "9001");
     const token = reader.stamp(doc, "d");
     expect(reader.click(doc, "9001", "register", token, "9001/0/button", null).outcome).toBe("changed");
     expect(submit.clicks).toBe(0);
@@ -188,10 +190,25 @@ describe("Frisches Urteil vor dem Klick (D-061 b)", () => {
     const doc = cellWith(formWith("LVA_9001", submit));
     const checked = buttonOf(doc, "9001");
     const token = reader.stamp(doc, "d");
-    const tampered = cellWith(formWith("LVA_9001", el("input", { ...attrs, "data-x": "LVDEL" })));
-    reader.stamp(tampered, "d");
-    expect(clickAs(tampered, "9001", "register", "d", checked)).toBe("refused");
-    expect(clickAs(doc, "9001", "register", token, checked)).toBe("clicked");
+    Object.defineProperty(submit, "attributes", { value: [...submit.attributes, { name: "data-x", value: "LVDEL" }] });
+    expect(clickAs(doc, "9001", "register", token, checked)).toBe("refused");
+    expect(submit.clicks).toBe(0);
+  });
+
+  test("B8: identischer Ersatzknoten bleibt auch nach erneutem Scan desselben Dokuments changed", () => {
+    const attrs = { type: "submit", value: "anmelden" };
+    const original = el("input", attrs);
+    const replacement = el("input", attrs);
+    const children = [original];
+    const doc = cellWith(el("form", { name: "LVA_9001" }, children));
+    const run = (script: string): unknown => Function("document", `return (${script});`)(doc);
+    expect(run(courseScanScript("scanned"))).toMatchObject({ token: "scanned", scan: { kind: "GROUPS" } });
+    const checked = buttonOf(doc, "9001");
+    children[0] = replacement;
+    expect(buttonOf(doc, "9001")).toEqual(checked);
+    const result = run(courseClickScript("9001", "register", "scanned", checked?.path ?? "", checked?.facts ?? null));
+    expect(result).toEqual({ outcome: "changed", diff: [] });
+    expect([original.clicks, replacement.clicks]).toEqual([0, 0]);
   });
 });
 
@@ -238,5 +255,64 @@ describe("Zeilen-Urteil, deny wins (B1, L2)", () => {
     expect(checkClick(snapshot(formWith("LVA_9001", el("input", { type: "submit", value: "anmelden" }))), null, { snapshotId: 1, lv: "9001", action: "register" }).ok).toBe(true);
     expect(checkClick(snapshot(el("a", { href: "DLVO?LV=9001" }, [text("anmelden")])), null, { snapshotId: 1, lv: "9001", action: "register" }))
       .toEqual({ ok: false, error: { code: "invalid-state", details: "link-not-clickable" } });
+  });
+});
+
+describe("PR-04: Formular und Zeile gehören zur Klicksignatur", () => {
+  const table = (...rows: FakeElement[]) => el("table", { class: "b3k-data" }, rows);
+
+  test.each([null, "OTHER_9001"])("B1: Anmeldelabel ohne LVA-Aktionscode im Formular %s wird abgelehnt", (name) => {
+    const submit = el("button", { type: "submit" }, [text("anmelden")]);
+    const doc = root(table(row("9001", "3 / 25", el("form", name === null ? {} : { name }, [submit]))));
+    const token = reader.stamp(doc, "scan");
+    const checked = buttonOf(doc, "9001");
+    expect(checked).toMatchObject({ verdict: "refused", reason: "unknown-signature" });
+    expect(clickAs(doc, "9001", "register", token, checked)).toBe("refused");
+    expect(submit.clicks).toBe(0);
+  });
+
+  test("B2: zweiter Submit in einem anderen Formular derselben Zeile zählt auch mit neutralem Label", () => {
+    const first = form("LVA", "9001", "anmelden");
+    const second = el("form", {}, [el("button", {}, [text("Weiter")])]);
+    const doc = root(table(row("9001", "3 / 25", el("div", {}, [first.form, second]))));
+    expect(buttonOf(doc, "9001")).toMatchObject({ verdict: "ambiguous", reason: "multiple-submits" });
+    expect(clickAs(doc, "9001", "register", reader.stamp(doc, "scan"))).toBe("refused");
+    expect(first.submit.clicks).toBe(0);
+  });
+
+  test("B3: das Formular um die Tabelle wird auch für Links erfasst und verbietet den Klick", () => {
+    const link = el("a", { href: "DLVO?LV=9001" }, [text("anmelden")]);
+    const doc = root(el("form", { name: "WLDEL_9001" }, [table(row("9001", "3 / 25", link))]));
+    expect(buttonOf(doc, "9001")).toMatchObject({ verdict: "ambiguous", facts: { form: [["name", "WLDEL_9001"]] } });
+    expect(clickAs(doc, "9001", "register", reader.stamp(doc, "scan"))).toBe("refused");
+    expect(link.clicks).toBe(0);
+  });
+
+  test("B3: extern zugeordnetes Formular und verbotenes Formular um die Tabelle werden beide geprüft", () => {
+    const owner = el("form", { id: "registration", name: "LVA_9001" });
+    const submit = Object.assign(el("input", { form: "registration", type: "submit", value: "anmelden" }), { form: owner });
+    const plainRow = el("tr", {}, [
+      el("td", { class: "ver_id" }, [text("9001")]),
+      el("td", { class: "action" }, [submit]),
+    ]);
+    const doc = root(owner, el("form", { name: "WLDEL_9001" }, [table(plainRow)]));
+    expect(buttonOf(doc, "9001")).toMatchObject({
+      verdict: "ambiguous",
+      facts: { form: [["id", "registration"], ["name", "LVA_9001"]], ancestorFormAttrs: [["name", "WLDEL_9001"]] },
+    });
+    expect(clickAs(doc, "9001", "register", reader.stamp(doc, "scan"))).toBe("refused");
+    expect(submit.clicks).toBe(0);
+  });
+
+  test("B4: eine zweite LV-Zeile in anderer Tabelle sperrt die bekannte Signatur", () => {
+    const first = form("LVA", "9001", "anmelden");
+    const doc = root(table(row("9001", "3 / 25", first.form)), table(row("9001", "3 / 25", null)));
+    const snapshot = snapshotFromScan(reader.scan(doc), 1);
+    expect(snapshot).toMatchObject({ rowsByLv: { "9001": { ambiguous: "duplicate-lv", button: null } } });
+    expect(checkClick(snapshot, null, { snapshotId: 1, lv: "9001", action: "register" })).toMatchObject({
+      ok: false, error: { details: "ambiguous-button-text" },
+    });
+    expect(clickAs(doc, "9001", "register", reader.stamp(doc, "scan"))).toBe("refused");
+    expect(first.submit.clicks).toBe(0);
   });
 });
