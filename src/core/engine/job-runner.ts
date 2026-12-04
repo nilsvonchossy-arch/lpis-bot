@@ -223,8 +223,15 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           notify("alarm", "job.click-refused");
           finish("UNCLEAR", verdict.lv, null, clockWarnings);
           return "done";
-        default:
+        default: {
+          // B11: „recovered“ nur mit gefundener Zielzeile, sonst laut wie in der regulären Vorprüfung (lv-missing).
+          const page = loaded.value;
+          if (page.kind !== "GROUPS" || !spec.groups.some((lv) => page.rowsByLv[lv])) {
+            step({ type: "problem", reason: "lv-missing", details: page.kind === "GROUPS" ? null : page.kind });
+            return "failed";
+          }
           return step({ type: "recovered" }) ? "fire" : "failed";
+        }
       }
     }
     step({ type: "problem", reason: "login" });

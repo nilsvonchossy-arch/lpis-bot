@@ -339,6 +339,32 @@ describe("D-056: RECOVERING → FIRING", () => {
     expect(report.phases.slice(report.phases.indexOf("FIRING"))).toEqual(["FIRING", "NEEDS_ATTENTION", "RECOVERING", "FIRING", "REGISTERED"]);
   });
 
+  test.each([
+    ["Wunsch-LV fehlt", { ...groups(0, null, false, opensAt), rowsByLv: {} }],
+    ["Warteseite über die Frist", { kind: "BUSY" } as const],
+  ] as const)("B11: Mini-Vorprüfung ohne Zielzeile (%s) → NEEDS_ATTENTION lv-missing, kein Klick", async (_name, page) => {
+    let clicks = 0;
+    let loggedOut = false;
+    const env = setup({
+      load: (index, _url, now) => {
+        if (firingStarted(now) && !loggedOut) {
+          loggedOut = true;
+          return { ok: true, value: { kind: "LOGGED_OUT" } };
+        }
+        return { ok: true, value: loggedOut ? page : groups(index + 1, "register", false, opensAt) };
+      },
+      click: () => {
+        clicks += 1;
+        return { ok: true, value: groups(99, "unregister", true, opensAt) };
+      },
+    });
+    const report = await run(env);
+    expect(clicks).toBe(0);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "lv-missing", from: "FIRING" } });
+    expect(report.phases.slice(report.phases.indexOf("FIRING"))).toEqual(["FIRING", "NEEDS_ATTENTION", "RECOVERING", "NEEDS_ATTENTION"]);
+    expect(env.codes()).toContain("job.attention.lv-missing");
+  });
+
   test("Erholung scheitert (kein stiller Login) → laut NEEDS_ATTENTION, kein Klick", async () => {
     let clicks = 0;
     const env = setup({
