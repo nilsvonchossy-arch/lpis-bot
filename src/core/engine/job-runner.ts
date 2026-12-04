@@ -25,6 +25,8 @@ export interface JobTimeline {
   readonly preflightBefore: number;
   readonly keepaliveEvery: number;
   readonly finalSyncBefore: number;
+  /** Angenommene Session-Lebensdauer (Standard `engineConfig.sessionTtl`), für die Prüfung bei FINAL_SYNC (D-048). */
+  readonly sessionTtl?: number;
 }
 
 /** Was der JobRunner von der Uhr braucht; der Scheduler reicht eine geteilte Messung für alle Aufträge durch. */
@@ -288,6 +290,18 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       await clock.sleepUntil(finalSyncAt());
       if (!step({ type: "finalSyncDue" })) {
         return;
+      }
+      // D-048: kostenlose Prüfung ohne Request. Ist die Session älter als TTL − Marge (gemessen ab dem Login, also
+      // auch für absolute Abläufe sicher), erneuern wir sie jetzt, damit die Erholung nicht erst in FIRING nötig wird.
+      const current = session.current;
+      const ttl = timeline.sessionTtl ?? engineConfig.sessionTtl;
+      if (current.phase === "LOGGED_IN" && current.since !== null && clock.now() - current.since > ttl - engineConfig.sessionRenewMargin) {
+        logger?.log("job.session-renew", { age: clock.now() - current.since, ttl });
+        session.reportExpired();
+        if (!(await resolve())) {
+          step({ type: "problem", reason: "login" });
+          return;
+        }
       }
       sync = await clockService.measure();
       const last = await page.loadAndScan(url);
