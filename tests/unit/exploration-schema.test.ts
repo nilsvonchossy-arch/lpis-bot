@@ -10,7 +10,7 @@ import {
 
 const form = {
   placement: "inside-row", prefix: { source: "name", class: "other", other: { length: 5, classes: ["upper"], separator: "underscore", suffix: "digits", submitLabel: "eintragen" } },
-  method: "post", actionRoute: "DLVO", submits: 1, hiddenInputs: 2, seedInput: true,
+  numberMatch: "row-lv", method: "post", actionRoute: "DLVO", submits: 1, hiddenInputs: 2, seedInput: true,
 } as const;
 const structure: PageStructure = {
   page: "course", detected: "course",
@@ -24,12 +24,16 @@ const structure: PageStructure = {
     capacity: { cell: true, entry: true, entries: 1, counterFormat: true, waitlistCounter: true, cellLabel: "none", extraContent: false },
     timestamp: { present: true, format: "ab-exact" },
     forms: [form], formsTruncated: false,
-    submits: [{ tag: "input", type: "submit", label: "eintragen", labelSource: "value", ariaLabel: "absent", disabled: false, inForm: true, formPrefix: "other" }],
+    submits: [{
+      tag: "input", type: "submit", label: "eintragen", labelSource: "value", labelMatch: "exact", ariaLabel: "absent", ariaLabelMatch: "none",
+      onclick: false, disabled: false, inForm: true, formPrefix: "other",
+    }],
     submitsTruncated: false, linkAction: false,
+    scriptedControls: { onclick: 1, roleButton: 1, labels: ["anmelden", "other"] },
     actionCellTokens: [{ token: "abmeld", element: "span" }], actionCellTokensTruncated: false,
   }],
   rowsTruncated: false,
-  outsideForms: [{ ...form, placement: "outside", prefix: { source: "name", class: "WLDEL" } }], outsideFormsTruncated: false,
+  outsideForms: [{ ...form, placement: "outside", prefix: { source: "name", class: "WLDEL" }, numberMatch: "no-row-lv" }], outsideFormsTruncated: false,
 };
 const sample: ExplorationExportV3 = {
   ...emptyExport,

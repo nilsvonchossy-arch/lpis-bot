@@ -52,6 +52,7 @@ export const limits = {
   formsPerRow: 4,
   submitsPerRow: 4,
   actionCellTokens: 8,
+  scriptedLabels: 8,
   outsideForms: 20,
   alerts: 8,
   structures: 6,
@@ -98,6 +99,10 @@ export const vocabulary = {
   submitTypes: ["submit", "button", "image", "reset", "none", "other"],
   labelSources: ["text", "value", "none"],
   actionTokens: ["abmeld", "austrag", "wldel"],
+  /** V2 (D-102): Endziffern von name/id des Formulars gegen die LV der Zeile, verglichen in der Seite. */
+  numberMatches: ["row-lv", "other-digits", "no-digits", "no-row-lv"],
+  /** N2 (D-102): exakter Allowlist-Treffer oder erst nach NFC, trim, lower, Leerraum zusammengefasst. */
+  labelMatches: ["exact", "normalized", "none"],
   actionTokenElements: ["text", "span"],
 } as const;
 
@@ -116,6 +121,7 @@ const prefixShape = obj({
 const formStructure = obj({
   placement: enumOf(v.placements),
   prefix: obj({ source: enumOf(v.prefixSources), class: enumOf(v.prefixClasses), other: optional(prefixShape) }),
+  numberMatch: enumOf(v.numberMatches),
   method: enumOf(v.methods),
   actionRoute: enumOf(v.routes),
   submits: small,
@@ -128,7 +134,10 @@ const submitStructure = obj({
   type: enumOf(v.submitTypes),
   label: enumOf(v.labels),
   labelSource: enumOf(v.labelSources),
+  labelMatch: enumOf(v.labelMatches),
   ariaLabel: enumOf(v.ariaLabels),
+  ariaLabelMatch: enumOf(v.labelMatches),
+  onclick: bool,
   disabled: bool,
   inForm: bool,
   formPrefix: enumOf(v.prefixClasses),
@@ -148,6 +157,8 @@ const rowStructure = obj({
   submits: arr(submitStructure, limits.submitsPerRow),
   submitsTruncated: bool,
   linkAction: bool,
+  /** V1 (D-102): skriptgesteuerte Bedienelemente der Zeile, ohne die schon in submits[] erfassten. */
+  scriptedControls: obj({ onclick: small, roleButton: small, labels: arr(enumOf(v.labels), limits.scriptedLabels, true) }),
   actionCellTokens: arr(obj({ token: enumOf(v.actionTokens), element: enumOf(v.actionTokenElements) }), limits.actionCellTokens),
   actionCellTokensTruncated: bool,
 });

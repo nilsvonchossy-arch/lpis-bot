@@ -135,6 +135,8 @@ function rawValues(node: InspectNode, values = new Set<string>()): Set<string> {
 const allowedHits = new Set<string>([
   // Tag- und Attributnamen, die zugleich Schema-Schlüssel oder Enum-Werte sind
   "a", "input", "class", "name", "type", "value", "href", "method", "disabled", "source",
+  // LB-33-N1: Attributname `onclick` ist Schema-Schlüssel (V1), `button` (type/role) ist Enum-Wert von tag/type
+  "onclick", "button",
   // Klassen- und Formularwerte, die das Schema als feste Wörter kennt
   "capacity", "timestamp", "post", "submit", "DLVO", "WLDEL",
   // Beschriftungen aus der Allowlist
@@ -172,11 +174,23 @@ const fakeRows: CourseRow[] = [
   { lv: "4716", free: 9, capacity: 25, waiting: null, actionLink: true, form: grant("anmelden") },
 ];
 const opening = Date.UTC(2026, 11, 3, 15, 30);
+/** LB-33-N1 (D-102): V1 skriptgesteuerte Elemente, V2 fremde Formularnummer, N2 Beschriftung nur normalisiert. */
+const n1Page = `<table class="b3k-data"><tbody>
+  <tr><td class="ver_id"><a href="#LV4711">4711</a></td><td class="capacity"><div class="capacity_entry">3 / 25</div></td>
+    <td class="action"><form name="LVA_4711" method="post" action="DLVO?SPP=900001"><input type="submit" value="anmelden"></form>
+      <button type="button" onclick="geheim('MARKER-ONCLICK-4711')">Details Mira</button>
+      <span role="button">anmelden</span><div onclick="MARKER-DIV()">Mira Fiktiv</div></td></tr>
+  <tr><td class="ver_id"><a href="#LV4712">4712</a></td><td class="capacity"></td>
+    <td class="action"><form name="LVA_4799" method="post"><input type="submit" value="  anmelden  " aria-label="ANMELDEN"></form></td></tr>
+  <tr><td class="ver_id"><a href="#LV4713">4713</a></td><td class="capacity"></td>
+    <td class="action"><form name="LVA_x"><button>Anmelden</button></form></td></tr>
+</tbody></table><form name="WLDEL_4711"><button type="submit">abmelden</button></form>`;
 const fakePages = [
   { name: "Fake ab", html: courseMarkup(planPoint, fakeRows, opening, false, false) },
   { name: "Fake bis", html: courseMarkup(planPoint, fakeRows, opening, true, false, "Sie stehen auf der Warteliste, Mira Fiktiv.", opening + 3_600_000) },
   { name: "Fake Plan", html: studyPlanPage([{ sppId: "900001", type: "PI", name: "Demo Planpunkt" }] as never, "studium_731") },
   { name: "Fake BUSY", html: busyPage(3) },
+  { name: "N1 V1/V2/N2", html: n1Page },
 ];
 
 // ---------- Proben aus PR-07 (P1, P3) und PR-06 ----------
@@ -271,10 +285,30 @@ describe("Collector und Schema (LB-33)", () => {
     }
   });
 
-  test.each(Object.entries(pr07))("T4 PR-07-Probe %s: Schema gültig, kein Rohwert", (name, node) => {
+  test("LB-33-N1 T5: V1 scriptedControls und onclick, V2 numberMatch, N2 labelMatch/ariaLabelMatch", () => {
+    const { structure, json } = fromHtml(n1Page);
+    const [first, second, third] = structure.rows;
+    // V1: button type=button onclick neben der Signatur steht in submits[] (mit onclick), span role=button und div onclick nicht.
+    expect(first.submits.map((submit) => [submit.tag, submit.type, submit.label, submit.onclick])).toEqual([
+      ["input", "submit", "anmelden", false], ["button", "button", "other", true],
+    ]);
+    expect(first.scriptedControls).toEqual({ onclick: 1, roleButton: 1, labels: ["anmelden", "other"] });
+    expect(second.scriptedControls).toEqual({ onclick: 0, roleButton: 0, labels: [] });
+    // V2: eigene Nummer, andere Nummer, keine Ziffern, Formular außerhalb einer Zeile.
+    expect([first, second, third].map((row) => row.forms[0].numberMatch)).toEqual(["row-lv", "other-digits", "no-digits"]);
+    expect(structure.outsideForms[0].numberMatch).toBe("no-row-lv");
+    // N2: exakt, Leerraum, Großschreibung (Text und aria-label).
+    expect(first.submits[0]).toMatchObject({ labelMatch: "exact", ariaLabelMatch: "none" });
+    expect(second.submits[0]).toMatchObject({ label: "anmelden", labelMatch: "normalized", ariaLabel: "anmelden", ariaLabelMatch: "normalized" });
+    expect(third.submits[0]).toMatchObject({ label: "anmelden", labelMatch: "normalized", labelSource: "text" });
+    expect(first.submits[1].labelMatch).toBe("none");
+    expect(json).not.toMatch(/MARKER|geheim|Mira|Details|4711|4799|4712/);
+  });
+
+  test.each([...Object.entries(pr07), ["n1Page", parseHtml(n1Page)] as const])("T4 PR-07-Probe %s: Schema gültig, kein Rohwert", (name, node) => {
     const { structure, json } = structureOf(fragmentOf([node]));
     expect(vocabularyViolations(structure)).toEqual([]);
-    for (const marker of pr07Markers) expect(json, `${name}: ${marker}`).not.toContain(marker);
+    for (const marker of [...pr07Markers, "MARKER", "geheim", "4799"]) expect(json, `${name}: ${marker}`).not.toContain(marker);
   });
 
   test("T4 PR-07-Proben: die erwarteten Strukturbefunde", () => {
@@ -286,7 +320,8 @@ describe("Collector und Schema (LB-33)", () => {
     expect(structureOf(fragmentOf([pr07.zeitMitTab])).structure.rows[0].timestamp).toEqual({ present: true, format: "ab-exact" });
     expect(structureOf(fragmentOf([pr07.skriptinhalt])).structure).toMatchObject({ counts: { scripts: 1 }, rows: [] });
     expect(structureOf(fragmentOf([pr07.fremdesFormular])).structure.outsideForms).toEqual([{
-      placement: "outside", prefix: { source: "name", class: "WLDEL" }, method: "none", actionRoute: "none", submits: 1, hiddenInputs: 0, seedInput: false,
+      placement: "outside", prefix: { source: "name", class: "WLDEL" }, numberMatch: "no-row-lv", method: "none", actionRoute: "none",
+      submits: 1, hiddenInputs: 0, seedInput: false,
     }]);
     const alert = structureOf(fragmentOf([pr07.alertFormular]));
     expect(alert.structure.outsideForms[0]).toMatchObject({ prefix: { class: "WLDEL" }, actionRoute: "other", method: "post" });

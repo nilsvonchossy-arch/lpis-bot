@@ -73,6 +73,12 @@ export function createStructureCollector(vocab: Vocabulary, limit: Limits): { co
     return labelWords.has(normalized) ? normalized as LabelClass : "other";
   }
 
+  /** N2: Trifft der Rohwert die Allowlist zeichengenau oder erst normalisiert? Exportiert wird nur das Enum. */
+  function labelMatch(value: string | null): Vocabulary["labelMatches"][number] {
+    if (value === null || labelClass(value) === "other" || labelClass(value) === "empty") return "none";
+    return labelWords.has(value) ? "exact" : "normalized";
+  }
+
   function linkPage(link: InspectElement, href: string): Exclude<ExplorationPage, "plan"> | null {
     const text = textOf(link).trim();
     if (link.getAttribute("title") === "Lehrveranstaltungsanmeldung") return "course";
@@ -183,12 +189,21 @@ export function createStructureCollector(vocab: Vocabulary, limit: Limits): { co
       return match ? routeNames[match[1].toLowerCase()] ?? "other" : "other";
     }
 
-    function formStructure(form: InspectElement, placement: FormStructure["placement"]): FormStructure {
+    /** V2: Endziffern von name bzw. id gegen die LV der Zeile, in der Seite verglichen; nur das Enum verlässt sie. */
+    function numberMatch(form: InspectElement, rowLv: string | null): Vocabulary["numberMatches"][number] {
+      if (rowLv === null) return "no-row-lv";
+      const digits = /(\d+)$/.exec(form.getAttribute("name") || form.getAttribute("id") || "")?.[1];
+      if (digits === undefined) return "no-digits";
+      return digits.replace(/^0+(?=\d)/, "") === rowLv ? "row-lv" : "other-digits";
+    }
+
+    function formStructure(form: InspectElement, placement: FormStructure["placement"], rowLv: string | null = null): FormStructure {
       const inside = descendants(form);
       const method = (form.getAttribute("method") ?? "").trim().toLowerCase();
       return {
         placement,
         prefix: prefixOf(form),
+        numberMatch: numberMatch(form, rowLv),
         method: method === "" ? "none" : method === "get" || method === "post" ? method : "other",
         actionRoute: routeOf(form.getAttribute("action")),
         submits: cap(inside.filter(isSubmit).length, limit.small),
@@ -211,7 +226,11 @@ export function createStructureCollector(vocab: Vocabulary, limit: Limits): { co
         type: !element.hasAttribute("type") ? "none" : type === "submit" || type === "button" || type === "image" || type === "reset" ? type : "other",
         label,
         labelSource: label === "empty" ? "none" : fromValue ? "value" : "text",
+        labelMatch: labelMatch(raw),
         ariaLabel: element.hasAttribute("aria-label") ? labelClass(element.getAttribute("aria-label")) : "absent",
+        ariaLabelMatch: labelMatch(element.getAttribute("aria-label")),
+        // V1: nur ob das Attribut vorhanden ist; sein Inhalt wird nie gelesen.
+        onclick: element.hasAttribute("onclick"),
         disabled: element.hasAttribute("disabled"),
         inForm: form !== undefined,
         formPrefix: form ? prefixOf(form).class : "none",
@@ -357,12 +376,19 @@ export function createStructureCollector(vocab: Vocabulary, limit: Limits): { co
 
       const forms: FormStructure[] = [];
       const wrapping = kind === "course-row" ? formOf.get(row) : row;
-      if (wrapping) forms.push(formStructure(wrapping, kind === "course-row" ? "wraps-row" : "inside-row"));
+      const rowLv = kind === "course-row" ? lv : null;
+      if (wrapping) forms.push(formStructure(wrapping, kind === "course-row" ? "wraps-row" : "inside-row", rowLv));
       for (const element of inside) {
-        if (tag(element) === "form" && element !== wrapping) forms.push(formStructure(element, "inside-row"));
+        if (tag(element) === "form" && element !== wrapping) forms.push(formStructure(element, "inside-row", rowLv));
       }
       for (const element of [wrapping, ...inside]) if (element && tag(element) === "form") rowForms.add(element);
       const submitElements = inside.filter(isSubmitCandidate);
+      const captured = new Set(submitElements.slice(0, limit.submitsPerRow));
+      const scripted = (kind === "course-row" ? [row, ...inside] : inside).filter((element) => !captured.has(element) && !opaqueTags.has(tag(element)));
+      const withOnclick = scripted.filter((element) => element.hasAttribute("onclick"));
+      const roleButtons = scripted.filter((element) => (element.getAttribute("role") ?? "").trim().toLowerCase() === "button");
+      const scriptedLabels = new Set([...withOnclick, ...roleButtons].map((element) =>
+        labelClass(tag(element) === "input" ? element.getAttribute("value") : textOf(element))));
       const tokens = kind === "course-row" ? actionCellTokens(row) : [];
       const references = kind === "course-row" ? lvReferences(row, cells, lv) : { references: 0, places: [] };
       return {
@@ -381,6 +407,11 @@ export function createStructureCollector(vocab: Vocabulary, limit: Limits): { co
         submits: submitElements.slice(0, limit.submitsPerRow).map(submitStructure),
         submitsTruncated: submitElements.length > limit.submitsPerRow,
         linkAction: inside.some(isActionLink) && !inside.some(isSubmit),
+        scriptedControls: {
+          onclick: cap(withOnclick.length, limit.small),
+          roleButton: cap(roleButtons.length, limit.small),
+          labels: vocab.labels.filter((label) => scriptedLabels.has(label)).slice(0, limit.scriptedLabels),
+        },
         actionCellTokens: tokens.slice(0, limit.actionCellTokens),
         actionCellTokensTruncated: tokens.length > limit.actionCellTokens,
       };
