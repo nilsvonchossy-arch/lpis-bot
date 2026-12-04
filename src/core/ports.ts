@@ -88,13 +88,31 @@ export interface Logger {
  * `warnings` enthält alle Codes einschließlich der nur protokollierten. Jede Uhrmessung meldet sich, auch ohne
  * Warnung, damit eine frühere Anzeige zurückgesetzt werden kann.
  */
-export type EngineNotice = {
-  readonly kind: "clock-warnings";
-  readonly measuredAt: number;
-  readonly warnings: readonly ClockWarning[];
-  readonly visible: readonly ClockWarning[];
-  readonly alarm: boolean;
-};
+export type EngineNotice =
+  | {
+    readonly kind: "clock-warnings";
+    readonly measuredAt: number;
+    readonly warnings: readonly ClockWarning[];
+    readonly visible: readonly ClockWarning[];
+    readonly alarm: boolean;
+  }
+  /** Meldung aus Auftrag oder Session (LB-15); `code` hat einen Text in `texte.ts` (P-004), `alarm` laut melden (L5). */
+  | {
+    readonly kind: "notify";
+    readonly source: "job" | "session";
+    readonly jobId: string | null;
+    readonly level: "info" | "result" | "alarm";
+    readonly code: string;
+  }
+  /** Endergebnis eines Auftrags mit LPIS-Originaltext (AC-09) und den Uhrwarnungen des Laufs. */
+  | {
+    readonly kind: "job-finished";
+    readonly jobId: string;
+    readonly outcome: string;
+    readonly lv: string | null;
+    readonly alert: string | null;
+    readonly clockWarnings: readonly ClockWarning[];
+  };
 
 export interface EngineEventSink {
   report(notice: EngineNotice): void;

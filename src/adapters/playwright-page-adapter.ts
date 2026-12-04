@@ -4,6 +4,7 @@ import { engineConfig } from "../core/config.js";
 import { checkClick } from "../core/lpis/click-guard.js";
 import { courseClickScript, courseScanScript, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
+import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
 import type { PageAdapter, PortError, Result } from "../core/ports.js";
 
 /**
@@ -17,12 +18,11 @@ export class PlaywrightPageAdapter implements PageAdapter {
   /** Token des Dokuments, zu dem `current` gehört (B2). */
   private currentToken: string | null = null;
   private lastClicked: number | null = null;
+  /** Session-Pfad, zu dem das aktuelle Dokument gehören muss (LB-15: Ablauf und Fremd-Login erkennen). */
+  private base: string | null = null;
   readonly dialogs: string[] = [];
 
-  constructor(
-    private readonly page: Page,
-    private readonly isLoggedOut: (url: string) => boolean = (url) => !url.includes("/kdcs/"),
-  ) {
+  constructor(private readonly page: Page) {
     page.on("dialog", (dialog: Dialog) => {
       this.dialogs.push(dialog.message());
       void dialog.dismiss().catch(() => undefined);
@@ -31,6 +31,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
 
   loadAndScan(url: string): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
+      this.base = sessionBaseOf(url);
       await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
       return this.read();
     });
@@ -73,7 +74,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
    * das Token des bisherigen Snapshots, bleibt die Kennung (scan() auf demselben Dokument).
    */
   private async read(): Promise<Result<PageSnapshot>> {
-    if (this.isLoggedOut(this.page.url())) {
+    // Ausgeloggt, wenn das Dokument nicht mehr zur erwarteten Session gehört (Login-Kette, neue Session).
+    if (leftSession(this.page.url(), this.base)) {
       this.current = { kind: "LOGGED_OUT" };
       this.currentToken = null;
       return { ok: true, value: this.current };
