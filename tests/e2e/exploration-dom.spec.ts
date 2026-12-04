@@ -107,6 +107,10 @@ test("Studienplan: Erkennung und Ansichtslinks im echten DOM", async () => {
   expect(result.links).toContainEqual({ page: "exam", href: "GP?SPP=900002" });
   expect(result.html?.match(/<tr>/g)).toHaveLength(2);
   expect(result.html?.match(/<td[ >]/g)).toHaveLength(8);
+  expect(result.html).toContain('style="padding-left: 0px;"');
+  expect(result.html).toContain('style="padding-left: 16px;"');
+  expect(result.html).toContain('href="DLVO?SPP=900001"');
+  expect(result.html).toContain('href="GP?SPP=900002"');
   expect(result.html).not.toContain("<span>1</span> / <span>3</span>");
   expect(result.html).toContain('id="S900001"');
 });
@@ -123,6 +127,31 @@ test("Offene LV: Formularstruktur bleibt, Seed und Freitext verschwinden", async
   expect(result.html).toContain('href="DLVO?SPP=900001&amp;LV=9001"');
   expect(result.html).toContain('<span>bis 10.12.2026 12:00</span>');
   expect(result.html).not.toMatch(/DEMO-SEED|DEMO-WERT|Lehrteam/);
+});
+
+test("Gesperrte und gebuchte LVs erhalten Buttonzustand und Formularmerkmale", async () => {
+  const { result: closed } = await inspectInApp(read("lv-gesperrt"));
+  expect(closed.html).toContain('<form name="LVA_9001" method="post" action="DLVO?SPP=900001">');
+  expect(closed.html).toContain('<input type="submit" value="anmelden" disabled="">');
+  expect(closed.html).toContain('<div class="capacity_entry">25 / 25</div>');
+  expect(closed.html).toContain('<span>ab 03.12.2026 16:30</span>');
+  const { result: booked } = await inspectInApp(read("lv-gebucht"));
+  expect(booked.html).toContain('<td class="box active">');
+  expect(booked.html).toContain('<form name="WLDEL_9002" method="post" action="DLVO?SPP=900001">');
+  expect(booked.html).toContain('<input type="submit" value="austragen">');
+});
+
+test("Synthetische Prüfung erhält GP-Pfadmuster und Anordnung der Zellen ohne Notenwerte", async () => {
+  const input = '<form action="GP?SPP=900002&amp;LV=9002" method="get"><input type="text" value="h12345678"></form>' +
+    '<table class="b3k-data"><tr><th>Plätze</th><th>Note</th></tr><tr><td>7 / 9</td><td>2</td></tr></table>';
+  const { result, observed, requests, urlBefore, urlAfter } = await inspectInApp(input);
+  expect(result.html).toContain('<form action="GP?SPP=900002&amp;LV=9002" method="get">');
+  expect(result.html).toContain("<tr><th>Plätze</th><th>Note</th></tr>");
+  expect(result.html?.match(/<td>/g)).toHaveLength(2);
+  expect(result.html).not.toMatch(/h12345678|7 \/ 9|>2</);
+  expect(observed.events).toEqual([]);
+  expect(requests).toEqual([]);
+  expect(urlAfter).toBe(urlBefore);
 });
 
 test("Gegenprobe: die Instrumentierung erkennt Klick, Submit und Netzanfragen", async () => {

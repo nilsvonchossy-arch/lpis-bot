@@ -265,3 +265,71 @@ describe("Projektion", () => {
     expect(exam.html).not.toMatch(/7 \/ 9|ab 03\.12\.2026 16:30/);
   });
 });
+
+describe("Nützlichkeit der synthetischen Erkundungs-Fixtures", () => {
+  test("Plan exportiert zwei Zeilen, vier Spalten, Einrückung, Anker und beide Linkmuster", () => {
+    const rows = [900001, 900002].map((spp, index) => el("tr", {}, [
+      el("td", { style: `padding-left: ${index * 16}px` }, [
+        el("a", { id: `S${spp}` }),
+        el("a", { title: "Lehrveranstaltungsanmeldung", href: `DLVO?SPP=${spp}&LV=900${index + 1}` }),
+        el("a", { href: `GP?SPP=${spp}` }),
+      ]),
+      el("td", {}, [text("1 / 3")]),
+      el("td", {}, [text("2")]),
+      el("td"),
+    ]));
+    const result = inspect(el("form", { name: "ea_stupl" }), el("table", { class: "b3k-data" }, [el("tbody", {}, rows)]));
+    expect(result.html?.match(/<tr>/g)).toHaveLength(2);
+    expect(result.html?.match(/<td[ >]/g)).toHaveLength(8);
+    for (const fragment of [
+      'padding-left: 0px;', 'padding-left: 16px;', 'id="S900001"', 'id="S900002"',
+      'href="DLVO?SPP=900001&amp;LV=9001"', 'href="GP?SPP=900002"',
+    ]) {
+      expect(result.html).toContain(fragment);
+    }
+    expect(result.html).not.toMatch(/1 \/ 3|>2</);
+  });
+
+  test("LV exportiert Aktion, Formularmerkmale, Box-Klassen und lesbare Öffnungsdaten", () => {
+    const result = inspect(el("table", { class: "b3k-data" }, [el("tr", {}, [
+      el("td", { class: "ver_id" }, [el("a", { href: "#LV9001" }, [text("9001")])]),
+      el("td", { class: "box" }, [el("div", { class: "box possible" }, [text("Anmeldung")])]),
+      el("td", { class: "capacity" }, [el("div", { class: "capacity_entry" }, [text("19 / 25")])]),
+      el("td", { class: "action" }, [
+        el("a", { href: "DLVO?SPP=900001&LV=9001" }),
+        el("form", { name: "LVA_9001", action: "DLVO?SPP=900001", method: "post" }, [
+          el("input", { type: "hidden", name: "seed", value: "FIKTIVER-SEED" }),
+          el("button", { type: "submit", name: "LVA_9001", value: "anmelden", disabled: "" }),
+        ]),
+        el("div", { class: "timestamp" }, [el("span", {}, [text("ab 03.12.2026 16:30")])]),
+      ]),
+    ])]));
+    for (const fragment of [
+      'href="DLVO?SPP=900001&amp;LV=9001"', '<form name="LVA_9001" action="DLVO?SPP=900001" method="post">',
+      '<button type="submit" name="LVA_9001" value="anmelden" disabled="">',
+      'name="seed" value="⟨', 'class="box possible"', 'class="capacity_entry">19 / 25<',
+      '<div class="timestamp"><span>ab 03.12.2026 16:30</span></div>',
+    ]) {
+      expect(result.html).toContain(fragment);
+    }
+    expect(result.html).not.toContain("FIKTIVER-SEED");
+  });
+
+  test("Prüfung exportiert Tabellen- und Formularaufbau sowie das GP-Pfadmuster", () => {
+    const result = inspect(
+      el("form", { action: "GP?SPP=900002&LV=9002", method: "get" }, [
+        el("input", { type: "text", name: "FiktiverName", value: "h12345678" }),
+      ]),
+      el("table", { class: "b3k-data" }, [el("tbody", {}, [
+        el("tr", {}, [el("th", {}, [text("Antrittsversuche")]), el("th", {}, [text("Note")])]),
+        el("tr", {}, [el("td", {}, [text("1 / 3")]), el("td", {}, [text("2")])]),
+      ])]),
+    );
+    expect(result.html).toContain('<form action="GP?SPP=900002&amp;LV=9002" method="get">');
+    expect(result.html).toContain('<input type="text" name="⟨');
+    expect(result.html).toContain("<tr><th>Antrittsversuche</th><th>Note</th></tr>");
+    expect(result.html?.match(/<tr>/g)).toHaveLength(2);
+    expect(result.html?.match(/<td>/g)).toHaveLength(2);
+    expect(result.html).not.toMatch(/h12345678|FiktiverName|1 \/ 3|>2</);
+  });
+});
