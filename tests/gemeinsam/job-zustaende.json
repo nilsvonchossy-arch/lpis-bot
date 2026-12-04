@@ -193,10 +193,58 @@
       "expected": { "phase": "PREFLIGHT", "attention": null, "effects": ["run-preflight"] }
     },
     {
-      "name": "AC-11: nach Re-Login während FIRING weiter feuern",
+      "name": "D-056 (PR-03b B1): nach Re-Login während FIRING erst RECOVERING mit Mini-Vorprüfung, nie direkt FIRING",
       "from": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "login", "from": "FIRING", "details": null } },
       "event": { "type": "resume" },
-      "expected": { "phase": "FIRING", "attention": null, "effects": ["fire"] }
+      "expected": { "phase": "RECOVERING", "attention": null, "effects": ["run-recovery-check"] }
+    },
+    {
+      "name": "D-056: Mini-Vorprüfung bestanden → zurück nach FIRING",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "recovered" },
+      "expected": { "phase": "FIRING", "effects": ["fire"] }
+    },
+    {
+      "name": "D-056: Klick ging vor dem Logout durch → Endzustand aus RECOVERING übernehmen, kein zweiter Klick",
+      "from": { "phase": "RECOVERING", "clicksByGroup": { "9001": 1 } },
+      "event": { "type": "finished", "outcome": "REGISTERED", "lv": "9001" },
+      "expected": { "phase": "REGISTERED", "clicksByGroup": { "9001": 1 }, "effects": ["notify:result:job.outcome.REGISTERED", "archive"] }
+    },
+    {
+      "name": "D-056: erneutes Problem in RECOVERING bleibt eine Unterbrechung des Feuerns",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "problem", "reason": "login" },
+      "expected": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "login", "from": "FIRING", "details": null }, "effects": ["notify:alarm:job.attention.login"] }
+    },
+    {
+      "name": "D-056: Tab-Absturz in RECOVERING wird neu erzeugt, Zustand bleibt",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "tabCrashed" },
+      "expected": { "phase": "RECOVERING", "effects": ["recreate-tab", "notify:info:job.tab-recreated"] }
+    },
+    {
+      "name": "D-056: Nutzer stoppt in RECOVERING",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "stop" },
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:alarm:job.stopped-by-user", "archive"] }
+    },
+    {
+      "name": "D-056: Klicks je Gruppe werden im Zustand gezählt",
+      "from": { "phase": "FIRING", "clicksByGroup": { "9001": 1 } },
+      "event": { "type": "clicked", "lv": "9001" },
+      "expected": { "phase": "FIRING", "clicksByGroup": { "9001": 2 }, "effects": [] }
+    },
+    {
+      "name": "D-056: Klickzähler gibt es in RECOVERING nicht (dort wird nie geklickt)",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "clicked", "lv": "9001" },
+      "expected": { "error": { "code": "invalid-transition" } }
+    },
+    {
+      "name": "D-056: Abschalten in RECOVERING ist nicht erlaubt (stop verwenden)",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "disarm" },
+      "expected": { "error": { "code": "invalid-transition" } }
     },
     {
       "name": "Abschalten aus NEEDS_ATTENTION",
@@ -319,6 +367,12 @@
       "persisted": { "phase": "DRAFT" },
       "now": 1796500000,
       "expected": { "phase": "DRAFT", "effects": [] }
+    },
+    {
+      "name": "D-056: Absturz in RECOVERING wie in FIRING: verpasst, LPIS-Stand prüfen lassen",
+      "persisted": { "phase": "RECOVERING", "opensAt": 1796400000 },
+      "now": 1796400030,
+      "expected": { "phase": "MISSED", "effects": ["notify:alarm:job.interrupted-while-firing"] }
     }
   ],
   "session": [

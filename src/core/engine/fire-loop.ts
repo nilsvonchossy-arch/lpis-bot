@@ -16,6 +16,10 @@ export interface FireJob {
   readonly waitlist: "firstChoice" | "none";
   /** Warnungen der Uhrmessung, aus der fireAt stammt (B8); landen unverändert im Bericht. */
   readonly clockWarnings?: readonly ClockWarning[];
+  /** Bisherige Klicks je Gruppe (aus dem Auftragszustand); zählen über eine Erholung hinweg (D-056). */
+  readonly clicksByGroup?: Readonly<Record<string, number>>;
+  /** Meldet jeden ausgelösten Klick (der JobRunner führt `clicksByGroup` im Zustand). */
+  readonly onClick?: (lv: string) => void;
 }
 
 export type FireResult =
@@ -53,7 +57,8 @@ export async function runFireLoop(
 ): Promise<FireReport> {
   await waitUntil(job.fireAt);
   gate.openWindow(job.fireAt);
-  const tries = new Map<string, number>();
+  const tries = new Map<string, number>(Object.entries(job.clicksByGroup ?? {}));
+  const clickedEarlier = [...tries.values()].some((count) => count > 0);
   const deadline = job.fireAt + engineConfig.giveUpAfter;
   const loadsBefore = gate.stats.loads;
   let clicks = 0;
@@ -73,7 +78,7 @@ export async function runFireLoop(
     if (snapshot.kind === "GROUPS") {
       last = { snapshot, afterClick: context === "click-response" };
     }
-    const verdict = evaluateDocument(snapshot, job, tries, context, clicks > 0);
+    const verdict = evaluateDocument(snapshot, job, tries, context, clickedEarlier || clicks > 0);
     logger?.log("fire.verdict", { context, kind: verdict.kind });
     switch (verdict.kind) {
       case "logged-out":
@@ -117,6 +122,7 @@ export async function runFireLoop(
       return { kind: "CLICK_REFUSED", lv: verdict.lv, reason };
     }
     clicks += 1;
+    job.onClick?.(verdict.lv);
     logger?.log("fire.click", { lv: verdict.lv, action: verdict.action, ok: after.ok });
     // Eine Warteseite nach dem Klick hat das Gate schon ohne neues Laden abgewartet (L3.2).
     return after.ok ? handle(after.value, "click-response") : null;

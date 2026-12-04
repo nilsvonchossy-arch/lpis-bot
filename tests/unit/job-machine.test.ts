@@ -32,6 +32,8 @@ const sampleEvents: Readonly<Record<JobEventType, JobEvent>> = {
   fireNow: { type: "fireNow", opensAt: null, buttonActive: true, conflicts: [] },
   problem: { type: "problem", reason: "layout" },
   resume: { type: "resume" },
+  recovered: { type: "recovered" },
+  clicked: { type: "clicked", lv: "9001" },
   tabCrashed: { type: "tabCrashed" },
   finished: { type: "finished", outcome: "REGISTERED", lv: "9001" },
   stop: { type: "stop" },

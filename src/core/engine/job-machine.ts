@@ -13,7 +13,8 @@ export type JobOutcome =
   | "GAVE_UP"
   | "UNCLEAR";
 
-export type ActivePhase = "ARMED" | "PREFLIGHT" | "HOLDING" | "FINAL_SYNC" | "FIRING";
+/** RECOVERING: Mini-Vorprüfung nach einer Unterbrechung in FIRING, bevor erneut gefeuert wird (D-056). */
+export type ActivePhase = "ARMED" | "PREFLIGHT" | "HOLDING" | "FINAL_SYNC" | "FIRING" | "RECOVERING";
 
 export type JobPhase =
   | "DRAFT"
@@ -29,7 +30,7 @@ export const jobOutcomes: readonly JobOutcome[] = [
 ];
 
 export const jobPhases: readonly JobPhase[] = [
-  "DRAFT", "READY", "ARMED", "PREFLIGHT", "HOLDING", "FINAL_SYNC", "FIRING", "NEEDS_ATTENTION", "MISSED", ...jobOutcomes,
+  "DRAFT", "READY", "ARMED", "PREFLIGHT", "HOLDING", "FINAL_SYNC", "FIRING", "RECOVERING", "NEEDS_ATTENTION", "MISSED", ...jobOutcomes,
 ];
 
 /** Gründe für NEEDS_ATTENTION (04 §3.2, §5, §9, §9.1). */
@@ -61,6 +62,8 @@ export interface JobState {
     readonly position: { readonly position: number; readonly total: number } | null;
     readonly alert: string | null;
   } | null;
+  /** Ausgelöste Klicks je Gruppe in diesem Lauf; zählen über die Erholung hinweg (D-056, höchstens 3 je Gruppe). */
+  readonly clicksByGroup: Readonly<Record<string, number>>;
 }
 
 export interface ValidationInput {
@@ -85,6 +88,10 @@ export type JobEvent =
   | { readonly type: "fireNow"; readonly opensAt: number | null; readonly buttonActive: boolean; readonly conflicts: readonly string[] }
   | { readonly type: "problem"; readonly reason: AttentionReason; readonly details?: string | null }
   | { readonly type: "resume" }
+  /** Mini-Vorprüfung nach der Erholung bestanden (Session, URL, Seite ohne Endzustand): zurück nach FIRING (D-056). */
+  | { readonly type: "recovered" }
+  /** Ein echter Klick wurde ausgelöst (für `clicksByGroup`). */
+  | { readonly type: "clicked"; readonly lv: string }
   | { readonly type: "tabCrashed" }
   | {
     readonly type: "finished";
@@ -106,6 +113,7 @@ export type JobEffect =
   | { readonly type: "start-keepalive" }
   | { readonly type: "run-final-sync" }
   | { readonly type: "fire" }
+  | { readonly type: "run-recovery-check" }
   | { readonly type: "stop-firing" }
   | { readonly type: "recreate-tab" }
   | { readonly type: "archive" }
@@ -130,8 +138,9 @@ export const jobTransitionTable: Readonly<Record<JobPhase, Partial<Record<JobEve
   PREFLIGHT: { disarm: "READY", preflightOk: "HOLDING | FIRING (immediate)", problem: "NEEDS_ATTENTION", tabCrashed: "PREFLIGHT" },
   HOLDING: { disarm: "READY", finalSyncDue: "FINAL_SYNC", problem: "NEEDS_ATTENTION", tabCrashed: "HOLDING" },
   FINAL_SYNC: { disarm: "READY", fireDue: "FIRING", problem: "NEEDS_ATTENTION", tabCrashed: "FINAL_SYNC" },
-  FIRING: { finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "FIRING", stop: "GAVE_UP" },
-  NEEDS_ATTENTION: { resume: "PREFLIGHT | FIRING", disarm: "READY" },
+  FIRING: { finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "FIRING", stop: "GAVE_UP", clicked: "FIRING" },
+  RECOVERING: { recovered: "FIRING", finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "RECOVERING", stop: "GAVE_UP" },
+  NEEDS_ATTENTION: { resume: "PREFLIGHT | RECOVERING", disarm: "READY" },
   MISSED: { fireNow: "PREFLIGHT", disarm: "READY" },
   REGISTERED: {},
   WAITLISTED: {},
@@ -141,7 +150,7 @@ export const jobTransitionTable: Readonly<Record<JobPhase, Partial<Record<JobEve
   UNCLEAR: {},
 };
 
-export const initialJobState: JobState = { phase: "DRAFT", opensAt: null, immediate: false, attention: null, outcome: null };
+export const initialJobState: JobState = { phase: "DRAFT", opensAt: null, immediate: false, attention: null, outcome: null, clicksByGroup: {} };
 
 export function isTerminal(phase: JobPhase): phase is JobOutcome {
   return (jobOutcomes as readonly string[]).includes(phase);
@@ -192,7 +201,7 @@ const outcomeLevel: Readonly<Record<JobOutcome, NotifyLevel>> = {
 };
 
 function isActive(phase: JobPhase): phase is ActivePhase {
-  return phase === "ARMED" || phase === "PREFLIGHT" || phase === "HOLDING" || phase === "FINAL_SYNC" || phase === "FIRING";
+  return phase === "ARMED" || phase === "PREFLIGHT" || phase === "HOLDING" || phase === "FINAL_SYNC" || phase === "FIRING" || phase === "RECOVERING";
 }
 
 /** Zustand + Ereignis → Zustand + Effekte. Nie Zeitgeber, nie I/O. */
@@ -252,8 +261,9 @@ export function transitionJob(state: JobState, event: JobEvent): JobTransition {
     case "fireDue":
       return ok({ phase: "FIRING" }, [{ type: "fire" }]);
     case "problem": {
-      // Laut Tabelle nur aus aktiven Zuständen erreichbar.
-      const from = state.phase as ActivePhase;
+      // Laut Tabelle nur aus aktiven Zuständen erreichbar. Ein Problem in RECOVERING gilt weiter als Unterbrechung des
+      // Feuerns: die nächste Wiederaufnahme führt wieder über RECOVERING (D-056).
+      const from: ActivePhase = state.phase === "RECOVERING" ? "FIRING" : state.phase as ActivePhase;
       const effects: JobEffect[] = state.phase === "FIRING" ? [{ type: "stop-firing" }] : [];
       return ok(
         { phase: "NEEDS_ATTENTION", attention: { reason: event.reason, from, details: event.details ?? null } },
@@ -262,12 +272,17 @@ export function transitionJob(state: JobState, event: JobEvent): JobTransition {
     }
     case "resume": {
       const from = state.attention?.from;
-      if (from === "FIRING") {
-        return ok({ phase: "FIRING", attention: null }, [{ type: "fire" }]);
+      if (from === "FIRING" || from === "RECOVERING") {
+        // D-056 (PR-03b B1): nie direkt nach FIRING; erst die Mini-Vorprüfung (Session, URL, Seite, schon angemeldet?).
+        return ok({ phase: "RECOVERING", attention: null }, [{ type: "run-recovery-check" }]);
       }
       // Vor dem Feuern: Preflight neu (frische Session, URLs neu auflösen, 04 §9).
       return ok({ phase: "PREFLIGHT", attention: null }, [{ type: "run-preflight" }]);
     }
+    case "recovered":
+      return ok({ phase: "FIRING" }, [{ type: "fire" }]);
+    case "clicked":
+      return ok({ clicksByGroup: { ...state.clicksByGroup, [event.lv]: (state.clicksByGroup[event.lv] ?? 0) + 1 } });
     case "tabCrashed":
       // AC-29: Tab neu erzeugen, Seite neu laden, Zustand fortsetzen.
       return ok({}, [{ type: "recreate-tab" }, notify("info", "job.tab-recreated")]);
@@ -308,7 +323,7 @@ export function restoreJob(persisted: JobState, now: number): { readonly state: 
     state: { ...persisted, phase: "MISSED" as const, immediate: false, attention: null },
     effects: [notify("alarm", code)],
   });
-  if (phase === "FIRING") {
+  if (phase === "FIRING" || phase === "RECOVERING") {
     return missed("job.interrupted-while-firing");
   }
   if (persisted.immediate || persisted.opensAt === null || persisted.opensAt <= now) {

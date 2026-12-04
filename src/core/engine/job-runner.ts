@@ -115,7 +115,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       return false;
     }
     state = result.state;
-    phases.push(state.phase);
+    // Der Klickzähler ist kein Phasenwechsel (FIRING bleibt FIRING); nur echte Übergänge in die Historie.
+    if (event.type !== "clicked") {
+      phases.push(state.phase);
+    }
     deps.onPhase?.(state.phase);
     for (const effect of result.effects) {
       if (effect.type === "notify") {
@@ -169,6 +172,57 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       return false;
     }
     return step({ type: "resume" });
+  };
+  /** Endzustand setzen und melden (Feuer-Schleife oder Mini-Vorprüfung). */
+  const finish = (outcome: JobOutcome, lv: string | null, alert: string | null, clockWarnings: FireReport["clockWarnings"]): void => {
+    step({ type: "finished", outcome, lv, alert });
+    try {
+      deps.sink?.report({ kind: "job-finished", jobId: spec.id, outcome, lv, alert, clockWarnings });
+    } catch (error) {
+      logger?.log("job.sink-failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+  /**
+   * D-056: Mini-Vorprüfung in RECOVERING (nach Unterbrechung in FIRING). Session ist erneuert, die URL neu aufgelöst;
+   * die Seite geht über das Gate und `evaluateDocument` („recovering“). Zeigt die Zielzeile schon Fixplatz oder
+   * Warteliste (der Klick ging vor dem Logout durch), wird der Endzustand übernommen, ohne zweiten Klick. Die Klicks je
+   * Gruppe zählen weiter (`clicksByGroup`). Ergebnis: weiter feuern, fertig oder gescheitert (laut).
+   */
+  const recoveryCheck = async (clockWarnings: FireReport["clockWarnings"]): Promise<"fire" | "done" | "failed"> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const loaded = await gate.load(url);
+      if (!loaded.ok) {
+        step({ type: "problem", reason: "network", details: loaded.error.code });
+        return "failed";
+      }
+      const clicked = Object.values(state.clicksByGroup).some((count) => count > 0);
+      const verdict = evaluateDocument(loaded.value, spec, new Map(Object.entries(state.clicksByGroup)), "recovering", clicked);
+      logger?.log("job.recovery-check", { kind: verdict.kind, attempt });
+      switch (verdict.kind) {
+        case "logged-out":
+          if (!(await recover("login"))) {
+            return "failed";
+          }
+          continue;
+        case "layout":
+          step({ type: "problem", reason: "layout" });
+          return "failed";
+        case "settled": {
+          const outcome: JobOutcome = verdict.classification.kind === "NOT_REGISTERED_RETRY" ? "UNCLEAR" : verdict.classification.kind;
+          finish(outcome, verdict.lv, verdict.classification.alert, clockWarnings);
+          return "done";
+        }
+        case "refused":
+          logger?.log("job.click-refused", { lv: verdict.lv, reason: verdict.reason });
+          notify("alarm", "job.click-refused");
+          finish("UNCLEAR", verdict.lv, null, clockWarnings);
+          return "done";
+        default:
+          return step({ type: "recovered" }) ? "fire" : "failed";
+      }
+    }
+    step({ type: "problem", reason: "login" });
+    return "failed";
   };
   /** Preflight-Prüfung der Seite; nach Erholung erneut. Liefert die Seite oder null (dann NEEDS_ATTENTION). */
   const preflight = async (opensAt: Opening | null): Promise<Groups | null> => {
@@ -300,7 +354,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     for (;;) {
       const previous: FireReport | null = fire;
       fire = await runFireLoop(
-        { url, groups: spec.groups, fireAt: fireAt + (deps.fireOffset ?? 0), waitlist: spec.waitlist, clockWarnings: sync.warnings },
+        {
+          url, groups: spec.groups, fireAt: fireAt + (deps.fireOffset ?? 0), waitlist: spec.waitlist, clockWarnings: sync.warnings,
+          clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
+        },
         gate, clock, (deadline) => clockService.waitPrecisely(deadline), logger,
       );
       // Ohne neue Beobachtung (das Gate durfte vor der Frist nicht mehr laden) bleibt die letzte stehen: ausgeloggt.
@@ -310,7 +367,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (fire.result.kind !== "LOGGED_OUT" || clock.now() >= fireAt + engineConfig.giveUpAfter) {
         break;
       }
+      // D-056: nach der Erholung nie direkt feuern, sondern über RECOVERING mit Mini-Vorprüfung.
       if (!(await recover("login"))) {
+        return;
+      }
+      const next = await recoveryCheck(fire.clockWarnings);
+      if (next !== "fire") {
         return;
       }
     }
@@ -319,12 +381,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       notify("alarm", "job.click-refused");
     }
     const { outcome, lv, alert } = outcomeOf(fire);
-    step({ type: "finished", outcome, lv, alert });
-    try {
-      deps.sink?.report({ kind: "job-finished", jobId: spec.id, outcome, lv, alert, clockWarnings: fire.clockWarnings });
-    } catch (error) {
-      logger?.log("job.sink-failed", { error: error instanceof Error ? error.message : String(error) });
-    }
+    finish(outcome, lv, alert, fire.clockWarnings);
   };
 
   try {

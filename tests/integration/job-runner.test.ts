@@ -88,7 +88,7 @@ describe("JobRunner gegen den Fake-LPIS (Fake-Uhr, Speicherstreams)", () => {
     const report = await run(h);
     expect(report.state.phase).toBe("REGISTERED");
     const firing = report.phases.indexOf("FIRING");
-    expect(report.phases.slice(firing)).toEqual(["FIRING", "NEEDS_ATTENTION", "FIRING", "REGISTERED"]);
+    expect(report.phases.slice(firing)).toEqual(["FIRING", "NEEDS_ATTENTION", "RECOVERING", "FIRING", "REGISTERED"]);
     expect(codes(h)).toContain("alarm:job.attention.login");
     // Der erste Klick ging an die entwertete Session und wurde vom Server umgeleitet; erst danach die Anmeldung.
     const submitted = posts(h);
@@ -154,7 +154,7 @@ describe("JobRunner gegen den Fake-LPIS (Fake-Uhr, Speicherstreams)", () => {
     // Kontrolle: Mit einer TTL-Annahme, die nie greift, läuft die Session nach dem FINAL_SYNC-Reload ab.
     const unchecked = await outcome(100_000);
     expect(unchecked.events).not.toContain("job.session-renew");
-    expect(unchecked.report.phases.slice(unchecked.report.phases.indexOf("FIRING"))).toEqual(["FIRING", "NEEDS_ATTENTION", "FIRING", "REGISTERED"]);
+    expect(unchecked.report.phases.slice(unchecked.report.phases.indexOf("FIRING"))).toEqual(["FIRING", "NEEDS_ATTENTION", "RECOVERING", "FIRING", "REGISTERED"]);
     expect(unchecked.post).toBeGreaterThan(60);
   });
 });

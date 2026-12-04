@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest";
-import { engineConfig } from "../../src/core/config.js";
 import { chooseTarget, nextLoadAt, retryPause, runFireLoop } from "../../src/core/engine/fire-loop.js";
 import type { ButtonAction, ClickTarget, GroupRow, PageSnapshot } from "../../src/core/lpis/model.js";
 import type { PageAdapter, Result } from "../../src/core/ports.js";
@@ -51,6 +50,10 @@ function adapter(
 
 /** AC-08: Sanftheits-Zähler, höchstens 15 Seitenaufrufe je Auftrag in den ersten 10 s. Nie aus der Implementierung ableiten. */
 const acLoadLimit = 15;
+/** 04 §10 und AC-08 als feste Sollwerte (L3.3): nie aus der Konfiguration übernehmen. */
+const acMinPause = 0.15;
+const acTriesPerGroup = 3;
+const acGiveUpAfter = 120;
 
 const job = { url: "https://fake/DLVO", groups: ["9001", "9002"], fireAt: 1100, waitlist: "firstChoice" as const };
 const open = (id: number) => groups(id, { "9001": ["register", true, 5], "9002": ["register", true, 5] });
@@ -96,7 +99,7 @@ describe("Feuer-Schleife", () => {
     expect(report.result).toEqual({ kind: "NEVER_OPENED" });
     expect(log.maxActive).toBe(1);
     const gaps = log.loadTimes.slice(1).map((time, i) => time - (log.loadTimes[i] ?? 0));
-    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(engineConfig.minRetryPause - 1e-9);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(acMinPause - 1e-9);
     const firstTen = log.loadTimes.filter((time) => time < job.fireAt + 10).length;
     expect(firstTen).toBeLessThanOrEqual(acLoadLimit);
     expect(log.loadTimes.filter((time) => time < job.fireAt + 2).length).toBeLessThanOrEqual(Math.ceil(2 / 0.15));
@@ -230,9 +233,9 @@ describe("Feuer-Schleife", () => {
     const { page, log } = adapter(clock, (i) => ({ ok: true, value: groups(i + 1, { "9001": ["register", true, 5] }) }),
       (target) => ({ ok: true, value: groups(500, { [target.lv]: ["register", true, 5] }) }));
     const report = await runFireLoop({ ...job, groups: ["9001"] }, new RequestGate(page, clock), clock);
-    expect(log.clicks).toHaveLength(engineConfig.triesPerGroup);
+    expect(log.clicks).toHaveLength(acTriesPerGroup);
     expect(report.result).toEqual({ kind: "GAVE_UP" });
-    expect(clock.time).toBeGreaterThanOrEqual(job.fireAt + engineConfig.giveUpAfter);
+    expect(clock.time).toBeGreaterThanOrEqual(job.fireAt + acGiveUpAfter);
   });
 
   test("ausgeloggt, Layoutfehler, Warteseite und Ladefehler", async () => {
@@ -321,5 +324,16 @@ describe("Gruppenwahl und Backoff", () => {
 
   test("retryPause folgt 0,15 / 0,5 / 2 s", () => {
     expect([0, 1.99, 2, 9.99, 10, 500].map(retryPause)).toEqual([0.15, 0.15, 0.5, 0.5, 2, 2]);
+  });
+});
+
+describe("L3.3: Sollwerte in Tests sind Vertragswerte, keine Implementierungswerte", () => {
+  test("die Tests stimmen mit dem Vertrag überein; die Konfiguration darf davon nicht nach oben abweichen", async () => {
+    const { engineConfig } = await import("../../src/core/config.js");
+    // Sanft heißt: höchstens so viele Versuche/Aufrufe wie der Vertrag erlaubt, nie mehr (AC-08, 04 §10).
+    expect(engineConfig.triesPerGroup).toBeLessThanOrEqual(acTriesPerGroup);
+    expect(engineConfig.openingLoadBudget).toBeLessThanOrEqual(acLoadLimit);
+    expect(engineConfig.minRetryPause).toBeGreaterThanOrEqual(acMinPause);
+    expect(engineConfig.giveUpAfter).toBeLessThanOrEqual(acGiveUpAfter);
   });
 });

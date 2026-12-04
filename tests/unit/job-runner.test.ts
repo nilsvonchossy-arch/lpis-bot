@@ -158,7 +158,7 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
   test("Erholung scheitert (Login unmöglich) → bleibt NEEDS_ATTENTION", async () => {
     const env = setup({
       load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : { kind: "LOGGED_OUT" } }),
-      login: (index) => (index === 1 ? { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s1/`, since: 0 } } : { ok: false, error: { code: "io" } }),
+      login: (index) => (index === 1 ? { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s1/`, since: 1_000_000 } } : { ok: false, error: { code: "io" } }),
     });
     const report = await run(env);
     expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "login" } });
@@ -207,7 +207,7 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     expect(env.events).toContain("job.sink-failed");
   });
 
-  test("ausgeloggt bis nach der 120-s-Frist → Lauf endet UNCLEAR statt endlos zu erholen", async () => {
+  test("D-056: Seite bleibt nach dem Re-Login ausgeloggt → Erholung scheitert laut (NEEDS_ATTENTION), kein endloses Erholen", async () => {
     const env = setup({
       load: (index, _url, now) => ({ ok: true, value: now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
       login: (index) => {
@@ -215,8 +215,10 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
       },
     });
     const report = await run(env);
-    expect(report.state.phase).toBe("UNCLEAR");
-    expect(env.clock.now()).toBeGreaterThanOrEqual(opensAt + 120);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "login", from: "FIRING" } });
+    expect(env.codes()).toContain("job.attention.login");
+    expect(report.phases).toContain("RECOVERING");
+    expect(env.clock.now()).toBeLessThan(opensAt + 120);
   });
 });
 
@@ -238,5 +240,96 @@ describe("outcomeOf: Endzustand aus Feuer-Schleife und Zielzeile (K7-3, AC-09)",
     ["ausgeloggt (letzter Ausweg)", report({ kind: "LOGGED_OUT" }), "UNCLEAR"],
   ] as const)("%s", (_name, fire, outcome) => {
     expect(outcomeOf(fire).outcome).toBe(outcome);
+  });
+});
+
+/** D-056 (PR-03b B1): Erholung aus FIRING über RECOVERING mit Mini-Vorprüfung. Sollwerte aus D-056 und 04 §10. */
+describe("D-056: RECOVERING → FIRING", () => {
+  /** 04 §10: höchstens 3 Klicks je Gruppe, über die Erholung hinweg (fester Sollwert, L3.3). */
+  const triesPerGroupLimit = 3;
+  const firingStarted = (now: number) => now >= opensAt - 1;
+
+  test("Logout nach erfolgreichem Klick: kein zweiter Klick, Endzustand übernommen (REGISTERED)", async () => {
+    let clicks = 0;
+    let registered = false;
+    const env = setup({
+      load: (index, _url, now) => ({
+        ok: true,
+        value: firingStarted(now) && registered
+          ? groups(index + 1, "unregister", true, opensAt, null)
+          : groups(index + 1, "register", firingStarted(now), opensAt),
+      }),
+      click: () => {
+        clicks += 1;
+        registered = true; // der Klick ging durch …
+        return { ok: true, value: { kind: "LOGGED_OUT" } }; // … aber die Antwort zeigt die Login-Seite
+      },
+    });
+    const report = await run(env);
+    expect(clicks).toBe(1);
+    expect(report.state).toMatchObject({ phase: "REGISTERED", clicksByGroup: { "9001": 1 } });
+    expect(report.phases.slice(report.phases.indexOf("FIRING"))).toEqual(["FIRING", "NEEDS_ATTENTION", "RECOVERING", "REGISTERED"]);
+    expect(env.events).toContain("job.recovery-check");
+  });
+
+  test("Logout vor dem Klick: Erholung, Mini-Vorprüfung, dann Klick → REGISTERED mit genau 1 Klick", async () => {
+    let clicks = 0;
+    let loggedOutOnce = false;
+    const env = setup({
+      load: (index, _url, now) => {
+        if (firingStarted(now) && !loggedOutOnce) {
+          loggedOutOnce = true;
+          return { ok: true, value: { kind: "LOGGED_OUT" } };
+        }
+        return { ok: true, value: groups(index + 1, clicks > 0 ? "unregister" : "register", firingStarted(now), opensAt, clicks > 0 ? "Testanmeldung erfolgreich." : null) };
+      },
+      click: (target) => {
+        clicks += 1;
+        return { ok: true, value: groups(target.snapshotId + 100, "unregister", true, opensAt, "Testanmeldung erfolgreich.") };
+      },
+    });
+    const report = await run(env);
+    expect(clicks).toBe(1);
+    expect(report.state).toMatchObject({ phase: "REGISTERED", clicksByGroup: { "9001": 1 } });
+    expect(report.phases.slice(report.phases.indexOf("FIRING"))).toEqual(["FIRING", "NEEDS_ATTENTION", "RECOVERING", "FIRING", "REGISTERED"]);
+  });
+
+  test("Erholung scheitert (kein stiller Login) → laut NEEDS_ATTENTION, kein Klick", async () => {
+    let clicks = 0;
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      click: () => {
+        clicks += 1;
+        return { ok: false, error: { code: "io" } };
+      },
+      login: (index) => (index === 1 ? { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s1/`, since: 1_000_000 } } : { ok: false, error: { code: "io" } }),
+    });
+    const report = await run(env);
+    expect(clicks).toBe(0);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "login", from: "FIRING" } });
+    expect(env.codes()).toContain("job.attention.login");
+  });
+
+  test("Klickgrenze zählt über die Erholung hinweg: 2 Klicks vorher, danach höchstens 1 weiterer (3 je Gruppe)", async () => {
+    let clicks = 0;
+    let loggedOut = false;
+    const env = setup({
+      load: (index, _url, now) => {
+        if (clicks === 2 && !loggedOut) {
+          loggedOut = true;
+          return { ok: true, value: { kind: "LOGGED_OUT" } };
+        }
+        return { ok: true, value: groups(index + 1, "register", firingStarted(now), opensAt) };
+      },
+      click: (target) => {
+        clicks += 1;
+        return { ok: true, value: groups(target.snapshotId + 100, "register", true, opensAt) };
+      },
+    });
+    const report = await run(env);
+    expect(loggedOut).toBe(true);
+    expect(clicks).toBe(triesPerGroupLimit);
+    expect(report.state.clicksByGroup).toEqual({ "9001": triesPerGroupLimit });
+    expect(report.phases).toContain("RECOVERING");
   });
 });
