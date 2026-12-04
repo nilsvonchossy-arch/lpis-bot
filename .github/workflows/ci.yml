@@ -26,6 +26,29 @@ jobs:
       - run: npm run check:no-any
       - run: npm run test:imports
 
+  # Browsertests tests/e2e/*.spec.ts (LB-CI1). Alle Specs laufen über den Netzriegel tests/e2e/riegel.ts (P-001):
+  # nur 127.0.0.1/localhost, alles andere route.abort(). Bis Nils E-002 (a) freigibt, wird Chromium im Runner nicht
+  # installiert; der Job ist dann absichtlich rot statt stumm grün (Regel 4).
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - name: Playwright (gesperrt bis E-002 a)
+        run: |
+          echo "::error::Playwright übersprungen – nicht bestanden (E-002 a: Chromium im Runner nicht freigegeben)"
+          exit 1
+      # Nach Freigabe E-002 (a): den Schritt oben löschen und die zwei Schritte unten einkommentieren (Einzeiler-Commit).
+      # `npx` nimmt die lokale Playwright-Version aus node_modules, also genau die in package-lock.json fixierte (1.65.1).
+      # - run: npx playwright install --with-deps chromium
+      # - run: npx playwright test --workers=1
+
   electron-smoke:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: linux
