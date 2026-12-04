@@ -1,3 +1,4 @@
+import { safeLogger } from "./safe-logger.js";
 import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
 import type { PageSnapshot } from "../lpis/model.js";
@@ -99,7 +100,8 @@ export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string |
  * einen Login aus und meldet nie ab (L2/L4).
  */
 export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRunReport> {
-  const { clock, session, clockService, logger } = deps;
+  const { clock, session, clockService } = deps;
+  const logger = safeLogger(deps.logger);
   const timeline = deps.timeline ?? engineConfig;
   let state = initialJobState;
   const phases: JobPhase[] = [];

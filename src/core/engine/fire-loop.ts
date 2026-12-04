@@ -1,3 +1,4 @@
+import { safeLogger } from "./safe-logger.js";
 import type { ClockWarning } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
 import type { Classification } from "../lpis/classify.js";
@@ -58,8 +59,9 @@ export async function runFireLoop(
   gate: RequestGate,
   clock: Clock,
   waitUntil: (deadline: number) => Promise<unknown> = (deadline) => clock.sleepUntil(deadline),
-  logger?: Logger,
+  unsafeLogger?: Logger,
 ): Promise<FireReport> {
+  const logger = safeLogger(unsafeLogger);
   await waitUntil(job.fireAt);
   gate.openWindow(job.fireAt, job.opening);
   const tries = new Map<string, number>(Object.entries(job.clicksByGroup ?? {}));

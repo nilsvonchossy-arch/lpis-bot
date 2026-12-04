@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
-import type { FireReport } from "../../src/core/engine/fire-loop.js";
+import { runFireLoop, type FireReport } from "../../src/core/engine/fire-loop.js";
+import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { courseUrl, outcomeOf, runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ButtonAction, ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
@@ -586,5 +587,35 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     expect(env.codes()).not.toContain("job.recovery-deadline");
     expect(env.events).toContain("job.recovery-deadline");
     expect(env.urls.length).toBe(loginDone);
+  });
+});
+
+describe("LB-42b-N1: werfender Logger (R4) und echter interaktiver Login nach Fristende (GP5-Nachweis)", () => {
+  const throwing = { log: () => { throw new Error("Log-Ziel weg"); } };
+
+  test.each(["exception", "crashed"] as const)("R4: Logger wirft bei jedem Eintrag, Klick endet unklar (%s) → 1 Klick gezählt, UNCLEAR, Alarm", async (code) => {
+    let clicks = 0;
+    const env = setup({
+      load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }),
+      click: () => { clicks += 1; if (code === "exception") throw new Error("Klickantwort fehlt"); return { ok: false, error: { code } }; },
+    });
+    const report = await run(env, { logger: throwing });
+    expect(clicks).toBe(1);
+    expect(report.state).toMatchObject({ phase: "UNCLEAR", clicksByGroup: { "9001": 1 } });
+    expect(report.fire).toMatchObject({ clicks: 1 });
+    expect(env.codes()).toContain("job.click-outcome-unknown");
+    expect(env.codes()).not.toContain("job.attention.exception");
+  });
+
+  test("R4: gate.submit wirft und der Logger wirft → Feuer-Schleife zählt den Klick, CLICK_REFUSED unknown", async () => {
+    const env = setup({ load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }) });
+    const clock = env.clock;
+    const gate = new RequestGate(env.page, clock);
+    gate.submit = async () => { throw new Error("Abwarten gescheitert"); };
+    const clicked: string[] = [];
+    const report = await runFireLoop({ url: "u", groups: ["9001"], fireAt: clock.now(), waitlist: "firstChoice", onClick: (lv) => void clicked.push(lv) }, gate, clock, undefined, throwing);
+    expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "click-outcome-unknown" });
+    expect(report.clicks).toBe(1);
+    expect(clicked).toEqual(["9001"]);
   });
 });

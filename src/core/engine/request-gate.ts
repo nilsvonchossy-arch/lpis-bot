@@ -1,3 +1,4 @@
+import { safeLogger } from "./safe-logger.js";
 import { engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger, PageAdapter, Result } from "../ports.js";
@@ -67,15 +68,19 @@ export class RequestGate {
   private counts = { loads: 0, submits: 0, inWindow: 0, selfNavigations: 0 };
   private busySettled = false;
   private readonly identity = Symbol("gate");
+  /** Nie werfend (R4): Protokollierung unterbricht keinen Unknown-Pfad. */
+  private readonly logger: Logger | undefined;
 
   constructor(
     private page: PageAdapter,
     private readonly clock: Clock,
-    private readonly logger?: Logger,
+    logger?: Logger,
     private readonly onCrash?: () => PageAdapter | null,
     /** Session-Fehlerbremse über alle Tabs (D-049 a); ohne sie gilt nur das Budget dieses Gates. */
     private readonly brake?: { readonly brake: SessionBrake; readonly jobId: string },
-  ) {}
+  ) {
+    this.logger = safeLogger(logger);
+  }
 
   get stats(): GateStats {
     return { ...this.counts };
