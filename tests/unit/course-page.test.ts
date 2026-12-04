@@ -71,7 +71,7 @@ describe("Kursseite lesen", () => {
         form: [["name", "LVA_9001"]],
       },
     } });
-    expect(scan.rowsByLv["9002"]?.button).toMatchObject({ verdict: "refused", reason: "unknown-signature" });
+    expect(scan.rowsByLv["9002"]?.button).toMatchObject({ verdict: "allowed", action: "waitlist" });
     expect(scan.rowsByLv["9003"]?.button).toMatchObject({ verdict: "forbidden", action: "unregister" });
     expect(scan.rowsByLv["9004"]?.button).toMatchObject({ verdict: "forbidden", action: "leave-waitlist" });
     expect(scan.rowsByLv["9005"]?.button).toMatchObject({ verdict: "allowed", action: "register", label: "anmelden", enabled: false });
@@ -103,8 +103,8 @@ describe("Echter Klick (L1/L2)", () => {
   test("klickt nur aktive, erlaubte Absende-Elemente; Links nie (D-054)", () => {
     expect(clickAs(page, "9001", "register", token)).toBe("clicked");
     expect(register.submit.clicks).toBe(1);
-    expect(clickAs(page, "9002", "waitlist", token)).toBe("refused");
-    expect(waitlist.submit.clicks).toBe(0);
+    expect(clickAs(page, "9002", "waitlist", token)).toBe("clicked");
+    expect(waitlist.submit.clicks).toBe(1);
     expect(clickAs(page, "9007", "register", token)).toBe("refused");
     expect(link.clicks).toBe(0);
   });

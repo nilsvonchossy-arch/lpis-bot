@@ -67,9 +67,9 @@ describe("evaluateDocument: eine Auswertung für alle Kontexte (K1.2)", () => {
       .toEqual({ kind: "target", lv: "9002", action: "register" });
   });
 
-  test.each(contexts)("WLADD ohne Signatur wird nie Ziel und blockiert keine passende Alternativgruppe (%s)", (context) => {
+  test.each(contexts)("Wartelistenlabel mit XYZ-Präfix wird nie Ziel und blockiert keine passende Alternativgruppe (%s)", (context) => {
     const page = scanned({
-      tag: "input", attrs: { type: "submit", value: "eintragen" }, text: "", form: { name: "WLADD_9001" },
+      tag: "input", attrs: { type: "submit", value: "eintragen" }, text: "", form: { name: "XYZ_9001" },
     });
     expect(evaluateDocument(page, job, new Map(), context)).toEqual({ kind: "refused", lv: "9001", reason: "unknown-signature" });
     if (page.kind !== "GROUPS") throw new Error("keine Gruppenseite");
