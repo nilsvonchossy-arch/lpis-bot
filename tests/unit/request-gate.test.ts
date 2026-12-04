@@ -45,6 +45,21 @@ function tab(clock: JumpClock, options: {
 const inWindow = (times: readonly number[], fireAt: number) => times.filter((time) => time >= fireAt && time < fireAt + acWindow).length;
 
 describe("RequestGate: ein Budget für Laden und Absenden (L3.1, AC-08)", () => {
+  test("B6: ein Submit wahrt die drei reservierten Plätze bis zum Burst-Ende", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, { duration: 0, click: () => ({ ok: true, value: open(13) }) });
+    const gate = new RequestGate(page, clock);
+    gate.openWindow(1000);
+    for (let n = 0; n < 12; n++) expect((await gate.load("u")).ok).toBe(true);
+    const target = { snapshotId: 12, lv: "9001", action: "register" } as const;
+    expect(clock.time).toBeLessThan(1002);
+    expect(await gate.submit(target)).toEqual({ ok: false, error: { code: "invalid-state", details: "budget" } });
+    expect(gate.stats.inWindow).toBe(12);
+    clock.time = 1002;
+    expect((await gate.submit(target)).ok).toBe(true);
+    expect(log.clicks).toEqual([1002]);
+  });
+
   test("Laden und Absenden im Wechsel: zusammen ≤ 15 in 10 s; ist das Budget erschöpft, wird nicht abgesendet", async () => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = tab(clock);

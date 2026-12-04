@@ -3,6 +3,9 @@ import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger, PageAdapter, Result } from "../ports.js";
 import type { SessionBrake } from "./session-brake.js";
 
+const burstEnd = engineConfig.retryPauses[0].until;
+const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
+
 /** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
 export function retryPause(sinceFire: number): number {
   const step = engineConfig.retryPauses.find(({ until }) => sinceFire < until);
@@ -22,8 +25,6 @@ export function nextLoadAt(fireAt: number, lastStarted: number, now: number, loa
   if (now >= windowEnd) {
     return paced;
   }
-  const burstEnd = engineConfig.retryPauses[0]?.until ?? 0;
-  const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
   if (since < burstEnd && loadsInWindow < burstLimit) {
     return paced;
   }
@@ -50,7 +51,7 @@ export interface GateStats {
  * `PageAdapter` nicht; ein Statik-Test belegt, dass seine Methoden nur hier aufgerufen werden.
  *
  * Absenden zählt ins Budget (L3.1), wird aber nicht durch den Grundtakt verzögert (der Klick folgt dem Laden desselben
- * Versuchs sofort); ist das Fensterbudget erschöpft, wird nicht abgesendet. Liefert Laden oder Absenden eine
+ * Versuchs sofort); der Burst und das gesamte Fenster begrenzen auch den Submit. Liefert Laden oder Absenden eine
  * Warteseite, liest das Gate dasselbe Dokument erneut, ohne neu zu laden (L3.2, B4). Ein abgestürzter Tab wird über
  * `onCrash` neu erzeugt (AC-29).
  */
@@ -130,7 +131,9 @@ export class RequestGate {
   /** Echter Klick über den Adapter (dort `checkClick` und frisches Urteil); zählt ins Budget (L3.1). */
   async submit(target: ClickTarget, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
-      if (this.inOpeningWindow(this.clock.now()) && this.counts.inWindow >= engineConfig.openingLoadBudget) {
+      const now = this.clock.now();
+      const limit = this.fireAt !== null && now - this.fireAt < burstEnd ? burstLimit : engineConfig.openingLoadBudget;
+      if (this.inOpeningWindow(now) && this.counts.inWindow >= limit) {
         this.logger?.log("gate.budget-exhausted", { inWindow: this.counts.inWindow });
         return { ok: false, error: { code: "invalid-state", details: "budget" } };
       }
