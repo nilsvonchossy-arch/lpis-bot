@@ -3,6 +3,7 @@ import { engineConfig } from "../config.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
 import { initialJobState, planPointConflicts, type JobPhase } from "./job-machine.js";
 import { runJob, type JobClock, type JobRunReport, type JobSpec, type JobTimeline } from "./job-runner.js";
+import { SessionBrake } from "./session-brake.js";
 import type { SessionManager } from "./session-manager.js";
 
 export interface SchedulerDeps {
@@ -39,7 +40,10 @@ export function sharedClock(inner: JobClock): JobClock {
 /**
  * Scheduler (04 §12, AC-10): bis zu `maxParallelJobs` Aufträge in einer Session, je Auftrag ein eigener Tab und eine
  * eigene async-Task; ein hängender Tab blockiert keinen anderen. Auslösereihenfolge bei gleicher Öffnung ist die
- * Reihenfolge von `add` (Platz i feuert i × `fireStagger` später, höchstens 9 ms). L6: Der Scheduler meldet jedem
+ * Reihenfolge von `add` (Platz i feuert i × `fireStagger` später, höchstens 9 ms). Die Ankunftsreihenfolge am Server
+ * innerhalb dieser 1-ms-Staffel ist nicht garantiert (Browser und Netz können vertauschen, LB-16: job-3 kam 0,2 ms vor
+ * job-2); das ist kein Fehler, nur die Auslösereihenfolge ist fest (Timeline `scheduler.fire-order`). D-049 a: eine
+ * Session-Fehlerbremse für alle Tabs (`SessionBrake`). L6: Der Scheduler meldet jedem
  * JobRunner die anderen Aufträge, die denselben Planpunkt belegen; READY und „Jetzt anmelden“ sperren dann.
  */
 export class Scheduler {
@@ -70,7 +74,14 @@ export class Scheduler {
   /** Startet alle Aufträge gleichzeitig; `each` liefert je Auftrag sein eigenes Ergebnis, `all` alle zusammen. */
   run(): { readonly each: ReadonlyMap<string, Promise<JobRunReport>>; readonly all: Promise<ReadonlyMap<string, JobRunReport>> } {
     const clockService = sharedClock(this.deps.clockService);
+    const brake = new SessionBrake();
     const each = new Map<string, Promise<JobRunReport>>();
+    this.deps.logger?.log("scheduler.fire-order", {
+      order: this.jobs.map(({ spec }) => spec.id).join(","),
+      staggerMs: engineConfig.fireStagger * 1000,
+      // Fest ist die Auslösereihenfolge; die Ankunft am Server darf innerhalb der Staffel vertauscht sein (kein Fehler).
+      arrivalOrderGuaranteed: false,
+    });
     this.jobs.forEach((job, index) => {
       const { spec } = job;
       // In einer eigenen Task gestartet, damit auch ein synchroner Fehler (z. B. in createPage) nur diesen Auftrag trifft.
@@ -88,6 +99,7 @@ export class Scheduler {
           job.phase = phase;
         },
         recreatePage: () => this.deps.createPage(spec.id),
+        brake,
       })).catch((error: unknown): JobRunReport => {
         // Letztes Netz: runJob fängt eigene Ausnahmen; hier nur, was davor scheitert (z. B. createPage).
         this.deps.logger?.log("scheduler.job-failed", { job: spec.id, error: error instanceof Error ? error.message : String(error) });

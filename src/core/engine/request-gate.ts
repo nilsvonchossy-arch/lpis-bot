@@ -1,6 +1,7 @@
 import { engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger, PageAdapter, Result } from "../ports.js";
+import type { SessionBrake } from "./session-brake.js";
 
 /** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
 export function retryPause(sinceFire: number): number {
@@ -59,12 +60,15 @@ export class RequestGate {
   private active = false;
   private counts = { loads: 0, submits: 0, inWindow: 0, selfNavigations: 0 };
   private busySettled = false;
+  private readonly identity = Symbol("gate");
 
   constructor(
     private page: PageAdapter,
     private readonly clock: Clock,
     private readonly logger?: Logger,
     private readonly onCrash?: () => PageAdapter | null,
+    /** Session-Fehlerbremse über alle Tabs (D-049 a); ohne sie gilt nur das Budget dieses Gates. */
+    private readonly brake?: { readonly brake: SessionBrake; readonly jobId: string },
   ) {}
 
   get stats(): GateStats {
@@ -88,6 +92,7 @@ export class RequestGate {
       this.fireAt = fireAt;
       this.counts.inWindow = 0;
     }
+    this.brake?.brake.register(this.brake.jobId, this.identity, fireAt);
   }
 
   /** Frühester Start der nächsten Navigation. */
@@ -102,6 +107,10 @@ export class RequestGate {
   async load(url: string, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
       await this.clock.sleepUntil(this.nextAt());
+      const braked = this.braked();
+      if (braked) {
+        return braked;
+      }
       this.started("load");
       let result = await this.page.loadAndScan(url);
       if (this.crashed(result)) {
@@ -118,6 +127,10 @@ export class RequestGate {
       if (this.inOpeningWindow(this.clock.now()) && this.counts.inWindow >= engineConfig.openingLoadBudget) {
         this.logger?.log("gate.budget-exhausted", { inWindow: this.counts.inWindow });
         return { ok: false, error: { code: "invalid-state", details: "budget" } };
+      }
+      const braked = this.braked();
+      if (braked) {
+        return braked;
       }
       this.started("submit");
       const result = await this.page.clickAndWait(target);
@@ -165,6 +178,23 @@ export class RequestGate {
     }
     this.logger?.log("gate.busy-ended", { kind: current.ok ? current.value.kind : current.error.code, loads: this.counts.loads });
     return current;
+  }
+
+  /**
+   * Session-Fehlerbremse (D-049 a): nach dem Auslösen keine Navigation mehr für diese Öffnung; im Fenster zählt jede
+   * Navigation in die Session-Summe. Liefert die Ablehnung oder null.
+   */
+  private braked(): Result<PageSnapshot> | null {
+    if (!this.brake || this.fireAt === null) {
+      return null;
+    }
+    const { brake } = this.brake;
+    const refused = brake.isTripped(this.fireAt) || (this.inOpeningWindow(this.clock.now()) && !brake.admit(this.fireAt));
+    if (!refused) {
+      return null;
+    }
+    this.logger?.log("gate.session-brake", { count: brake.count(this.fireAt), limit: brake.limit(this.fireAt) });
+    return { ok: false, error: { code: "invalid-state", details: "session-brake" } };
   }
 
   private started(kind: "load" | "submit"): void {

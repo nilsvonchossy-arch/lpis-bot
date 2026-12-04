@@ -65,6 +65,9 @@ describe("Scheduler gegen den Fake-LPIS (Fake-Uhr)", () => {
     expect(h.fake.getGentleness().map((entry) => entry.jobId).sort()).toEqual(jobsFor().map((spec) => spec.id).sort());
     expectGentle(h);
     expect(h.fake.getRequests().filter((entry) => entry.method === "POST" && entry.path.includes("DLVO"))).toHaveLength(5);
+    // D-049 a: Im Normalbetrieb greift die Session-Fehlerbremse nie; die Auslösereihenfolge steht in der Timeline.
+    expect(h.events).not.toContain("gate.session-brake");
+    expect(h.events).toContain("scheduler.fire-order");
   });
 
   test("hängender Tab beim Feuern blockiert die anderen nicht", async () => {

@@ -42,10 +42,12 @@ export type AttentionReason =
   | "lpis-status"
   | "clock"
   | "network"
+  /** Session-Fehlerbremse ausgelöst (D-049 a): zu viele Seitenaufrufe aller Tabs in den ersten 10 s. */
+  | "load-brake"
   | "exception";
 
 export const attentionReasons: readonly AttentionReason[] = [
-  "login", "lv-missing", "layout", "opening-changed", "lpis-status", "clock", "network", "exception",
+  "login", "lv-missing", "layout", "opening-changed", "lpis-status", "clock", "network", "load-brake", "exception",
 ];
 
 export type ValidationProblem = "plan-point-missing" | "no-groups" | "no-opening" | "plan-point-conflict";

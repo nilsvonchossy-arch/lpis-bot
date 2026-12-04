@@ -26,6 +26,8 @@ export type FireResult =
   /** Zeile zeigt Fixplatz bzw. Warteliste; `classification` stammt aus `evaluateDocument` (AC-09, K1.2). */
   | { readonly kind: "REGISTERED" | "WAITLISTED"; readonly lv: string; readonly classification: Classification }
   | { readonly kind: "NEVER_OPENED" | "GAVE_UP" | "LAYOUT" | "LOGGED_OUT" }
+  /** Session-Fehlerbremse ausgelöst (D-049 a): keine Navigation mehr, laut anhalten (L5). */
+  | { readonly kind: "SESSION_BRAKE" }
   /** Die Klicksperre (oder der In-Page-Klick) hat verweigert: sofort und laut abbrechen, nie wiederholen (L2, L5). */
   | { readonly kind: "CLICK_REFUSED"; readonly lv: string; readonly reason: string };
 
@@ -109,6 +111,9 @@ export async function runFireLoop(
     }
     tries.set(verdict.lv, (tries.get(verdict.lv) ?? 0) + 1);
     const after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, deadline);
+    if (!after.ok && after.error.code === "invalid-state" && after.error.details === "session-brake") {
+      return { kind: "SESSION_BRAKE" };
+    }
     if (!after.ok && after.error.code === "invalid-state" && (after.error.details === "stale-snapshot" || after.error.details === "budget")) {
       // Nicht geklickt: Dokument seit dem Scan geändert (B2) oder Fensterbudget erschöpft (L3.1). Neu laden, wenn das
       // Gate es erlaubt; der Versuch zählt nicht.
@@ -139,6 +144,9 @@ export async function runFireLoop(
     const started = gate.lastStartedAt;
     firstLoadLate ??= started - job.fireAt;
     logger?.log("fire.load", { dt: clock.now() - started, ok: loaded.ok, kind: loaded.ok ? loaded.value.kind : loaded.error.code });
+    if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-brake") {
+      return report({ kind: "SESSION_BRAKE" });
+    }
     const context: DocumentContext = gate.lastSettledBusy ? "after-busy" : "initial";
     if (gate.stats.loads === busyBefore) {
       // Das Gate hat nicht geladen (belegt); nicht in eine Schleife ohne Pause laufen.

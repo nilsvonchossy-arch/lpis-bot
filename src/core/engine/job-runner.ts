@@ -6,6 +6,7 @@ import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../por
 import { evaluateDocument } from "./evaluate-document.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
 import { RequestGate } from "./request-gate.js";
+import type { SessionBrake } from "./session-brake.js";
 import {
   initialJobState, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
 } from "./job-machine.js";
@@ -49,6 +50,8 @@ export interface JobRunnerDeps {
   readonly onPhase?: (phase: JobPhase) => void;
   /** Erzeugt nach einem Tab-Absturz einen neuen Tab (AC-29); ohne diese Funktion bleibt der Fehler bestehen. */
   readonly recreatePage?: () => PageAdapter;
+  /** Session-Fehlerbremse über alle Tabs (D-049 a), vom Scheduler geteilt. */
+  readonly brake?: SessionBrake;
 }
 
 export interface JobRunReport {
@@ -80,6 +83,9 @@ export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string |
       return { outcome: "UNCLEAR", lv: null, alert: null };
     case "CLICK_REFUSED":
       return { outcome: "UNCLEAR", lv: result.lv, alert: last?.snapshot.alert ?? null };
+    case "SESSION_BRAKE":
+      // Wird vom JobRunner vorher als NEEDS_ATTENTION behandelt; hier nur als letzter Ausweg laut.
+      return { outcome: "UNCLEAR", lv: null, alert: null };
     case "LOGGED_OUT":
       // Wird vom JobRunner vorher über die Session-Erholung behandelt; hier nur als letzter Ausweg laut.
       return { outcome: "UNCLEAR", lv: null, alert: null };
@@ -140,7 +146,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       notify("info", "job.tab-recreated");
     }
     return deps.recreatePage();
-  });
+  }, deps.brake ? { brake: deps.brake, jobId: spec.id } : undefined);
 
   /** Session-Pfad holen bzw. erneuern und die Kurs-URL neu auflösen (04 §9). */
   const resolve = async (): Promise<boolean> => {
@@ -375,6 +381,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (next !== "fire") {
         return;
       }
+    }
+    if (fire.result.kind === "SESSION_BRAKE") {
+      // D-049 a: Fehlerbremse der Session — laut anhalten, keine weiteren Aufrufe (L3, L5).
+      logger?.log("job.session-brake", { loads: fire.loads, clicks: fire.clicks });
+      step({ type: "problem", reason: "load-brake" });
+      return;
     }
     if (fire.result.kind === "CLICK_REFUSED") {
       logger?.log("job.click-refused", { lv: fire.result.lv, reason: fire.result.reason });

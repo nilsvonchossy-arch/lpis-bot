@@ -9,6 +9,7 @@ import type { EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, Tim
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
 import { rowControl } from "../gemeinsam/row-control.js";
+import { SessionBrake } from "../../src/core/engine/session-brake.js";
 import type { Classification } from "../../src/core/lpis/classify.js";
 
 const site = "https://lpis.fake.test";
@@ -331,5 +332,37 @@ describe("D-056: RECOVERING → FIRING", () => {
     expect(clicks).toBe(triesPerGroupLimit);
     expect(report.state.clicksByGroup).toEqual({ "9001": triesPerGroupLimit });
     expect(report.phases).toContain("RECOVERING");
+  });
+});
+
+/** D-049 a: Session-Fehlerbremse im JobRunner. */
+describe("D-049 a: Session-Fehlerbremse", () => {
+  test("doppelte Schleife (derselbe Auftrag läuft zweimal) → Bremse greift, beide halten laut an (NEEDS_ATTENTION), keine weiteren Aufrufe", async () => {
+    const env = setup({ load: (index) => ({ ok: true, value: groups(index + 1, "register", false, opensAt) }) });
+    const brake = new SessionBrake();
+    const reports = await Promise.all([run(env, { brake }), run(env, { brake })]);
+    for (const report of reports) {
+      expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "load-brake", from: "FIRING" } });
+    }
+    expect(env.codes()).toContain("job.attention.load-brake");
+    expect(env.events).toContain("job.session-brake");
+    expect(brake.isTripped(opensAt + 1) || brake.isTripped(opensAt)).toBe(true);
+    const loadsAtTrip = env.urls.length;
+    await Promise.resolve();
+    expect(env.urls).toHaveLength(loadsAtTrip);
+  });
+
+  test("Normalbetrieb: ein Auftrag mit Bremse läuft unverändert, die Bremse greift nie", async () => {
+    let clicked = false;
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: groups(index + 1, clicked ? "unregister" : "register", now >= opensAt, opensAt) }),
+      click: (target) => {
+        clicked = true;
+        return { ok: true, value: groups(target.snapshotId + 100, "unregister", true, opensAt, "Testanmeldung erfolgreich.") };
+      },
+    });
+    const report = await run(env, { brake: new SessionBrake() });
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.events).not.toContain("gate.session-brake");
   });
 });

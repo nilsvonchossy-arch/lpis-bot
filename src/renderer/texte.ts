@@ -25,6 +25,7 @@ export const texts = {
     "job.attention.lpis-status": "LPIS meldet ein Problem mit dieser Anmeldung. Bitte den LPIS-Text lesen.",
     "job.attention.clock": "Die Uhr ist instabil. Bitte den Uhrstatus prüfen.",
     "job.attention.network": "Keine Verbindung zu LPIS. Bitte das Netzwerk prüfen.",
+    "job.attention.load-brake": "Platzhirsch hat die Anmeldungen dieser Öffnung angehalten, weil ungewöhnlich viele Seitenaufrufe entstanden sind. Bitte selbst in LPIS nachsehen.",
     "job.attention.exception": "Bei diesem Auftrag ist ein unerwarteter Fehler aufgetreten. Andere Aufträge laufen weiter.",
     "job.tab-recreated": "Der Tab dieses Auftrags wurde neu geöffnet. Der Auftrag läuft weiter.",
     "job.outcome.REGISTERED": "Angemeldet: Fixplatz erhalten.",
