@@ -57,15 +57,14 @@ function matches(value: string, patterns: readonly RegExp[]): boolean {
   return patterns.some((pattern) => (pattern.global || pattern.sticky ? new RegExp(pattern) : pattern).test(value));
 }
 
-function parsePosition(value: string, waitingRow: boolean): WaitlistPosition | null {
+function parsePosition(value: string): WaitlistPosition | null {
   const match = positionPattern.exec(value);
   if (!match) {
     return null;
   }
   const position = Number(match[1]);
   const total = Number(match[2]);
-  // Bei bestätigter Zielzeile gelten Rang und Zähler wie angezeigt, auch wenn sie auseinanderlaufen.
-  if (!Number.isSafeInteger(position) || !Number.isSafeInteger(total) || position < 1 || total < 1 || (!waitingRow && position > total)) {
+  if (!Number.isSafeInteger(position) || !Number.isSafeInteger(total) || position < 1 || position > total) {
     return null;
   }
   return { position, total };
@@ -96,7 +95,7 @@ export function classify(
     }
     // Fehlende oder unsichere Positionsangabe: laut und weiter, bestätigter Eintrag mit position: null.
     const value = waitlistPositionText?.trim() || (waitlistPositionTitle ?? "").trim().replace(positionTitlePrefix, "");
-    return { kind: "WAITLISTED", alert, position: parsePosition(value, waitingRow) };
+    return { kind: "WAITLISTED", alert, position: parsePosition(value) };
   }
   if (!failed && hasSeat) {
     return { kind: alreadyRegisteredAlert || !pageChanged ? "ALREADY_REGISTERED" : "REGISTERED", alert };

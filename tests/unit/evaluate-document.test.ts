@@ -90,13 +90,14 @@ describe("evaluateDocument: eine Auswertung für alle Kontexte (K1.2)", () => {
 
 describe("Einstufung der Zielzeile innerhalb der Auswertung (AC-09, vorher in outcomeOf)", () => {
   test.each([
-    { displayed: "3 / 2", expected: { position: 3, total: 2 } },
+    { displayed: "3 / 5", expected: { position: 3, total: 5 } },
+    { displayed: "3 / 2", expected: null },
     { displayed: "03/02/2026", expected: null },
     { displayed: "3,5 / 4", expected: null },
     { displayed: null, expected: null },
   ])("F1: Wartelistenposition aus Fake-Seitenpaar ($displayed)", ({ displayed, expected }) => {
     const plan = { sppId: "900001", name: "Synthetischer Planpunkt", type: "PI", groups: [] } as const;
-    const group = { lv: "9001", free: 0, capacity: 25, waiting: 2 };
+    const group = { lv: "9001", free: 0, capacity: 25, waiting: 5 };
     const form = { seed: "fake", fieldName: "arg", fieldValue: "fake", enabled: true };
     const before = courseMarkup(plan, [{ ...group, form: { ...form, action: "eintragen" } }], 0, true, false);
     const after = courseMarkup(plan, [
@@ -105,7 +106,7 @@ describe("Einstufung der Zielzeile innerhalb der Auswertung (AC-09, vorher in ou
     ], 0, true, false);
     const first = snapshotFromScan(reader.scan(parseHtml(before)), 1);
     expect(evaluateDocument(first, job, new Map(), "initial")).toEqual({ kind: "target", lv: "9001", action: "waitlist" });
-    const reply = snapshotFromScan(reader.scan(parseHtml(after.replace("3 / 2</div>", `${displayed}</div>`))), 2);
+    const reply = snapshotFromScan(reader.scan(parseHtml(after.replace("3 / 5</div>", `${displayed}</div>`))), 2);
     expect(evaluateDocument(reply, job, new Map(), "click-response")).toEqual({
       kind: "settled", lv: "9001", row: "WAITLISTED", classification: { kind: "WAITLISTED", position: expected, alert: null },
     });
