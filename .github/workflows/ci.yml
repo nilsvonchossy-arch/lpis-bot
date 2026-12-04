@@ -69,7 +69,10 @@ jobs:
       - name: Electron-Binary für den Rauchtest bereitstellen
         run: node node_modules/electron/install.js
       - run: npm run build
+      # Netzriegel im Rauchtest (LB-CI2, D-077): nur file:, devtools:, Loopback; wirkungslos in gepackten Builds.
       - run: npm run test:electron
+        env:
+          PLATZHIRSCH_TESTNETZ: sperren
       - uses: actions/upload-artifact@v4
         with:
           name: Platzhirsch-Rauchtest-${{ matrix.os }}
