@@ -39,7 +39,7 @@ const sample: ExplorationExportV3 = {
   ...emptyExport,
   pages: [{ page: "plan", result: "captured" }, { page: "course", result: "captured" }],
   structures: [structure],
-  probes: { restart: { result: "direct", minutesSinceLogin: 1, durationMs: 100, sessionPathChanged: true } },
+  probes: { restart: { result: "direct", minutesSinceLogin: 1, durationS: 2, sessionPathChanged: true } },
   network: [{ hostClass: "lpis", allowed: true, count: 3 }, { hostClass: "other", allowed: false, count: 1 }],
   login: { steps: 2, hostClasses: ["lpis", "microsoft-login"], truncated: false },
 };
@@ -113,7 +113,7 @@ describe("T1 Schema-Test", () => {
     const replacements: unknown[] = typeof value === "string"
       ? ["Mira Fiktiv", `${value} `, value.toUpperCase() === value ? `${value}x` : value.toUpperCase(), 1, null]
       : typeof value === "number"
-        ? [-1, value + 0.5, limits.probeDurationMs + 1, "1", Number.NaN, null]
+        ? [-1, value + 0.5, 1_000, "1", Number.NaN, null]
         : ["true", 1, null];
     for (const replacement of replacements) {
       const mutated = clone(sample);
@@ -151,22 +151,50 @@ describe("T1 Schema-Test", () => {
     expect(parseExport(foreign)).toEqual({ ok: true, value: sample });
   });
 
-  test("probes: nur Schlüssel der Probe-Liste, Dauer im 100-ms-Raster", () => {
+  test("probes: nur Schlüssel der Probe-Liste, Dauer in ganzen Sekunden 0–120 (K1)", () => {
     const unknownProbe = clone(sample) as unknown as { probes: Record<string, unknown> };
     unknownProbe.probes.mira = sample.probes.restart;
     expect(parseExport(unknownProbe).ok).toBe(false);
-    const offGrid = clone(sample) as unknown as { probes: { restart: { durationMs: number } } };
-    offGrid.probes.restart.durationMs = 150;
-    expect(parseExport(offGrid).ok).toBe(false);
-    expect(saturate(24, 0, limits.probeDurationMs, limits.probeDurationStep)).toBe(0);
-    expect(saturate(151, 0, limits.probeDurationMs, limits.probeDurationStep)).toBe(200);
-    expect(saturate(10 ** 9, 0, limits.probeDurationMs, limits.probeDurationStep)).toBe(limits.probeDurationMs);
+    for (const durationS of [2.3, 121, 2_300]) {
+      const wrong = clone(sample) as unknown as { probes: { restart: { durationS: number } } };
+      wrong.probes.restart.durationS = durationS;
+      expect(parseExport(wrong).ok, String(durationS)).toBe(false);
+    }
+    const legacy = clone(sample) as unknown as { probes: { restart: Record<string, unknown> } };
+    legacy.probes.restart.durationMs = 2_300;
+    expect(parseExport(legacy).ok).toBe(false);
+    expect(limits.probeDurationS).toBe(120);
+    expect(saturate(2.3, 0, limits.probeDurationS)).toBe(2);
+    expect(saturate(130, 0, limits.probeDurationS)).toBe(120);
     expect(saturate(37.02, 0, limits.probeMinutes)).toBe(37);
     expect(saturate(Number.NaN, 0, limits.probeMinutes)).toBe(0);
   });
 });
 
+/** T2 (D-105): alle Ganzzahl-Maxima des JSON Schema; jede Zahl im Export hat damit höchstens 3 Stellen. */
+function integerMaxima(schema: unknown, path = "$"): { path: string; maximum: unknown }[] {
+  if (Array.isArray(schema)) return schema.flatMap((item, index) => integerMaxima(item, `${path}[${index}]`));
+  if (typeof schema !== "object" || schema === null) return [];
+  const record = schema as Record<string, unknown>;
+  const own = record.type === "integer" ? [{ path, maximum: record.maximum }] : [];
+  return [...own, ...Object.entries(record).flatMap(([key, item]) => integerMaxima(item, `${path}.${key}`))];
+}
+const tooLarge = (schema: unknown) => integerMaxima(schema).filter(({ maximum }) => typeof maximum !== "number" || maximum > 999);
+
 describe("T2 Vokabular", () => {
+  test("T2 statisch: jedes Ganzzahl-Maximum im JSON Schema ist ≤ 999, also höchstens 3 Stellen (D-096, D-105)", () => {
+    const maxima = integerMaxima(toJsonSchema());
+    expect(maxima.length).toBeGreaterThanOrEqual(10);
+    expect(tooLarge(toJsonSchema())).toEqual([]);
+    expect(JSON.stringify(toJsonSchema())).not.toMatch(/durationMs/);
+  });
+
+  test("Gegenprobe T2 statisch: ein Feld mit maximum 1000 wird gefunden", () => {
+    const schema = clone(toJsonSchema()) as { properties: Record<string, unknown> };
+    schema.properties.probe = { type: "integer", minimum: 0, maximum: 1_000 };
+    expect(tooLarge(schema)).toEqual([{ path: "$.properties.probe", maximum: 1_000 }]);
+  });
+
   test("Schema-Wörter enthalten nur feste Vokabeln, keine Ziffernfolgen oder Leerzeichen", () => {
     const words = [...schemaWords()];
     expect(words.length).toBeGreaterThan(100);

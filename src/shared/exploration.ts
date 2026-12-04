@@ -6,7 +6,8 @@ export type PageResult = "captured" | "not-found" | "blocked" | "unavailable";
 export interface ProbeObservation {
   readonly result: ProbeResult;
   readonly minutesSinceLogin: number;
-  readonly durationMs: number;
+  /** Ganze Sekunden (K1, D-105). */
+  readonly durationS: number;
   readonly sessionPathChanged: boolean;
 }
 

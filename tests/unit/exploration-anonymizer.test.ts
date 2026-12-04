@@ -75,7 +75,10 @@ test("Login-URLs maskieren den Prüfermarker auch als decodierten Query-Schlüss
 
 test("Proben geben Start und Dauer relativ aus und prüfen den Wechsel nur bei zwei bekannten Pfaden", () => {
   const result = observeProbe("silent", 1_000_000, 1_135_000, 10.6, "old", "new");
-  expect(result).toEqual({ result: "silent", minutesSinceLogin: 2.25, durationMs: 11, sessionPathChanged: true });
+  expect(result).toEqual({ result: "silent", minutesSinceLogin: 2.25, durationS: 0, sessionPathChanged: true });
+  // K1 (D-105): ganze Sekunden, kaufmännisch gerundet.
+  expect(observeProbe("direct", 0, 0, 2_300, undefined, undefined).durationS).toBe(2);
+  expect(observeProbe("direct", 0, 0, 2_500, undefined, undefined).durationS).toBe(3);
   expect(observeProbe("direct", 0, 0, 1, "same", "same").sessionPathChanged).toBe(false);
   expect(observeProbe("expired", 0, 0, 1, "old", undefined).sessionPathChanged).toBe(false);
 });

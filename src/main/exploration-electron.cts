@@ -301,7 +301,7 @@ export function attachExploration(window: BrowserWindow): void {
     const observation = {
       ...measured,
       minutesSinceLogin: saturate(measured.minutesSinceLogin, 0, limits.probeMinutes),
-      durationMs: saturate(measured.durationMs, 0, limits.probeDurationMs, limits.probeDurationStep),
+      durationS: saturate(measured.durationS, 0, limits.probeDurationS),
     };
     lastPathDigest = digest ?? lastPathDigest;
     report = { ...report, probes: { ...report.probes, [probe]: observation } };

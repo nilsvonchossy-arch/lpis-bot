@@ -90,11 +90,11 @@ function structureOf(fragment: InspectNode, page: PageStructure["page"] = "cours
 }
 const fromHtml = (html: string, page?: PageStructure["page"]) => structureOf(parseHtml(html), page);
 
-/** T2 Vokabeltest: jeder Schlüssel und jeder String aus dem Schema, jede Zahl eine kleine Ganzzahl. */
+/** T2 Vokabeltest: jeder Schlüssel und jeder String aus dem Schema, jede Zahl eine Ganzzahl mit höchstens 3 Stellen (D-105). */
 const words = schemaWords();
 function vocabularyViolations(value: unknown, path = "$"): string[] {
   if (typeof value === "string") return words.has(value) ? [] : [`${path}=${value}`];
-  if (typeof value === "number") return Number.isInteger(value) && value >= 0 && value <= limits.probeDurationMs ? [] : [`${path}=${value}`];
+  if (typeof value === "number") return Number.isInteger(value) && value >= 0 && value <= 999 ? [] : [`${path}=${value}`];
   if (typeof value === "boolean") return [];
   if (Array.isArray(value)) return value.flatMap((item, index) => vocabularyViolations(item, `${path}[${index}]`));
   if (typeof value === "object" && value !== null) {

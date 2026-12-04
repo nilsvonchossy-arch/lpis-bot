@@ -136,11 +136,11 @@ function element(localName: string, attributes: Record<string, string>, ...child
 const text = (value: string): InspectNode => ({ nodeType: 3, textContent: value, childNodes: [] });
 const fragment = (...childNodes: InspectNode[]): InspectNode => ({ nodeType: 11, textContent: null, childNodes });
 
-/** T2 auf IPC-Ebene: Schlüssel und Strings nur aus dem Schema, Zahlen nur kleine Ganzzahlen. */
+/** T2 auf IPC-Ebene: Schlüssel und Strings nur aus dem Schema, Zahlen nur Ganzzahlen mit höchstens 3 Stellen (D-105). */
 const words = schemaWords();
 function foreignWords(value: unknown): string[] {
   if (typeof value === "string") return words.has(value) ? [] : [value];
-  if (typeof value === "number") return Number.isInteger(value) && value >= 0 && value <= 120_000 ? [] : [String(value)];
+  if (typeof value === "number") return Number.isInteger(value) && value >= 0 && value <= 999 ? [] : [String(value)];
   if (Array.isArray(value)) return value.flatMap(foreignWords);
   if (typeof value === "object" && value !== null) {
     return Object.entries(value).flatMap(([key, item]) => [...(words.has(key) ? [] : [key]), ...foreignWords(item)]);
@@ -229,7 +229,9 @@ test("Login, Rundgang, drei Proben und Export: nur Schema-Vokabular, Navigation 
     const attach = await loadExploration({ timeOrigin, now: () => tick });
     const window = { webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0];
     let target: string | undefined;
-    requests({ [root]: "PLAN", [newRoot]: "PLAN", [`${root}DLVO?SPP=900001`]: "COURSE" }, () => target, () => { tick += 12; });
+    // K1: die erste Anfrage einer Probe kann länger dauern (restart 2,3 s → 2, idle 130 s → gesättigt 120).
+    let delay = 0;
+    requests({ [root]: "PLAN", [newRoot]: "PLAN", [`${root}DLVO?SPP=900001`]: "COURSE" }, () => target, () => { tick += 12 + delay; delay = 0; });
     attach(window);
     const states: ExplorationState[] = [];
     const run = async (command: unknown) => {
@@ -243,10 +245,12 @@ test("Login, Rundgang, drei Proben und Export: nur Schema-Vokabular, Navigation 
     attach(window);
     target = newRoot;
     tick = 62_000;
+    delay = 2_300;
     await run({ action: "restart" });
     tick = 122_000;
     await run({ action: "silent" });
     tick = 2_222_024;
+    delay = 130_000;
     await run({ action: "idle" });
     expect(await run({ action: "export" })).toMatchObject({ result: "saved" });
     const json = await readFile(output, "utf8");
@@ -281,9 +285,9 @@ test("Login, Rundgang, drei Proben und Export: nur Schema-Vokabular, Navigation 
     expect(exported.login).toMatchObject({ truncated: false });
     expect(exported.login.hostClasses[0]).toBe("microsoft-login");
     expect(exported.probes).toEqual({
-      restart: { result: "direct", minutesSinceLogin: 1, durationMs: 0, sessionPathChanged: true },
-      silent: { result: "direct", minutesSinceLogin: 2, durationMs: 0, sessionPathChanged: false },
-      idle: { result: "direct", minutesSinceLogin: 37, durationMs: 0, sessionPathChanged: false },
+      restart: { result: "direct", minutesSinceLogin: 1, durationS: 2, sessionPathChanged: true },
+      silent: { result: "direct", minutesSinceLogin: 2, durationS: 0, sessionPathChanged: false },
+      idle: { result: "direct", minutesSinceLogin: 37, durationS: 120, sessionPathChanged: false },
     });
     expect(JSON.parse(await readFile(reportPath, "utf8"))).toMatchObject({ report: exported });
   } finally {

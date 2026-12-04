@@ -61,8 +61,8 @@ export const limits = {
   /** Präfixlänge im Form-Deskriptor; 13 heißt „13 oder mehr“. */
   prefixLength: 13,
   probeMinutes: 720,
-  probeDurationMs: 120_000,
-  probeDurationStep: 100,
+  /** K1 (D-105): Dauer in ganzen Sekunden, über 120 s gesättigt; jede Zahl im Export hat höchstens 3 Stellen (D-096). */
+  probeDurationS: 120,
 } as const;
 
 export const vocabulary = {
@@ -186,7 +186,7 @@ export const structureSpec = obj({
 const probeObservation = obj({
   result: enumOf(v.probeResults),
   minutesSinceLogin: int(0, limits.probeMinutes),
-  durationMs: int(0, limits.probeDurationMs, limits.probeDurationStep),
+  durationS: int(0, limits.probeDurationS),
   sessionPathChanged: bool,
 });
 

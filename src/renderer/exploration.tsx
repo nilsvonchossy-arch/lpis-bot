@@ -5,7 +5,7 @@ import { texts } from "./texte.js";
 const copy = texts.exploration;
 const probes: readonly Probe[] = ["restart", "silent", "idle"];
 const minutes = new Intl.NumberFormat("de-AT", { style: "unit", unit: "minute", maximumFractionDigits: 2 });
-const seconds = new Intl.NumberFormat("de-AT", { style: "unit", unit: "second", maximumFractionDigits: 2 });
+const seconds = new Intl.NumberFormat("de-AT", { style: "unit", unit: "second", maximumFractionDigits: 0 });
 
 export function Exploration({ bridge }: { readonly bridge: ExplorationBridge }) {
   const [state, setState] = useState<ExplorationState>();
@@ -75,7 +75,7 @@ export function Exploration({ bridge }: { readonly bridge: ExplorationBridge }) 
             const observation = state.probes[probe];
             return observation && (
               <li key={probe}>
-                {copy[probe]} · {copy.probeResults[observation.result]} · +{minutes.format(observation.minutesSinceLogin)} · {seconds.format(observation.durationMs / 1000)}
+                {copy[probe]} · {copy.probeResults[observation.result]} · +{minutes.format(observation.minutesSinceLogin)} · {seconds.format(observation.durationS)}
                 {observation.sessionPathChanged && ` · ${copy.sessionPathChanged}`}
               </li>
             );

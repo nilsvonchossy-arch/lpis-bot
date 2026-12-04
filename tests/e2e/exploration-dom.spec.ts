@@ -190,7 +190,9 @@ test("Aktionszellen erfassen nur Token in passivem Text und passiven spans", asy
 
 // LB-33 T6 (D-093): der Struktur-Collector im echten Chromium-Parser, mit derselben Instrumentierung.
 const words = schemaWords();
+// T2 (D-105): Zahlen nur als Ganzzahl mit höchstens 3 Stellen.
 const foreignWords = (value: unknown): string[] => typeof value === "string" ? (words.has(value) ? [] : [value])
+  : typeof value === "number" ? (Number.isInteger(value) && value >= 0 && value <= 999 ? [] : [String(value)])
   : Array.isArray(value) ? value.flatMap(foreignWords)
   : typeof value === "object" && value !== null
     ? Object.entries(value).flatMap(([key, item]) => [...(words.has(key) ? [] : [key]), ...foreignWords(item)])

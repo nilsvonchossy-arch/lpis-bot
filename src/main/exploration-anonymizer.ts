@@ -96,13 +96,13 @@ export function anonymizeLoginUrl(value: string, mask?: HostLabelMask): string |
 }
 
 export function observeProbe(
-  result: ProbeResult, loginAtMs: number, startedAtMs: number, durationMs: number,
+  result: ProbeResult, loginAtMs: number, startedAtMs: number, elapsedMs: number,
   previousPath: string | undefined, currentPath: string | undefined,
 ): ProbeObservation {
   return {
     result,
     minutesSinceLogin: Math.round(Math.max(0, startedAtMs - loginAtMs) / 60) / 1000,
-    durationMs: Math.max(0, Math.round(durationMs)),
+    durationS: Math.max(0, Math.round(elapsedMs / 1000)),
     sessionPathChanged: previousPath !== undefined && currentPath !== undefined && previousPath !== currentPath,
   };
 }
