@@ -9,6 +9,7 @@ import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import type { TimeTransport } from "../../src/core/ports.js";
 import { exactInstant } from "../../src/core/lpis/opening.js";
+import { RequestGate } from "../../src/core/engine/request-gate.js";
 
 /**
  * Engine-Probe T0-3 / AC-06 (LB-03b, LB-03c). Nur mit ENGINE_PROBE=1. Echter Loopback zum Fake-LPIS, Server und
@@ -140,7 +141,7 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           let spinLate: number | null = null;
           const report = await runFireLoop(
             { url: course, groups: ["9001", "9002"], fireAt, waitlist: "firstChoice", clockWarnings: sync.warnings },
-            adapter,
+            new RequestGate(adapter, clock),
             clock,
             async (deadline) => {
               spinLate = await service.waitPrecisely(deadline);

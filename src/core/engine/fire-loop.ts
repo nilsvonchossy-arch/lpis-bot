@@ -2,10 +2,11 @@ import type { ClockWarning } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
 import type { Classification } from "../lpis/classify.js";
 import type { PageSnapshot } from "../lpis/model.js";
-import type { Clock, Logger, PageAdapter, Result } from "../ports.js";
+import type { Clock, Logger } from "../ports.js";
 import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
+import { nextLoadAt, retryPause, type RequestGate } from "./request-gate.js";
 
-export { chooseTarget };
+export { chooseTarget, nextLoadAt, retryPause };
 
 export interface FireJob {
   readonly url: string;
@@ -36,75 +37,33 @@ export interface FireReport {
   readonly last: { readonly snapshot: Groups; readonly afterClick: boolean } | null;
 }
 
-/** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
-export function retryPause(sinceFire: number): number {
-  const step = engineConfig.retryPauses.find(({ until }) => sinceFire < until);
-  return Math.max(step?.pause ?? engineConfig.minRetryPause, engineConfig.minRetryPause);
-}
-
 type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
 
 /**
- * Zeitpunkt des nächsten Seitenaufrufs (L3, AC-08). Grundtakt `retryPause` ab Start des letzten Aufrufs. In den
- * ersten `openingWindow` Sekunden gilt zusätzlich das Budget `openingLoadBudget`: Im Burst (bis zur ersten
- * Pausenstufe, 2 s) höchstens Budget − Reserve Aufrufe, danach verteilen sich die restlichen gleichmäßig bis zum
- * Fensterende; ist das Budget verbraucht, erst nach dem Fenster wieder.
- */
-export function nextLoadAt(fireAt: number, lastStarted: number, now: number, loadsInWindow: number): number {
-  const since = now - fireAt;
-  const paced = lastStarted + retryPause(since);
-  const windowEnd = fireAt + engineConfig.openingWindow;
-  if (now >= windowEnd) {
-    return paced;
-  }
-  const burstEnd = engineConfig.retryPauses[0]?.until ?? 0;
-  const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
-  if (since < burstEnd && loadsInWindow < burstLimit) {
-    return paced;
-  }
-  const remaining = engineConfig.openingLoadBudget - loadsInWindow;
-  if (remaining <= 0) {
-    return Math.max(paced, windowEnd);
-  }
-  return Math.max(paced, now + (windowEnd - now) / (remaining + 1));
-}
-
-/**
- * Feuer-Schleife eines Auftrags (04 §6, vereinfacht): wartet bis fireAt, lädt die Seite frisch, klickt über den
- * Adapter (der `checkClick` erzwingt, L1/L2) und wartet sanft (L3, Lastbudget nach AC-08). Eine Warteseite wird
- * auf dem geladenen Dokument abgewartet, ohne neu zu laden (B4, S12). Ein Aufruf nach dem anderen, nie parallel.
+ * Feuer-Schleife eines Auftrags (04 §6, vereinfacht): wartet bis fireAt, lädt die Seite frisch und klickt, beides nur
+ * über das `RequestGate` (einziger Netzweg, gemeinsames L3-Budget, Warteseite ohne neues Laden). Jedes Dokument geht
+ * durch `evaluateDocument` (K1.2). Ein Aufruf nach dem anderen, nie parallel.
  */
 export async function runFireLoop(
   job: FireJob,
-  page: PageAdapter,
+  gate: RequestGate,
   clock: Clock,
   waitUntil: (deadline: number) => Promise<unknown> = (deadline) => clock.sleepUntil(deadline),
   logger?: Logger,
 ): Promise<FireReport> {
   await waitUntil(job.fireAt);
+  gate.openWindow(job.fireAt);
   const tries = new Map<string, number>();
   const deadline = job.fireAt + engineConfig.giveUpAfter;
-  let loads = 0;
-  let loadsInWindow = 0;
+  const loadsBefore = gate.stats.loads;
   let clicks = 0;
   let firstLoadLate: number | null = null;
   let last: FireReport["last"] = null;
   const report = (result: FireResult): FireReport => {
+    const loads = gate.stats.loads - loadsBefore;
     logger?.log("fire.finished", { kind: result.kind, loads, clicks });
     return { result, loads, clicks, firstLoadLate, clockWarnings: job.clockWarnings ?? [], last };
   };
-
-  /** Warteseite: dasselbe Dokument erneut lesen (kein Netz), bis die Tabelle steht oder `busyTimeout` abläuft. */
-  async function waitWhileBusy(first: Result<PageSnapshot>): Promise<Result<PageSnapshot>> {
-    const until = Math.min(clock.now() + engineConfig.busyTimeout, deadline);
-    let current = first;
-    while (current.ok && current.value.kind === "BUSY" && clock.now() < until) {
-      await clock.sleepUntil(Math.min(clock.now() + engineConfig.busyPoll, until));
-      current = await page.scan();
-    }
-    logger?.log("fire.busy-ended", { kind: current.ok ? current.value.kind : current.error.code });
-    return current;
-  }
 
   /**
    * Behandelt ein gelesenes Dokument über die einzige Auswertung `evaluateDocument` (K1.2); liefert ein Ergebnis,
@@ -144,11 +103,12 @@ export async function runFireLoop(
       return { kind: "GAVE_UP" };
     }
     tries.set(verdict.lv, (tries.get(verdict.lv) ?? 0) + 1);
-    const after = await page.clickAndWait({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action });
-    if (!after.ok && after.error.code === "invalid-state" && after.error.details === "stale-snapshot") {
-      // Das Dokument hat sich seit dem Scan geändert, es wurde nicht geklickt (B2): neu laden, Versuch zählt nicht.
+    const after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, deadline);
+    if (!after.ok && after.error.code === "invalid-state" && (after.error.details === "stale-snapshot" || after.error.details === "budget")) {
+      // Nicht geklickt: Dokument seit dem Scan geändert (B2) oder Fensterbudget erschöpft (L3.1). Neu laden, wenn das
+      // Gate es erlaubt; der Versuch zählt nicht.
       tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
-      logger?.log("fire.click-stale", { lv: verdict.lv });
+      logger?.log("fire.click-skipped", { lv: verdict.lv, reason: after.error.details });
       return null;
     }
     if (!after.ok && after.error.code === "invalid-state") {
@@ -158,22 +118,26 @@ export async function runFireLoop(
     }
     clicks += 1;
     logger?.log("fire.click", { lv: verdict.lv, action: verdict.action, ok: after.ok });
+    // Eine Warteseite nach dem Klick hat das Gate schon ohne neues Laden abgewartet (L3.2).
     return after.ok ? handle(after.value, "click-response") : null;
   }
 
   while (clock.now() < deadline) {
-    const started = clock.now();
-    firstLoadLate ??= started - job.fireAt;
-    let loaded = await page.loadAndScan(job.url);
-    loads += 1;
-    if (started < job.fireAt + engineConfig.openingWindow) {
-      loadsInWindow += 1;
+    if (gate.nextAt() >= deadline) {
+      // Nach der Frist wird nicht mehr geladen (AC-08: Aufgabe nach 120 s).
+      await clock.sleepUntil(deadline);
+      break;
     }
+    const busyBefore = gate.stats.loads;
+    const loaded = await gate.load(job.url, deadline);
+    const started = gate.lastStartedAt;
+    firstLoadLate ??= started - job.fireAt;
     logger?.log("fire.load", { dt: clock.now() - started, ok: loaded.ok, kind: loaded.ok ? loaded.value.kind : loaded.error.code });
-    let context: DocumentContext = "initial";
-    if (loaded.ok && loaded.value.kind === "BUSY") {
-      loaded = await waitWhileBusy(loaded);
-      context = "after-busy";
+    const context: DocumentContext = gate.lastSettledBusy ? "after-busy" : "initial";
+    if (gate.stats.loads === busyBefore) {
+      // Das Gate hat nicht geladen (belegt); nicht in eine Schleife ohne Pause laufen.
+      await clock.sleepUntil(clock.now() + engineConfig.minRetryPause);
+      continue;
     }
     if (loaded.ok) {
       const result = await handle(loaded.value, context);
@@ -181,7 +145,6 @@ export async function runFireLoop(
         return report(result);
       }
     }
-    await clock.sleepUntil(nextLoadAt(job.fireAt, started, clock.now(), loadsInWindow));
   }
   return report({ kind: "GAVE_UP" });
 }

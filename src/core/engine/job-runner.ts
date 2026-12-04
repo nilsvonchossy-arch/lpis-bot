@@ -5,6 +5,7 @@ import type { ExactInstant, Opening } from "../lpis/opening.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
 import { evaluateDocument } from "./evaluate-document.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
+import { RequestGate } from "./request-gate.js";
 import {
   initialJobState, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
 } from "./job-machine.js";
@@ -126,33 +127,17 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   const done = (): JobRunReport => ({ state, phases, fire });
 
   // Tab-Absturz (AC-29): neuen Tab erzeugen und fortsetzen. Ein Klick, dessen Tab abstürzte, gilt als veraltet: die
-  // Feuer-Schleife lädt neu und prüft, statt blind erneut zu klicken (kein Doppelklick, L1/L3).
-  let tab = deps.page;
-  const crashed = (result: Result<PageSnapshot>) => !result.ok && result.error.code === "crashed";
-  const recreate = (): boolean => {
+  // Feuer-Schleife lädt neu und prüft, statt blind erneut zu klicken (kein Doppelklick, L1/L3). Jede Navigation dieses
+  // Auftrags läuft über ein einziges RequestGate (L3.1/L3.2); den PageAdapter selbst ruft der JobRunner nie auf.
+  const gate = new RequestGate(deps.page, clock, logger, () => {
     if (!deps.recreatePage) {
-      return false;
+      return null;
     }
     if (!step({ type: "tabCrashed" })) {
       notify("info", "job.tab-recreated");
     }
-    tab = deps.recreatePage();
-    return true;
-  };
-  const page: PageAdapter = {
-    async loadAndScan(target) {
-      const result = await tab.loadAndScan(target);
-      return crashed(result) && recreate() ? tab.loadAndScan(target) : result;
-    },
-    async scan() {
-      const result = await tab.scan();
-      return crashed(result) && recreate() ? { ok: false, error: { code: "io", details: "tab-recreated" } } : result;
-    },
-    async clickAndWait(target) {
-      const result = await tab.clickAndWait(target);
-      return crashed(result) && recreate() ? { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } } : result;
-    },
-  };
+    return deps.recreatePage();
+  });
 
   /** Session-Pfad holen bzw. erneuern und die Kurs-URL neu auflösen (04 §9). */
   const resolve = async (): Promise<boolean> => {
@@ -164,12 +149,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   };
   /** Laden mit einmaliger Session-Erholung, falls die Seite ausgeloggt ist (vor ARMED, ohne Zustandswechsel). */
   const loadFresh = async (): Promise<Result<PageSnapshot>> => {
-    const first = await page.loadAndScan(url);
+    const first = await gate.load(url);
     if (!first.ok || first.value.kind !== "LOGGED_OUT") {
       return first;
     }
     session.reportExpired();
-    return (await resolve()) ? page.loadAndScan(url) : first;
+    return (await resolve()) ? gate.load(url) : first;
   };
   /**
    * Session-Erholung aus einer aktiven Phase (AC-11): NEEDS_ATTENTION mit Alarm, Re-Login über den SessionManager
@@ -188,7 +173,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   /** Preflight-Prüfung der Seite; nach Erholung erneut. Liefert die Seite oder null (dann NEEDS_ATTENTION). */
   const preflight = async (opensAt: Opening | null): Promise<Groups | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const loaded = await page.loadAndScan(url);
+      const loaded = await gate.load(url);
       if (loaded.ok && loaded.value.kind === "LOGGED_OUT") {
         if (!(await recover("login"))) {
           return null;
@@ -274,7 +259,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
       for (let next = clock.now() + timeline.keepaliveEvery; next < finalSyncAt(); next += timeline.keepaliveEvery) {
         await clock.sleepUntil(next);
-        const kept = await page.loadAndScan(url);
+        const kept = await gate.load(url);
         if (kept.ok && kept.value.kind === "LOGGED_OUT") {
           if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
             return;
@@ -299,7 +284,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         }
       }
       sync = await clockService.measure();
-      const last = await page.loadAndScan(url);
+      const last = await gate.load(url);
       if (last.ok && last.value.kind === "LOGGED_OUT") {
         if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" }) || !step({ type: "finalSyncDue" })) {
           return;
@@ -313,10 +298,15 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
 
     // 5. FIRING: Feuer-Schleife; ausgeloggt → Erholung und weiter mit derselben Frist (S14–S16).
     for (;;) {
+      const previous: FireReport | null = fire;
       fire = await runFireLoop(
         { url, groups: spec.groups, fireAt: fireAt + (deps.fireOffset ?? 0), waitlist: spec.waitlist, clockWarnings: sync.warnings },
-        page, clock, (deadline) => clockService.waitPrecisely(deadline), logger,
+        gate, clock, (deadline) => clockService.waitPrecisely(deadline), logger,
       );
+      // Ohne neue Beobachtung (das Gate durfte vor der Frist nicht mehr laden) bleibt die letzte stehen: ausgeloggt.
+      if (fire.loads === 0 && previous?.result.kind === "LOGGED_OUT") {
+        fire = { ...fire, result: previous.result };
+      }
       if (fire.result.kind !== "LOGGED_OUT" || clock.now() >= fireAt + engineConfig.giveUpAfter) {
         break;
       }

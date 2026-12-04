@@ -35,6 +35,11 @@ export interface PageAdapter {
    * Unerwartete Dialoge werden gemeldet, nie bestätigt.
    */
   clickAndWait(target: ClickTarget): Promise<Result<PageSnapshot>>;
+  /**
+   * Anzahl der Navigationen, die der Browser seit dem letzten Aufruf selbst ausgelöst hat (meta refresh, Seiten-JS),
+   * also nicht durch Laden oder Klick des Adapters. Nur zur Aufzeichnung im RequestGate (D-061 e).
+   */
+  takeSelfNavigations?(): number;
 }
 
 export type SessionStatus =

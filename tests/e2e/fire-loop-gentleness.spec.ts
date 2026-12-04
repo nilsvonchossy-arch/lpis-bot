@@ -5,6 +5,7 @@ import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapte
 import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import type { PageAdapter } from "../../src/core/ports.js";
+import { RequestGate } from "../../src/core/engine/request-gate.js";
 
 /**
  * B3/B4 (PR-02) gegen den Server-Zähler des Fake-LPIS: echte Feuer-Schleife, echter Adapter, echter Loopback.
@@ -23,7 +24,7 @@ async function run(scenario: Parameters<typeof startFakeLpis>[0], groups: string
     await page.goto(`${fake.baseUrl}/lpis`, { waitUntil: "domcontentloaded" });
     const course = `${page.url()}DLVO?SPP=900001`;
     const clock = new EngineClock({ timeOrigin: performance.timeOrigin, now: () => performance.now() });
-    const report = await runFireLoop({ url: course, groups, fireAt: fake.opensAtMs / 1000 + 0.02, waitlist }, new PlaywrightPageAdapter(page), clock);
+    const report = await runFireLoop({ url: course, groups, fireAt: fake.opensAtMs / 1000 + 0.02, waitlist }, new RequestGate(new PlaywrightPageAdapter(page), clock), clock);
     return { report, requests: fake.getRequests(), gentleness: fake.getGentleness() };
   } finally {
     await browser.close();
@@ -81,7 +82,7 @@ test("D-043: Dauer-Navigation (jeder Klick trifft ein neues Dokument) → Server
       },
     };
     const clock = new EngineClock({ timeOrigin: performance.timeOrigin, now: () => performance.now() });
-    const report = await runFireLoop({ url: course, groups: ["9001", "9002"], fireAt: fake.opensAtMs / 1000 + 0.02, waitlist: "firstChoice" }, adapter, clock);
+    const report = await runFireLoop({ url: course, groups: ["9001", "9002"], fireAt: fake.opensAtMs / 1000 + 0.02, waitlist: "firstChoice" }, new RequestGate(adapter, clock), clock);
     const requests = fake.getRequests();
     const gentleness = fake.getGentleness();
     const firstTen = requests.filter((entry) => entry.method === "GET" && entry.path.includes("DLVO") &&

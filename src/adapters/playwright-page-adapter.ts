@@ -21,8 +21,17 @@ export class PlaywrightPageAdapter implements PageAdapter {
   /** Session-Pfad, zu dem das aktuelle Dokument gehören muss (LB-15: Ablauf und Fremd-Login erkennen). */
   private base: string | null = null;
   readonly dialogs: string[] = [];
+  /** Navigationen des Hauptframes insgesamt bzw. durch Laden/Klick dieses Adapters (D-061 e). */
+  private navigations = 0;
+  private ownNavigations = 0;
+  private reportedSelf = 0;
 
   constructor(private readonly page: Page, private readonly logger?: Logger) {
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) {
+        this.navigations += 1;
+      }
+    });
     page.on("dialog", (dialog: Dialog) => {
       this.dialogs.push(dialog.message());
       void dialog.dismiss().catch(() => undefined);
@@ -32,6 +41,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
   loadAndScan(url: string): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
       this.base = sessionBaseOf(url);
+      this.ownNavigations += 1;
       await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
       return this.read();
     });
@@ -70,9 +80,18 @@ export class PlaywrightPageAdapter implements PageAdapter {
         const details = outcome === "stale-snapshot" ? "stale-snapshot" : outcome === "changed" ? "button-changed" : "click-refused-in-page";
         return { ok: false, error: { code: "invalid-state", details } };
       }
+      this.ownNavigations += 1;
       await navigation;
       return this.read();
     });
+  }
+
+  /** Navigationen, die der Browser selbst ausgelöst hat (meta refresh, Seiten-JS), seit dem letzten Aufruf. */
+  takeSelfNavigations(): number {
+    const self = Math.max(0, this.navigations - this.ownNavigations);
+    const fresh = Math.max(0, self - this.reportedSelf);
+    this.reportedSelf = Math.max(this.reportedSelf, self);
+    return fresh;
   }
 
   /**

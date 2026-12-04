@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { evaluateDocument, type DocumentContext } from "../../src/core/engine/evaluate-document.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
+import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { courseReader, snapshotFromScan } from "../../src/core/lpis/course-page.js";
 import type { ButtonAction, GroupRow, PageSnapshot, RowControl } from "../../src/core/lpis/model.js";
 import type { PageAdapter, Result } from "../../src/core/ports.js";
@@ -94,6 +95,8 @@ describe("Matrix: Verbot und Mehrdeutigkeit × Element × Kontext (L2: 0 Klickzi
 
 describe("Feuer-Schleife nutzt die Auswertung auch für Klickantwort und Seite nach BUSY (K1.2)", () => {
   const fireJob = { url: "https://lpis.test/DLVO?SPP=1", groups: ["9001"], fireAt: 1000, waitlist: "firstChoice" } as const;
+  const gateOf = (clock: JumpClock, load: () => Result<PageSnapshot>, click: () => Result<PageSnapshot>, scan?: () => Result<PageSnapshot>) =>
+    new RequestGate(page(load, click, scan), clock);
   function page(load: () => Result<PageSnapshot>, click: () => Result<PageSnapshot>, scan?: () => Result<PageSnapshot>): PageAdapter {
     return {
       loadAndScan: async () => load(),
@@ -104,7 +107,7 @@ describe("Feuer-Schleife nutzt die Auswertung auch für Klickantwort und Seite n
 
   test("Klickantwort mit mehrdeutiger Zeile (Aktionscode unregister) → CLICK_REFUSED statt REGISTERED", async () => {
     const clock = new JumpClock(1000);
-    const report = await runFireLoop(fireJob, page(
+    const report = await runFireLoop(fireJob, gateOf(clock, 
       () => ({ ok: true, value: snapshot({ "9001": rowControl("register") }) }),
       () => ({ ok: true, value: snapshot({ "9001": ambiguous("unregister") }, "Testanmeldung erfolgreich.", 2) }),
     ), clock);
@@ -115,7 +118,7 @@ describe("Feuer-Schleife nutzt die Auswertung auch für Klickantwort und Seite n
   test("Seite nach BUSY mit mehrdeutiger Zeile → CLICK_REFUSED, kein Klick", async () => {
     const clock = new JumpClock(1000);
     let clicked = 0;
-    const report = await runFireLoop(fireJob, page(
+    const report = await runFireLoop(fireJob, gateOf(clock, 
       () => ({ ok: true, value: { kind: "BUSY" } }),
       () => {
         clicked += 1;
@@ -130,7 +133,7 @@ describe("Feuer-Schleife nutzt die Auswertung auch für Klickantwort und Seite n
   test("Link-Zeile zur Feuerzeit → laut abgelehnt, 0 Klicks (D-054)", async () => {
     const clock = new JumpClock(1000);
     let clicked = 0;
-    const report = await runFireLoop(fireJob, page(
+    const report = await runFireLoop(fireJob, gateOf(clock, 
       () => ({ ok: true, value: snapshot({ "9001": rowControl("register", true, { verdict: "link" }) }) }),
       () => {
         clicked += 1;
