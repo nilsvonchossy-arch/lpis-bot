@@ -95,7 +95,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   const routePattern = /^((?:https?:\/\/[^/?#\\]+)?\/kdcs\/[^/?#\\]+\/[^/?#\\]+\/|\/)?(DLVO|GP|Nummerneingabe)(?:\?([^#]*))?(?:#(.*))?$/i;
   const idKeys: ReadonlyMap<string, IdKind> = new Map([["SPP", "spp"], ["ASPP", "spp"], ["LV", "lv"], ["GP", "id"], ["ID", "id"]]);
   const paddingPattern = /(?:^|;)\s*padding-left\s*:\s*(\d{1,3}px)\s*(?=;|$)/i;
-  const timestampPattern = /^(?:ab|bis) \d{2}\.\d{2}\.\d{4} (?:[01]\d|2[0-3]):[0-5]\d$/;
+  const timestampPattern = /^(?:ab|bis) \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$/;
   const capacityPattern = /^\d{1,4} \/ \d{1,4}$/;
   const waitlistCounterTitle = "Anzahl Warteliste";
   const tokenSyntax = /^⟨[NT]:(?:0|1-2|3-4|5-9|10-20|21-40|41\+)(?:,A?a?L?9?S?x?)?⟩$/u;
@@ -192,9 +192,10 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   interface CourseContext {
     readonly row: boolean;
     readonly blockedCapacity: boolean;
+    readonly blockedTimestamp: boolean;
     readonly reference?: IdKind;
   }
-  const noCourse: CourseContext = { row: false, blockedCapacity: false };
+  const noCourse: CourseContext = { row: false, blockedCapacity: false, blockedTimestamp: false };
 
   function numberName(names: Map<string, number>, key: string): number {
     const previous = names.get(key);
@@ -407,17 +408,23 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       (projection.page === "plan" || projection.page === "exam" || !projection.capacityCells.has(node)));
     const label = anchorPattern.exec(node.getAttribute("id") ?? "") ?? anchorPattern.exec((node.getAttribute("href") ?? "").replace(/^#/, ""));
     const reference = label ? anchorKind(label[1]) : row && tag === "td" && hasClass(node, "ver_id") ? "lv" : parent.reference;
-    const context: CourseContext = { row, blockedCapacity, reference };
+    const children = Array.from(node.content?.childNodes ?? node.childNodes);
     const wholeText = normalize(node.textContent ?? "");
+    const onlyInline = !node.content && children.every(inlineTextOnly);
+    // Die Engine braucht das Zeitstempelformat für S23/S24, auch auf LV-Zeilen ohne Submit.
+    const completeTimestamp = onlyInline && timestampPattern.test(wholeText);
+    const textParts = children.filter((child) => (isElement(child) || child.nodeType === textNode) && normalize(child.textContent ?? ""));
+    const mixedText = textParts.length > 1 && (onlyInline || textParts.some((child) => child.nodeType === textNode));
+    const blockedTimestamp = parent.blockedTimestamp || (!completeTimestamp && (hasClass(node, "timestamp") || mixedText));
+    const context: CourseContext = { row, blockedCapacity, blockedTimestamp, reference };
     // Zahlenpaare bedeuten nur in der Kapazitätsbox einer LV-Zeile Plätze. Plan und GP können Antritte enthalten.
     const visibleValue = projection.capacityEntries.has(node) ||
-      (row && hasClass(node, "timestamp") && timestampPattern.test(wholeText)) ||
+      (!blockedTimestamp && completeTimestamp) ||
       ((tag === "button" || tag === "a") && actionValues.has(wholeText.toLowerCase())) ||
       (tag === "th" && projection.page !== "unknown" && (headers.has(wholeText.toLowerCase()) ||
         (projection.page === "course" && capacityHeaders.has(wholeText.toLowerCase()))));
-    const children = Array.from(node.content?.childNodes ?? node.childNodes);
     // Nur den geprüften Textbaum freigeben. Template-Inhalte gehören nicht zum textContent des Elements.
-    const visible = !blockedCapacity && (allowText || (visibleValue && !node.content && children.every(inlineTextOnly)));
+    const visible = !blockedCapacity && (allowText || (visibleValue && onlyInline));
     return `${start}${children.map((child) => project(child, projection, context, visible)).join("")}</${tag}>`;
   }
 

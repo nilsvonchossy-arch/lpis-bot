@@ -403,7 +403,7 @@ describe("Projektion", () => {
     expect(html).not.toContain("7634");
   });
 
-  test("gibt Plätze und Zeitstempel im LV-Kontext frei, auch bei gleicher Beschriftung auf GP nur als Formtoken", () => {
+  test("gibt Kapazität nur im passenden Tabellenkontext und exakte Zeitstempel auch auf GP frei", () => {
     const row = el("tr", {}, [
       el("td", { class: "ver_id" }, [el("a", { href: "#LV9001" }, [text("9001")])]),
       el("td", { class: "capacity" }, [el("div", { class: "capacity_entry" }, [text("7 / 9")])]),
@@ -415,7 +415,8 @@ describe("Projektion", () => {
     expect(inspect(table).html).toContain('<span>ab 03.12.2026 16:30</span>');
     const exam = inspect(el("form", { action: "GP?SPP=900001" }), table);
     expect(exam.html).toContain('action="GP?SPP=&lt;spp1:6d&gt;"');
-    expect(exam.html).not.toMatch(/7 \/ 9|ab 03\.12\.2026 16:30/);
+    expect(exam.html).not.toContain("7 / 9");
+    expect(exam.html).toContain('<span>ab 03.12.2026 16:30</span>');
     for (const label of ["Antrittsversuche", "Unbekannter Kopf", ""]) {
       const misleading = inspect(el("table", { class: "b3k-data" }, [heading(label), row]));
       expect(misleading.html).toContain('<div class="capacity_entry">⟨');
@@ -472,6 +473,50 @@ describe("Projektion", () => {
     expect(render(null)).not.toContain("7 / 9");
     expect(render("Antrittsversuche")).not.toContain("7 / 9");
     expect(render("Kapazität")).not.toContain("7 / 9");
+  });
+});
+
+describe("D-080 Zeitstempel", () => {
+  const timestamp = "bis 10.12.2026 12:00";
+  test.each([
+    ["Namenszusatz", el("div", { class: "timestamp" }, [text(`${timestamp} Max Muster`)])],
+    ["Geschwistertext in timestamp", el("div", { class: "timestamp" }, [el("span", {}, [text(timestamp)]), text(" Max Muster")])],
+    ["Geschwisterspan ohne timestamp", el("div", {}, [el("span", {}, [text(timestamp)]), el("span", {}, [text("Max Muster")])])],
+    ["Datum ohne ab oder bis", el("div", { class: "timestamp" }, [text("10.12.2026 12:00")])],
+  ] as const)("maskiert Zeitangaben bei %s", (_label, node) => {
+    expect(inspect(node).html).not.toMatch(/10\.12\.2026|Max Muster/);
+  });
+
+  test("erhält ein eigenständiges, exakt formatiertes Element ohne timestamp-Klasse", () => {
+    expect(inspect(el("span", {}, [text(timestamp)])).html).toContain(`<span>${timestamp}</span>`);
+  });
+});
+
+describe("unveränderte LV-Fixtures nach der Browser-Spec", () => {
+  test("offene LV mit Zeitstempel in der Link-Zeile, Formular und maskierten Werten", () => {
+    const result = inspectLvFixture("lv-offen");
+    expect(result.studyPlan).toBe(false);
+    expect(result.links).toEqual([]);
+    expect(result.html).toMatch(/<form name="other_&lt;lv\d+:4d&gt;"/);
+    expect(result.html).toContain('<input type="hidden" name="seed" value="⟨');
+    expect(result.html).toContain('<input type="submit" value="eintragen">');
+    expect(result.html).toContain('<div class="capacity_entry">19 / 25</div>');
+    expect(result.html).toContain('method="post" action="DLVO?SPP=&lt;spp1:6d&gt;"');
+    expect(result.html).toContain('href="DLVO?SPP=&lt;spp1:6d&gt;&amp;LV=&lt;lv1:4d&gt;"');
+    expect(result.html).toContain('<span>bis 10.12.2026 12:00</span>');
+    expect(result.html).not.toMatch(/DEMO-SEED|DEMO-WERT|Lehrteam|900001|9001|9002/);
+  });
+
+  test("gesperrte und gebuchte LVs erhalten Buttonzustand und Formularmerkmale", () => {
+    const closed = inspectLvFixture("lv-gesperrt");
+    expect(closed.html).toContain('<form name="LVA_&lt;lv1:4d&gt;" method="post" action="DLVO?SPP=&lt;spp1:6d&gt;">');
+    expect(closed.html).toContain('<input type="submit" value="anmelden" disabled="">');
+    expect(closed.html).toContain('<div class="capacity_entry">25 / 25</div>');
+    expect(closed.html).toContain('<span>ab 03.12.2026 16:30</span>');
+    const booked = inspectLvFixture("lv-gebucht");
+    expect(booked.html).toContain('<td class="box active">');
+    expect(booked.html).toMatch(/<form name="WLDEL_&lt;lv\d+:4d&gt;" method="post" action="DLVO\?SPP=&lt;spp1:6d&gt;">/);
+    expect(booked.html).toContain('<input type="submit" value="austragen">');
   });
 });
 
