@@ -10,16 +10,36 @@ import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { sessionBaseOf } from "../../src/core/lpis/session-path.js";
 import type { PageAdapter, SessionPort, TimeTransport } from "../../src/core/ports.js";
 
+import { appendFileSync } from "node:fs";
+import type { Logger } from "../../src/core/ports.js";
+
 /**
- * LB-16: Scheduler mit fünf Aufträgen derselben Öffnung (S18) im echten Browser, je Auftrag ein Tab, gegen den
- * Server-Zähler des Fake-LPIS (echter Loopback, ein Prozess). Nur mit ENGINE_PROBE=1.
+ * AC-10 (LB-40b, D-109, PR-12 A1): S18 mit 10 Aufträgen derselben Öffnung im echten Chromium, je Auftrag ein Tab. Gemessen
+ * wird am Auslösepunkt der Engine: Zeitpunkt, zu dem das RequestGate nach der Freigabe des Wartepunkts den ersten
+ * Kurs-Load an den Adapter übergibt (performance.now, gleiche Uhr wie die Engine). Die Server-Ankunft zählt nur noch für
+ * Anzahl und „nie vor der Öffnung“ (Testkorrektur 2b). Nur mit ENGINE_PROBE=1.
  */
 test.skip(!process.env.ENGINE_PROBE, "Nur mit ENGINE_PROBE=1");
-test.setTimeout(4 * 60 * 1000);
+test.setTimeout(6 * 60 * 1000);
 
-test("S18: fünf Tabs derselben Öffnung → erste Reloads innerhalb 10 ms, alle REGISTERED, Sanftheit je Auftrag", async () => {
+/** AC-10, fester Sollwert (nie aus der Konfiguration). */
+const acFireSpreadMs = 10;
+const jobCount = 10;
+const out = process.env.S18_OUT;
+
+function scenarioFor(count: number) {
+  const base = loadScenario("S18");
+  const planPoints = Array.from({ length: count }, (_, index) => ({
+    sppId: `9000${String(index + 1).padStart(2, "0")}`, type: "PI", name: `Synthetischer Planpunkt ${index + 1}`,
+    groups: [{ lv: `90${String(index + 1).padStart(2, "0")}`, capacity: 25, free: 25, fillCurve: [], waitlist: true }],
+  }));
+  return { ...base, planPoints, app: { ...base.app, jobPlanPoints: planPoints.map((point) => point.sppId) } } as typeof base;
+}
+
+test("S18: 10 Tabs derselben Öffnung → Dispatch-Staffel am Auslösepunkt ≤ 10 ms, kein Makrotask zwischen Freigabe und Dispatch, alle REGISTERED", async () => {
   const latency = { normalMs: [20, 20], atOpeningMs: [20, 20], spikeSec: 0 };
-  const fake = await startFakeLpis({ scenario: { ...loadScenario("S18"), latency } });
+  const scenario = scenarioFor(jobCount);
+  const fake = await startFakeLpis({ scenario: { ...scenario, latency } });
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext();
@@ -42,39 +62,86 @@ test("S18: fünf Tabs derselben Öffnung → erste Reloads innerhalb 10 ms, alle
       },
       measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
     };
+    // Freigabe des Wartepunkts und ein Makrotask-Marker direkt danach: Alle Dispatches müssen vor dem Marker liegen.
+    let releasedAt: number | null = null;
+    let nextMacrotaskAt: number | null = null;
+    const events: string[] = [];
+    const logger: Logger = {
+      log: (event) => {
+        events.push(event);
+        if (event === "fire.gate-released" && releasedAt === null) {
+          releasedAt = performance.now();
+          setImmediate(() => { nextMacrotaskAt = performance.now(); });
+        }
+      },
+    };
+    const dispatch = new Map<string, number>();
+    /** Synchroner Anteil des Adapteraufrufs (bis goto den Auftrag an Playwright übergeben hat), je Auftrag in ms. */
+    const syncCost = new Map<string, number>();
     const tabs = new Map<string, PageAdapter>();
-    for (let index = 1; index <= 5; index++) {
+    const ids = Array.from({ length: jobCount }, (_, index) => `job-${index + 1}`);
+    for (const id of ids) {
       const page = await context.newPage();
-      await page.setExtraHTTPHeaders({ "x-fake-job": `job-${index}`, "x-fake-tab": `tab-${index}` });
-      tabs.set(`job-${index}`, new PlaywrightPageAdapter(page, undefined, "fake"));
+      await page.setExtraHTTPHeaders({ "x-fake-job": id, "x-fake-tab": `tab-${id}` });
+      const adapter = new PlaywrightPageAdapter(page, undefined, "fake");
+      tabs.set(id, {
+        loadAndScan: (url, mayStart) => {
+          const first = releasedAt !== null && !dispatch.has(id);
+          const start = performance.now();
+          if (first) dispatch.set(id, start);
+          const pending = adapter.loadAndScan(url, mayStart);
+          if (first) syncCost.set(id, performance.now() - start);
+          return pending;
+        },
+        scan: () => adapter.scan(),
+        clickAndWait: (target) => adapter.clickAndWait(target),
+        takeSelfNavigations: () => adapter.takeSelfNavigations(),
+      });
     }
     const plan = new Scheduler({
-      clock, session: new SessionManager(sessionPort), clockService: new ClockService(clock, transport, clockProbeFor(`${fake.baseUrl}/`)),
+      clock, session: new SessionManager(sessionPort), clockService: new ClockService(clock, transport, clockProbeFor(`${fake.baseUrl}/`)), logger,
       createPage: (id) => {
         const tab = tabs.get(id);
         if (!tab) throw new Error(`kein Tab für ${id}`);
         return tab;
       },
     });
-    for (let index = 1; index <= 5; index++) {
-      plan.add({ id: `job-${index}`, sppId: `90000${index}`, groups: [`900${index}`], waitlist: "firstChoice" });
+    for (const [index, id] of ids.entries()) {
+      plan.add({ id, sppId: scenario.planPoints?.[index]?.sppId ?? "", groups: [scenario.planPoints?.[index]?.groups[0]?.lv ?? ""], waitlist: "firstChoice" });
     }
     const results = await plan.run().all;
-    const arrivals = new Map<string, number>();
-    for (const entry of fake.getRequests()) {
-      if (entry.method === "GET" && entry.path.includes("DLVO") && entry.relativeToOpeningMs >= 0 && entry.jobId && !arrivals.has(entry.jobId)) {
-        arrivals.set(entry.jobId, Math.round(entry.relativeToOpeningMs * 10) / 10);
-      }
-    }
+    const times = ids.map((id) => dispatch.get(id) ?? Number.NaN);
+    const spreadMs = Math.max(...times) - Math.min(...times);
+    const order = [...dispatch.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id);
+    const near = fake.getRequests().filter((entry) => entry.path.includes("DLVO") && Math.abs(entry.relativeToOpeningMs) < 5000);
     const gentleness = fake.getGentleness();
-    console.log(JSON.stringify({ phases: Object.fromEntries([...results].map(([id, r]) => [id, r.state.phase])), arrivals: Object.fromEntries(arrivals),
-      gentleness: gentleness.map((g) => [g.jobId, g.jobPageLoadsFirst10s, g.maxConcurrentRequests, g.passed]) }));
-    expect([...results.values()].map((report) => report.state.phase)).toEqual(Array(5).fill("REGISTERED"));
-    const times = [...arrivals.values()];
-    expect(times).toHaveLength(5);
-    expect(Math.max(...times) - Math.min(...times)).toBeLessThanOrEqual(10);
+    const line = {
+      phases: [...results.values()].map((report) => report.state.phase),
+      spreadMs: Math.round(spreadMs * 100) / 100,
+      afterReleaseMs: times.map((time) => Math.round((time - (releasedAt ?? 0)) * 100) / 100),
+      macrotaskAfterReleaseMs: nextMacrotaskAt === null ? null : Math.round(((nextMacrotaskAt as number) - (releasedAt ?? 0)) * 100) / 100,
+      syncMs: ids.map((id) => Math.round((syncCost.get(id) ?? Number.NaN) * 100) / 100),
+      order, lateJoins: events.filter((event) => event === "fire.late-join").length,
+      gatesReleased: events.filter((event) => event === "fire.gate-released").length,
+      firstGetRelMs: near.filter((entry) => entry.method === "GET").map((entry) => Math.round(entry.relativeToOpeningMs * 10) / 10),
+    };
+    console.log(JSON.stringify(line));
+    if (out) appendFileSync(out, `${JSON.stringify(line)}\n`);
+    expect([...results.values()].map((report) => report.state.phase)).toEqual(Array(jobCount).fill("REGISTERED"));
+    // Ein gemeinsamer Wartepunkt, niemand verspätet, Freigabe in der Reihenfolge von add.
+    expect(line.gatesReleased).toBe(1);
+    expect(line.lateJoins).toBe(0);
+    expect(order).toEqual(ids);
+    expect(times.every(Number.isFinite)).toBe(true);
+    // Kein Timer/Makrotask zwischen Freigabe und Dispatch: alle Dispatches vor dem ersten Makrotask nach der Freigabe.
+    expect(nextMacrotaskAt).not.toBeNull();
+    expect(Math.max(...times)).toBeLessThanOrEqual(nextMacrotaskAt ?? 0);
+    expect(spreadMs).toBeLessThanOrEqual(acFireSpreadMs);
+    // Nie vor der Öffnung: kein Kurs-Request um die Öffnung herum kommt vor ihr an; Anzahl 10 GET + 10 POST.
+    expect(near.every((entry) => entry.relativeToOpeningMs >= 0)).toBe(true);
+    expect(near.filter((entry) => entry.method === "GET")).toHaveLength(jobCount);
+    expect(fake.getRequests().filter((entry) => entry.method === "POST" && entry.path.includes("DLVO"))).toHaveLength(jobCount);
     expect(gentleness.every((entry) => entry.passed && entry.maxConcurrentRequests <= 1 && entry.jobPageLoadsFirst10s <= 15)).toBe(true);
-    expect(fake.getRequests().filter((entry) => entry.method === "POST" && entry.path.includes("DLVO"))).toHaveLength(5);
   } finally {
     await browser.close();
     await fake.close();
