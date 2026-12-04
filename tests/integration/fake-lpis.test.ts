@@ -310,6 +310,21 @@ test("ein simuliertes Verbindungsende gibt den Tab für den nächsten Request fr
   expect(fake.getGentleness()).toMatchObject([{ pageLoadsFirst10s: 2, maxConcurrentRequests: 1, passed: true }]);
 });
 
+test("Z1: 15 Kurs-GETs plus 1 POST im Öffnungsfenster → Sanftheit verletzt (POST zählt als Navigation)", async () => {
+  const fake = setup();
+  const path = courses(await login(fake));
+  const meta = { "x-fake-job": "job-a", "x-fake-tab": "tab-a" };
+  let last = "";
+  for (let n = 0; n < 15; n++) {
+    fake.moveTo(n * 200);
+    last = (await fake.request(path, "GET", "", meta)).body;
+  }
+  expect(fake.getGentleness()).toMatchObject([{ jobPageLoadsFirst10s: 15, jobNavigationsFirst10s: 15, passed: true }]);
+  fake.moveTo(3_100);
+  expect((await fake.request(path, "POST", parseForm(last, "9001").toString(), meta)).status).toBe(200);
+  expect(fake.getGentleness()).toMatchObject([{ jobPageLoadsFirst10s: 15, jobNavigationsFirst10s: 16, passed: false }]);
+});
+
 test("die HTTP-Auswertung erfasst Keepalives, parallele Requests und einen HEAD getrennt", async () => {
   const fake = setup(testScenario);
   const path = courses(await login(fake));

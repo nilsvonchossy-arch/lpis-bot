@@ -10,9 +10,9 @@ Die Öffnung fällt standardmäßig auf die volle Serverminute. Für kurze Messl
 
 ## Sanftheitszähler
 
-- Ein Aufruf zählt im halboffenen Fenster von der tatsächlichen Öffnung bis 10 Sekunden danach, wenn er per `GET` den Studienplan, eine LV- oder eine Prüfungsseite aufruft. Die Obergrenze ist 15 je Auftrag, auch über einen Sessionwechsel hinweg.
+- Eine Navigation zählt im halboffenen Fenster von der tatsächlichen Öffnung bis 10 Sekunden danach, wenn sie per `GET` oder `POST` den Studienplan, eine LV- oder eine Prüfungsseite aufruft. Ein Klick (POST mit voller Antwortseite) zählt also mit, wie im Budget der Engine (Laden + Absenden, AC-08, PR-08b Z1). Die Obergrenze ist 15 je Auftrag, auch über einen Sessionwechsel hinweg. `HEAD` zählt nicht.
 - Synthetische Clients können `x-fake-job` und `x-fake-tab` setzen. Verwende pro Auftrag und pro Tab dieselbe Kennung über Sessionwechsel hinweg. Ohne Kennungen wird der Planpunkt als Auftrag und die Kombination aus Session und Auftrag als Tab verwendet. GET-Keepalives werden über `x-fake-purpose: keepalive` gekennzeichnet. Die Mindestlücke ist 120 Sekunden je Auftrag.
-- `getGentleness()` liefert pro Auftrag und Session `pageLoadsFirst10s`, `minKeepaliveGapMs` und `maxConcurrentRequests`. `jobPageLoadsFirst10s` und `jobMinKeepaliveGapMs` fassen dieselben Werte pro Auftrag über Sessions zusammen. `passed` berücksichtigt diese Auftragssummen und die Zustandsdauer der Requests im Tab bis `finish` oder `close`. Auch ein POST oder HEAD kann eine Parallelitätsverletzung auslösen.
+- `getGentleness()` liefert pro Auftrag und Session `pageLoadsFirst10s` (nur GET), `navigationsFirst10s` (GET + POST), `minKeepaliveGapMs` und `maxConcurrentRequests`. `jobPageLoadsFirst10s`, `jobNavigationsFirst10s` und `jobMinKeepaliveGapMs` fassen dieselben Werte pro Auftrag über Sessions zusammen. `passed` verlangt `jobNavigationsFirst10s` ≤ 15. `passed` berücksichtigt diese Auftragssummen und die Zustandsdauer der Requests im Tab bis `finish` oder `close`. Auch ein POST oder HEAD kann eine Parallelitätsverletzung auslösen.
 
 `getRequests()` meldet `inFlightAtArrival` einschließlich des angekommenen Requests. Bei fehlender Auftrags- oder Tab-Zuordnung steht dort `null`. `completedAtMs` bleibt bis `finish` oder `close` auf `null`.
 

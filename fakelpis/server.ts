@@ -482,11 +482,14 @@ export function createFakeLpis({
     requests.push(entry);
     const point = url.searchParams.get("SPP");
     const trackedJob = jobId ?? point ?? tabId;
+    const pageTarget = sessionId !== null &&
+      (url.pathname.endsWith("/DLVO") || url.pathname.endsWith("/GP") || url.pathname === sessionPath(sessionId));
     const end = sessionId && trackedJob
       ? gentleness.start({
         sessionId, jobId: trackedJob, tabId: tabId ?? JSON.stringify([sessionId, trackedJob]), arrivedAtMs,
         relativeToOpeningMs: entry.relativeToOpeningMs,
-        pageLoad: entry.method === "GET" && (url.pathname.endsWith("/DLVO") || url.pathname.endsWith("/GP") || url.pathname === sessionPath(sessionId)),
+        pageLoad: entry.method === "GET" && pageTarget,
+        navigation: (entry.method === "GET" || entry.method === "POST") && pageTarget,
         keepalive,
       }, entry)
       : (completedAtMs: number) => { entry.completedAtMs ??= completedAtMs; };

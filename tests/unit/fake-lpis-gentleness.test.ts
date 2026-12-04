@@ -75,3 +75,20 @@ test("ein laufender Request im selben Tab bleibt beim Sessionwechsel sichtbar", 
   first();
   second();
 });
+
+test("Z1: 15 GET plus 1 POST im Öffnungsfenster verletzen die Grenze, POST zählt als Navigation", () => {
+  const counter = createGentlenessCounter();
+  for (let n = 0; n < 15; n++) counter.start(request(n * 100, { navigation: true }))();
+  expect(counter.report()[0]).toMatchObject({ pageLoadsFirst10s: 15, navigationsFirst10s: 15, jobNavigationsFirst10s: 15, passed: true });
+  counter.start(request(1_600, { pageLoad: false, navigation: true }))();
+  expect(counter.report()[0]).toMatchObject({ pageLoadsFirst10s: 15, navigationsFirst10s: 16, jobNavigationsFirst10s: 16, passed: false });
+});
+
+test("Z1: POST vor der Öffnung, nach dem Fenster und HEAD zählen nicht", () => {
+  const counter = createGentlenessCounter();
+  for (let n = 0; n < 15; n++) counter.start(request(n * 100))();
+  counter.start(request(-1, { pageLoad: false, navigation: true }))();
+  counter.start(request(10_000, { pageLoad: false, navigation: true }))();
+  counter.start(request(500, { pageLoad: false, navigation: false }))();
+  expect(counter.report()[0]).toMatchObject({ navigationsFirst10s: 15, passed: true });
+});
