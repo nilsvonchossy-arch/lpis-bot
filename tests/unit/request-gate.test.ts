@@ -258,3 +258,52 @@ describe("RequestGate: Kontextverlust während BUSY (LB-31, B1)", () => {
     expect(log.scans).toHaveLength(0);
   });
 });
+
+describe("RequestGate: Fehler nach einem möglicherweise ausgelösten Klick (LB-31, N1, B10)", () => {
+  const unknown = { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } };
+  const target = { snapshotId: 1, lv: "9001", action: "register" } as const;
+
+  test.each([
+    ["io (crash-Ereignis nach der Navigationsablehnung)", { code: "io", details: "page.waitForNavigation: Navigation failed because page crashed!" }],
+    ["timeout", { code: "timeout", details: "Timeout 30000ms exceeded" }],
+    ["unavailable", { code: "unavailable" }],
+    ["crashed", { code: "crashed" }],
+  ] as const)("%s beim Absenden → click-outcome-unknown, kein neuer Tab", async (_name, error) => {
+    const clock = new JumpClock(1000, 0);
+    const { page } = tab(clock, { click: () => ({ ok: false, error }) });
+    let recreated = 0;
+    const gate = new RequestGate(page, clock, undefined, () => {
+      recreated += 1;
+      return null;
+    });
+    expect(await gate.submit(target)).toEqual(unknown);
+    expect(gate.stats.submits).toBe(1);
+    expect(recreated).toBe(0);
+  });
+
+  test("Fehler beim Abwarten der Warteseite nach dem Klick → click-outcome-unknown", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page } = tab(clock, {
+      click: () => ({ ok: true, value: { kind: "BUSY" } }),
+      scan: () => ({ ok: false, error: { code: "io", details: "Target page, context or browser has been closed" } }),
+    });
+    expect(await new RequestGate(page, clock).submit(target)).toEqual(unknown);
+  });
+
+  test("invalid-state und busy vom Adapter (kein Klick ausgelöst) bleiben unverändert", async () => {
+    const clock = new JumpClock(1000, 0);
+    for (const error of [{ code: "invalid-state", details: "stale-snapshot" }, { code: "invalid-state", details: "synthetic-signature" }, { code: "busy" }] as const) {
+      const { page } = tab(clock, { click: () => ({ ok: false, error }) });
+      expect(await new RequestGate(page, clock).submit(target)).toEqual({ ok: false, error });
+    }
+  });
+
+  test("Feuer-Schleife: io im Absenden → CLICK_REFUSED click-outcome-unknown, kein Folge-Load, kein zweiter Klick", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, { click: () => ({ ok: false, error: { code: "io", details: "Navigation failed because page crashed!" } }) });
+    const report = await runFireLoop({ url: "u", groups: ["9001"], fireAt: 1000, waitlist: "firstChoice" }, new RequestGate(page, clock), clock);
+    expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "click-outcome-unknown" });
+    expect(log.clicks).toHaveLength(1);
+    expect(log.loads).toHaveLength(1);
+  });
+});

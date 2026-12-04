@@ -137,12 +137,21 @@ export class RequestGate {
       }
       this.started("submit");
       const result = await this.page.clickAndWait(target);
-      if (!result.ok && result.error.code === "crashed") {
-        // Der Klick könnte bereits ausgelöst worden sein. Der Submit bleibt im Budget, der Lauf endet unklar.
-        return { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } };
-      }
-      return this.settleBusy(result, busyUntil);
+      return this.clickOutcome(await this.settleBusy(result, busyUntil));
     });
+  }
+
+  /**
+   * B10/N1 (LB-31): Nur invalid-state und busy belegen, dass der Adapter nicht geklickt hat. Jeder andere Fehler
+   * (crashed, io, timeout …, auch beim Abwarten einer Warteseite danach) kann nach einem ausgelösten Klick kommen:
+   * dann unklar statt eines zweiten Klicks. Der Submit bleibt im Budget, der Tab wird hier nicht neu erzeugt.
+   */
+  private clickOutcome(result: Result<PageSnapshot>): Result<PageSnapshot> {
+    if (result.ok || result.error.code === "invalid-state" || result.error.code === "busy") {
+      return result;
+    }
+    this.logger?.log("gate.click-outcome-unknown", { code: result.error.code, details: result.error.details ?? "" });
+    return { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } };
   }
 
   /** Liest das aktuelle Dokument erneut, ohne Netz (kein Budget). */

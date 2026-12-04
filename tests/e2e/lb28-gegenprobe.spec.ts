@@ -358,11 +358,11 @@ class LazyAdapter {
   async clickAndWait(target: Parameters<PlaywrightPageAdapter["clickAndWait"]>[0]) { return (await this.inner).clickAndWait(target); }
 }
 
-// Befund N1 (LB-NL4, nicht in diesem Auftrag zu beheben): Das page-Ereignis „crash“ kommt nach der Ablehnung von
-// waitForNavigation. PlaywrightPageAdapter.exclusive stuft den Fehler deshalb als io statt crashed ein, RequestGate.submit
-// erkennt nur code "crashed" als click-outcome-unknown. Nach dem Fix fixme entfernen.
+// Regression N1 (LB-NL4, behoben in LB-31): Das page-Ereignis „crash“ kommt nach der Ablehnung von waitForNavigation, der
+// Adapter meldet deshalb io statt crashed. RequestGate.submit wertet jeden Fehler außer invalid-state/busy nach dem Klick als
+// click-outcome-unknown (B10), unabhängig vom Timing.
 for (const recreate of [false, true]) {
-  test.fixme(`4${recreate ? "b" : "a"} Tab-Absturz im Submit${recreate ? " mit recreatePage" : ""} → UNCLEAR, Alarm, genau 1 POST, danach keine Anfrage`, async () => {
+  test(`4${recreate ? "b" : "a"} Tab-Absturz im Submit${recreate ? " mit recreatePage" : ""} → UNCLEAR, Alarm, genau 1 POST, danach keine Anfrage`, async () => {
     const { report, notices, requests, postIndex } = await crashDuringSubmit(recreate);
     expect(report.state.phase).toBe("UNCLEAR");
     expect(notices).toContainEqual(expect.objectContaining({ kind: "notify", level: "alarm", code: "job.click-outcome-unknown" }));
