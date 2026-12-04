@@ -257,12 +257,19 @@ describe("Projektion", () => {
       el("td", { class: "capacity" }, [el("div", { class: "capacity_entry" }, [text("7 / 9")])]),
       el("td", { class: "action" }, [el("div", { class: "timestamp" }, [el("span", {}, [text("ab 03.12.2026 16:30")])])]),
     ]);
-    const table = el("table", { class: "b3k-data" }, [row]);
+    const heading = (label: string) => el("tr", {}, ["LV-Nr.", label, "Status"].map((value) => el("th", {}, [text(value)])));
+    const table = el("table", { class: "b3k-data" }, [heading("Plätze"), row]);
     expect(inspect(table).html).toContain('<div class="capacity_entry">7 / 9</div>');
     expect(inspect(table).html).toContain('<span>ab 03.12.2026 16:30</span>');
     const exam = inspect(el("form", { action: "GP?SPP=900001" }), table);
     expect(exam.html).toContain('action="GP?SPP=900001"');
     expect(exam.html).not.toMatch(/7 \/ 9|ab 03\.12\.2026 16:30/);
+    for (const label of ["Antrittsversuche", "Unbekannter Kopf", ""]) {
+      const misleading = inspect(el("table", { class: "b3k-data" }, [heading(label), row]));
+      expect(misleading.html).toContain('<div class="capacity_entry">⟨');
+      expect(misleading.html).not.toContain("7 / 9");
+    }
+    expect(inspect(el("table", { class: "b3k-data" }, [row])).html).not.toContain("7 / 9");
   });
 });
 

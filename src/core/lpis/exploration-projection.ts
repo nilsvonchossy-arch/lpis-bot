@@ -39,6 +39,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   ]);
   const actionValues = new Set(["anmelden", "abmelden", "eintragen", "austragen", "warteliste", "anmeldung"]);
   const headers = new Set(["lv-nr.", "typ", "titel", "termin", "plätze", "status", "antritte", "antrittsversuche", "ergebnis", "note", "datum", "prüfung"]);
+  const capacityHeaders = new Set(["plätze", "kapazität", "freie plätze / gesamt"]);
   const titles = new Set(["Lehrveranstaltungsanmeldung", "Anzahl Warteliste", "aktuelle Wartelistenposition / Anzahl Wartelisteneinträge"]);
   const inputTypes = new Set(["text", "number", "hidden", "submit", "button", "password", "reset", "checkbox", "radio"]);
   const formName = /^(?:ea_stupl|seed|(?:LVA|LVDEL|WLADD|WLDEL)\d{0,6}_\d{1,6})$/;
@@ -103,6 +104,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   interface Projection {
     readonly page: Page;
     readonly courseRows: ReadonlySet<InspectElement>;
+    readonly capacityCells: ReadonlySet<InspectElement>;
   }
   interface CourseContext {
     readonly row: boolean;
@@ -183,7 +185,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       return start;
     }
     const row = projection.page === "course" && (tag === "tr" ? projection.courseRows.has(node) : tag !== "table" && parent.row);
-    const capacity = row && (tag === "td" ? hasClass(node, "capacity") : parent.capacity);
+    const capacity = row && (tag === "td" ? projection.capacityCells.has(node) : parent.capacity);
     const context: CourseContext = {
       row,
       capacity,
@@ -194,7 +196,8 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     // Zahlenpaare bedeuten nur in der Kapazitätsbox einer LV-Zeile Plätze. Plan und GP können Antritte enthalten.
     const visible = allowText || (context.entry && capacityPattern.test(wholeText)) ||
       (context.timestamp && timestampPattern.test(wholeText)) ||
-      (tag === "th" && projection.page !== "unknown" && headers.has(wholeText.toLowerCase()));
+      (tag === "th" && projection.page !== "unknown" && (headers.has(wholeText.toLowerCase()) ||
+        (projection.page === "course" && capacityHeaders.has(wholeText.toLowerCase()))));
     const children = Array.from(node.content?.childNodes ?? node.childNodes, (child) =>
       project(child, projection, context, visible && normalize(child.textContent ?? "") === wholeText)).join("");
     return `${start}${children}</${tag}>`;
@@ -217,14 +220,17 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   function inspectFragment(fragment: InspectNode): Inspection {
     const links: Inspection["links"][number][] = [];
     const courseRows = new Set<InspectElement>();
+    const capacityCells = new Set<InspectElement>();
+    interface TableRow { readonly cells: readonly InspectElement[]; readonly header: boolean; readonly row: InspectElement }
+    const tableRows = new Map<InspectElement, TableRow[]>();
     let planForm = false;
     let dataTable = false;
     let examForm = false;
 
-    function walk(node: InspectNode, inAction: boolean, inDataTable = false): void {
+    function walk(node: InspectNode, inAction: boolean, currentTable?: InspectElement, inHead = false): void {
       if (!isElement(node)) {
         for (const child of node.childNodes) {
-          walk(child, inAction, inDataTable);
+          walk(child, inAction, currentTable, inHead);
         }
         return;
       }
@@ -234,13 +240,12 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       planForm ||= form && node.getAttribute("name") === "ea_stupl";
       dataTable ||= table;
       examForm ||= form && routePattern.exec(node.getAttribute("action") ?? "")?.[2].toUpperCase() === "GP";
-      const inTable = tag === "table" ? table : inDataTable;
-      if (inTable && tag === "tr") {
-        const cells = Array.from(node.childNodes).filter(isElement).filter((child) => child.localName === "td");
-        const fields = ["ver_id", "capacity", "action"].map((name) => cells.find((cell) => hasClass(cell, name)));
-        if (fields.every(Boolean) && new Set(fields).size === fields.length) {
-          courseRows.add(node);
-        }
+      const owner = tag === "table" ? (table ? node : undefined) : currentTable;
+      const heading = tag === "table" ? false : inHead || tag === "thead";
+      if (table) tableRows.set(node, []);
+      if (owner && tag === "tr") {
+        const cells = Array.from(node.childNodes).filter(isElement).filter((child) => child.localName === "td" || child.localName === "th");
+        tableRows.get(owner)?.push({ cells, header: heading || cells.some((cell) => cell.localName === "th"), row: node });
       }
 
       const action = inAction || form || (tag === "td" && hasClass(node, "action"));
@@ -253,14 +258,40 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       }
 
       for (const child of node.childNodes) {
-        walk(child, action, inTable);
+        walk(child, action, owner, heading);
       }
     }
 
     walk(fragment, false);
+    function contains(node: InspectElement, match: (child: InspectElement) => boolean): boolean {
+      return Array.from(node.childNodes).filter(isElement).some((child) =>
+        child.localName !== "table" && (match(child) || contains(child, match)));
+    }
+    for (const rows of tableRows.values()) {
+      const headingRows = rows.filter(({ header }) => header);
+      const ambiguous = rows.some(({ cells }) => cells.some((cell) =>
+        ["colspan", "rowspan"].some((attribute) => cell.hasAttribute(attribute) && cell.getAttribute(attribute) !== "1")));
+      for (const { cells, row, header } of rows) {
+        if (header) continue;
+        const [id, capacity, action] = ["ver_id", "capacity", "action"].map((name) => cells.find((cell) => hasClass(cell, name)));
+        if (!id || !capacity || !action || new Set([id, capacity, action]).size !== 3) continue;
+        courseRows.add(row);
+        const column = cells.indexOf(capacity);
+        // Kopflose LPIS-Ansichten verwenden capacity_entry als Maschinenlabel. Hier zusätzlich LV-Anker und DLVO-Aktion verlangen.
+        const headerlessCourse = headingRows.length === 0 &&
+          contains(id, (child) => child.localName === "a" && /^#LV\d{1,4}$/.test(child.getAttribute("href") ?? "")) &&
+          contains(action, (child) => {
+            const reference = child.localName === "a" ? child.getAttribute("href") : child.localName === "form" ? child.getAttribute("action") : null;
+            return routePattern.exec(reference ?? "")?.[2].toUpperCase() === "DLVO";
+          });
+        const knownHeading = headingRows.length > 0 && headingRows.every((heading) =>
+          heading.cells.length === cells.length && capacityHeaders.has(normalize(heading.cells[column]?.textContent ?? "").toLowerCase()));
+        if (!ambiguous && (knownHeading || headerlessCourse)) capacityCells.add(capacity);
+      }
+    }
     const studyPlan = planForm && dataTable;
     const page = studyPlan ? "plan" : examForm ? "exam" : courseRows.size > 0 ? "course" : "unknown";
-    const projection = { page, courseRows } satisfies Projection;
+    const projection = { page, courseRows, capacityCells } satisfies Projection;
     const projected = Array.from(fragment.childNodes, (node) => project(node, projection)).join("");
     return {
       studyPlan,
