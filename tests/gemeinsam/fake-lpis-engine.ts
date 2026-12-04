@@ -8,7 +8,7 @@ import { checkClick } from "../../src/core/lpis/click-guard.js";
 import { courseReader, snapshotFromScan } from "../../src/core/lpis/course-page.js";
 import type { ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../../src/core/lpis/session-path.js";
-import type { EngineNotice, PageAdapter, Result, SessionPort, TimeTransport } from "../../src/core/ports.js";
+import type { EngineNotice, NavigationAdmission, PageAdapter, Result, SessionPort, TimeTransport } from "../../src/core/ports.js";
 import { exchange, initialClientTime } from "./fake-lpis-http.js";
 import { elements, parseHtml, type TreeElement } from "./html-tree.js";
 import { JumpClock } from "./jump-clock.js";
@@ -72,8 +72,14 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
 
     constructor(private readonly headers: Record<string, string>) {}
 
-    loadAndScan(url: string) {
+    loadAndScan(url: string, admit?: NavigationAdmission) {
       return this.exclusive(async () => {
+        // D-128: wie der echte Adapter Zulassung und Buchung unmittelbar vor der Navigation.
+        const admitted = admit?.();
+        if (admitted && !admitted.ok) {
+          return { ok: false, error: admitted.error } as const;
+        }
+        admitted?.value.start();
         this.base = sessionBaseOf(url);
         await this.show(url);
         return this.read();
@@ -84,7 +90,7 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
       return this.exclusive(async () => this.read());
     }
 
-    clickAndWait(target: ClickTarget) {
+    clickAndWait(target: ClickTarget, admit?: NavigationAdmission) {
       return this.exclusive(async () => {
         const allowed = checkClick(this.current, this.lastClicked, target);
         if (!allowed.ok) {
@@ -97,6 +103,10 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
         if (!root || this.token === null) {
           return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } } as const;
         }
+        const admitted = admit?.();
+        if (admitted && !admitted.ok) {
+          return { ok: false, error: admitted.error } as const;
+        }
         this.lastClicked = target.snapshotId;
         const button = allowed.value.button;
         const { outcome } = reader.click(root, target.lv, target.action, this.token, button?.path ?? "", button?.facts ?? null);
@@ -104,6 +114,7 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
         if (outcome !== "clicked" || !clicked) {
           return { ok: false, error: { code: "invalid-state", details: outcome === "changed" ? "button-changed" : outcome } } as const;
         }
+        admitted?.value.start();
         if (clicked.localName === "a") {
           await this.show(new URL(clicked.getAttribute("href") ?? "", this.url).href);
         } else {

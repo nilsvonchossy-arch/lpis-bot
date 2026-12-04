@@ -78,7 +78,7 @@ test("LB-38 S18-Diagnose", async () => {
       const adapter = new PlaywrightPageAdapter(page, undefined, "fake");
       const job = `job-${index}`;
       tabs.set(job, {
-        loadAndScan: async (url) => { const s = wall(); const p = adapter.loadAndScan(url); const sync = wall() - s; const r = await p; ev.push({ e: "load", job, s, sync: Math.round(sync * 10) / 10, d: wall() - s }); return r; },
+        loadAndScan: async (url, admit) => { const s = wall(); const p = adapter.loadAndScan(url, admit); const sync = wall() - s; const r = await p; ev.push({ e: "load", job, s, sync: Math.round(sync * 10) / 10, d: wall() - s }); return r; },
         scan: () => adapter.scan(),
         clickAndWait: (t) => adapter.clickAndWait(t),
         takeSelfNavigations: () => adapter.takeSelfNavigations(),

@@ -72,13 +72,13 @@ test("D-043: Dauer-Navigation (jeder Klick trifft ein neues Dokument) → Server
     const real = new PlaywrightPageAdapter(page, undefined, "fake");
     let navigations = 0;
     const adapter: PageAdapter = {
-      loadAndScan: (url) => real.loadAndScan(url),
+      loadAndScan: (url, admit) => real.loadAndScan(url, admit),
       scan: () => real.scan(),
-      async clickAndWait(target) {
+      async clickAndWait(target, admit) {
         html = await page.content();
         navigations += 1;
         await page.goto(`${page.url().replace(/DLVO.*$/, "")}zz-stale-${navigations}`, { waitUntil: "domcontentloaded" });
-        return real.clickAndWait(target);
+        return real.clickAndWait(target, admit);
       },
     };
     const clock = new EngineClock({ timeOrigin: performance.timeOrigin, now: () => performance.now() });

@@ -12,6 +12,7 @@ import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis
 import { rowControl } from "../gemeinsam/row-control.js";
 import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
 import type { Classification } from "../../src/core/lpis/classify.js";
+import { viaAdmission } from "../gemeinsam/admission.js";
 
 const site = "https://lpis.fake.test";
 const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
@@ -42,16 +43,16 @@ function setup(options: {
   const urls: string[] = [];
   let logins = 0;
   const page: PageAdapter = {
-    loadAndScan: async (url) => {
+    loadAndScan: (url, admit) => viaAdmission(admit, () => {
       urls.push(url);
       clock.advance(0.03);
       return options.load(urls.length - 1, url, clock.time);
-    },
+    }),
     scan: async () => options.load(urls.length - 1, urls.at(-1) ?? "", clock.time),
-    clickAndWait: async (target) => {
+    clickAndWait: (target, admit) => viaAdmission(admit, () => {
       clock.advance(0.03);
       return options.click?.(target, clock.time) ?? { ok: false, error: { code: "io" } };
-    },
+    }, "click"),
   };
   const port: SessionPort = {
     check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
@@ -482,7 +483,7 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     const loadsBefore = () => env.urls.length;
     let loadsAtClick = -1;
     const click = env.page.clickAndWait;
-    env.page.clickAndWait = async (target) => { loadsAtClick = loadsBefore(); return click(target); };
+    env.page.clickAndWait = async (target, admit) => { loadsAtClick = loadsBefore(); return click(target, admit); };
     const report = await run(env, { recreatePage: () => { recreated += 1; throw new Error("Tab nicht erzeugbar"); } });
     expect(clicks).toBe(1);
     expect(recreated).toBe(0);
@@ -516,7 +517,7 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     };
     let loadsAtClick = -1;
     const click = env.page.clickAndWait;
-    env.page.clickAndWait = async (target) => { loadsAtClick = env.urls.length; return click(target); };
+    env.page.clickAndWait = async (target, admit) => { loadsAtClick = env.urls.length; return click(target, admit); };
     const report = await run(env);
     expect(clicks).toBe(1);
     expect(scans).toBeGreaterThan(4);

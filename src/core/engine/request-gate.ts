@@ -1,7 +1,8 @@
 import { safeLogger } from "./safe-logger.js";
 import { engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
-import type { Clock, Logger, PageAdapter, Result } from "../ports.js";
+import type { Clock, Logger, NavigationAdmission, PageAdapter, Result } from "../ports.js";
+import type { OpeningAnchor } from "./fire-gate.js";
 import { openingKey, type OpeningKey, type SessionBrake } from "./session-brake.js";
 
 const burstEnd = engineConfig.retryPauses[0].until;
@@ -67,8 +68,6 @@ export class RequestGate {
   private active = false;
   private counts = { loads: 0, submits: 0, inWindow: 0, selfNavigations: 0 };
   private busySettled = false;
-  /** Starts der Navigationen der letzten `openingWindow` Sekunden (GP4: nachträglich ins Fenster zählen). */
-  private starts: number[] = [];
   private readonly identity = Symbol("gate");
   /** Nie werfend (R4): Protokollierung unterbricht keinen Unknown-Pfad. */
   private readonly logger: Logger | undefined;
@@ -99,32 +98,28 @@ export class RequestGate {
   }
 
   /**
-   * Beginn des Öffnungsfensters (fireAt); ab hier gelten Burst, Budget und Backoff nach AC-08. `opening` ist der
-   * Schlüssel der Öffnung für die Session-Bremse (B12, aus `opensAt` des Auftrags); ohne ihn gilt einer je Auftrag.
+   * Öffnungsfenster aus dem unveränderlichen Anker der Öffnung (D-128): ab `anchor.start` gelten Burst, festes
+   * 10-s-Budget [start, start + 10 s), Backoff nach AC-08 und die Session-Bremse des OpeningKey, unabhängig davon, ob
+   * schon eine Feuer-Schleife läuft. Einmal gesetzt, ändert sich das Fenster nicht mehr (auch nicht nach Erholung).
    */
-  openWindow(fireAt: number, opening?: OpeningKey): void {
-    // Dieselbe Öffnung nach einer Erholung: das Budget läuft weiter, es beginnt nicht von vorn (L3 über die Erholung).
-    const fresh = this.fireAt !== fireAt;
-    if (fresh) {
-      this.fireAt = fireAt;
-      this.counts.inWindow = 0;
+  setWindow(anchor: Pick<OpeningAnchor, "key" | "start">): void {
+    if (this.fireAt !== null) {
+      if (this.fireAt !== anchor.start) {
+        this.logger?.log("gate.window-fixed", { kept: this.fireAt, ignored: anchor.start });
+      }
+      return;
     }
+    this.fireAt = anchor.start;
     if (this.brake) {
-      this.opening = opening ?? openingKey(null, this.brake.jobId);
+      this.opening = anchor.key;
       this.brake.brake.register(this.brake.jobId, this.identity, this.opening);
     }
-    if (fresh) {
-      // GP4 (LB-W1-GP1): Vorbereitungs-Navigationen (FINAL_SYNC, Keepalive, Erholung, Ersatz-Load nach Absturz), die schon
-      // im Öffnungsfenster gestartet sind, zählen nachträglich gegen Gate-Budget und Session-Bremse.
-      const early = this.starts.filter((at) => this.inOpeningWindow(at)).length;
-      if (early > 0) {
-        this.counts.inWindow = early;
-        for (let index = 0; index < early && this.brake && this.opening !== null; index++) {
-          this.brake.brake.admit(this.opening);
-        }
-        this.logger?.log("gate.window-counted-early", { navigations: early });
-      }
-    }
+    this.logger?.log("gate.window", { start: anchor.start });
+  }
+
+  /** Feuer-Schleife ohne vorher gesetzten Anker (direkte Aufrufe, Tests): wie `setWindow`, sonst ohne Wirkung. */
+  openWindow(fireAt: number, opening?: OpeningKey): void {
+    this.setWindow({ start: fireAt, key: opening ?? openingKey(null, this.brake?.jobId ?? "") });
   }
 
   /** Frühester Start der nächsten Navigation. */
@@ -147,39 +142,89 @@ export class RequestGate {
   }
 
   private async loadOnce(url: string, deadline: number): Promise<Result<PageSnapshot>> {
-    await this.clock.sleepUntil(Math.min(this.nextAt(), deadline));
-    if (this.clock.now() >= deadline) {
-      return { ok: false, error: { code: "timeout" } };
+    for (;;) {
+      await this.clock.sleepUntil(Math.min(this.nextAt(), deadline));
+      if (this.clock.now() >= deadline) {
+        return { ok: false, error: { code: "timeout" } };
+      }
+      // D-128: Zulassung und Buchung am Navigationsaufruf im Adapter (nach Tab-Bereitstellung), nie vorher.
+      const admission = this.admission("load", deadline);
+      const result = await this.page.loadAndScan(url, admission.admit);
+      admission.ensureBooked(result);
+      if (!result.ok && result.error.code === "invalid-state" && result.error.details === "budget") {
+        // Budget erschöpft (still und weiter): nächster getakteter Versuch, nextAt liegt dann später.
+        continue;
+      }
+      return result;
     }
-    const braked = this.braked();
-    if (braked) {
-      return braked;
-    }
-    this.started("load");
-    // R3: Die Frist reicht bis zum Navigationsaufruf im Adapter (nach Zählern, Logger und Tab-Bereitstellung).
-    return Number.isFinite(deadline) ? this.page.loadAndScan(url, () => this.clock.now() < deadline) : this.page.loadAndScan(url);
+  }
+
+  /**
+   * Zulassung einer Navigation (D-128), atomar am Adapter: Frist → Bremse ausgelöst? → Fensterbudget → Bremse zählen.
+   * Abgelehnt wird nichts gebucht. `start` bucht den tatsächlichen Start (Zeit, Zähler, Fenster). `ensureBooked`:
+   * Hat ein Adapter die Zulassung nicht benutzt, aber eine Navigation ausgelöst, wird sie laut nachgetragen (Schutz
+   * gegen fehlerhafte Adapter; die eigenen Adapter rufen `admit` immer).
+   */
+  private admission(kind: "load" | "submit", deadline: number): { admit: NavigationAdmission; ensureBooked: (result: Result<PageSnapshot>) => void } {
+    let asked = false;
+    let booked = false;
+    const start = () => {
+      if (!booked) {
+        booked = true;
+        this.started(kind);
+      }
+    };
+    const admit: NavigationAdmission = () => {
+      asked = true;
+      const now = this.clock.now();
+      if (now >= deadline) {
+        this.logger?.log("gate.late-start", { kind, over: now - deadline });
+        return { ok: false, error: { code: "timeout", details: "late-start" } };
+      }
+      const key = this.opening;
+      const brake = this.brake && key !== null ? { brake: this.brake.brake, key } : null;
+      if (brake?.brake.isTripped(brake.key)) {
+        return this.brakeRefusal(brake.brake, brake.key);
+      }
+      const inWindow = this.inOpeningWindow(now);
+      const limit = this.fireAt !== null && now - this.fireAt < burstEnd ? burstLimit : engineConfig.openingLoadBudget;
+      if (inWindow && this.counts.inWindow >= limit) {
+        this.logger?.log("gate.budget-exhausted", { kind, inWindow: this.counts.inWindow });
+        return { ok: false, error: { code: "invalid-state", details: "budget" } };
+      }
+      if (inWindow && brake && !brake.brake.admit(brake.key)) {
+        return this.brakeRefusal(brake.brake, brake.key);
+      }
+      return { ok: true, value: { start } };
+    };
+    const ensureBooked = (result: Result<PageSnapshot>) => {
+      const refused = !result.ok && (result.error.code === "invalid-state" || result.error.code === "busy" || result.error.details === "late-start");
+      if (!asked && !booked && !refused) {
+        this.logger?.log("gate.admission-missing", { kind });
+        start();
+      }
+    };
+    return { admit, ensureBooked };
+  }
+
+  private brakeRefusal(brake: SessionBrake, key: OpeningKey): { ok: false; error: { code: "invalid-state"; details: string } } {
+    this.logger?.log("gate.session-brake", { count: brake.count(key), limit: brake.limit(key) });
+    return { ok: false, error: { code: "invalid-state", details: "session-brake" } };
   }
 
   /** Echter Klick über den Adapter (dort `checkClick` und frisches Urteil); zählt ins Budget (L3.1). */
   async submit(target: ClickTarget, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
-      const now = this.clock.now();
-      const limit = this.fireAt !== null && now - this.fireAt < burstEnd ? burstLimit : engineConfig.openingLoadBudget;
-      if (this.inOpeningWindow(now) && this.counts.inWindow >= limit) {
-        this.logger?.log("gate.budget-exhausted", { inWindow: this.counts.inWindow });
-        return { ok: false, error: { code: "invalid-state", details: "budget" } };
-      }
-      const braked = this.braked();
-      if (braked) {
-        return braked;
-      }
-      this.started("submit");
+      // D-128: Zulassung im Adapter direkt vor dem Klick; ein abgelehnter Klick (checkClick, Knotentausch) bucht nichts.
+      const admission = this.admission("submit", Number.POSITIVE_INFINITY);
       // LB-INT3: B10 (worker-3) und N1 (worker-2) vereinigt. Eine Ausnahme, jeder Lesefehler nach einer BUSY-Antwort
       // und jeder Fehler außer invalid-state/busy (Adapter hat sicher nicht geklickt) gelten als unklarer Klickausgang.
       let result: Result<PageSnapshot>;
       try {
-        result = await this.page.clickAndWait(target);
+        result = await this.page.clickAndWait(target, admission.admit);
+        admission.ensureBooked(result);
       } catch (error) {
+        admission.ensureBooked({ ok: false, error: { code: "io" } });
         this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: error instanceof Error ? error.message : String(error) });
         return unknownClick;
       }
@@ -255,28 +300,10 @@ export class RequestGate {
     return current;
   }
 
-  /**
-   * Session-Fehlerbremse (D-049 a): nach dem Auslösen keine Navigation mehr für diese Öffnung; im Fenster zählt jede
-   * Navigation in die Session-Summe. Liefert die Ablehnung oder null.
-   */
-  private braked(): Result<PageSnapshot> | null {
-    if (!this.brake || this.opening === null) {
-      return null;
-    }
-    const { brake } = this.brake;
-    const refused = brake.isTripped(this.opening) || (this.inOpeningWindow(this.clock.now()) && !brake.admit(this.opening));
-    if (!refused) {
-      return null;
-    }
-    this.logger?.log("gate.session-brake", { count: brake.count(this.opening), limit: brake.limit(this.opening) });
-    return { ok: false, error: { code: "invalid-state", details: "session-brake" } };
-  }
-
   private started(kind: "load" | "submit"): void {
     const now = this.clock.now();
     this.recordSelfNavigations();
     this.lastStarted = now;
-    this.starts = [...this.starts.filter((at) => at > now - engineConfig.openingWindow), now];
     this.counts[kind === "load" ? "loads" : "submits"] += 1;
     if (this.inOpeningWindow(now)) {
       this.counts.inWindow += 1;

@@ -1,6 +1,54 @@
-import { clockConfig } from "../config.js";
+import { clockConfig, engineConfig } from "../config.js";
 import type { Opening } from "../lpis/opening.js";
 import type { Clock, Logger } from "../ports.js";
+import { safeLogger } from "./safe-logger.js";
+import type { OpeningKey } from "./session-brake.js";
+
+/**
+ * Unveränderlicher Öffnungsanker (D-128 Punkt 2/3): Fensterbeginn `start` (Engine-Uhr, Sekunden), festes Zählfenster
+ * [start, start + openingWindow) und absolute Feuerfrist `fireDeadline = start + giveUpAfter`. Gilt für alle Aufträge
+ * desselben OpeningKey, auch für spät Beigetretene mit abweichender Uhrschätzung.
+ */
+export interface OpeningAnchor {
+  readonly key: OpeningKey;
+  readonly start: number;
+  readonly windowEnd: number;
+  readonly fireDeadline: number;
+}
+
+/**
+ * Register der Öffnungsanker einer Session (Scheduler). Der erste Auftrag, der nach FINAL_SYNC seine Feuerzeit kennt,
+ * legt den Anker fest; jeder weitere erhält denselben (keine Verschiebung, keine Neuberechnung).
+ */
+export class OpeningAnchors {
+  private readonly anchors = new Map<OpeningKey, OpeningAnchor>();
+
+  constructor(private readonly logger?: Logger) {}
+
+  get(key: OpeningKey): OpeningAnchor | undefined {
+    return this.anchors.get(key);
+  }
+
+  /** Liefert den bestehenden Anker oder legt ihn mit `start` fest. */
+  fix(key: OpeningKey, start: number): OpeningAnchor {
+    const existing = this.anchors.get(key);
+    if (existing) {
+      if (existing.start !== start) {
+        safeLogger(this.logger)?.log("fire.anchor-kept", { key, kept: existing.start, proposed: start });
+      }
+      return existing;
+    }
+    if (!Number.isFinite(start)) {
+      throw new RangeError("Invalid anchor");
+    }
+    const anchor: OpeningAnchor = {
+      key, start, windowEnd: start + engineConfig.openingWindow, fireDeadline: start + engineConfig.giveUpAfter,
+    };
+    this.anchors.set(key, anchor);
+    safeLogger(this.logger)?.log("fire.anchor", { key, start });
+    return anchor;
+  }
+}
 
 /** Ergebnis eines Beitritts: wann und wie der Auftrag freigegeben wurde (Engine-Uhr, Sekunden). */
 export interface FireRelease {
@@ -23,6 +71,7 @@ export interface FireGateDeps {
   readonly clock: Clock;
   /** Präzises Warten (ClockService.waitPrecisely): grob schlafen bis Frist − spinLead, dann ein Spin. */
   readonly waitPrecisely: (deadline: number) => Promise<number>;
+  /** Wird intern in `safeLogger` gehüllt (D-128 Punkt 8): ein werfender Logger stört keinen Wartepunkt. */
   readonly logger?: Logger;
 }
 
@@ -48,9 +97,11 @@ class OpeningGate {
   private wake: (() => void) | null = null;
 
   private started = false;
+  private readonly logger: Logger | undefined;
 
   constructor(private readonly deps: FireGateDeps, private readonly opensAt: Opening, fireAt: number) {
     this.deadline = fireAt;
+    this.logger = safeLogger(deps.logger);
   }
 
   /** Startet das zeitgesteuerte Warten; erst nach dem ersten Beitritt (sonst sähe eine springende Uhr ihn als verspätet). */
@@ -81,17 +132,19 @@ class OpeningGate {
   }
 
   /**
-   * Verspäteter Beitritt, solange die Freigabe noch aussteht: Der Auftrag wird mit derselben Freigabe in Platzreihenfolge
-   * gelöst (kein zweiter Spin, er überholt keinen rechtzeitigen Teilnehmer), aber als verspätet gemeldet; er verschiebt
+   * Verspäteter Beitritt, solange die Freigabe noch aussteht: Der Auftrag wird mit derselben Freigabe gelöst, nach allen
+   * rechtzeitigen (kein zweiter Spin, er überholt keinen rechtzeitigen Teilnehmer), aber als verspätet gemeldet; er verschiebt
    * keine Frist. Null nach der Freigabe (dann einzeln).
    */
   attachLate(rank: number): Promise<FireRelease> | null {
     return this.released ? null : this.enqueue(rank, true);
   }
 
+  /** D-128 Punkt 6: rechtzeitige vor spät Beigetretenen, innerhalb beider Gruppen in Platzreihenfolge (`add`). */
   private enqueue(rank: number, late: boolean): Promise<FireRelease> {
     return new Promise<FireRelease>((resolve, reject) => {
-      const at = this.waiters.findIndex((waiter) => waiter.rank > rank);
+      const after = (waiter: Waiter) => (late ? waiter.late && waiter.rank > rank : waiter.late || waiter.rank > rank);
+      const at = this.waiters.findIndex(after);
       this.waiters.splice(at < 0 ? this.waiters.length : at, 0, { rank, late, resolve, reject });
     });
   }
@@ -116,14 +169,14 @@ class OpeningGate {
         return;
       }
       const order = this.waiters.map((waiter) => waiter.rank);
-      this.deps.logger?.log("fire.gate-closed", { opensAt: this.opensAt, deadline: this.deadline, participants: order.length, order: order.join(",") });
+      this.logger?.log("fire.gate-closed", { opensAt: this.opensAt, deadline: this.deadline, participants: order.length, order: order.join(",") });
       const lateness = await this.deps.waitPrecisely(this.deadline);
       this.released = true;
       // Freigabe im selben Tick, in der Reihenfolge der Plätze.
       for (const waiter of this.waiters) {
         waiter.resolve({ shared: !waiter.late, deadline: this.deadline, lateness, rank: waiter.rank });
       }
-      this.deps.logger?.log("fire.gate-released", { opensAt: this.opensAt, lateness, participants: order.length });
+      this.logger?.log("fire.gate-released", { opensAt: this.opensAt, lateness, participants: order.length });
     } catch (error) {
       this.closed = true;
       this.released = true;
@@ -138,13 +191,16 @@ class OpeningGate {
  * Wartepunkte je Öffnung einer Session (Scheduler). Schlüssel ist der Öffnungszeitpunkt `opensAt`, nicht der
  * gestaffelte oder gerundete Feuerzeitpunkt. Ein Auftrag tritt nach FINAL_SYNC mit seinem fireAt bei. Ist die
  * Anmeldung schon geschlossen, gilt er als verspätet (`fire.late-join`, laut, L5): Steht die Freigabe noch aus, wird er
- * mit ihr in Platzreihenfolge gelöst (kein zweiter Spin, er feuert nie vor dem Wartepunkt); ist sie schon erfolgt, feuert er
+ * mit ihr nach allen rechtzeitigen gelöst (kein zweiter Spin, er feuert nie vor dem Wartepunkt); ist sie schon erfolgt, feuert er
  * einzeln mit eigenem präzisem Warten. Ein Auftrag, der nie beitritt, hält niemanden auf (AC-10).
  */
 export class FireGates {
   private readonly gates = new Map<number, OpeningGate>();
+  private readonly logger: Logger | undefined;
 
-  constructor(private readonly deps: FireGateDeps) {}
+  constructor(private readonly deps: FireGateDeps) {
+    this.logger = safeLogger(deps.logger);
+  }
 
   /** Sicht eines Auftrags mit festem Platz `rank` (Reihenfolge von `add`). */
   forJob(rank: number): FireGateHandle {
@@ -171,7 +227,7 @@ export class FireGates {
       return admitted;
     }
     const attached = gate.attachLate(rank);
-    this.deps.logger?.log("fire.late-join", { opensAt, rank, fireAt, now: this.deps.clock.now(), attached: attached !== null });
+    this.logger?.log("fire.late-join", { opensAt, rank, fireAt, now: this.deps.clock.now(), attached: attached !== null });
     if (attached) {
       return attached;
     }

@@ -12,7 +12,7 @@ import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { sessionBaseOf } from "../../src/core/lpis/session-path.js";
-import type { EngineNotice, PageAdapter, SessionPort, TimeTransport } from "../../src/core/ports.js";
+import type { EngineNotice, NavigationAdmission, PageAdapter, SessionPort, TimeTransport } from "../../src/core/ports.js";
 
 /**
  * LB-INT3 · Browser-Gegenprobe LB-27 (Regel 19; Claude prüft Claude-Code von worker-3, nach D-094 kein Codex-Prüfer).
@@ -37,9 +37,11 @@ class LazyAdapter implements PageAdapter {
     // Wird der Tab nie gebraucht, schließt der Test den Browser vorher; das ist kein Fehler des Falls.
     this.inner.catch(() => undefined);
   }
-  async loadAndScan(url: string, mayStart?: () => boolean) { return (await this.inner).loadAndScan(url, mayStart); }
+  async loadAndScan(url: string, admit?: NavigationAdmission) { return (await this.inner).loadAndScan(url, admit); }
   async scan() { return (await this.inner).scan(); }
-  async clickAndWait(target: Parameters<PlaywrightPageAdapter["clickAndWait"]>[0]) { return (await this.inner).clickAndWait(target); }
+  async clickAndWait(target: Parameters<PlaywrightPageAdapter["clickAndWait"]>[0], admit?: NavigationAdmission) {
+    return (await this.inner).clickAndWait(target, admit);
+  }
 }
 
 async function runCase(options: {

@@ -85,16 +85,16 @@ test("S18: 10 Tabs derselben Öffnung → Dispatch-Staffel am Auslösepunkt ≤ 
       await page.setExtraHTTPHeaders({ "x-fake-job": id, "x-fake-tab": `tab-${id}` });
       const adapter = new PlaywrightPageAdapter(page, undefined, "fake");
       tabs.set(id, {
-        loadAndScan: (url, mayStart) => {
+        loadAndScan: (url, admit) => {
           const first = releasedAt !== null && !dispatch.has(id);
           const start = performance.now();
           if (first) dispatch.set(id, start);
-          const pending = adapter.loadAndScan(url, mayStart);
+          const pending = adapter.loadAndScan(url, admit);
           if (first) syncCost.set(id, performance.now() - start);
           return pending;
         },
         scan: () => adapter.scan(),
-        clickAndWait: (target) => adapter.clickAndWait(target),
+        clickAndWait: (target, admit) => adapter.clickAndWait(target, admit),
         takeSelfNavigations: () => adapter.takeSelfNavigations(),
       });
     }

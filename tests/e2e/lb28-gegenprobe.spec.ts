@@ -17,7 +17,7 @@ import { createCourseReader, snapshotFromScan, type CourseScan } from "../../src
 import { createElementJudge } from "../../src/core/lpis/element-facts.js";
 import type { ClickAction, PageSnapshot } from "../../src/core/lpis/model.js";
 import { sessionBaseOf } from "../../src/core/lpis/session-path.js";
-import type { EngineNotice, SessionPort, TimeTransport } from "../../src/core/ports.js";
+import type { EngineNotice, NavigationAdmission, SessionPort, TimeTransport } from "../../src/core/ports.js";
 import klickFaelle from "../gemeinsam/klick-faelle.json" with { type: "json" };
 import { ambiguousMatrix, forbiddenMatrix, type MatrixElement } from "../gemeinsam/klick-matrix.js";
 
@@ -353,9 +353,9 @@ class LazyAdapter {
   constructor(open: () => Promise<Page>) {
     this.inner = open().then((page) => new PlaywrightPageAdapter(page, undefined, "fake"));
   }
-  async loadAndScan(url: string) { return (await this.inner).loadAndScan(url); }
+  async loadAndScan(url: string, admit?: NavigationAdmission) { return (await this.inner).loadAndScan(url, admit); }
   async scan() { return (await this.inner).scan(); }
-  async clickAndWait(target: Parameters<PlaywrightPageAdapter["clickAndWait"]>[0]) { return (await this.inner).clickAndWait(target); }
+  async clickAndWait(target: Parameters<PlaywrightPageAdapter["clickAndWait"]>[0], admit?: NavigationAdmission) { return (await this.inner).clickAndWait(target, admit); }
 }
 
 // Regression N1 (LB-NL4, behoben in LB-31): Das page-Ereignis „crash“ kommt nach der Ablehnung von waitForNavigation, der

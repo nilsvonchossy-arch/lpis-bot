@@ -25,13 +25,18 @@ export interface Clock {
  * Ein Adapter kapselt genau einen Tab. Je Tab ist höchstens ein Aufruf aktiv: Ein weiterer Aufruf,
  * während einer läuft, wird nicht eingereiht, sondern sofort mit `busy` abgelehnt (L3, L5).
  */
+/**
+ * Zulassung einer Navigation (D-128): Der Adapter ruft sie unmittelbar vor dem Navigationsaufruf auf (nach jeder
+ * Wartezeit davor, z. B. Tab-Bereitstellung). Sie prüft atomar Frist → Session-Bremse → Fensterbudget. Abgelehnt: keine
+ * Navigation, der Fehler wird unverändert zurückgegeben (`timeout/late-start`, `invalid-state/session-brake`,
+ * `invalid-state/budget`). Zugelassen: `start()` bucht den tatsächlichen Start und wird genau dann aufgerufen, wenn die
+ * Navigation beginnt (Laden: direkt vor `goto`; Klick: wenn der Klick ausgelöst wurde oder sein Ausgang unklar ist).
+ */
+export type NavigationAdmission = () => Result<{ readonly start: () => void }>;
+
 export interface PageAdapter {
-  /**
-   * Lädt die Seite und liest sie. `mayStart` (R3, LB-W1-GP2): unmittelbar vor dem Navigationsaufruf geprüft, auch nach
-   * einer verzögerten Tab-Bereitstellung; liefert es false, wird nicht navigiert, sondern `timeout` (`late-start`)
-   * gemeldet. Eine fristgerecht gestartete Navigation darf ihr Ergebnis später liefern.
-   */
-  loadAndScan(url: string, mayStart?: () => boolean): Promise<Result<PageSnapshot>>;
+  /** Lädt die Seite und liest sie; `admit` direkt vor dem Navigationsaufruf (D-128). */
+  loadAndScan(url: string, admit?: NavigationAdmission): Promise<Result<PageSnapshot>>;
   scan(): Promise<Result<PageSnapshot>>;
   /**
    * Echter DOM-Klick (L1) auf den Button der Zielzeile im aktuell geladenen Dokument, danach Warten auf
@@ -39,7 +44,7 @@ export interface PageAdapter {
    * dem zuletzt geklickten Dokument; bei Ablehnung kein Klick, sondern `invalid-state` mit dem Grund.
    * Unerwartete Dialoge werden gemeldet, nie bestätigt.
    */
-  clickAndWait(target: ClickTarget): Promise<Result<PageSnapshot>>;
+  clickAndWait(target: ClickTarget, admit?: NavigationAdmission): Promise<Result<PageSnapshot>>;
   /**
    * Anzahl der Navigationen, die der Browser seit dem letzten Aufruf selbst ausgelöst hat (meta refresh, Seiten-JS),
    * also nicht durch Laden oder Klick des Adapters. Nur zur Aufzeichnung im RequestGate (D-061 e).

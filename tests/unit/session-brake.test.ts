@@ -4,6 +4,7 @@ import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import type { PageAdapter } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
+import { viaAdmission } from "../gemeinsam/admission.js";
 
 /** D-049 a: Grenze = Aufträge × 15, höchstens 150 (feste Sollwerte, L3.3). */
 const perJob = 15;
@@ -43,7 +44,7 @@ describe("B12: gemeinsame Öffnung über alle Tabs trotz Staffel über der Rundu
     const brake = new SessionBrake();
     const open: PageSnapshot = { kind: "GROUPS", snapshotId: 1, opensAt: null, alert: null, rowsByLv: {} };
     const page: PageAdapter = {
-      loadAndScan: async () => ({ ok: true, value: open }),
+      loadAndScan: (_url, admit) => viaAdmission(admit, () => ({ ok: true, value: open })),
       scan: async () => ({ ok: true, value: open }),
       clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
     };
@@ -66,11 +67,11 @@ describe("Doppelte Schleife: zwei Gates desselben Auftrags (Fehlerfall)", () => 
     const calls: number[] = [];
     const open: PageSnapshot = { kind: "GROUPS", snapshotId: 1, opensAt: null, alert: null, rowsByLv: {} };
     const page: PageAdapter = {
-      loadAndScan: async () => {
+      loadAndScan: (_url, admit) => viaAdmission(admit, () => {
         calls.push(clock.time);
         clock.advance(0.03);
         return { ok: true, value: open };
-      },
+      }),
       scan: async () => ({ ok: true, value: open }),
       clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
     };

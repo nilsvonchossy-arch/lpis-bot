@@ -5,6 +5,7 @@ import type { PageAdapter, Result } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { rowControl } from "../gemeinsam/row-control.js";
 import { RequestGate } from "../../src/core/engine/request-gate.js";
+import { viaAdmission } from "../gemeinsam/admission.js";
 
 function groups(id: number, rows: Record<string, [ButtonAction | null, boolean, number | null]>): PageSnapshot {
   const rowsByLv: Record<string, GroupRow> = {};
@@ -31,19 +32,19 @@ function adapter(
     return value;
   };
   const page: PageAdapter = {
-    loadAndScan: () => {
+    loadAndScan: (_url, admit) => viaAdmission(admit, () => {
       log.loadTimes.push(clock.time);
       return track(() => loads(log.loadTimes.length - 1));
-    },
+    }),
     scan: () => {
       log.scanTimes.push(clock.time);
       return options.scans ? Promise.resolve(options.scans()) : track(() => loads(0));
     },
-    clickAndWait: (target) => {
+    clickAndWait: (target, admit) => viaAdmission(admit, () => {
       log.clicks.push(target);
       log.clickTimes.push(clock.time);
       return track(() => clicks(target));
-    },
+    }, "click"),
   };
   return { page, log };
 }
@@ -145,8 +146,10 @@ describe("Feuer-Schleife", () => {
     expect(report.result).toEqual({ kind: "GAVE_UP" });
     expect(report.clicks).toBe(0);
     // L3.1: Absenden zählt ins selbe Fensterbudget; Laden + Absenden zusammen ≤ 15 in den ersten 10 s (AC-08).
+    // Ein Klick auf ein veraltetes Dokument wird vor dem Auslösen abgelehnt und sendet nichts (D-128: keine Buchung);
+    // gegen die Grenze zählen deshalb die tatsächlichen Navigationen (Loads).
     expect(log.clicks.length).toBeLessThanOrEqual(log.loadTimes.length);
-    const navigations = [...log.loadTimes, ...log.clickTimes];
+    const navigations = [...log.loadTimes];
     expect(navigations.filter((time) => time >= job.fireAt && time < job.fireAt + 10).length).toBeLessThanOrEqual(acLoadLimit);
     expectGentle(log.loadTimes, job.fireAt);
     expect(Math.max(...log.loadTimes)).toBeLessThan(job.fireAt + 120);
@@ -280,7 +283,8 @@ describe("Feuer-Schleife", () => {
     expect(report.result).toMatchObject({ kind: "REGISTERED", lv: "9001" });
     expect(report).toMatchObject({ loads: 2, clicks: 1 });
     expect(log.clicks.map(({ snapshotId }) => snapshotId)).toEqual([1, 2]);
-    expect(log.loadTimes[1]! - log.clickTimes[0]!).toBeGreaterThanOrEqual(acMinPause - 1e-9);
+    // Abstand zwischen den tatsächlichen Navigationsstarts (der abgelehnte Klick startet keine, D-128).
+    expect(log.loadTimes[1]! - log.loadTimes[0]!).toBeGreaterThanOrEqual(acMinPause - 1e-9);
   });
 
   test("B9: wiederholter Knotentausch hält das gemeinsame Navigationsbudget ein", async () => {
@@ -289,7 +293,8 @@ describe("Feuer-Schleife", () => {
       () => ({ ok: false, error: { code: "invalid-state", details: "button-changed" } }));
     const gate = new RequestGate(page, clock);
     const report = await runFireLoop(job, gate, clock);
-    const inOpeningWindow = [...log.loadTimes, ...log.clickTimes].filter((at) => at < job.fireAt + 10);
+    // Knotentausch: der Klick wird vor dem Auslösen abgelehnt (keine Navigation, D-128); Navigationen = Loads.
+    const inOpeningWindow = log.loadTimes.filter((at) => at < job.fireAt + 10);
     expect(inOpeningWindow.length).toBeLessThanOrEqual(acLoadLimit);
     expect(inOpeningWindow.length).toBe(gate.stats.inWindow);
     expect(log.maxActive).toBe(1);

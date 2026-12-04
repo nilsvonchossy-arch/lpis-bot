@@ -245,6 +245,60 @@ describe("FireGate: gemeinsamer Wartepunkt je Öffnung (D-109, AC-10)", () => {
     expect(stats.spins).toBe(1);
   });
 
+  test("D-128 Punkt 6: spät Beigetretene werden nach allen rechtzeitigen freigegeben, untereinander in add-Reihenfolge", async () => {
+    const sim = new SimLoop();
+    let spin: (lateness: number) => void = () => undefined;
+    const gates = new FireGates({ clock: sim, waitPrecisely: () => new Promise<number>((resolve) => { spin = resolve; }) });
+    const order: { rank: number; shared: boolean }[] = [];
+    const join = async (rank: number, at: number) => {
+      await sim.sleepUntil(at);
+      const release = await gates.join(rank, exactInstant(1100), 1100);
+      order.push({ rank: release.rank, shared: release.shared });
+    };
+    // Rechtzeitig: Plätze 3 und 4; nach Annahmeschluss (1099,96), vor der Freigabe: Plätze 2 und 0.
+    void join(4, 1094.1);
+    void join(3, 1094.0);
+    void join(2, 1099.98);
+    void join(0, 1099.99);
+    await sim.drain();
+    spin(0);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(order).toEqual([
+      { rank: 3, shared: true }, { rank: 4, shared: true }, { rank: 0, shared: false }, { rank: 2, shared: false },
+    ]);
+  });
+
+  test("T7 (D-128 Punkt 8): werfender Logger → keine unbeobachtete Ablehnung, alle Aufträge werden freigegeben", async () => {
+    const sim = new SimLoop();
+    const { waitPrecisely } = precise(sim);
+    const logger: Logger = { log: () => { throw new Error("Logger kaputt"); } };
+    const gates = new FireGates({ clock: sim, waitPrecisely, logger });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const results: (FireRelease | Error)[] = [];
+      const join = async (rank: number, at: number) => {
+        await sim.sleepUntil(at);
+        try {
+          results.push(await gates.join(rank, exactInstant(1100), 1099.98));
+        } catch (error) {
+          results.push(error as Error);
+        }
+      };
+      void join(0, 1094.0);
+      void join(1, 1094.1);
+      void join(2, 1099.99); // verspätet (Log fire.late-join wirft)
+      await sim.drain();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(results).toHaveLength(3);
+      expect(results.every((result) => !(result instanceof Error))).toBe(true);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   test("ungültige Frist wird abgelehnt", async () => {
     const gates = new FireGates({ clock: new SimLoop(), waitPrecisely: async () => 0 });
     await expect(gates.join(0, exactInstant(1100), Number.NaN)).rejects.toThrow(RangeError);

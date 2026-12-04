@@ -5,6 +5,7 @@ import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { el, root, text } from "../gemeinsam/dom-nodes.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
+import type { NavigationAdmission } from "../../src/core/ports.js";
 
 function pageWithSubmit({ crashAfterClick = false, prefix = "LVA", label = "anmelden", tag = "button" } = {}) {
   const submit = tag === "button"
@@ -83,12 +84,23 @@ function countingPage(clock: JumpClock, gotoSeconds = 0) {
   return { page, gotos };
 }
 
-test("R3: mayStart false → keine Navigation, timeout late-start", async () => {
+test("D-128: Zulassung abgelehnt → keine Navigation, Fehler unverändert, nichts gebucht", async () => {
   const clock = new JumpClock(1000, 0);
   const { page, gotos } = countingPage(clock);
   const adapter = new PlaywrightPageAdapter(page, undefined, "fake");
-  expect(await adapter.loadAndScan("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1", () => false)).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
+  let started = 0;
+  const refuse = (details: string) => () => ({ ok: false as const, error: { code: "invalid-state" as const, details } });
+  for (const details of ["session-brake", "budget"]) {
+    expect(await adapter.loadAndScan("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1", refuse(details))).toEqual({ ok: false, error: { code: "invalid-state", details } });
+  }
+  expect(await adapter.loadAndScan("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1", () => ({ ok: false, error: { code: "timeout", details: "late-start" } })))
+    .toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
   expect(gotos).toHaveLength(0);
+  // Zugelassen: start() genau einmal, unmittelbar vor goto.
+  const admitted = await adapter.loadAndScan("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1", () => ({ ok: true, value: { start: () => { started += 1; expect(gotos).toHaveLength(0); } } }));
+  expect(admitted.ok).toBe(true);
+  expect(started).toBe(1);
+  expect(gotos).toHaveLength(1);
 });
 
 test("R3: Gate lässt kurz vor der Frist zu, Tab wird erst nach der Frist bereit → keine Navigation nach der Frist", async () => {
@@ -97,14 +109,16 @@ test("R3: Gate lässt kurz vor der Frist zu, Tab wird erst nach der Frist bereit
   const inner = new PlaywrightPageAdapter(page, undefined, "fake");
   // Wie LazyAdapter: erst auf den Tab warten (hier 2 s), dann den eigentlichen Ladeweg aufrufen.
   const lazy = {
-    loadAndScan: async (url: string, mayStart?: () => boolean) => { clock.advance(2); return inner.loadAndScan(url, mayStart); },
+    loadAndScan: async (url: string, admit?: NavigationAdmission) => { clock.advance(2); return inner.loadAndScan(url, admit); },
     scan: () => inner.scan(),
-    clickAndWait: (target: Parameters<typeof inner.clickAndWait>[0]) => inner.clickAndWait(target),
+    clickAndWait: (target: Parameters<typeof inner.clickAndWait>[0], admit?: NavigationAdmission) => inner.clickAndWait(target, admit),
   };
   const gate = new RequestGate(lazy, clock);
   const result = await gate.load("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1", 1001);
   expect(result).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
   expect(gotos).toHaveLength(0);
+  // T5 (D-128): keine Buchung ohne Navigation.
+  expect(gate.stats).toMatchObject({ loads: 0, inWindow: 0 });
 });
 
 test("R3: fristgerecht gestartete Navigation darf später liefern", async () => {

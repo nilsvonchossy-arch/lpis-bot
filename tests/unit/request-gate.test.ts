@@ -6,6 +6,7 @@ import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import type { Logger, PageAdapter, Result } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { rowControl } from "../gemeinsam/row-control.js";
+import { viaAdmission } from "../gemeinsam/admission.js";
 
 /** AC-08 / L3, feste Sollwerte (nie aus der Konfiguration, L3.3). */
 const acLoadLimit = 15;
@@ -35,8 +36,8 @@ function tab(clock: JumpClock, options: {
     return value(list.length - 1);
   };
   const page: PageAdapter = {
-    loadAndScan: () => run(log.loads, options.load ?? ((index) => ({ ok: true, value: open(index + 1) }))),
-    clickAndWait: () => run(log.clicks, options.click ?? (() => ({ ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }))),
+    loadAndScan: (_url, admit) => viaAdmission(admit, () => run(log.loads, options.load ?? ((index) => ({ ok: true, value: open(index + 1) })))),
+    clickAndWait: (_target, admit) => viaAdmission(admit, () => run(log.clicks, options.click ?? (() => ({ ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }))), "click"),
     scan: () => run(log.scans, options.scan ?? ((index) => ({ ok: true, value: open(100 + index) }))),
     ...(options.self ? { takeSelfNavigations: options.self } : {}),
   };
@@ -62,7 +63,8 @@ describe("RequestGate: ein Budget für Laden und Absenden (L3.1, AC-08)", () => 
 
   test("Laden und Absenden im Wechsel: zusammen ≤ 15 in 10 s; ist das Budget erschöpft, wird nicht abgesendet", async () => {
     const clock = new JumpClock(1000, 0);
-    const { page, log } = tab(clock);
+    // Jeder Klick wird ausgelöst (ein abgelehnter Klick sendet nichts und bucht nach D-128 nichts).
+    const { page, log } = tab(clock, { click: (index) => ({ ok: true, value: open(200 + index) }) });
     const gate = new RequestGate(page, clock);
     gate.openWindow(1000);
     const refusals: string[] = [];
@@ -461,31 +463,78 @@ describe("RequestGate: BUSY nach dem Submit, danach busy/invalid-state beim Lese
   });
 });
 
-describe("RequestGate: Vorbereitungs-Loads im Öffnungsfenster (LB-40b, GP4)", () => {
+describe("RequestGate: Zulassung am Navigationsaufruf, festes Fenster aus dem Öffnungsanker (D-128)", () => {
   const key = openingKey(2000, "job-1");
+  const anchor = { key, start: 1000 };
 
-  test("verspäteter FINAL_SYNC-Load (schon im Fenster) zählt nachträglich gegen Gate-Budget und Session-Bremse", async () => {
-    const clock = new JumpClock(1000.3, 0);
-    const { page } = tab(clock);
+  test("T3: früher Start im festen Fenster zählt weiter, auch wenn die Feuer-Schleife erst > 10 s später öffnet", async () => {
+    const clock = new JumpClock(999, 0);
+    const { page, log } = tab(clock, { duration: 0 });
     const brake = new SessionBrake();
     const gate = new RequestGate(page, clock, undefined, undefined, { brake, jobId: "job-1" });
+    gate.setWindow(anchor);
+    clock.time = 1000.3;
     await gate.load("u");
-    gate.openWindow(1000, key);
     expect(gate.stats.inWindow).toBe(1);
     expect(brake.count(key)).toBe(1);
-    // Dieselbe Öffnung erneut (nach Erholung): nicht doppelt zählen.
+    clock.time = 1011;
+    // Feuer-Schleife öffnet spät (oder nach Erholung erneut): das feste Fenster bleibt, nichts wird neu oder doppelt gezählt.
     gate.openWindow(1000, key);
+    gate.openWindow(1011, key);
+    expect(gate.stats.inWindow).toBe(1);
+    expect(brake.count(key)).toBe(1);
+    await gate.load("u");
+    expect(log.loads).toEqual([1000.3, 1011]);
     expect(gate.stats.inWindow).toBe(1);
     expect(brake.count(key)).toBe(1);
   });
 
-  test("Load vor dem Fenster zählt nicht", async () => {
-    const clock = new JumpClock(999, 0);
-    const { page } = tab(clock);
+  test("Load vor dem Fenster zählt nicht; gezählt wird am tatsächlichen Start, nicht am Ende (T2)", async () => {
+    const clock = new JumpClock(999.95, 0);
+    const { page } = tab(clock, { duration: 0.2 });
     const gate = new RequestGate(page, clock);
+    gate.setWindow(anchor);
     await gate.load("u");
-    gate.openWindow(1000, key);
+    expect(clock.time).toBeGreaterThan(1000);
     expect(gate.stats.inWindow).toBe(0);
+    clock.time = 1009.9;
+    await gate.load("u");
+    expect(clock.time).toBeGreaterThan(1010);
+    expect(gate.stats.inWindow).toBe(1);
+  });
+
+  test("T5: Bremse löst zwischen Gate-Aufruf und Navigation aus → keine Navigation, keine Buchung, laut (session-brake)", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    const brake = new SessionBrake();
+    const events: string[] = [];
+    const loads: number[] = [];
+    const open1: PageSnapshot = open(1);
+    const page: PageAdapter = {
+      loadAndScan: async (_url, admit) => {
+        // Verzögerte Tab-Bereitstellung; währenddessen verbraucht ein anderer Tab das Session-Limit.
+        while (brake.admit(key)) { /* Limit ausschöpfen */ }
+        return viaAdmission(admit, () => { loads.push(clock.time); return { ok: true, value: open1 }; });
+      },
+      scan: async () => ({ ok: true, value: open1 }),
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+    };
+    const gate = new RequestGate(page, clock, { log: (event) => events.push(event) }, undefined, { brake, jobId: "job-1" });
+    gate.setWindow(anchor);
+    expect(await gate.load("u")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(loads).toHaveLength(0);
+    expect(gate.stats).toMatchObject({ loads: 0, inWindow: 0 });
+    expect(events).toContain("gate.session-brake");
+  });
+
+  test("Bremse vor dem Aufruf schon ausgelöst → Adapter navigiert nicht (auch ohne laufende Feuer-Schleife)", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    const brake = new SessionBrake();
+    const { page, log } = tab(clock);
+    const gate = new RequestGate(page, clock, undefined, undefined, { brake, jobId: "job-1" });
+    gate.setWindow(anchor);
+    while (brake.admit(key)) { /* Limit ausschöpfen */ }
+    expect(await gate.load("u")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(log.loads).toHaveLength(0);
   });
 
   test("Ersatz-Load nach Absturz und Feuer-Schleife: alle Navigationen im Fenster ≤ Budget (15), Gate-Zähler = tatsächliche Starts", async () => {
@@ -495,11 +544,12 @@ describe("RequestGate: Vorbereitungs-Loads im Öffnungsfenster (LB-40b, GP4)", (
     const starts: number[] = [];
     const fresh = tab(clock, { load: () => locked });
     const crashing: PageAdapter = {
-      loadAndScan: async () => { starts.push(clock.time); if (first) { first = false; return { ok: false, error: { code: "crashed" } }; } return locked; },
+      loadAndScan: (_url, admit) => viaAdmission(admit, () => { starts.push(clock.time); if (first) { first = false; return { ok: false, error: { code: "crashed" } }; } return locked; }),
       scan: async () => locked,
       clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
     };
     const gate = new RequestGate(crashing, clock, undefined, () => fresh.page);
+    gate.setWindow(anchor);
     // FINAL_SYNC-Reload nach der Öffnung, Tab stürzt ab, Ersatz-Load über das Gate.
     await gate.load("u");
     await runFireLoop({ url: "u", groups: ["9001"], fireAt: 1000, waitlist: "firstChoice" }, gate, clock);

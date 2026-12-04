@@ -6,7 +6,7 @@ import type { ClickMode } from "../core/lpis/click-signatures.js";
 import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
-import type { Logger, PageAdapter, PortError, Result } from "../core/ports.js";
+import type { Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
 
 /** Playwright-Meldungen, wenn ein evaluate das Dokument wegen einer Navigation verliert. */
 const NAVIGATION_IN_PROGRESS = /Execution context was destroyed|Cannot find context with specified id/;
@@ -44,12 +44,14 @@ export class PlaywrightPageAdapter implements PageAdapter {
     });
   }
 
-  loadAndScan(url: string, mayStart?: () => boolean): Promise<Result<PageSnapshot>> {
+  loadAndScan(url: string, admit?: NavigationAdmission): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
-      // R3: spätester Start direkt am Navigationsaufruf (nach jeder Wartezeit davor, z. B. Tab-Bereitstellung).
-      if (mayStart && !mayStart()) {
-        return { ok: false, error: { code: "timeout", details: "late-start" } };
+      // D-128: Zulassung (Frist, Bremse, Budget) und Buchung unmittelbar vor goto, nach jeder Wartezeit davor.
+      const admitted = admit?.();
+      if (admitted && !admitted.ok) {
+        return { ok: false, error: admitted.error };
       }
+      admitted?.value.start();
       this.base = sessionBaseOf(url);
       this.ownNavigations += 1;
       await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
@@ -61,7 +63,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
     return this.exclusive(() => this.read());
   }
 
-  clickAndWait(target: ClickTarget): Promise<Result<PageSnapshot>> {
+  clickAndWait(target: ClickTarget, admit?: NavigationAdmission): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
       const allowed = checkClick(this.current, this.lastClicked, target);
       if (!allowed.ok) {
@@ -71,12 +73,25 @@ export class PlaywrightPageAdapter implements PageAdapter {
       if (token === null) {
         return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } };
       }
+      // D-128: Zulassung direkt vor dem Klick; gebucht wird nur ein ausgelöster oder unklarer Klick.
+      const admitted = admit?.();
+      if (admitted && !admitted.ok) {
+        return { ok: false, error: admitted.error };
+      }
       this.lastClicked = target.snapshotId;
       const navigation = this.page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
       void navigation.catch(() => undefined);
       const button = allowed.value.button;
-      const { outcome, diff }: ClickOutcome = await this.page.evaluate(
-        courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode));
+      let clickResult: ClickOutcome;
+      try {
+        clickResult = await this.page.evaluate(
+          courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode));
+      } catch (error) {
+        // Ausgang unklar (z. B. Absturz nach dem Klick): als Start buchen (lieber zu viel als zu wenig, L3).
+        admitted?.value.start();
+        throw error;
+      }
+      const { outcome, diff } = clickResult;
       // Unterschied der Fakten zwischen Scan und Klick nur in die Timeline (D-061 b), nie als Klickhindernis.
       if (diff.length > 0) {
         this.logger?.log("adapter.click-facts-diff", { lv: target.lv, outcome, changed: diff.join(",") });
@@ -95,6 +110,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
         }[outcome];
         return { ok: false, error: { code: "invalid-state", details } };
       }
+      admitted?.value.start();
       this.ownNavigations += 1;
       await navigation;
       return this.read();
