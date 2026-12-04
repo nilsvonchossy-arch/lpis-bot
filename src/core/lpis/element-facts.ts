@@ -154,8 +154,14 @@ export function createElementJudge(signatures: readonly ClickSignature[] = click
     if (!submit || facts.form === null) {
       return vocabulary ? { kind: "ambiguous", reason: submit ? "no-form" : "not-submit" } : { kind: "none" };
     }
+    const formName = formAttr(facts, "name");
+    const submitSignatures = signatures.filter((known) =>
+      facts.tag === known.tag && attr(facts, "type") === known.type && formName?.startsWith(known.formPrefix));
     const word = clickWords[label];
     if (word === undefined) {
+      if (submitSignatures.some((known) => known.action === "waitlist") && labelSources.every((value) => value === label)) {
+        return { kind: "refused" };
+      }
       return vocabulary ? { kind: "ambiguous", reason: "label" } : { kind: "none" };
     }
     if (labelSources.some((value) => value !== label)) {
@@ -172,10 +178,7 @@ export function createElementJudge(signatures: readonly ClickSignature[] = click
     if (prefixAction !== undefined && prefixAction !== word) {
       return { kind: "ambiguous", reason: "prefix-conflict" };
     }
-    const formName = formAttr(facts, "name");
-    const signature = signatures.find((known) =>
-      facts.tag === known.tag && attr(facts, "type") === known.type &&
-      ownLabel(facts) === known.label && formName?.startsWith(known.formPrefix) && word === known.action);
+    const signature = submitSignatures.find((known) => ownLabel(facts) === known.label && word === known.action);
     return signature
       ? { kind: "allowed", action: signature.action, enabled: attr(facts, "disabled") === null, quelle: signature.quelle }
       : { kind: "refused" };

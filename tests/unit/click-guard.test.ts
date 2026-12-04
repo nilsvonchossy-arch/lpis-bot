@@ -107,3 +107,19 @@ describe("Gemeinsame Klick-Fälle (tests/gemeinsam/klick-faelle.json)", () => {
     }
   });
 });
+
+describe("D-087: Wartelisten-Signaturen", () => {
+  test.each([
+    ["WLDEL", "eintragen", "waitlist", "forbidden-action"],
+    ["WLADD", "austragen", "waitlist", "forbidden-action"],
+    ["WLADD", "Weiter", "waitlist", "unknown-signature"],
+    ["WLADD", "Eintragen", "waitlist", "unknown-signature"],
+    ["WLADD", "eintragen", "register", "action-mismatch"],
+    ["LVA", "anmelden", "waitlist", "action-mismatch"],
+  ] as const)("%s/%s bei Ziel %s wird mit %s abgelehnt", (prefix, value, action, details) => {
+    const snapshot = scanned({
+      tag: "input", attrs: { type: "submit", value }, text: "", form: { name: `${prefix}_9001` },
+    } as Case["element"]);
+    expect(checkClick(snapshot, null, target("9001", action))).toEqual({ ok: false, error: { code: "invalid-state", details } });
+  });
+});

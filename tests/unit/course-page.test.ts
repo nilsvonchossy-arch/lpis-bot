@@ -261,6 +261,20 @@ describe("Zeilen-Urteil, deny wins (B1, L2)", () => {
 describe("PR-04: Formular und Zeile gehören zur Klicksignatur", () => {
   const table = (...rows: FakeElement[]) => el("table", { class: "b3k-data" }, rows);
 
+  test.each(["LV doppelt", "zwei Submits"])("D-087: WLADD bei %s → ambiguous, kein Klick", (collision) => {
+    const first = form("WLADD", "9001", "eintragen");
+    const second = form("WLADD", "9001", "eintragen");
+    const doc = collision === "LV doppelt"
+      ? root(table(row("9001", "0 / 25", first.form), row("9001", "0 / 25", second.form)))
+      : root(table(row("9001", "0 / 25", el("div", {}, [first.form, second.form]))));
+    const snapshot = snapshotFromScan(reader.scan(doc), 1);
+    expect(checkClick(snapshot, null, { snapshotId: 1, lv: "9001", action: "waitlist" })).toEqual({
+      ok: false, error: { code: "invalid-state", details: "ambiguous-button-text" },
+    });
+    expect(clickAs(doc, "9001", "waitlist", reader.stamp(doc, "scan"))).toBe("refused");
+    expect([first.submit.clicks, second.submit.clicks]).toEqual([0, 0]);
+  });
+
   test.each([null, "OTHER_9001"])("B1: Anmeldelabel ohne LVA-Aktionscode im Formular %s wird abgelehnt", (name) => {
     const submit = el("button", { type: "submit" }, [text("anmelden")]);
     const doc = root(table(row("9001", "3 / 25", el("form", name === null ? {} : { name }, [submit]))));
