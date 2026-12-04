@@ -1,0 +1,33 @@
+{
+  "id": "S06",
+  "name": "Warteliste der Erstwahl",
+  "expectedApp": "Die App trägt sich nur für die Erstwahl ein und zeigt die Position an.",
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 1",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 25,
+          "free": 0,
+          "fillCurve": [],
+          "waitlist": true,
+          "waitlistAhead": 2
+        },
+        {
+          "lv": "9002",
+          "capacity": 25,
+          "free": 0,
+          "fillCurve": [],
+          "waitlist": true,
+          "waitlistAhead": 1
+        }
+      ]
+    }
+  ],
+  "app": {
+    "waitlist": "firstChoice"
+  }
+}

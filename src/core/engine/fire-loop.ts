@@ -1,0 +1,164 @@
+import type { ClockWarning } from "../clock/clock-math.js";
+import { engineConfig } from "../config.js";
+import type { Classification } from "../lpis/classify.js";
+import type { PageSnapshot } from "../lpis/model.js";
+import type { Clock, Logger } from "../ports.js";
+import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
+import { nextLoadAt, retryPause, type RequestGate } from "./request-gate.js";
+
+export { chooseTarget, nextLoadAt, retryPause };
+
+export interface FireJob {
+  readonly url: string;
+  /** Wunschgruppen (LV-Nummern) in Reihenfolge. */
+  readonly groups: readonly string[];
+  readonly fireAt: number;
+  readonly waitlist: "firstChoice" | "none";
+  /** Warnungen der Uhrmessung, aus der fireAt stammt (B8); landen unverändert im Bericht. */
+  readonly clockWarnings?: readonly ClockWarning[];
+  /** Bisherige Klicks je Gruppe (aus dem Auftragszustand); zählen über eine Erholung hinweg (D-056). */
+  readonly clicksByGroup?: Readonly<Record<string, number>>;
+  /** Meldet jeden ausgelösten Klick (der JobRunner führt `clicksByGroup` im Zustand). */
+  readonly onClick?: (lv: string) => void;
+}
+
+export type FireResult =
+  /** Zeile zeigt Fixplatz bzw. Warteliste; `classification` stammt aus `evaluateDocument` (AC-09, K1.2). */
+  | { readonly kind: "REGISTERED" | "WAITLISTED"; readonly lv: string; readonly classification: Classification }
+  | { readonly kind: "NEVER_OPENED" | "GAVE_UP" | "LAYOUT" | "LOGGED_OUT" }
+  /** Session-Fehlerbremse ausgelöst (D-049 a): keine Navigation mehr, laut anhalten (L5). */
+  | { readonly kind: "SESSION_BRAKE" }
+  /** Die Klicksperre (oder der In-Page-Klick) hat verweigert: sofort und laut abbrechen, nie wiederholen (L2, L5). */
+  | { readonly kind: "CLICK_REFUSED"; readonly lv: string; readonly reason: string };
+
+export interface FireReport {
+  readonly result: FireResult;
+  readonly loads: number;
+  readonly clicks: number;
+  /** Tatsächlicher Start des ersten Reloads relativ zu fireAt (Sekunden). */
+  readonly firstLoadLate: number | null;
+  /** Uhrwarnungen des Laufs (B8), damit sie mit dem Ergebnis angezeigt werden können. */
+  readonly clockWarnings: readonly ClockWarning[];
+  /** Letztes gelesenes Gruppen-Dokument und ob es die Antwort auf einen Klick war (für classify, AC-09, LB-15). */
+  readonly last: { readonly snapshot: Groups; readonly afterClick: boolean } | null;
+}
+
+type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
+
+/**
+ * Feuer-Schleife eines Auftrags (04 §6, vereinfacht): wartet bis fireAt, lädt die Seite frisch und klickt, beides nur
+ * über das `RequestGate` (einziger Netzweg, gemeinsames L3-Budget, Warteseite ohne neues Laden). Jedes Dokument geht
+ * durch `evaluateDocument` (K1.2). Ein Aufruf nach dem anderen, nie parallel.
+ */
+export async function runFireLoop(
+  job: FireJob,
+  gate: RequestGate,
+  clock: Clock,
+  waitUntil: (deadline: number) => Promise<unknown> = (deadline) => clock.sleepUntil(deadline),
+  logger?: Logger,
+): Promise<FireReport> {
+  await waitUntil(job.fireAt);
+  gate.openWindow(job.fireAt);
+  const tries = new Map<string, number>(Object.entries(job.clicksByGroup ?? {}));
+  const clickedEarlier = [...tries.values()].some((count) => count > 0);
+  const deadline = job.fireAt + engineConfig.giveUpAfter;
+  const loadsBefore = gate.stats.loads;
+  let clicks = 0;
+  let firstLoadLate: number | null = null;
+  let last: FireReport["last"] = null;
+  const report = (result: FireResult): FireReport => {
+    const loads = gate.stats.loads - loadsBefore;
+    logger?.log("fire.finished", { kind: result.kind, loads, clicks });
+    return { result, loads, clicks, firstLoadLate, clockWarnings: job.clockWarnings ?? [], last };
+  };
+
+  /**
+   * Behandelt ein gelesenes Dokument über die einzige Auswertung `evaluateDocument` (K1.2); liefert ein Ergebnis,
+   * wenn der Lauf endet. Kein eigener Weg zu einem Endzustand, auch nicht für die Klickantwort.
+   */
+  async function handle(snapshot: PageSnapshot, context: DocumentContext): Promise<FireResult | null> {
+    if (snapshot.kind === "GROUPS") {
+      last = { snapshot, afterClick: context === "click-response" };
+    }
+    const verdict = evaluateDocument(snapshot, job, tries, context, clickedEarlier || clicks > 0);
+    logger?.log("fire.verdict", { context, kind: verdict.kind });
+    switch (verdict.kind) {
+      case "logged-out":
+        return { kind: "LOGGED_OUT" };
+      case "layout":
+        return { kind: "LAYOUT" };
+      case "busy":
+        return null;
+      case "settled":
+        return { kind: verdict.row, lv: verdict.lv, classification: verdict.classification };
+      case "refused":
+        // L2/L5: mehrdeutige Bedienung oder Anmeldung nur per Link (D-054) — laut abbrechen, nie klicken.
+        logger?.log("fire.refused", { lv: verdict.lv, reason: verdict.reason });
+        return { kind: "CLICK_REFUSED", lv: verdict.lv, reason: verdict.reason };
+      case "none":
+        return verdict.allLocked && clock.now() > job.fireAt + engineConfig.giveUpIfLocked ? { kind: "NEVER_OPENED" } : null;
+      case "target":
+        break;
+    }
+    if (snapshot.kind !== "GROUPS" || context === "click-response") {
+      // Nach einem Klick nie im selben Durchlauf erneut klicken; erst nach der Retry-Pause neu laden (L1, L3).
+      return null;
+    }
+    // B6 (AC-08): Die Frist gilt auch unmittelbar vor dem Klick, nicht nur vor dem Laden.
+    if (clock.now() >= deadline) {
+      logger?.log("fire.deadline-before-click", { lv: verdict.lv });
+      return { kind: "GAVE_UP" };
+    }
+    tries.set(verdict.lv, (tries.get(verdict.lv) ?? 0) + 1);
+    const after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, deadline);
+    if (!after.ok && after.error.code === "invalid-state" && after.error.details === "session-brake") {
+      return { kind: "SESSION_BRAKE" };
+    }
+    if (!after.ok && after.error.code === "invalid-state" && (after.error.details === "stale-snapshot" || after.error.details === "budget")) {
+      // Nicht geklickt: Dokument seit dem Scan geändert (B2) oder Fensterbudget erschöpft (L3.1). Neu laden, wenn das
+      // Gate es erlaubt; der Versuch zählt nicht.
+      tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
+      logger?.log("fire.click-skipped", { lv: verdict.lv, reason: after.error.details });
+      return null;
+    }
+    if (!after.ok && after.error.code === "invalid-state") {
+      const reason = after.error.details ?? "invalid-state";
+      logger?.log("fire.click-refused", { lv: verdict.lv, action: verdict.action, reason });
+      return { kind: "CLICK_REFUSED", lv: verdict.lv, reason };
+    }
+    clicks += 1;
+    job.onClick?.(verdict.lv);
+    logger?.log("fire.click", { lv: verdict.lv, action: verdict.action, ok: after.ok });
+    // Eine Warteseite nach dem Klick hat das Gate schon ohne neues Laden abgewartet (L3.2).
+    return after.ok ? handle(after.value, "click-response") : null;
+  }
+
+  while (clock.now() < deadline) {
+    if (gate.nextAt() >= deadline) {
+      // Nach der Frist wird nicht mehr geladen (AC-08: Aufgabe nach 120 s).
+      await clock.sleepUntil(deadline);
+      break;
+    }
+    const busyBefore = gate.stats.loads;
+    const loaded = await gate.load(job.url, deadline);
+    const started = gate.lastStartedAt;
+    firstLoadLate ??= started - job.fireAt;
+    logger?.log("fire.load", { dt: clock.now() - started, ok: loaded.ok, kind: loaded.ok ? loaded.value.kind : loaded.error.code });
+    if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-brake") {
+      return report({ kind: "SESSION_BRAKE" });
+    }
+    const context: DocumentContext = gate.lastSettledBusy ? "after-busy" : "initial";
+    if (gate.stats.loads === busyBefore) {
+      // Das Gate hat nicht geladen (belegt); nicht in eine Schleife ohne Pause laufen.
+      await clock.sleepUntil(clock.now() + engineConfig.minRetryPause);
+      continue;
+    }
+    if (loaded.ok) {
+      const result = await handle(loaded.value, context);
+      if (result) {
+        return report(result);
+      }
+    }
+  }
+  return report({ kind: "GAVE_UP" });
+}

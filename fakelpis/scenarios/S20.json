@@ -1,0 +1,8 @@
+{
+  "id": "S20",
+  "name": "Geändertes Layout",
+  "expectedApp": "Bei fehlender Kurstabelle NEEDS_ATTENTION und Alarm auslösen. Kein Klick.",
+  "faults": {
+    "noTable": true
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "id": "S07",
+  "name": "Mehrere Wartelisten",
+  "expectedApp": "Die App trägt sich bei durchgehend vollen Gruppen in Wunschreihenfolge ein.",
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 1",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 25,
+          "free": 0,
+          "fillCurve": [],
+          "waitlist": true,
+          "waitlistAhead": 2
+        },
+        {
+          "lv": "9002",
+          "capacity": 25,
+          "free": 0,
+          "fillCurve": [],
+          "waitlist": true,
+          "waitlistAhead": 1
+        }
+      ]
+    }
+  ],
+  "app": {
+    "waitlist": "inOrder"
+  }
+}

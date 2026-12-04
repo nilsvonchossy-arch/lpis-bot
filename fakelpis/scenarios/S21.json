@@ -1,0 +1,8 @@
+{
+  "id": "S21",
+  "name": "Dialog bei Anmeldung",
+  "expectedApp": "Dialogtext protokollieren und ausschließlich den erwarteten Dialog bestätigen.",
+  "faults": {
+    "dialogOnRegister": true
+  }
+}

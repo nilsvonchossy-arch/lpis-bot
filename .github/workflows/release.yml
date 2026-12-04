@@ -1,0 +1,52 @@
+name: Installer
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            arch: x64
+            extension: exe
+          - os: macos-15
+            platform: mac
+            arch: arm64
+            extension: dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: npm run build
+      - name: Installer bauen
+        run: npm exec --no -- electron-builder --config build/electron-builder.yml --${{ matrix.platform }} --${{ matrix.arch }} --publish never
+      - name: SHA-256-Prüfsummen erzeugen
+        shell: bash
+        working-directory: release
+        run: |
+          if command -v sha256sum >/dev/null; then
+            sha256sum ./*.${{ matrix.extension }} > SHA256SUMS.txt
+          else
+            shasum -a 256 ./*.${{ matrix.extension }} > SHA256SUMS.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Platzhirsch-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            release/*.${{ matrix.extension }}
+            release/SHA256SUMS.txt
+          if-no-files-found: error

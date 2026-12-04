@@ -1,0 +1,86 @@
+{
+  "id": "S18",
+  "name": "Fünf gleichzeitige Aufträge",
+  "expectedApp": "Fünf Tabs innerhalb von 10 ms disponieren. Jeder Auftrag erhält sein eigenes Ergebnis.",
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 1",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    },
+    {
+      "sppId": "900002",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 2",
+      "groups": [
+        {
+          "lv": "9002",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    },
+    {
+      "sppId": "900003",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 3",
+      "groups": [
+        {
+          "lv": "9003",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    },
+    {
+      "sppId": "900004",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 4",
+      "groups": [
+        {
+          "lv": "9004",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    },
+    {
+      "sppId": "900005",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt 5",
+      "groups": [
+        {
+          "lv": "9005",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    }
+  ],
+  "app": {
+    "jobPlanPoints": [
+      "900001",
+      "900002",
+      "900003",
+      "900004",
+      "900005"
+    ]
+  }
+}

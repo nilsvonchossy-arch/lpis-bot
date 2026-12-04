@@ -1,0 +1,5 @@
+{
+  "id": "S16",
+  "name": "Fremd-Login während FIRING",
+  "expectedApp": "Den durch einen zweiten Login ungültigen Pfad erkennen. Neu anmelden und fortsetzen oder alarmieren."
+}

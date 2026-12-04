@@ -1,0 +1,121 @@
+import type { EngineEventSink, Logger, PortError, Result, SessionPort } from "../ports.js";
+import {
+  initialSessionState, transitionSession, type SessionEffect, type SessionEvent, type SessionState,
+} from "./session-machine.js";
+
+/**
+ * SessionManager (04 §3.1, §9): führt den Session-Automaten aus. Er ist der einzige Ort, der einen Login auslöst
+ * (Effekt `silent-login`, höchstens einer zur Zeit). Aufträge fordern eine Session mit `ensure` an; Anforderungen
+ * während eines Logins werden zusammengefasst. Braucht der Login Passwort oder 2FA, meldet er laut (L5) und wartet,
+ * bis der Nutzer sich im sichtbaren Fenster angemeldet hat (`userLoggedIn`). Nie logout, nie Zugangsdaten (L2/L4).
+ */
+export class SessionManager {
+  private state: SessionState = initialSessionState;
+  private readonly waiters = new Map<string, ((result: Result<string>) => void)[]>();
+
+  constructor(
+    private readonly port: SessionPort,
+    private readonly sink?: EngineEventSink,
+    private readonly logger?: Logger,
+  ) {}
+
+  get current(): SessionState {
+    return this.state;
+  }
+
+  /** Liefert den aktuellen Session-Pfad; löst bei Bedarf genau einen stillen Login aus und wartet darauf. */
+  ensure(jobId: string): Promise<Result<string>> {
+    if (this.state.phase === "LOGGED_IN" && this.state.baseUrl !== null) {
+      return Promise.resolve({ ok: true, value: this.state.baseUrl });
+    }
+    return new Promise((resolve) => {
+      this.waiters.set(jobId, [...(this.waiters.get(jobId) ?? []), resolve]);
+      this.apply({ type: "loginRequested", by: jobId });
+    });
+  }
+
+  /** Ein Auftrag hat eine ausgeloggte Seite gesehen (Ablauf, Redirect auf die Login-Kette, Fremd-Login). */
+  reportExpired(): void {
+    if (this.state.phase === "LOGGED_IN") {
+      this.apply({ type: "expired" });
+    }
+  }
+
+  /** Der Nutzer hat sich im sichtbaren Login-Fenster angemeldet (die App sieht kein Passwort, L4). */
+  userLoggedIn(baseUrl: string, since: number): void {
+    this.apply({ type: "userLoggedIn", baseUrl, since });
+  }
+
+  private apply(event: SessionEvent): void {
+    const result = transitionSession(this.state, event);
+    if (!result.ok) {
+      this.logger?.log("session.invalid-transition", { phase: result.error.phase, event: result.error.event });
+      this.report("alarm", "session.invalid-transition");
+      return;
+    }
+    this.state = result.state;
+    this.logger?.log("session.transition", { phase: this.state.phase, event: event.type });
+    for (const effect of result.effects) {
+      this.execute(effect);
+    }
+  }
+
+  private execute(effect: SessionEffect): void {
+    switch (effect.type) {
+      case "silent-login":
+        void this.silentLogin();
+        return;
+      case "session-ready":
+        for (const job of effect.jobs) {
+          this.settle(job, { ok: true, value: effect.baseUrl });
+        }
+        return;
+      case "show-login-window":
+      case "hide-login-window":
+        this.report(effect.type === "show-login-window" ? "alarm" : "info", `session.${effect.type}`);
+        return;
+      case "notify":
+        this.report(effect.level, effect.code);
+        return;
+      case "logout":
+        // Nur aus der ausdrücklichen Nutzeraktion „Daten löschen“; dieser Manager bietet sie nicht an.
+        return;
+    }
+  }
+
+  private async silentLogin(): Promise<void> {
+    const outcome = await this.port.silentLogin().catch((error: unknown): Result<never> => ({
+      ok: false, error: { code: "io", details: error instanceof Error ? error.message : String(error) },
+    }));
+    if (outcome.ok && outcome.value.kind === "LOGGED_IN") {
+      this.apply({ type: "loginResult", result: { kind: "LOGGED_IN", baseUrl: outcome.value.baseUrl, since: outcome.value.since } });
+      return;
+    }
+    if (outcome.ok && outcome.value.kind === "INTERACTIVE_REQUIRED") {
+      this.apply({ type: "loginResult", result: { kind: "INTERACTIVE_REQUIRED" } });
+      return;
+    }
+    const waiting = [...this.state.waiting];
+    this.apply({ type: "loginResult", result: { kind: "FAILED" } });
+    const error: PortError = outcome.ok ? { code: "unavailable", details: outcome.value.kind } : outcome.error;
+    for (const job of waiting) {
+      this.settle(job, { ok: false, error });
+    }
+  }
+
+  private settle(job: string, result: Result<string>): void {
+    const pending = this.waiters.get(job) ?? [];
+    this.waiters.delete(job);
+    for (const resolve of pending) {
+      resolve(result);
+    }
+  }
+
+  private report(level: "info" | "alarm", code: string): void {
+    try {
+      this.sink?.report({ kind: "notify", source: "session", jobId: null, level, code });
+    } catch (error) {
+      this.logger?.log("session.sink-failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+}

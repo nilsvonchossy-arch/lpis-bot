@@ -1,0 +1,198 @@
+import { describe, expect, test } from "vitest";
+import { runFireLoop } from "../../src/core/engine/fire-loop.js";
+import { RequestGate } from "../../src/core/engine/request-gate.js";
+import type { PageSnapshot } from "../../src/core/lpis/model.js";
+import type { Logger, PageAdapter, Result } from "../../src/core/ports.js";
+import { JumpClock } from "../gemeinsam/jump-clock.js";
+import { rowControl } from "../gemeinsam/row-control.js";
+
+/** AC-08 / L3, feste Sollwerte (nie aus der Konfiguration, L3.3). */
+const acLoadLimit = 15;
+const acWindow = 10;
+const acPaces = { burst: 0.15, afterBurst: 0.5, afterWindow: 2 } as const;
+
+const open = (id: number): PageSnapshot => ({
+  kind: "GROUPS", snapshotId: id, opensAt: null, alert: null, rowsByLv: { "9001": { lv: "9001", free: 3, button: rowControl("register") } },
+});
+
+/** Skriptbarer Tab mit Zeitstempeln je Navigation und Zähler gleichzeitiger Aufrufe. */
+function tab(clock: JumpClock, options: {
+  load?: (index: number) => Result<PageSnapshot>;
+  click?: (index: number) => Result<PageSnapshot>;
+  scan?: (index: number) => Result<PageSnapshot>;
+  self?: () => number;
+  duration?: number;
+} = {}) {
+  const log = { loads: [] as number[], clicks: [] as number[], scans: [] as number[], active: 0, maxActive: 0 };
+  const run = async (list: number[], value: (index: number) => Result<PageSnapshot>) => {
+    list.push(clock.time);
+    log.active += 1;
+    log.maxActive = Math.max(log.maxActive, log.active);
+    clock.advance(options.duration ?? 0.03);
+    await Promise.resolve();
+    log.active -= 1;
+    return value(list.length - 1);
+  };
+  const page: PageAdapter = {
+    loadAndScan: () => run(log.loads, options.load ?? ((index) => ({ ok: true, value: open(index + 1) }))),
+    clickAndWait: () => run(log.clicks, options.click ?? (() => ({ ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }))),
+    scan: () => run(log.scans, options.scan ?? ((index) => ({ ok: true, value: open(100 + index) }))),
+    ...(options.self ? { takeSelfNavigations: options.self } : {}),
+  };
+  return { page, log };
+}
+const inWindow = (times: readonly number[], fireAt: number) => times.filter((time) => time >= fireAt && time < fireAt + acWindow).length;
+
+describe("RequestGate: ein Budget für Laden und Absenden (L3.1, AC-08)", () => {
+  test("Laden und Absenden im Wechsel: zusammen ≤ 15 in 10 s; ist das Budget erschöpft, wird nicht abgesendet", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock);
+    const gate = new RequestGate(page, clock);
+    gate.openWindow(1000);
+    const refusals: string[] = [];
+    while (clock.time < 1000 + acWindow) {
+      const loaded = await gate.load("u");
+      if (loaded.ok && loaded.value.kind === "GROUPS") {
+        const sent = await gate.submit({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" });
+        if (!sent.ok && sent.error.code === "invalid-state" && sent.error.details === "budget") refusals.push("budget");
+      }
+    }
+    expect(inWindow([...log.loads, ...log.clicks], 1000)).toBeLessThanOrEqual(acLoadLimit);
+    expect(refusals.length).toBeGreaterThan(0);
+    expect(log.maxActive).toBe(1);
+  });
+
+  test("Grundtakt ab der letzten Navigation: 0,15 s im Burst, 0,5 s ab 2 s, 2 s ab 10 s", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, { duration: 0 });
+    const gate = new RequestGate(page, clock);
+    gate.openWindow(1000);
+    while (clock.time < 1030) await gate.load("u");
+    for (let i = 1; i < log.loads.length; i++) {
+      const since = (log.loads[i - 1] ?? 0) - 1000;
+      const gap = (log.loads[i] ?? 0) - (log.loads[i - 1] ?? 0);
+      expect(gap).toBeGreaterThanOrEqual(acPaces.burst - 1e-9);
+      if (since >= 2) expect(gap).toBeGreaterThanOrEqual(acPaces.afterBurst - 1e-9);
+      if (since >= acWindow) expect(gap).toBeGreaterThanOrEqual(acPaces.afterWindow - 1e-9);
+    }
+    expect(inWindow(log.loads, 1000)).toBeLessThanOrEqual(acLoadLimit);
+  });
+
+  test("dieselbe Öffnung nach einer Erholung: das Budget läuft weiter, es beginnt nicht von vorn", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, { duration: 0 });
+    const gate = new RequestGate(page, clock);
+    gate.openWindow(1000);
+    for (let i = 0; i < 10; i++) await gate.load("u");
+    gate.openWindow(1000);
+    while (clock.time < 1000 + acWindow) await gate.load("u");
+    expect(inWindow(log.loads, 1000)).toBeLessThanOrEqual(acLoadLimit);
+  });
+
+  test("nie zwei Aufrufe zugleich: ein zweiter Aufruf während eines laufenden wird mit busy abgelehnt", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock);
+    const gate = new RequestGate(page, clock);
+    const [first, second] = await Promise.all([gate.load("u"), gate.load("u")]);
+    expect(first.ok).toBe(true);
+    expect(second).toEqual({ ok: false, error: { code: "busy" } });
+    expect(log.loads).toHaveLength(1);
+  });
+});
+
+describe("RequestGate: Warteseite ohne neues Laden (L3.2, S12)", () => {
+  test("PR-03a L3.2: Klick liefert eine 20-s-Warteseite → 0 zusätzliche Ladevorgänge, nur lokales Lesen", async () => {
+    const clock = new JumpClock(1000, 0);
+    const busyUntil = 1020;
+    const { page, log } = tab(clock, {
+      click: () => ({ ok: true, value: { kind: "BUSY" } }),
+      scan: (index) => (clock.time < busyUntil ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: { ...open(50 + index), rowsByLv: { "9001": { lv: "9001", free: 2, button: rowControl("unregister") } } } }),
+    });
+    const gate = new RequestGate(page, clock);
+    gate.openWindow(1000);
+    const loaded = await gate.load("u");
+    expect(loaded.ok).toBe(true);
+    const result = await gate.submit({ snapshotId: 1, lv: "9001", action: "register" });
+    expect(result.ok && result.value.kind).toBe("GROUPS");
+    expect(log.loads).toHaveLength(1);
+    expect(log.scans.length).toBeGreaterThan(0);
+    expect(gate.lastSettledBusy).toBe(true);
+  });
+
+  test("Feuer-Schleife: Warteseite als Klickantwort → kein Reload während BUSY, danach angemeldet", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, {
+      click: () => ({ ok: true, value: { kind: "BUSY" } }),
+      scan: (index) => (clock.time < 1020 ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: { ...open(50 + index), alert: "Testanmeldung erfolgreich.", rowsByLv: { "9001": { lv: "9001", free: 2, button: rowControl("unregister") } } } }),
+    });
+    const report = await runFireLoop({ url: "u", groups: ["9001"], fireAt: 1000, waitlist: "firstChoice" }, new RequestGate(page, clock), clock);
+    expect(report.result).toMatchObject({ kind: "REGISTERED", lv: "9001", classification: { kind: "REGISTERED" } });
+    expect(log.loads.filter((time) => time < 1020)).toHaveLength(1);
+    expect(report.clicks).toBe(1);
+  });
+
+  test("Navigationen des Browsers selbst (meta refresh) werden gezählt und protokolliert, nie blockiert, kein eigenes Laden", async () => {
+    const clock = new JumpClock(1000, 0);
+    let pending = 0;
+    const { page, log } = tab(clock, {
+      load: () => ({ ok: true, value: { kind: "BUSY" } }),
+      scan: () => {
+        pending += 1; // der Browser lädt die Warteseite selbst neu
+        return clock.time < 1005 ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: open(9) };
+      },
+      self: () => {
+        const value = pending;
+        pending = 0;
+        return value;
+      },
+    });
+    const events: string[] = [];
+    const logger: Logger = { log: (event) => events.push(event) };
+    const gate = new RequestGate(page, clock, logger);
+    gate.openWindow(1000);
+    await gate.load("u");
+    expect(log.loads).toHaveLength(1);
+    expect(gate.stats.selfNavigations).toBeGreaterThan(0);
+    expect(gate.stats.inWindow).toBe(1);
+    expect(events).toContain("gate.self-navigation");
+  });
+});
+
+describe("RequestGate: abgestürzter Tab (AC-29)", () => {
+  test("Laden: neuer Tab, erneutes Laden zählt als Navigation; Absenden: nie blind wiederholt", async () => {
+    const clock = new JumpClock(1000, 0);
+    const crashed = tab(clock, { load: () => ({ ok: false, error: { code: "crashed" } }), click: () => ({ ok: false, error: { code: "crashed" } }) });
+    const fresh = tab(clock);
+    let recreated = 0;
+    const gate = new RequestGate(crashed.page, clock, undefined, () => {
+      recreated += 1;
+      return fresh.page;
+    });
+    expect((await gate.load("u")).ok).toBe(true);
+    expect(gate.stats.loads).toBe(2);
+    const other = new RequestGate(crashed.page, clock, undefined, () => fresh.page);
+    expect(await other.submit({ snapshotId: 1, lv: "9001", action: "register" })).toEqual({ ok: false, error: { code: "invalid-state", details: "stale-snapshot" } });
+    expect(fresh.log.clicks).toHaveLength(0);
+    expect(recreated).toBe(1);
+  });
+});
+
+describe("RequestGate: Lesen während einer Selbst-Navigation", () => {
+  test("ein fehlgeschlagenes lokales Lesen auf der Warteseite bricht nicht ab, sondern wartet weiter", async () => {
+    const clock = new JumpClock(1000, 0);
+    let scans = 0;
+    const page: PageAdapter = {
+      loadAndScan: async () => ({ ok: true, value: { kind: "BUSY" } }),
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+      scan: async () => {
+        scans += 1;
+        if (scans === 1) throw new Error("Execution context was destroyed");
+        return clock.time < 1003 ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: open(5) };
+      },
+    };
+    const gate = new RequestGate(page, clock);
+    const result = await gate.load("u");
+    expect(result.ok && result.value.kind).toBe("GROUPS");
+    expect(gate.stats.loads).toBe(1);
+  });
+});

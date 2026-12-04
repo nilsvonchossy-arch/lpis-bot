@@ -1,0 +1,25 @@
+{
+  "id": "S28",
+  "name": "Ladezeit 35 s",
+  "expectedApp": "Der Reload bei T−2 s erhält nach 35 s Wartezeit die offene Seite. Kein vorzeitiges GAVE_UP und keine parallelen Zusatz-Requests.",
+  "latency": {
+    "normalMs": [
+      0,
+      0
+    ],
+    "atOpeningMs": [
+      0,
+      0
+    ],
+    "spikeSec": 0
+  },
+  "openingLoad": {
+    "fromMs": -2000,
+    "toMs": 2000,
+    "waitMs": [
+      35000,
+      35000
+    ],
+    "decideAt": "processing"
+  }
+}

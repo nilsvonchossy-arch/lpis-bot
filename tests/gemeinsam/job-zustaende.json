@@ -1,0 +1,464 @@
+{
+  "job": [
+    {
+      "name": "Entwurf wird mit Planpunkt, Gruppen und Öffnung READY",
+      "from": { "phase": "DRAFT" },
+      "event": { "type": "validate", "check": { "planPointFound": true, "groups": 2, "opensAt": 1796400000, "openNow": false, "conflicts": [] } },
+      "expected": { "phase": "READY", "opensAt": 1796400000, "effects": [] }
+    },
+    {
+      "name": "Entwurf ohne ab-Zeitstempel, aber offen (Jetzt anmelden möglich) wird READY",
+      "from": { "phase": "DRAFT" },
+      "event": { "type": "validate", "check": { "planPointFound": true, "groups": 1, "opensAt": null, "openNow": true, "conflicts": [] } },
+      "expected": { "phase": "READY", "opensAt": null, "effects": [] }
+    },
+    {
+      "name": "L6: zweiter Auftrag desselben Planpunkts wird nicht READY",
+      "from": { "phase": "DRAFT" },
+      "event": { "type": "validate", "check": { "planPointFound": true, "groups": 2, "opensAt": 1796400000, "openNow": false, "conflicts": ["job-a"] } },
+      "expected": { "error": { "code": "guard-failed", "problems": ["plan-point-conflict"] } }
+    },
+    {
+      "name": "Validierung meldet alle Probleme zugleich",
+      "from": { "phase": "DRAFT" },
+      "event": { "type": "validate", "check": { "planPointFound": false, "groups": 0, "opensAt": null, "openNow": false, "conflicts": ["job-a"] } },
+      "expected": { "error": { "code": "guard-failed", "problems": ["plan-point-missing", "no-groups", "no-opening", "plan-point-conflict"] } }
+    },
+    {
+      "name": "READY wird wieder Entwurf beim Bearbeiten",
+      "from": { "phase": "READY", "opensAt": 1796400000 },
+      "event": { "type": "edit" },
+      "expected": { "phase": "DRAFT", "effects": [] }
+    },
+    {
+      "name": "Scharfschalten startet den Zeitplan",
+      "from": { "phase": "READY", "opensAt": 1796400000 },
+      "event": { "type": "arm", "conflicts": [] },
+      "expected": { "phase": "ARMED", "effects": ["start-schedule"] }
+    },
+    {
+      "name": "L6: Scharfschalten prüft die Kollision erneut",
+      "from": { "phase": "READY", "opensAt": 1796400000 },
+      "event": { "type": "arm", "conflicts": ["job-b"] },
+      "expected": { "error": { "code": "guard-failed", "problems": ["plan-point-conflict"] } }
+    },
+    {
+      "name": "Ohne Öffnungszeit kein Scharfschalten (nur Jetzt anmelden)",
+      "from": { "phase": "READY", "opensAt": null },
+      "event": { "type": "arm", "conflicts": [] },
+      "expected": { "error": { "code": "guard-failed", "problems": ["no-opening"] } }
+    },
+    {
+      "name": "Preflight zur Zeit T − 10 min",
+      "from": { "phase": "ARMED", "opensAt": 1796400000 },
+      "event": { "type": "preflightDue" },
+      "expected": { "phase": "PREFLIGHT", "effects": ["run-preflight"] }
+    },
+    {
+      "name": "Preflight ok führt nach HOLDING mit Keepalive",
+      "from": { "phase": "PREFLIGHT", "opensAt": 1796400000 },
+      "event": { "type": "preflightOk" },
+      "expected": { "phase": "HOLDING", "effects": ["start-keepalive"] }
+    },
+    {
+      "name": "Final-Sync zur Zeit T − 45 s",
+      "from": { "phase": "HOLDING", "opensAt": 1796400000 },
+      "event": { "type": "finalSyncDue" },
+      "expected": { "phase": "FINAL_SYNC", "effects": ["run-final-sync"] }
+    },
+    {
+      "name": "Feuern zu fireAt",
+      "from": { "phase": "FINAL_SYNC", "opensAt": 1796400000 },
+      "event": { "type": "fireDue" },
+      "expected": { "phase": "FIRING", "effects": ["fire"] }
+    },
+    {
+      "name": "Fixplatz ist ein Ergebnis, Meldung und Historie",
+      "from": { "phase": "FIRING", "opensAt": 1796400000 },
+      "event": { "type": "finished", "outcome": "REGISTERED", "lv": "9001", "alert": "Testanmeldung erfolgreich." },
+      "expected": { "phase": "REGISTERED", "effects": ["notify:result:job.outcome.REGISTERED", "archive"], "outcome": { "lv": "9001", "position": null, "alert": "Testanmeldung erfolgreich." } }
+    },
+    {
+      "name": "Warteliste mit Position",
+      "from": { "phase": "FIRING", "opensAt": 1796400000 },
+      "event": { "type": "finished", "outcome": "WAITLISTED", "lv": "9002", "position": { "position": 3, "total": 12 } },
+      "expected": { "phase": "WAITLISTED", "effects": ["notify:result:job.outcome.WAITLISTED", "archive"], "outcome": { "lv": "9002", "position": { "position": 3, "total": 12 }, "alert": null } }
+    },
+    {
+      "name": "Bereits angemeldet",
+      "from": { "phase": "FIRING" },
+      "event": { "type": "finished", "outcome": "ALREADY_REGISTERED", "lv": "9001" },
+      "expected": { "phase": "ALREADY_REGISTERED", "effects": ["notify:result:job.outcome.ALREADY_REGISTERED", "archive"] }
+    },
+    {
+      "name": "Nie geöffnet meldet laut",
+      "from": { "phase": "FIRING" },
+      "event": { "type": "finished", "outcome": "NEVER_OPENED" },
+      "expected": { "phase": "NEVER_OPENED", "effects": ["notify:alarm:job.outcome.NEVER_OPENED", "archive"] }
+    },
+    {
+      "name": "Aufgegeben meldet laut",
+      "from": { "phase": "FIRING" },
+      "event": { "type": "finished", "outcome": "GAVE_UP" },
+      "expected": { "phase": "GAVE_UP", "effects": ["notify:alarm:job.outcome.GAVE_UP", "archive"] }
+    },
+    {
+      "name": "Unklar meldet laut (L5)",
+      "from": { "phase": "FIRING" },
+      "event": { "type": "finished", "outcome": "UNCLEAR", "alert": "Vorgang A01." },
+      "expected": { "phase": "UNCLEAR", "effects": ["notify:alarm:job.outcome.UNCLEAR", "archive"] }
+    },
+    {
+      "name": "Nutzer stoppt während FIRING",
+      "from": { "phase": "FIRING" },
+      "event": { "type": "stop" },
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:alarm:job.stopped-by-user", "archive"] }
+    },
+    {
+      "name": "Jetzt anmelden aus READY (AC-26): PREFLIGHT, dann direkt FIRING",
+      "from": { "phase": "READY", "opensAt": null },
+      "event": { "type": "fireNow", "opensAt": null, "buttonActive": true, "conflicts": [] },
+      "expected": { "phase": "PREFLIGHT", "immediate": true, "effects": ["run-preflight"] }
+    },
+    {
+      "name": "Jetzt anmelden: Preflight ok führt ohne HOLDING nach FIRING",
+      "from": { "phase": "PREFLIGHT", "immediate": true },
+      "event": { "type": "preflightOk" },
+      "expected": { "phase": "FIRING", "effects": ["fire"] }
+    },
+    {
+      "name": "Jetzt anmelden aus ARMED bricht den Zeitplan ab",
+      "from": { "phase": "ARMED", "opensAt": 1796400000 },
+      "event": { "type": "fireNow", "opensAt": null, "buttonActive": true, "conflicts": [] },
+      "expected": { "phase": "PREFLIGHT", "immediate": true, "opensAt": null, "effects": ["cancel-schedule", "run-preflight"] }
+    },
+    {
+      "name": "Jetzt anmelden nach verpasster Öffnung (nur auf Nutzerwunsch)",
+      "from": { "phase": "MISSED", "opensAt": 1796400000 },
+      "event": { "type": "fireNow", "opensAt": null, "buttonActive": true, "conflicts": [] },
+      "expected": { "phase": "PREFLIGHT", "immediate": true, "effects": ["run-preflight"] }
+    },
+    {
+      "name": "AC-26/S24: ab-Zeitstempel vorhanden, kein Jetzt anmelden",
+      "from": { "phase": "READY", "opensAt": 1796400000 },
+      "event": { "type": "fireNow", "opensAt": 1796400000, "buttonActive": true, "conflicts": [] },
+      "expected": { "error": { "code": "guard-failed", "problems": ["no-opening"] } }
+    },
+    {
+      "name": "AC-26: Button nicht aktiv, kein Jetzt anmelden",
+      "from": { "phase": "READY", "opensAt": null },
+      "event": { "type": "fireNow", "opensAt": null, "buttonActive": false, "conflicts": [] },
+      "expected": { "error": { "code": "guard-failed", "problems": ["no-opening"] } }
+    },
+    {
+      "name": "L6: Jetzt anmelden prüft die Kollision",
+      "from": { "phase": "MISSED" },
+      "event": { "type": "fireNow", "opensAt": null, "buttonActive": true, "conflicts": ["job-c"] },
+      "expected": { "error": { "code": "guard-failed", "problems": ["plan-point-conflict"] } }
+    },
+    {
+      "name": "Session-Gesundheitscheck scheitert in ARMED (T − 30 min)",
+      "from": { "phase": "ARMED", "opensAt": 1796400000 },
+      "event": { "type": "problem", "reason": "login" },
+      "expected": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "login", "from": "ARMED", "details": null }, "effects": ["notify:alarm:job.attention.login"] }
+    },
+    {
+      "name": "Preflight findet die LV nicht",
+      "from": { "phase": "PREFLIGHT" },
+      "event": { "type": "problem", "reason": "lv-missing", "details": "9003" },
+      "expected": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "lv-missing", "from": "PREFLIGHT", "details": "9003" }, "effects": ["notify:alarm:job.attention.lv-missing"] }
+    },
+    {
+      "name": "Keepalive sieht geänderte Öffnungszeit",
+      "from": { "phase": "HOLDING" },
+      "event": { "type": "problem", "reason": "opening-changed" },
+      "expected": { "phase": "NEEDS_ATTENTION", "effects": ["notify:alarm:job.attention.opening-changed"] }
+    },
+    {
+      "name": "Uhr instabil beim Final-Sync",
+      "from": { "phase": "FINAL_SYNC" },
+      "event": { "type": "problem", "reason": "clock" },
+      "expected": { "phase": "NEEDS_ATTENTION", "effects": ["notify:alarm:job.attention.clock"] }
+    },
+    {
+      "name": "AC-29: Ausnahme im JobRunner während FIRING stoppt nur diesen Auftrag",
+      "from": { "phase": "FIRING" },
+      "event": { "type": "problem", "reason": "exception", "details": "TypeError" },
+      "expected": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "exception", "from": "FIRING", "details": "TypeError" }, "effects": ["stop-firing", "notify:alarm:job.attention.exception"] }
+    },
+    {
+      "name": "Nach Login vor dem Feuern: Preflight neu (URLs neu auflösen)",
+      "from": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "login", "from": "HOLDING", "details": null } },
+      "event": { "type": "resume" },
+      "expected": { "phase": "PREFLIGHT", "attention": null, "effects": ["run-preflight"] }
+    },
+    {
+      "name": "D-056 (PR-03b B1): nach Re-Login während FIRING erst RECOVERING mit Mini-Vorprüfung, nie direkt FIRING",
+      "from": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "login", "from": "FIRING", "details": null } },
+      "event": { "type": "resume" },
+      "expected": { "phase": "RECOVERING", "attention": null, "effects": ["run-recovery-check"] }
+    },
+    {
+      "name": "D-056: Mini-Vorprüfung bestanden → zurück nach FIRING",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "recovered" },
+      "expected": { "phase": "FIRING", "effects": ["fire"] }
+    },
+    {
+      "name": "D-056: Klick ging vor dem Logout durch → Endzustand aus RECOVERING übernehmen, kein zweiter Klick",
+      "from": { "phase": "RECOVERING", "clicksByGroup": { "9001": 1 } },
+      "event": { "type": "finished", "outcome": "REGISTERED", "lv": "9001" },
+      "expected": { "phase": "REGISTERED", "clicksByGroup": { "9001": 1 }, "effects": ["notify:result:job.outcome.REGISTERED", "archive"] }
+    },
+    {
+      "name": "D-056: erneutes Problem in RECOVERING bleibt eine Unterbrechung des Feuerns",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "problem", "reason": "login" },
+      "expected": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "login", "from": "FIRING", "details": null }, "effects": ["notify:alarm:job.attention.login"] }
+    },
+    {
+      "name": "D-056: Tab-Absturz in RECOVERING wird neu erzeugt, Zustand bleibt",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "tabCrashed" },
+      "expected": { "phase": "RECOVERING", "effects": ["recreate-tab", "notify:info:job.tab-recreated"] }
+    },
+    {
+      "name": "D-056: Nutzer stoppt in RECOVERING",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "stop" },
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:alarm:job.stopped-by-user", "archive"] }
+    },
+    {
+      "name": "D-056: Klicks je Gruppe werden im Zustand gezählt",
+      "from": { "phase": "FIRING", "clicksByGroup": { "9001": 1 } },
+      "event": { "type": "clicked", "lv": "9001" },
+      "expected": { "phase": "FIRING", "clicksByGroup": { "9001": 2 }, "effects": [] }
+    },
+    {
+      "name": "D-056: Klickzähler gibt es in RECOVERING nicht (dort wird nie geklickt)",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "clicked", "lv": "9001" },
+      "expected": { "error": { "code": "invalid-transition" } }
+    },
+    {
+      "name": "D-056: Abschalten in RECOVERING ist nicht erlaubt (stop verwenden)",
+      "from": { "phase": "RECOVERING" },
+      "event": { "type": "disarm" },
+      "expected": { "error": { "code": "invalid-transition" } }
+    },
+    {
+      "name": "Abschalten aus NEEDS_ATTENTION",
+      "from": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "layout", "from": "PREFLIGHT", "details": null } },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "READY", "attention": null, "effects": ["cancel-schedule", "notify:info:job.disarmed"] }
+    },
+    {
+      "name": "Abschalten aus HOLDING",
+      "from": { "phase": "HOLDING", "opensAt": 1796400000 },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "READY", "effects": ["cancel-schedule", "notify:info:job.disarmed"] }
+    },
+    {
+      "name": "Abschalten aus ARMED",
+      "from": { "phase": "ARMED", "opensAt": 1796400000 },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "READY", "effects": ["cancel-schedule", "notify:info:job.disarmed"] }
+    },
+    {
+      "name": "Abschalten im Preflight setzt Jetzt anmelden zurück",
+      "from": { "phase": "PREFLIGHT", "immediate": true },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "READY", "immediate": false, "effects": ["cancel-schedule", "notify:info:job.disarmed"] }
+    },
+    {
+      "name": "Abschalten im Final-Sync",
+      "from": { "phase": "FINAL_SYNC", "opensAt": 1796400000 },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "READY", "effects": ["cancel-schedule", "notify:info:job.disarmed"] }
+    },
+    {
+      "name": "AC-29: Tab-Absturz im Preflight",
+      "from": { "phase": "PREFLIGHT" },
+      "event": { "type": "tabCrashed" },
+      "expected": { "phase": "PREFLIGHT", "effects": ["recreate-tab", "notify:info:job.tab-recreated"] }
+    },
+    {
+      "name": "AC-29: Tab-Absturz im Final-Sync",
+      "from": { "phase": "FINAL_SYNC" },
+      "event": { "type": "tabCrashed" },
+      "expected": { "phase": "FINAL_SYNC", "effects": ["recreate-tab", "notify:info:job.tab-recreated"] }
+    },
+    {
+      "name": "Abschalten nach verpasster Öffnung",
+      "from": { "phase": "MISSED" },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "READY", "effects": ["cancel-schedule", "notify:info:job.disarmed"] }
+    },
+    {
+      "name": "AC-29: Tab-Absturz während HOLDING wird neu erzeugt, Zustand bleibt",
+      "from": { "phase": "HOLDING" },
+      "event": { "type": "tabCrashed" },
+      "expected": { "phase": "HOLDING", "effects": ["recreate-tab", "notify:info:job.tab-recreated"] }
+    },
+    {
+      "name": "AC-29: Tab-Absturz während FIRING wird neu erzeugt, Zustand bleibt",
+      "from": { "phase": "FIRING" },
+      "event": { "type": "tabCrashed" },
+      "expected": { "phase": "FIRING", "effects": ["recreate-tab", "notify:info:job.tab-recreated"] }
+    },
+    {
+      "name": "Abschalten während FIRING ist nicht erlaubt (stop verwenden)",
+      "from": { "phase": "FIRING" },
+      "event": { "type": "disarm" },
+      "expected": { "error": { "code": "invalid-transition" } }
+    },
+    {
+      "name": "Terminalzustand ist endgültig",
+      "from": { "phase": "REGISTERED" },
+      "event": { "type": "fireNow", "opensAt": null, "buttonActive": true, "conflicts": [] },
+      "expected": { "error": { "code": "invalid-transition" } }
+    }
+  ],
+  "restore": [
+    {
+      "name": "Scharf mit Öffnung in der Zukunft: wieder scharf und melden",
+      "persisted": { "phase": "HOLDING", "opensAt": 1796400000 },
+      "now": 1796399000,
+      "expected": { "phase": "ARMED", "effects": ["start-schedule", "notify:info:job.rearmed-after-restart"] }
+    },
+    {
+      "name": "ARMED mit Öffnung in der Zukunft bleibt scharf",
+      "persisted": { "phase": "ARMED", "opensAt": 1796400000 },
+      "now": 1796300000,
+      "expected": { "phase": "ARMED", "effects": ["start-schedule", "notify:info:job.rearmed-after-restart"] }
+    },
+    {
+      "name": "Öffnung während der Ausfallzeit verstrichen: verpasst mit Alarm",
+      "persisted": { "phase": "ARMED", "opensAt": 1796400000 },
+      "now": 1796400000,
+      "expected": { "phase": "MISSED", "effects": ["notify:alarm:job.missed"] }
+    },
+    {
+      "name": "Jetzt anmelden lief beim Absturz noch im Preflight: verpasst, nicht automatisch neu",
+      "persisted": { "phase": "PREFLIGHT", "opensAt": null, "immediate": true },
+      "now": 1796400000,
+      "expected": { "phase": "MISSED", "immediate": false, "effects": ["notify:alarm:job.missed"] }
+    },
+    {
+      "name": "Absturz während FIRING: verpasst, LPIS-Stand prüfen lassen",
+      "persisted": { "phase": "FIRING", "opensAt": 1796400000 },
+      "now": 1796400030,
+      "expected": { "phase": "MISSED", "effects": ["notify:alarm:job.interrupted-while-firing"] }
+    },
+    {
+      "name": "NEEDS_ATTENTION bleibt und wird erneut gemeldet",
+      "persisted": { "phase": "NEEDS_ATTENTION", "opensAt": 1796400000, "attention": { "reason": "layout", "from": "PREFLIGHT", "details": null } },
+      "now": 1796399000,
+      "expected": { "phase": "NEEDS_ATTENTION", "effects": ["notify:alarm:job.attention.layout"] }
+    },
+    {
+      "name": "Terminalzustand bleibt unverändert",
+      "persisted": { "phase": "WAITLISTED", "opensAt": 1796400000 },
+      "now": 1796500000,
+      "expected": { "phase": "WAITLISTED", "effects": [] }
+    },
+    {
+      "name": "Entwurf bleibt Entwurf",
+      "persisted": { "phase": "DRAFT" },
+      "now": 1796500000,
+      "expected": { "phase": "DRAFT", "effects": [] }
+    },
+    {
+      "name": "D-056: Absturz in RECOVERING wie in FIRING: verpasst, LPIS-Stand prüfen lassen",
+      "persisted": { "phase": "RECOVERING", "opensAt": 1796400000 },
+      "now": 1796400030,
+      "expected": { "phase": "MISSED", "effects": ["notify:alarm:job.interrupted-while-firing"] }
+    }
+  ],
+  "session": [
+    {
+      "name": "Prüfung erkennt eingeloggt",
+      "from": { "phase": "UNKNOWN" },
+      "event": { "type": "checked", "loggedIn": { "baseUrl": "https://lpis.fake.test/kdcs/i1/s1/", "since": 100 } },
+      "expected": { "phase": "LOGGED_IN", "baseUrl": "https://lpis.fake.test/kdcs/i1/s1/", "effects": [] }
+    },
+    {
+      "name": "Prüfung erkennt ausgeloggt",
+      "from": { "phase": "UNKNOWN" },
+      "event": { "type": "checked", "loggedIn": null },
+      "expected": { "phase": "LOGGED_OUT", "effects": [] }
+    },
+    {
+      "name": "Session abgelaufen",
+      "from": { "phase": "LOGGED_IN", "baseUrl": "https://lpis.fake.test/kdcs/i1/s1/", "since": 100 },
+      "event": { "type": "expired" },
+      "expected": { "phase": "LOGGED_OUT", "baseUrl": null, "effects": ["notify:info:session.expired"] }
+    },
+    {
+      "name": "Erste Login-Anforderung startet genau einen stillen Login",
+      "from": { "phase": "LOGGED_OUT" },
+      "event": { "type": "loginRequested", "by": "job-a" },
+      "expected": { "phase": "LOGGING_IN", "waiting": ["job-a"], "effects": ["silent-login"] }
+    },
+    {
+      "name": "Weitere Anforderungen während des Logins werden zusammengefasst",
+      "from": { "phase": "LOGGING_IN", "waiting": ["job-a"] },
+      "event": { "type": "loginRequested", "by": "job-b" },
+      "expected": { "phase": "LOGGING_IN", "waiting": ["job-a", "job-b"], "effects": [] }
+    },
+    {
+      "name": "Doppelte Anforderung desselben Auftrags zählt einmal",
+      "from": { "phase": "LOGGING_IN", "waiting": ["job-a"] },
+      "event": { "type": "loginRequested", "by": "job-a" },
+      "expected": { "phase": "LOGGING_IN", "waiting": ["job-a"], "effects": [] }
+    },
+    {
+      "name": "Anforderung bei bestehender Session ist sofort bereit",
+      "from": { "phase": "LOGGED_IN", "baseUrl": "https://lpis.fake.test/kdcs/i1/s1/", "since": 100 },
+      "event": { "type": "loginRequested", "by": "job-a" },
+      "expected": { "phase": "LOGGED_IN", "effects": ["session-ready:job-a"] }
+    },
+    {
+      "name": "Stiller Login gelingt: neuer Session-Pfad an alle Wartenden",
+      "from": { "phase": "LOGGING_IN", "waiting": ["job-a", "job-b"] },
+      "event": { "type": "loginResult", "result": { "kind": "LOGGED_IN", "baseUrl": "https://lpis.fake.test/kdcs/i1/s2/", "since": 200 } },
+      "expected": { "phase": "LOGGED_IN", "baseUrl": "https://lpis.fake.test/kdcs/i1/s2/", "waiting": [], "effects": ["session-ready:job-a,job-b"] }
+    },
+    {
+      "name": "Passwort oder 2FA nötig: Login-Fenster und Alarm (L5)",
+      "from": { "phase": "LOGGING_IN", "waiting": ["job-a"] },
+      "event": { "type": "loginResult", "result": { "kind": "INTERACTIVE_REQUIRED" } },
+      "expected": { "phase": "INTERACTIVE_REQUIRED", "waiting": ["job-a"], "effects": ["show-login-window", "notify:alarm:session.interactive-required"] }
+    },
+    {
+      "name": "Stiller Login scheitert: laut, Wartende bleiben vermerkt",
+      "from": { "phase": "LOGGING_IN", "waiting": ["job-a"] },
+      "event": { "type": "loginResult", "result": { "kind": "FAILED" } },
+      "expected": { "phase": "LOGGED_OUT", "waiting": ["job-a"], "effects": ["notify:alarm:session.login-failed"] }
+    },
+    {
+      "name": "Während der Nutzer sich anmeldet, kein zweiter Login",
+      "from": { "phase": "INTERACTIVE_REQUIRED", "waiting": ["job-a"] },
+      "event": { "type": "loginRequested", "by": "job-b" },
+      "expected": { "phase": "INTERACTIVE_REQUIRED", "waiting": ["job-a", "job-b"], "effects": [] }
+    },
+    {
+      "name": "Nutzer hat sich im Fenster angemeldet: automatisch weiter",
+      "from": { "phase": "INTERACTIVE_REQUIRED", "waiting": ["job-a", "job-b"] },
+      "event": { "type": "userLoggedIn", "baseUrl": "https://lpis.fake.test/kdcs/i1/s3/", "since": 300 },
+      "expected": { "phase": "LOGGED_IN", "waiting": [], "effects": ["hide-login-window", "session-ready:job-a,job-b"] }
+    },
+    {
+      "name": "Nur Daten löschen meldet ab",
+      "from": { "phase": "LOGGED_IN", "baseUrl": "https://lpis.fake.test/kdcs/i1/s1/", "since": 100 },
+      "event": { "type": "clearData", "confirmedByUser": true },
+      "expected": { "phase": "LOGGED_OUT", "effects": ["logout", "notify:info:session.data-cleared"] }
+    },
+    {
+      "name": "Ergebnis eines Logins, der nicht läuft, wird abgelehnt",
+      "from": { "phase": "LOGGED_IN", "baseUrl": "https://lpis.fake.test/kdcs/i1/s1/", "since": 100 },
+      "event": { "type": "loginResult", "result": { "kind": "LOGGED_IN", "baseUrl": "https://lpis.fake.test/kdcs/i1/s9/", "since": 900 } },
+      "expected": { "error": { "code": "invalid-transition" } }
+    }
+  ]
+}

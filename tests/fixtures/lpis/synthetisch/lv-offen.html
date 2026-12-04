@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="de">
+<head><meta charset="utf-8"><title>Synthetische offene LV</title></head>
+<body>
+  <table class="b3k-data">
+    <tbody>
+      <tr>
+        <td class="ver_id"><a href="#LV9001">9001</a><span>WS 2026</span></td>
+        <td class="ver_title">Test-LV A<div>Lehrteam Demo</div></td>
+        <td class="box"><div class="box possible">Anmeldung</div></td>
+        <td class="capacity"><div class="capacity_entry">19 / 25</div><div title="Anzahl Warteliste">0</div></td>
+        <td class="action">
+          <a href="DLVO?SPP=900001&amp;LV=9001">anmelden</a>
+          <div class="timestamp"><span>bis 10.12.2026 12:00</span></div>
+        </td>
+      </tr>
+      <tr>
+        <td class="ver_id"><a href="#LV9002">9002</a><span>WS 2026</span></td>
+        <td class="ver_title">Test-LV B<div>Lehrteam Demo</div></td>
+        <td class="box"><div class="box possible">Warteliste</div></td>
+        <td class="capacity"><div class="capacity_entry">0 / 25</div><div title="Anzahl Warteliste">2</div></td>
+        <td class="action">
+          <form name="WLADD_9002" method="post" action="DLVO?SPP=900001">
+            <input type="hidden" name="seed" value="DEMO-SEED-OFFEN">
+            <input type="hidden" name="f_0demo2" value="DEMO-WERT">
+            <input type="submit" value="eintragen">
+          </form>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</body>
+</html>

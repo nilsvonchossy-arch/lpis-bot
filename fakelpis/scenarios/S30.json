@@ -1,0 +1,48 @@
+{
+  "id": "S30",
+  "name": "Schlange H-B",
+  "expectedApp": "Bei einer Ankunft vor T0 bleibt die Seite gesperrt. Erst ein neuer Reload nach T0 zeigt die Anmeldung.",
+  "latency": {
+    "normalMs": [
+      0,
+      0
+    ],
+    "atOpeningMs": [
+      0,
+      0
+    ],
+    "spikeSec": 0
+  },
+  "openingLoad": {
+    "fromMs": -3000,
+    "toMs": 2000,
+    "waitMs": [
+      3500,
+      3500
+    ],
+    "decideAt": "arrival",
+    "foreign": {
+      "count": 2,
+      "fromMs": -3000,
+      "toMs": 2000,
+      "sppId": "900001",
+      "lv": "9001"
+    }
+  },
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 1,
+          "free": 1,
+          "fillCurve": [],
+          "waitlist": true
+        }
+      ]
+    }
+  ]
+}

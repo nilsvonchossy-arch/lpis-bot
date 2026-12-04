@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="de">
+<head><meta charset="utf-8"><title>Synthetische gebuchte LV</title></head>
+<body>
+  <div class="b3k_alert_content">Testeintrag auf der Warteliste.</div>
+  <table class="b3k-data">
+    <tbody>
+      <tr>
+        <td class="ver_id"><a href="#LV9001">9001</a><span>WS 2026</span></td>
+        <td class="ver_title">Test-LV A<div>Lehrteam Demo</div></td>
+        <td class="box active"><div>Angemeldet</div></td>
+        <td class="capacity"><div class="capacity_entry">18 / 25</div></td>
+        <td class="action">
+          <form name="LVDEL_9001" method="post" action="DLVO?SPP=900001">
+            <input type="hidden" name="seed" value="DEMO-SEED-FIXPLATZ">
+            <input type="hidden" name="f_0demo3" value="DEMO-WERT">
+            <input type="submit" value="abmelden">
+          </form>
+        </td>
+      </tr>
+      <tr>
+        <td class="ver_id"><a href="#LV9002">9002</a><span>WS 2026</span></td>
+        <td class="ver_title">Test-LV B<div>Lehrteam Demo</div></td>
+        <td class="box active"><div>Wartelisteneintrag</div></td>
+        <td class="capacity">
+          <div class="capacity_entry">0 / 25</div>
+          <div title="aktuelle Wartelistenposition / Anzahl Wartelisteneinträge">2 / 3</div>
+        </td>
+        <td class="action">
+          <form name="WLDEL_9002" method="post" action="DLVO?SPP=900001">
+            <input type="hidden" name="seed" value="DEMO-SEED-WARTELISTE">
+            <input type="hidden" name="f_0demo4" value="DEMO-WERT">
+            <input type="submit" value="austragen">
+          </form>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</body>
+</html>

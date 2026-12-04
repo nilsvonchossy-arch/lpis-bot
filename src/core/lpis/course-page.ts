@@ -1,0 +1,221 @@
+import { createElementJudge, type Candidate } from "./element-facts.js";
+import type { InspectElement, InspectNode } from "./exploration-projection.js";
+import type { ClickAction, ElementFacts, GroupRow, PageSnapshot } from "./model.js";
+import { pageOpening } from "./opening.js";
+
+/** Ergebnis des In-Page-Scans; `snapshotId` vergibt der Adapter. */
+export type CourseScan =
+  | {
+    readonly kind: "GROUPS";
+    readonly opensAt: number | null;
+    /** „ab …“-Text, der nicht minutengenau war (z. B. mit Sekunden); laut melden, nie runden (D-047, L5). */
+    readonly openingRejected: string | null;
+    readonly rowsByLv: Readonly<Record<string, GroupRow>>;
+    readonly alert: string | null;
+  }
+  | { readonly kind: "BUSY" | "NO_TABLE" };
+
+export interface ClickableElement extends InspectElement {
+  click(): void;
+}
+
+/**
+ * Liest eine LPIS-Kursseite (Selektoren nur hier, P-004). Selbstenthalten, damit per `toString()` in die Seite
+ * übertragbar; liest nur und löst nichts aus. Erhebung und Urteil jeder Bedienung kommen ausschließlich aus dem
+ * Urteils-Kit (`createElementJudge`, LB-22b), das mit in die Seite übertragen wird.
+ */
+export function createCourseReader(kit: ReturnType<typeof createElementJudge>) {
+  const isElement = (node: InspectNode): node is InspectElement => node.nodeType === 1;
+  const classes = (element: InspectElement) => Array.from(element.classList);
+  // `document.textContent` ist null; dann den Text der Kindknoten verwenden.
+  const raw = (node: InspectNode): string =>
+    node.textContent ?? Array.from(node.childNodes, raw).join(" ");
+  const text = (node: InspectNode) => raw(node).replace(/\s+/g, " ").trim();
+
+  function* descendants(node: InspectNode): Generator<InspectElement> {
+    for (const child of node.childNodes) {
+      if (isElement(child)) {
+        yield child;
+        yield* descendants(child);
+      }
+    }
+  }
+  const find = (node: InspectNode, match: (element: InspectElement) => boolean) => {
+    for (const element of descendants(node)) {
+      if (match(element)) {
+        return element;
+      }
+    }
+    return null;
+  };
+  const cell = (row: InspectElement, name: string) =>
+    find(row, (element) => element.localName === "td" && classes(element).includes(name));
+
+  /** Wien-Lokalzeit „dd.mm.yyyy hh:mm“ als Unix-Sekunden (P-009). */
+  function viennaToUnix(value: string): number | null {
+    const match = /(\d{1,2})\.(\d{1,2})\.(\d{4}) (\d{1,2}):(\d{2})(?![:.,]\d)/.exec(value);
+    if (!match) {
+      return null;
+    }
+    const [, day, month, year, hour, minute] = match.map(Number);
+    const guess = Date.UTC(year ?? 0, (month ?? 1) - 1, day, hour, minute);
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Europe/Vienna", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
+      hour: "numeric", minute: "numeric",
+    }).formatToParts(guess);
+    const part = (type: string) => Number(parts.find((entry) => entry.type === type)?.value);
+    const shown = Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"));
+    return (guess - (shown - guess)) / 1000;
+  }
+
+  /**
+   * Kandidaten einer Zeile (Skizze §1): jedes interaktive Element der Zeile (button, input außer hidden, a, onclick,
+   * role=button) und jedes übrige Element der Aktionszelle (passiv, nur Verbotsprüfung). Das zugeordnete Formular ist
+   * `element.form` (echter DOM), sonst das umgebende Formular.
+   */
+  function candidates(row: InspectElement): { interactive: Candidate[]; passive: Candidate[] } {
+    const interactive: Candidate[] = [];
+    const passive: Candidate[] = [];
+    const walk = (node: InspectNode, form: InspectElement | null, inAction: boolean) => {
+      for (const child of node.childNodes) {
+        if (!isElement(child)) {
+          continue;
+        }
+        const own = (child as { form?: unknown }).form;
+        const assigned = own && typeof own === "object" && "localName" in own ? own as InspectElement : form;
+        const tag = child.localName.toLowerCase();
+        const action = inAction || (tag === "td" && classes(child).includes("action"));
+        if (kit.isInteractive(child)) {
+          interactive.push({ element: child, form: assigned });
+        } else if (action && tag !== "td") {
+          passive.push({ element: child, form: assigned });
+        }
+        walk(child, tag === "form" ? child : form, action);
+      }
+    };
+    walk(row, null, false);
+    return { interactive, passive };
+  }
+  const control = (row: InspectElement, lv: string) => {
+    const { interactive, passive } = candidates(row);
+    return kit.rowControl(lv, interactive, passive);
+  };
+
+  function rows(root: InspectNode): InspectElement[] {
+    const table = find(root, (element) => element.localName === "table" && classes(element).includes("b3k-data"));
+    return table ? Array.from(descendants(table)).filter((element) => element.localName === "tr") : [];
+  }
+
+  function lvOf(row: InspectElement): string | null {
+    const id = cell(row, "ver_id");
+    // LV-Nummer: genau vier Ziffern, auch direkt vor Text („9001Testsemester“).
+    return id ? /(?<!\d)(\d{4})(?!\d)/.exec(text(id))?.[1] ?? null : null;
+  }
+
+  function scan(root: InspectNode): CourseScan {
+    const table = find(root, (element) => element.localName === "table" && classes(element).includes("b3k-data"));
+    if (!table) {
+      return { kind: /bitte warten/i.test(text(root)) ? "BUSY" : "NO_TABLE" };
+    }
+    const rowsByLv: Record<string, GroupRow> = {};
+    let opensAt: number | null = null;
+    let openingRejected: string | null = null;
+    for (const row of rows(root)) {
+      const lv = lvOf(row);
+      if (!lv) {
+        continue;
+      }
+      const capacity = find(row, (element) => classes(element).some((name) => name.startsWith("capacity_entry")));
+      const free = capacity ? /(\d+)\s*\/\s*\d+/.exec(text(capacity))?.[1] : undefined;
+      rowsByLv[lv] = { lv, free: free === undefined ? null : Number(free), button: control(row, lv)?.control ?? null };
+      const stamp = find(row, (element) => classes(element).includes("timestamp"));
+      const opening = stamp && /^ab /.test(text(stamp)) ? viennaToUnix(text(stamp)) : null;
+      // Ein „ab …“ mit Sekunden (hh:mm:ss) oder Bruchteilen wird nicht gelesen, sondern gemeldet (D-047).
+      if (stamp && /^ab /.test(text(stamp)) && opening === null) {
+        openingRejected ??= text(stamp);
+      }
+      opensAt ??= opening;
+    }
+    const alert = find(root, (element) => classes(element).includes("b3k_alert_content"));
+    return { kind: "GROUPS", opensAt, openingRejected, rowsByLv, alert: alert ? text(alert) : null };
+  }
+
+  // Identität des Dokuments (B2, L1): Der Scan setzt ein Token am Dokument; eine Navigation erzeugt ein neues
+  // Dokument ohne Token. Geklickt wird nur im Dokument, das das Token des geprüften Snapshots trägt.
+  const tokenKey = "__platzhirschDocumentToken";
+  const tokenOf = (root: InspectNode): unknown => (root as unknown as Record<string, unknown>)[tokenKey];
+
+  /** Setzt das Token, falls das Dokument noch keins hat, und liefert das tatsächlich gültige Token. */
+  function stamp(root: InspectNode, candidate: string): string {
+    const existing = tokenOf(root);
+    if (typeof existing === "string") {
+      return existing;
+    }
+    Object.defineProperty(root, tokenKey, { value: candidate, enumerable: false, writable: false, configurable: false });
+    return candidate;
+  }
+
+  /**
+   * Echter DOM-Klick (L1); nie Abmelden/Austragen (L2). Das Klickskript erhebt frisch und urteilt erneut (B-b, D-061):
+   * geklickt wird nur bei gleichem Dokument-Token, gleicher Element-Identität und weiterhin `allowed` mit der
+   * gewünschten Aktion. Kein tiefer Vergleich aller Attribute; ein Unterschied der Fakten geht nur in die Timeline.
+   * Prüfung und Klick laufen im selben synchronen Durchlauf.
+   */
+  function click(root: InspectNode, lv: string, wanted: ClickAction, token: string, expectedPath: string, expected: ElementFacts | null): ClickOutcome {
+    if (tokenOf(root) !== token) {
+      return { outcome: "stale-snapshot", diff: [] };
+    }
+    if (wanted !== "register" && wanted !== "waitlist") {
+      return { outcome: "refused", diff: [] };
+    }
+    const row = rows(root).find((candidate) => lvOf(candidate) === lv);
+    const found = row ? control(row, lv) : null;
+    const diff = kit.factsDiff(expected, found?.control.facts ?? null);
+    if (!found || found.control.verdict !== "allowed" || found.control.action !== wanted || !found.control.enabled) {
+      return { outcome: "refused", diff };
+    }
+    if (found.control.path !== expectedPath) {
+      return { outcome: "changed", diff };
+    }
+    (found.element as ClickableElement).click();
+    return { outcome: "clicked", diff };
+  }
+
+  return { scan, stamp, click };
+}
+
+/**
+ * Snapshot aus einem Scan (D-047): Nur hier wird aus dem Seitenwert ein `PageOpening`. Ein Wert, der nicht auf der
+ * vollen Minute liegt, wird nicht übernommen, sondern als `openingRejected` gemeldet (L5).
+ */
+export function snapshotFromScan(scan: CourseScan, snapshotId: number): PageSnapshot {
+  if (scan.kind !== "GROUPS") {
+    return scan;
+  }
+  const opening = scan.opensAt === null ? null : pageOpening(scan.opensAt);
+  const rejected = scan.openingRejected ?? (scan.opensAt !== null && opening === null ? String(scan.opensAt) : null);
+  return { ...scan, opensAt: opening, openingRejected: rejected, snapshotId };
+}
+
+/** Ergebnis des In-Page-Klicks; nur `clicked` hat einen Klick ausgelöst. `diff`: geänderte Fakten (nur Timeline). */
+export interface ClickOutcome {
+  readonly outcome: "clicked" | "stale-snapshot" | "changed" | "refused";
+  readonly diff: readonly string[];
+}
+
+/** Leser für Node (Tests, Fake-Adapter): derselbe Code wie in der Seite. */
+export const courseReader = () => createCourseReader(createElementJudge());
+
+const pageReader = () => `(${createCourseReader.toString()})((${createElementJudge.toString()})())`;
+
+/** In-Page-Skript: Token setzen bzw. lesen und das aktuelle Dokument scannen. */
+export function courseScanScript(candidateToken: string): string {
+  return `(() => { const reader = ${pageReader()}; ` +
+    `return { token: reader.stamp(document, ${JSON.stringify(candidateToken)}), scan: reader.scan(document) }; })()`;
+}
+
+/** In-Page-Skript: echter Klick nur im Dokument mit `token` und am Element `path`; liefert ein `ClickOutcome`. */
+export function courseClickScript(lv: string, action: ClickAction, token: string, path: string, expected: ElementFacts | null): string {
+  return `${pageReader()}.click(document, ${JSON.stringify(lv)}, ${JSON.stringify(action)}, ` +
+    `${JSON.stringify(token)}, ${JSON.stringify(path)}, ${JSON.stringify(expected)})`;
+}
