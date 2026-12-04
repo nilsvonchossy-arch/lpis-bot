@@ -422,6 +422,23 @@ describe("Projektion", () => {
     expect(html).not.toMatch(/Geheim|Mira|763491/);
   });
 
+  test("nichtnumerische Formular- und Buttonkennungen teilen stabile other-Tokens", () => {
+    const render = (first: string, second: string) => inspect(el("table", { class: "b3k-data" }, [el("tr", {}, [
+      el("td", { class: "ver_id" }, [el("a", { href: "#LV763491" })]), el("td", { class: "capacity" }),
+      el("td", { class: "action" }, [el("form", { id: first }, [
+        el("button", { type: "submit", name: first }), el("button", { type: "submit", name: second }),
+        el("input", { type: "submit", name: "WLDEL_Privat" }),
+      ])]),
+    ])])).html ?? "";
+    const html = render("PrivatAlpha", "PrivatBravo");
+    expect(html).toContain('id="other_&lt;id1&gt;"');
+    expect(html).toContain('name="other_&lt;id1&gt;"');
+    expect(html).toContain('name="other_&lt;id2&gt;"');
+    expect(html).toContain('name="WLDEL_&lt;id3&gt;"');
+    expect(html).not.toContain("Privat");
+    expect(render("other_<id1>", "other_<id2>")).toBe(html);
+  });
+
   test("LV-Anker und DLVO-Aktion allein geben den Antrittszähler einer kopflosen Tabelle nicht frei", () => {
     const render = (label: string | null) => inspect(el("table", { class: "b3k-data" }, [el("tr", {}, [
       el("td", { class: "ver_id" }, [el("a", { href: "#LV763491" }, [text("763491")])]),

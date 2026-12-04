@@ -204,13 +204,17 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   function signature(value: string, registration: boolean): string | undefined {
     if (value.endsWith("_") && signatureClasses.has(value.slice(0, -1).toUpperCase())) return value.toUpperCase();
     const match = signaturePattern.exec(value);
-    if (!match) return undefined;
+    if (!match) {
+      const opaque = /^([a-z]+)\d{0,6}_([^\s]+)$/i.exec(value);
+      const prefix = opaque?.[1].toUpperCase();
+      return opaque && prefix && signatureClasses.has(prefix) ? `${prefix}_${opaqueId(opaque[2])}` : undefined;
+    }
     const [, prefix = "", number] = match;
     const saved = tokenPattern.exec(number);
     if (!prefix && saved && saved[1] !== "lv") return undefined;
     const label = signatureClasses.has(prefix.toUpperCase()) ? prefix.toUpperCase() : "other";
     if (label === "other" && !registration) return undefined;
-    return `${label}_${identifier(number, "lv")}`;
+    return `${label}_${identifier(number, saved?.[1] === "id" && !saved[3] ? "id" : "lv")}`;
   }
 
   const anchorKind = (prefix: string): IdKind => prefix === "LV" ? "lv" : "spp";
@@ -327,6 +331,9 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       (name === "name" || name === "id" || (name === "value" && (actionElement || tag === "form")))) {
       const signed = signature(value, registration);
       if (signed) return signed;
+      if (registration && (name === "id" || name === "name") && value && !tokenSyntax.test(value)) {
+        return `other_${identifier(value) ?? opaqueId(value)}`;
+      }
     }
     if (page !== "unknown" && (!isControl(tag) || registration) && (name === "id" || name === "name" || name === "value")) {
       const objectId = objectNamePattern.exec(value)?.[1];
