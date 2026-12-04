@@ -33,12 +33,18 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
-const pageStart = '<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Fake-LPIS</title></head><body>';
+const pageHead = '<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Fake-LPIS</title>';
+const bodyStart = "</head><body>";
 export const pageEnd = "</body></html>";
-export const waitingPageStart = `${pageStart}<style>body:has(table.b3k-data) #fake-queue { display: none; }</style><p id="fake-queue">Bitte warten …</p>`;
+export const waitingPageStart = `${pageHead}${bodyStart}<style>body:has(table.b3k-data) #fake-queue { display: none; }</style><p id="fake-queue">Bitte warten …</p>`;
 
-export function document(body: string): string {
-  return pageStart + body + pageEnd;
+export function document(body: string, head = ""): string {
+  return pageHead + head + bodyStart + body + pageEnd;
+}
+
+export function busyPage(refreshSec?: number): string {
+  const refresh = refreshSec === undefined ? "" : `<meta http-equiv="refresh" content="${refreshSec}">`;
+  return document("<p>Bitte warten …</p>", refresh);
 }
 
 export function coursesPath(sppId: string): string {

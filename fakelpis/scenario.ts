@@ -59,6 +59,7 @@ export interface Scenario {
     readonly rejectFirstClicks: Readonly<Record<string, number>>;
     readonly dialogOnRegister: boolean;
     readonly busyPageSec: number;
+    readonly busyPageRefreshSec?: number;
     readonly queueInResponse?: boolean;
     readonly noTable?: boolean;
     readonly disconnectFirstLoads?: number;
