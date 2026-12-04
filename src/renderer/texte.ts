@@ -18,6 +18,7 @@ export const texts = {
   /** Meldungen aus Auftrag und Session (LB-15, EngineNotice `notify`), Schlüssel = Code. */
   notify: {
     "job.disarmed": "Der Auftrag ist nicht mehr scharf.",
+    "job.session-changed": "Die LPIS-Anmeldung wurde während des Wartens erneuert. Platzhirsch prüft die Kursseite neu und setzt den Auftrag fort.",
     "job.attention.login": "Die LPIS-Anmeldung ist abgelaufen. Platzhirsch meldet sich neu an und setzt den Auftrag danach fort.",
     "job.attention.lv-missing": "Eine gewählte Lehrveranstaltung ist auf der Kursseite nicht mehr zu finden. Bitte den Auftrag prüfen.",
     "job.attention.layout": "Die Kursseite sieht anders aus als erwartet. Bitte selbst in LPIS nachsehen.",

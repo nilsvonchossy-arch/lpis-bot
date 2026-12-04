@@ -77,13 +77,13 @@ describe("Scheduler gegen den Fake-LPIS (Fake-Uhr)", () => {
       const real = h.newPage(id);
       if (id !== "job-2") return real;
       return {
-        loadAndScan: async (url) => {
-          const result = await real.loadAndScan(url);
+        loadAndScan: async (url, admit) => {
+          const result = await real.loadAndScan(url, admit);
           if (result.ok && result.value.kind === "GROUPS" && result.value.opensAt !== null) opensAt = result.value.opensAt;
           return h.clock.time >= opensAt - 1 ? new Promise(() => undefined) : result;
         },
         scan: () => real.scan(),
-        clickAndWait: (target) => real.clickAndWait(target),
+        clickAndWait: (target, admit) => real.clickAndWait(target, admit),
       };
     });
     for (const spec of jobsFor()) plan.add(spec);
@@ -107,16 +107,16 @@ describe("Scheduler gegen den Fake-LPIS (Fake-Uhr)", () => {
       if (created > 1) return real;
       let loads = 0;
       return {
-        loadAndScan: async (url) => {
+        loadAndScan: async (url, admit) => {
           loads += 1;
           if (loads === 2) {
             crashes += 1;
             return { ok: false, error: { code: "crashed" } };
           }
-          return real.loadAndScan(url);
+          return real.loadAndScan(url, admit);
         },
         scan: () => real.scan(),
-        clickAndWait: (target) => real.clickAndWait(target),
+        clickAndWait: (target, admit) => real.clickAndWait(target, admit),
       };
     });
     for (const spec of jobsFor()) plan.add(spec);
@@ -135,14 +135,14 @@ describe("Scheduler gegen den Fake-LPIS (Fake-Uhr)", () => {
       const real = h.newPage(id);
       if (id !== "job-4") return real;
       return {
-        loadAndScan: async (url) => {
-          const result = await real.loadAndScan(url);
+        loadAndScan: async (url, admit) => {
+          const result = await real.loadAndScan(url, admit);
           if (result.ok && result.value.kind === "GROUPS" && result.value.opensAt !== null) opensAt = result.value.opensAt;
           if (h.clock.time >= opensAt - 1) throw new TypeError("kaputt");
           return result;
         },
         scan: () => real.scan(),
-        clickAndWait: (target) => real.clickAndWait(target),
+        clickAndWait: (target, admit) => real.clickAndWait(target, admit),
       };
     });
     for (const spec of jobsFor()) plan.add(spec);

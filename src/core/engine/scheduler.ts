@@ -2,7 +2,7 @@ import type { MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
 import { initialJobState, planPointConflicts, type JobPhase } from "./job-machine.js";
-import { FireGates } from "./fire-gate.js";
+import { FireGates, OpeningAnchors } from "./fire-gate.js";
 import { runJob, type JobClock, type JobRunnerDeps, type JobRunReport, type JobSpec, type JobTimeline } from "./job-runner.js";
 import { SessionBrake } from "./session-brake.js";
 import type { SessionManager } from "./session-manager.js";
@@ -96,6 +96,8 @@ export class Scheduler {
       waitPrecisely: (deadline) => clockService.waitPrecisely(deadline),
       ...(this.deps.logger ? { logger: this.deps.logger } : {}),
     });
+    // D-128: ein unveränderlicher Anker je Öffnung für alle Aufträge dieser Session (Fenster, Budget, Feuerfrist).
+    const anchors = new OpeningAnchors(this.deps.logger);
     const each = new Map<string, Promise<JobRunReport>>();
     this.deps.logger?.log("scheduler.fire-order", {
       order: this.jobs.map(({ spec }) => spec.id).join(","),
@@ -109,6 +111,7 @@ export class Scheduler {
       const report = Promise.resolve().then(() => {
         const deps: JobRunnerDeps = {
           fireGate: fireGates.forJob(index),
+          anchors,
           stopRequested: () => this.stopped.has(spec.id),
           clock: this.deps.clock,
           page: this.deps.createPage(spec.id),

@@ -5,10 +5,10 @@ import type { PageSnapshot } from "../lpis/model.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
 import { evaluateDocument } from "./evaluate-document.js";
-import type { FireGateHandle, FireRelease } from "./fire-gate.js";
+import { OpeningAnchors, type FireGateHandle, type FireRelease, type OpeningAnchor } from "./fire-gate.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
 import { RequestGate } from "./request-gate.js";
-import { openingKey, type SessionBrake } from "./session-brake.js";
+import { openingKey, type OpeningKey, type SessionBrake } from "./session-brake.js";
 import {
   initialJobState, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
 } from "./job-machine.js";
@@ -53,6 +53,11 @@ export interface JobRunnerDeps {
   readonly fireOffset?: number;
   /** Gemeinsamer Wartepunkt je Öffnung (D-109, AC-10), vom Scheduler; ohne ihn wartet der Auftrag allein präzise. */
   readonly fireGate?: FireGateHandle;
+  /**
+   * Unveränderliche Öffnungsanker je OpeningKey (D-128), vom Scheduler für alle Aufträge der Session geteilt; ohne ihn
+   * ein eigenes Register für diesen Auftrag.
+   */
+  readonly anchors?: OpeningAnchors;
   /** Stopp durch den Nutzer (Scheduler.stop); direkt nach der Freigabe geprüft, dann kein Request (A3). */
   readonly stopRequested?: () => boolean;
   /** Wird bei jedem Zustandswechsel gerufen (Scheduler: Belegung der Planpunkte für L6). */
@@ -158,13 +163,40 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     return deps.recreatePage();
   }, deps.brake ? { brake: deps.brake, jobId: spec.id } : undefined);
 
+  /** Generation der Session, zu der `url` gehört (D-128 Punkt 5). */
+  let urlGeneration = -1;
   /** Session-Pfad holen bzw. erneuern und die Kurs-URL neu auflösen (04 §9). */
   const resolve = async (): Promise<boolean> => {
     const base = await session.ensure(spec.id);
     if (base.ok) {
       url = courseUrl(base.value, spec.sppId);
+      urlGeneration = session.generation;
     }
     return base.ok;
+  };
+  const anchors = deps.anchors ?? new OpeningAnchors(logger);
+  /** Öffnung für Bremse und Anker; wird gesetzt, sobald der Auftrag validiert ist. */
+  let openingForAnchor: OpeningKey | null = null;
+  /** Geschätzter Öffnungszeitpunkt auf der Engine-Uhr, solange noch kein Anker feststeht. */
+  let estimatedStart = Number.POSITIVE_INFINITY;
+  /**
+   * Vorbereitungs-Load (Preflight, Keepalive, FINAL_SYNC; D-128 Punkt 4): startet nur vor dem Anker der Öffnung (bzw.
+   * vor der geschätzten Öffnung, solange noch kein Anker feststeht). Steht ein Anker fest, gilt sein festes Fenster
+   * sofort im Gate (auch ohne Feuer-Schleife). Zu spät: kein Load, Info-Log, der erste Fire-Load ersetzt ihn
+   * („suppressed“, still und weiter).
+   */
+  const prepLoad = async (): Promise<Result<PageSnapshot> | "suppressed"> => {
+    const anchor = openingForAnchor === null ? undefined : anchors.get(openingForAnchor);
+    if (anchor) {
+      gate.setWindow(anchor);
+    }
+    const until = anchor?.start ?? estimatedStart;
+    const loaded = await gate.load(url, until);
+    if (!loaded.ok && loaded.error.code === "timeout" && clock.now() >= until) {
+      logger?.log("job.prep-suppressed", { phase: state.phase, over: clock.now() - until });
+      return "suppressed";
+    }
+    return loaded;
   };
   /** Laden mit einmaliger Session-Erholung, falls die Seite ausgeloggt ist (vor ARMED, ohne Zustandswechsel). */
   const loadFresh = async (): Promise<Result<PageSnapshot>> => {
@@ -210,6 +242,15 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * sein kann und ohne Nachsehen kein sicheres „kein Platz“ gilt.
    */
   const recoveryCheck = async (clockWarnings: FireReport["clockWarnings"], deadline: number): Promise<"fire" | "done" | "failed"> => {
+    // T1 (D-128): Die Bremse der Öffnung gilt auch hier (Fenster ab dem Anker aktiv): laut anhalten, keine Navigation.
+    const braked = (loaded: Result<PageSnapshot>): boolean => {
+      if (loaded.ok || loaded.error.code !== "invalid-state" || loaded.error.details !== "session-brake") {
+        return false;
+      }
+      logger?.log("job.session-brake", { phase: state.phase });
+      step({ type: "problem", reason: "load-brake" });
+      return true;
+    };
     const expired = (): boolean => {
       if (clock.now() < deadline) {
         return false;
@@ -232,6 +273,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const loaded = await gate.load(url, deadline);
       if (!loaded.ok && loaded.error.code === "timeout" && expired()) {
         return "done";
+      }
+      if (braked(loaded)) {
+        return "failed";
       }
       if (!loaded.ok) {
         step({ type: "problem", reason: "network", details: loaded.error.code });
@@ -266,7 +310,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
             step({ type: "problem", reason: "lv-missing", details: page.kind === "GROUPS" ? null : page.kind });
             return "failed";
           }
-          return step({ type: "recovered" }) ? "fire" : "failed";
+          // Mini-Vorprüfung ohne Unterbrechung (Generationswechsel in FIRING): direkt weiter feuern.
+          return state.phase !== "RECOVERING" || step({ type: "recovered" }) ? "fire" : "failed";
         }
       }
     }
@@ -278,7 +323,14 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * Layout, fehlende Wunsch-LV und verschobene Öffnung → NEEDS_ATTENTION (laut). Lädt selbst nichts (L3).
    * Liefert die Seite, „logged-out“ (Erholung beim Aufrufer) oder null (Problem gemeldet).
    */
-  const checkPage = (loaded: Result<PageSnapshot>, opensAt: Opening | null): Groups | "logged-out" | null => {
+  const checkPage = (loaded: Result<PageSnapshot> | "suppressed", opensAt: Opening | null): Groups | "logged-out" | "suppressed" | null => {
+    if (loaded === "suppressed") {
+      return loaded;
+    }
+    if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-brake") {
+      step({ type: "problem", reason: "load-brake" });
+      return null;
+    }
     if (!loaded.ok) {
       step({ type: "problem", reason: "network", details: loaded.error.code });
       return null;
@@ -302,9 +354,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     return snapshot;
   };
   /** Preflight-Prüfung der Seite; nach Erholung erneut. Liefert die Seite oder null (dann NEEDS_ATTENTION). */
-  const preflight = async (opensAt: Opening | null): Promise<Groups | null> => {
+  const preflight = async (opensAt: Opening | null): Promise<Groups | "suppressed" | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const checked = checkPage(await gate.load(url), opensAt);
+      const checked = checkPage(await prepLoad(), opensAt);
       if (checked === "logged-out") {
         if (!(await recover("login"))) {
           return null;
@@ -351,6 +403,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     let fireAt: number;
     // B12: Die Öffnung für die Session-Bremse kommt aus opensAt des Auftrags, nicht aus dem gestaffelten fireAt.
     const opening = openingKey(openNow ? null : opensAt, spec.id);
+    openingForAnchor = opening;
+    let anchor: OpeningAnchor;
     if (openNow) {
       // „Jetzt anmelden“ (AC-26): offen ohne „ab …“-Zeitstempel, Button aktiv → PREFLIGHT → FIRING sofort.
       if (!step({ type: "fireNow", opensAt: snapshot.opensAt, buttonActive: true, conflicts })) {
@@ -361,6 +415,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         return;
       }
       fireAt = clock.now();
+      anchor = anchors.fix(opening, fireAt + (deps.fireOffset ?? 0));
+      gate.setWindow(anchor);
     } else {
       if (opensAt === null || !step({ type: "arm", conflicts })) {
         return;
@@ -368,6 +424,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // 2. Zeitplan auf der Engine-Uhr (P-009): LPIS-Zeit − Offset.
       sync = await clockService.measure();
       const engineAt = (lpis: number) => lpis - sync.offset;
+      estimatedStart = engineAt(opensAt);
       await clock.sleepUntil(engineAt(opensAt - timeline.preflightBefore));
       if (!step({ type: "preflightDue" }) || !(await preflight(opensAt))) {
         return;
@@ -379,9 +436,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
       for (let next = clock.now() + timeline.keepaliveEvery; next < finalSyncAt(); next += timeline.keepaliveEvery) {
         await clock.sleepUntil(next);
-        const kept = checkPage(await gate.load(url), opensAt);
+        const kept = checkPage(await prepLoad(), opensAt);
         if (kept === null) {
           return;
+        }
+        if (kept === "suppressed") {
+          break;
         }
         if (kept === "logged-out") {
           if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
@@ -407,8 +467,14 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         }
       }
       sync = await clockService.measure();
-      // Letzter Reload mit derselben Prüfung wie Preflight und Keepalive (N-2).
-      const last = checkPage(await gate.load(url), opensAt);
+      // D-128: Der Anker der Öffnung steht ab hier fest (der erste Auftrag legt ihn fest, alle weiteren übernehmen ihn,
+      // auch mit abweichender Uhrschätzung); sein festes Fenster gilt sofort im Gate.
+      fireAt = clockService.fireAt(opensAt, sync, url);
+      anchor = anchors.fix(opening, fireAt + (deps.fireOffset ?? 0));
+      gate.setWindow(anchor);
+      // Letzter Reload mit derselben Prüfung wie Preflight und Keepalive (N-2), nur vor dem Anker (sonst ersetzt ihn der
+      // erste Fire-Load).
+      const last = checkPage(await prepLoad(), opensAt);
       if (last === null) {
         return;
       }
@@ -417,19 +483,17 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           return;
         }
       }
-      fireAt = clockService.fireAt(opensAt, sync, url);
       if (!step({ type: "fireDue" })) {
         return;
       }
     }
 
-    // 5. FIRING. Ein Fristanker je Auftrag und Öffnung (R2, PR-12 A2): Freigabe über den Wartepunkt genau einmal; die
-    // Freigabefrist `release.deadline` ist dann Anker für Gate-Fenster, Bremse, `nextLoadAt`, Feuer-Schleife und Erholung.
-    let anchor = fireAt + (deps.fireOffset ?? 0);
+    // 5. FIRING. Ein unveränderlicher Anker je Öffnung (D-128): Gate-Fenster, Bremse, `nextLoadAt`, Feuer-Schleife und
+    // Erholung benutzen dieselben Werte; die individuelle Wartezeit (`release.deadline`) bestimmt nur das Warten.
     if (deps.fireGate && !openNow && opensAt !== null) {
       let release: FireRelease;
       try {
-        release = await deps.fireGate.join(opensAt, anchor);
+        release = await deps.fireGate.join(opensAt, anchor.start);
       } catch (error) {
         // A4: Fehler des Wartepunkts laut, dann der bestehende Ausnahmeweg (NEEDS_ATTENTION) ohne Request.
         logger?.log("fire.gate-error", { error: error instanceof Error ? error.message : String(error) });
@@ -437,7 +501,6 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         throw error;
       }
       // Kein Timer zwischen Freigabe und Dispatch: nur synchrone Prüfungen bis zum ersten gate.load.
-      anchor = release.deadline;
       if (!release.shared) {
         // A4: verspäteter Beitritt, einzeln gefeuert (laut und weiter).
         notify("info", "fire.late-join");
@@ -453,14 +516,33 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         return;
       }
     } else {
-      await clockService.waitPrecisely(anchor);
+      await clockService.waitPrecisely(anchor.start);
+      // D-128 Punkt 7: Stopp auch im Einzel-Wartepfad (ohne Wartepunkt) vor dem ersten Request.
+      if (deps.stopRequested?.()) {
+        logger?.log("fire.stopped-before-release", { rank: null });
+        step({ type: "stop" });
+        return;
+      }
     }
-    const deadline = anchor + engineConfig.giveUpAfter;
+    const deadline = anchor.fireDeadline;
     // A3: Session schon verloren gemeldet (anderer Auftrag sah den Logout) → nicht mit der alten Session feuern,
     // sondern laut über die Erholung mit Mini-Vorprüfung (AC-11, D-056).
     let lostBeforeFire = session.current.phase !== "LOGGED_IN";
     if (lostBeforeFire) {
       logger?.log("fire.session-lost-before-release", { phase: session.current.phase });
+    } else if (session.generation !== urlGeneration) {
+      // D-128 Punkt 5 (T6): Die Session wurde während des Wartens erneuert (anderer Auftrag, Nutzer). Die alte Kurs-URL
+      // wird nie geladen: laut (Warnung), URL neu auflösen, Mini-Vorprüfung, dann weiter feuern.
+      logger?.log("fire.session-changed", { from: urlGeneration, to: session.generation });
+      notify("info", "job.session-changed");
+      if (!(await resolve())) {
+        step({ type: "problem", reason: "login" });
+        return;
+      }
+      const checked = await recoveryCheck(sync.warnings, deadline);
+      if (checked !== "fire") {
+        return;
+      }
     }
     // Feuer-Schleife; ausgeloggt → Erholung und weiter mit derselben Frist (S14–S16).
     for (;;) {
@@ -468,7 +550,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         const previous: FireReport | null = fire;
         const report: FireReport = await runFireLoop(
           {
-            url, groups: spec.groups, fireAt: anchor, opening, waitlist: spec.waitlist, clockWarnings: sync.warnings,
+            url, groups: spec.groups, fireAt: anchor.start, opening, waitlist: spec.waitlist, clockWarnings: sync.warnings,
             clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
           },
           gate, clock, () => Promise.resolve(), logger,

@@ -12,6 +12,7 @@ import {
 export class SessionManager {
   private state: SessionState = initialSessionState;
   private readonly waiters = new Map<string, ((result: Result<string>) => void)[]>();
+  private generationCount = 0;
 
   constructor(
     private readonly port: SessionPort,
@@ -21,6 +22,14 @@ export class SessionManager {
 
   get current(): SessionState {
     return this.state;
+  }
+
+  /**
+   * Session-Generation (D-128 Punkt 5): zählt jeden Übergang in LOGGED_IN (stiller oder interaktiver Login). Ein Auftrag,
+   * dessen Kurs-URL zu einer älteren Generation gehört, lädt sie nicht mehr, sondern löst sie neu auf.
+   */
+  get generation(): number {
+    return this.generationCount;
   }
 
   /** Liefert den aktuellen Session-Pfad; löst bei Bedarf genau einen stillen Login aus und wartet darauf. */
@@ -52,6 +61,9 @@ export class SessionManager {
       this.logger?.log("session.invalid-transition", { phase: result.error.phase, event: result.error.event });
       this.report("alarm", "session.invalid-transition");
       return;
+    }
+    if (result.state.phase === "LOGGED_IN" && this.state.phase !== "LOGGED_IN") {
+      this.generationCount += 1;
     }
     this.state = result.state;
     this.logger?.log("session.transition", { phase: this.state.phase, event: event.type });
