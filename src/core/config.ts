@@ -49,6 +49,10 @@ export const engineConfig = {
   openingLoadReserve: 3,
   /** Warteseite: Abstand der erneuten DOM-Lesung desselben Dokuments, ohne Netzaufruf (B4, S12). */
   busyPoll: 0.25,
+  /** Höchstzahl gleichzeitiger Aufträge in einer Session (04 §12, AC-10). */
+  maxParallelJobs: 10,
+  /** Auslöseversatz je Platz bei gleicher Öffnung: 1 ms × Reihenfolge, höchstens 9 ms bei 10 Aufträgen (AC-10). */
+  fireStagger: 0.001,
   /** Untergrenze jeder Retry-Pause (AC-08). */
   minRetryPause: 0.15,
   triesPerGroup: 3,

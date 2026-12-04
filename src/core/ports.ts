@@ -7,8 +7,11 @@ export type Result<T, E = PortError> =
   | { readonly ok: false; readonly error: E };
 
 export interface PortError {
-  /** `busy`: im selben Tab läuft schon ein Aufruf (L3, nie zwei Requests gleichzeitig). */
-  readonly code: "timeout" | "unavailable" | "invalid-state" | "busy" | "io";
+  /**
+   * `busy`: im selben Tab läuft schon ein Aufruf (L3, nie zwei Requests gleichzeitig).
+   * `crashed`: der Tab (Renderer) ist abgestürzt (`render-process-gone`); der JobRunner erzeugt ihn neu (AC-29).
+   */
+  readonly code: "timeout" | "unavailable" | "invalid-state" | "busy" | "io" | "crashed";
   readonly details?: string;
 }
 

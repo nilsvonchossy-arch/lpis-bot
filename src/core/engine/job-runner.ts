@@ -26,16 +26,25 @@ export interface JobTimeline {
   readonly finalSyncBefore: number;
 }
 
+/** Was der JobRunner von der Uhr braucht; der Scheduler reicht eine geteilte Messung für alle Aufträge durch. */
+export type JobClock = Pick<ClockService, "measure" | "current" | "fireAt" | "waitPrecisely">;
+
 export interface JobRunnerDeps {
   readonly clock: Clock;
   readonly page: PageAdapter;
   readonly session: SessionManager;
-  readonly clockService: ClockService;
+  readonly clockService: JobClock;
   readonly sink?: EngineEventSink;
   readonly logger?: Logger;
   readonly timeline?: JobTimeline;
   /** Andere aktive Aufträge desselben Planpunkts (L6); der Scheduler liefert sie, Standard: keine. */
   readonly conflicts?: () => readonly string[];
+  /** Versatz auf fireAt in Sekunden (Scheduler: feste Auslösereihenfolge bei gleicher Öffnung, AC-10). */
+  readonly fireOffset?: number;
+  /** Wird bei jedem Zustandswechsel gerufen (Scheduler: Belegung der Planpunkte für L6). */
+  readonly onPhase?: (phase: JobPhase) => void;
+  /** Erzeugt nach einem Tab-Absturz einen neuen Tab (AC-29); ohne diese Funktion bleibt der Fehler bestehen. */
+  readonly recreatePage?: () => PageAdapter;
 }
 
 export interface JobRunReport {
@@ -85,7 +94,7 @@ export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string |
  * einen Login aus und meldet nie ab (L2/L4).
  */
 export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRunReport> {
-  const { clock, page, session, clockService, logger } = deps;
+  const { clock, session, clockService, logger } = deps;
   const timeline = deps.timeline ?? engineConfig;
   let state = initialJobState;
   const phases: JobPhase[] = [];
@@ -108,6 +117,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     }
     state = result.state;
     phases.push(state.phase);
+    deps.onPhase?.(state.phase);
     for (const effect of result.effects) {
       if (effect.type === "notify") {
         notify(effect.level, effect.code);
@@ -116,6 +126,35 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     return true;
   };
   const done = (): JobRunReport => ({ state, phases, fire });
+
+  // Tab-Absturz (AC-29): neuen Tab erzeugen und fortsetzen. Ein Klick, dessen Tab abstürzte, gilt als veraltet: die
+  // Feuer-Schleife lädt neu und prüft, statt blind erneut zu klicken (kein Doppelklick, L1/L3).
+  let tab = deps.page;
+  const crashed = (result: Result<PageSnapshot>) => !result.ok && result.error.code === "crashed";
+  const recreate = (): boolean => {
+    if (!deps.recreatePage) {
+      return false;
+    }
+    if (!step({ type: "tabCrashed" })) {
+      notify("info", "job.tab-recreated");
+    }
+    tab = deps.recreatePage();
+    return true;
+  };
+  const page: PageAdapter = {
+    async loadAndScan(target) {
+      const result = await tab.loadAndScan(target);
+      return crashed(result) && recreate() ? tab.loadAndScan(target) : result;
+    },
+    async scan() {
+      const result = await tab.scan();
+      return crashed(result) && recreate() ? { ok: false, error: { code: "io", details: "tab-recreated" } } : result;
+    },
+    async clickAndWait(target) {
+      const result = await tab.clickAndWait(target);
+      return crashed(result) && recreate() ? { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } } : result;
+    },
+  };
 
   /** Session-Pfad holen bzw. erneuern und die Kurs-URL neu auflösen (04 §9). */
   const resolve = async (): Promise<boolean> => {
@@ -177,106 +216,119 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     return null;
   };
 
-  // 1. Session, Seite, Validierung (READY verlangt keine Kollision im Planpunkt, L6).
-  if (!(await resolve())) {
-    notify("alarm", "job.session-unavailable");
-    return done();
-  }
-  const scanned = await loadFresh();
-  const snapshot = scanned.ok && scanned.value.kind === "GROUPS" ? scanned.value : null;
-  const openNow = snapshot !== null && snapshot.opensAt === null &&
-    spec.groups.some((lv) => snapshot.rowsByLv[lv]?.button?.enabled === true &&
-      (snapshot.rowsByLv[lv]?.button?.action === "register" || snapshot.rowsByLv[lv]?.button?.action === "waitlist"));
-  const opensAt = spec.opensAt ?? snapshot?.opensAt ?? null;
-  const conflicts = deps.conflicts?.() ?? [];
-  if (!step({
-    type: "validate",
-    check: {
-      planPointFound: snapshot !== null && spec.groups.some((lv) => snapshot.rowsByLv[lv]),
-      groups: spec.groups.length, opensAt: openNow ? null : opensAt, openNow, conflicts,
-    },
-  })) {
-    return done();
-  }
+  /** Ablauf des Auftrags; eine unerwartete Ausnahme setzt nur diesen Auftrag auf NEEDS_ATTENTION (AC-29). */
+  const body = async (): Promise<void> => {
+    // 1. Session, Seite, Validierung (READY verlangt keine Kollision im Planpunkt, L6).
+    if (!(await resolve())) {
+      notify("alarm", "job.session-unavailable");
+      return;
+    }
+    const scanned = await loadFresh();
+    const snapshot = scanned.ok && scanned.value.kind === "GROUPS" ? scanned.value : null;
+    const openNow = snapshot !== null && snapshot.opensAt === null &&
+      spec.groups.some((lv) => snapshot.rowsByLv[lv]?.button?.enabled === true &&
+        (snapshot.rowsByLv[lv]?.button?.action === "register" || snapshot.rowsByLv[lv]?.button?.action === "waitlist"));
+    const opensAt = spec.opensAt ?? snapshot?.opensAt ?? null;
+    const conflicts = deps.conflicts?.() ?? [];
+    if (!step({
+      type: "validate",
+      check: {
+        planPointFound: snapshot !== null && spec.groups.some((lv) => snapshot.rowsByLv[lv]),
+        groups: spec.groups.length, opensAt: openNow ? null : opensAt, openNow, conflicts,
+      },
+    })) {
+      return;
+    }
 
-  let sync: MeasuredSync;
-  let fireAt: number;
-  if (openNow) {
-    // „Jetzt anmelden“ (AC-26): offen ohne „ab …“-Zeitstempel, Button aktiv → PREFLIGHT → FIRING sofort.
-    if (!step({ type: "fireNow", opensAt: snapshot.opensAt, buttonActive: true, conflicts })) {
-      return done();
-    }
-    sync = await clockService.current();
-    if (!step({ type: "preflightOk" })) {
-      return done();
-    }
-    fireAt = clock.now();
-  } else {
-    if (opensAt === null || !step({ type: "arm", conflicts })) {
-      return done();
-    }
-    // 2. Zeitplan auf der Engine-Uhr (P-009): LPIS-Zeit − Offset.
-    sync = await clockService.measure();
-    const engineAt = (lpis: number) => lpis - sync.offset;
-    await clock.sleepUntil(engineAt(opensAt - timeline.preflightBefore));
-    if (!step({ type: "preflightDue" }) || !(await preflight(opensAt))) {
-      return done();
-    }
-    if (!step({ type: "preflightOk" })) {
-      return done();
-    }
-    // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle und Öffnungszeit prüfen (04 §9).
-    const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
-    for (let next = clock.now() + timeline.keepaliveEvery; next < finalSyncAt(); next += timeline.keepaliveEvery) {
-      await clock.sleepUntil(next);
-      const kept = await page.loadAndScan(url);
-      if (kept.ok && kept.value.kind === "LOGGED_OUT") {
-        if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
-          return done();
+    let sync: MeasuredSync;
+    let fireAt: number;
+    if (openNow) {
+      // „Jetzt anmelden“ (AC-26): offen ohne „ab …“-Zeitstempel, Button aktiv → PREFLIGHT → FIRING sofort.
+      if (!step({ type: "fireNow", opensAt: snapshot.opensAt, buttonActive: true, conflicts })) {
+        return;
+      }
+      sync = await clockService.current();
+      if (!step({ type: "preflightOk" })) {
+        return;
+      }
+      fireAt = clock.now();
+    } else {
+      if (opensAt === null || !step({ type: "arm", conflicts })) {
+        return;
+      }
+      // 2. Zeitplan auf der Engine-Uhr (P-009): LPIS-Zeit − Offset.
+      sync = await clockService.measure();
+      const engineAt = (lpis: number) => lpis - sync.offset;
+      await clock.sleepUntil(engineAt(opensAt - timeline.preflightBefore));
+      if (!step({ type: "preflightDue" }) || !(await preflight(opensAt))) {
+        return;
+      }
+      if (!step({ type: "preflightOk" })) {
+        return;
+      }
+      // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle und Öffnungszeit prüfen (04 §9).
+      const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
+      for (let next = clock.now() + timeline.keepaliveEvery; next < finalSyncAt(); next += timeline.keepaliveEvery) {
+        await clock.sleepUntil(next);
+        const kept = await page.loadAndScan(url);
+        if (kept.ok && kept.value.kind === "LOGGED_OUT") {
+          if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
+            return;
+          }
         }
       }
-    }
-    // 4. FINAL_SYNC: Uhr neu messen, fireAt neu berechnen, letzter Reload mit Session-Prüfung.
-    await clock.sleepUntil(finalSyncAt());
-    if (!step({ type: "finalSyncDue" })) {
-      return done();
-    }
-    sync = await clockService.measure();
-    const last = await page.loadAndScan(url);
-    if (last.ok && last.value.kind === "LOGGED_OUT") {
-      if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" }) || !step({ type: "finalSyncDue" })) {
-        return done();
+      // 4. FINAL_SYNC: Uhr neu messen, fireAt neu berechnen, letzter Reload mit Session-Prüfung.
+      await clock.sleepUntil(finalSyncAt());
+      if (!step({ type: "finalSyncDue" })) {
+        return;
+      }
+      sync = await clockService.measure();
+      const last = await page.loadAndScan(url);
+      if (last.ok && last.value.kind === "LOGGED_OUT") {
+        if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" }) || !step({ type: "finalSyncDue" })) {
+          return;
+        }
+      }
+      fireAt = clockService.fireAt(opensAt, sync, url);
+      if (!step({ type: "fireDue" })) {
+        return;
       }
     }
-    fireAt = clockService.fireAt(opensAt, sync, url);
-    if (!step({ type: "fireDue" })) {
-      return done();
-    }
-  }
 
-  // 5. FIRING: Feuer-Schleife; ausgeloggt → Erholung und weiter mit derselben Frist (S14–S16).
-  for (;;) {
-    fire = await runFireLoop(
-      { url, groups: spec.groups, fireAt, waitlist: spec.waitlist, clockWarnings: sync.warnings },
-      page, clock, (deadline) => clockService.waitPrecisely(deadline), logger,
-    );
-    if (fire.result.kind !== "LOGGED_OUT" || clock.now() >= fireAt + engineConfig.giveUpAfter) {
-      break;
+    // 5. FIRING: Feuer-Schleife; ausgeloggt → Erholung und weiter mit derselben Frist (S14–S16).
+    for (;;) {
+      fire = await runFireLoop(
+        { url, groups: spec.groups, fireAt: fireAt + (deps.fireOffset ?? 0), waitlist: spec.waitlist, clockWarnings: sync.warnings },
+        page, clock, (deadline) => clockService.waitPrecisely(deadline), logger,
+      );
+      if (fire.result.kind !== "LOGGED_OUT" || clock.now() >= fireAt + engineConfig.giveUpAfter) {
+        break;
+      }
+      if (!(await recover("login"))) {
+        return;
+      }
     }
-    if (!(await recover("login"))) {
-      return done();
+    if (fire.result.kind === "CLICK_REFUSED") {
+      logger?.log("job.click-refused", { lv: fire.result.lv, reason: fire.result.reason });
+      notify("alarm", "job.click-refused");
     }
-  }
-  if (fire.result.kind === "CLICK_REFUSED") {
-    logger?.log("job.click-refused", { lv: fire.result.lv, reason: fire.result.reason });
-    notify("alarm", "job.click-refused");
-  }
-  const { outcome, lv, alert } = outcomeOf(fire);
-  step({ type: "finished", outcome, lv, alert });
+    const { outcome, lv, alert } = outcomeOf(fire);
+    step({ type: "finished", outcome, lv, alert });
+    try {
+      deps.sink?.report({ kind: "job-finished", jobId: spec.id, outcome, lv, alert, clockWarnings: fire.clockWarnings });
+    } catch (error) {
+      logger?.log("job.sink-failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
   try {
-    deps.sink?.report({ kind: "job-finished", jobId: spec.id, outcome, lv, alert, clockWarnings: fire.clockWarnings });
+    await body();
   } catch (error) {
-    logger?.log("job.sink-failed", { error: error instanceof Error ? error.message : String(error) });
+    const details = error instanceof Error ? error.message : String(error);
+    logger?.log("job.exception", { details });
+    if (!step({ type: "problem", reason: "exception", details })) {
+      notify("alarm", "job.attention.exception");
+    }
   }
   return done();
 }

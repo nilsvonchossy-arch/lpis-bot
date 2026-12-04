@@ -58,7 +58,6 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
   }
 
   const reader = createCourseReader();
-  const jobHeaders = { "x-fake-job": job.id, "x-fake-tab": job.tab };
   let beforeClick: (() => Promise<void>) | null = null;
 
   class HttpPage implements PageAdapter {
@@ -70,6 +69,8 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
     private token: string | null = null;
     private current: PageSnapshot | null = null;
     private lastClicked: number | null = null;
+
+    constructor(private readonly headers: Record<string, string>) {}
 
     loadAndScan(url: string) {
       return this.exclusive(async () => {
@@ -129,7 +130,7 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
     }
 
     private async show(url: string, method = "GET", body = "") {
-      const response = await navigate(url, method, body, jobHeaders);
+      const response = await navigate(url, method, body, this.headers);
       this.url = response.url;
       this.root = parseHtml(response.body);
       this.token = null;
@@ -195,10 +196,16 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
   const sink = { report: (notice: EngineNotice) => notices.push(notice) };
   const session = new SessionManager(sessionPort, sink, logger);
   const clockService = new ClockService(clock, transport, clockProbeFor(`${origin}/`), [], logger, sink);
-  const page = new HttpPage();
+  const page = new HttpPage({ "x-fake-job": job.id, "x-fake-tab": job.tab });
+  let tabs = 0;
 
   return {
     clock, fake, page, session, clockService, notices, events, logger, sink, navigate,
+    /** Neuer Tab für einen Auftrag (eigene Kennungen für den Sanftheitszähler). */
+    newPage(jobId: string): PageAdapter {
+      tabs += 1;
+      return new HttpPage({ "x-fake-job": jobId, "x-fake-tab": `${jobId}-tab-${tabs}` });
+    },
     /** Einmaliger Eingriff unmittelbar vor dem nächsten Klick (z. B. Fremd-Login, S16). */
     beforeNextClick(hook: () => Promise<void>) {
       beforeClick = hook;
