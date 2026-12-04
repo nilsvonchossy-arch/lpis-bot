@@ -44,18 +44,28 @@ class OpeningGate {
   private closed = false;
   private wake: (() => void) | null = null;
 
+  private started = false;
+
   constructor(private readonly deps: FireGateDeps, private readonly opensAt: Opening, fireAt: number) {
     this.deadline = fireAt;
-    void this.run();
+  }
+
+  /** Startet das zeitgesteuerte Warten; erst nach dem ersten Beitritt (sonst sähe eine springende Uhr ihn als verspätet). */
+  start(): void {
+    if (!this.started) {
+      this.started = true;
+      void this.run();
+    }
   }
 
   /**
-   * Nimmt einen Teilnehmer auf; null, wenn die Anmeldung schon geschlossen ist. Geschlossen wird, wenn der Wartepunkt
-   * bei Frist − spinLead aufwacht, nicht nach `now()`: Eine Uhr, die beim Schlafen springt (Tests), schlösse sonst schon
-   * beim ersten Beitritt.
+   * Nimmt einen Teilnehmer auf; null, wenn die Anmeldung geschlossen ist. GP3 (LB-W1-GP1): Annahmeschluss doppelt,
+   * über das Flag beim Aufwachen und über eine monotone Zeitprobe am Beitritt. Ist Frist − spinLead (eigene oder
+   * gemeinsame, die kleinere) schon erreicht, die Fortsetzung des Schlafs aber noch nicht zugestellt, gilt der
+   * Beitritt als verspätet: Er verschiebt keine gemeinsame Frist und feuert einzeln (`fire.late-join`).
    */
   admit(rank: number, fireAt: number): Promise<FireRelease> | null {
-    if (this.closed) {
+    if (this.closed || this.deps.clock.now() >= Math.min(this.deadline, fireAt) - clockConfig.spinLead) {
       return null;
     }
     const release = new Promise<FireRelease>((resolve, reject) => {
@@ -136,6 +146,7 @@ export class FireGates {
       this.gates.set(opensAt, gate);
     }
     const admitted = gate.admit(rank, fireAt);
+    gate.start();
     if (admitted) {
       return admitted;
     }

@@ -226,6 +226,24 @@ describe("FireGate: gemeinsamer Wartepunkt je Öffnung (D-109, AC-10)", () => {
     expect((await settled).map((r) => r.status)).toEqual(["rejected", "rejected"]);
   });
 
+  test("GP3: Zeitgrenze überschritten, Schlaf-Fortsetzung noch nicht zugestellt → Beitritt verspätet, verschiebt keine Frist", async () => {
+    const sim = new SimLoop(0);
+    const { waitPrecisely, stats } = precise(sim);
+    const { events, logger } = recorder();
+    const gates = new FireGates({ clock: sim, waitPrecisely, logger });
+    const first = gates.join(0, exactInstant(1100), 1099.9);
+    // Getrennte Steuerung: Die Uhr läuft über Frist − spinLead, der Timer des Wartepunkts ist noch nicht zugestellt.
+    sim.block(1099.9 - clockConfig.spinLead - sim.time + 0.001);
+    const late = gates.join(1, exactInstant(1100), 1099.85);
+    const done = Promise.all([first, late]);
+    await sim.drain();
+    const [shared, single] = await done;
+    expect(shared).toMatchObject({ shared: true, deadline: 1099.9, rank: 0 });
+    expect(single).toMatchObject({ shared: false, deadline: 1099.85, rank: 1 });
+    expect(events.map(({ event }) => event)).toContain("fire.late-join");
+    expect(stats.spins).toBe(1);
+  });
+
   test("ungültige Frist wird abgelehnt", async () => {
     const gates = new FireGates({ clock: new SimLoop(), waitPrecisely: async () => 0 });
     await expect(gates.join(0, exactInstant(1100), Number.NaN)).rejects.toThrow(RangeError);

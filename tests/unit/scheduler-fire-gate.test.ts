@@ -20,7 +20,11 @@ describe("Scheduler: FireGate je Öffnung durchgereicht (D-109, LB-40)", () => {
   test("jeder Auftrag bekommt eine FireGate-Sicht; Freigabe in der Reihenfolge von add, auch bei umgekehrtem Beitritt", async () => {
     captured.length = 0;
     let time = 1000;
-    const clock = { now: () => (time += 0.00001), sleepUntil: async (deadline: number) => { time = Math.max(time, deadline); } };
+    // Timer werden als Makrotask zugestellt (nicht synchron beim Aufruf): sonst gälte jeder zweite Beitritt als verspätet (GP3).
+    const clock = {
+      now: () => (time += 0.00001),
+      sleepUntil: (deadline: number) => new Promise<void>((resolve) => setImmediate(() => { time = Math.max(time, deadline); resolve(); })),
+    };
     const spins: number[] = [];
     const events: string[] = [];
     const logger: Logger = { log: (event) => void events.push(event) };
