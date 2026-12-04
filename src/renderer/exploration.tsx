@@ -9,7 +9,6 @@ const seconds = new Intl.NumberFormat("de-AT", { style: "unit", unit: "second", 
 
 export function Exploration({ bridge }: { readonly bridge: ExplorationBridge }) {
   const [state, setState] = useState<ExplorationState>();
-  const [names, setNames] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [idleRemainingMs, setIdleRemainingMs] = useState<number | null>(null);
@@ -36,9 +35,6 @@ export function Exploration({ bridge }: { readonly bridge: ExplorationBridge }) 
     setFailed(false);
     try {
       setState(await bridge.run(command));
-      if (command.action === "login") {
-        setNames("");
-      }
     } catch {
       setFailed(true);
     } finally {
@@ -50,10 +46,8 @@ export function Exploration({ bridge }: { readonly bridge: ExplorationBridge }) 
     <section className="exploration">
       <h1>{copy.title}</h1>
       <p>{copy.description}</p>
-      <label htmlFor="exploration-names">{copy.names}</label>
-      <textarea id="exploration-names" rows={3} value={names} onChange={(event) => setNames(event.target.value)} />
       <div className="exploration-actions">
-        <button type="button" disabled={busy} onClick={() => void run({ action: "login", names: names.split("\n") })}>
+        <button type="button" disabled={busy} onClick={() => void run({ action: "login" })}>
           {copy.login}
         </button>
         <button type="button" disabled={busy || !state?.canProbeRestart} onClick={() => void run({ action: "restart" })}>

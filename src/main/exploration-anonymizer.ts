@@ -1,6 +1,8 @@
 import { classify } from "../core/lpis/classify.js";
 import type { AlertObservation, ProbeObservation, ProbeResult } from "../shared/exploration.js";
-import { isKnownExplorationHost } from "./exploration-policy.js";
+import type { HostClass } from "../shared/exploration-schema.js";
+import { isMicrosoftAssetHost, isMicrosoftLoginHost } from "../shared/navigation-allowlist.js";
+import { isKnownExplorationHost, lpisEntry } from "./exploration-policy.js";
 
 const email = /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(?:@|%40|&#0*64;|&#x0*40;)[\p{L}\p{N}.-]+\.[\p{L}]{2,}/giu;
 const studentId = /(?<![\p{L}\p{N}])h?\d{7,8}(?![\p{L}\p{N}])/giu;
@@ -103,6 +105,22 @@ export function observeProbe(
     durationMs: Math.max(0, Math.round(durationMs)),
     sessionPathChanged: previousPath !== undefined && currentPath !== undefined && previousPath !== currentPath,
   };
+}
+
+/**
+ * Hostklasse für den Export v3 (D-093): Der Hostname selbst wird nie gespeichert. Die WU-Einstiegs- und Auth-Hosts
+ * spiegeln exploration-policy.ts (dort nicht exportiert, nur lesend genutzt); jeder andere *.wu.ac.at-Host, auch ein
+ * Diensthost mit LV-Nummer, ist `wu-other`.
+ */
+export function hostClass(hostname: string): HostClass {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (host === new URL(lpisEntry).hostname) return "lpis";
+  if (host === "short.wu.ac.at" || host === "bach.wu.ac.at") return "wu-entry";
+  if (host === "bach-id.wu.ac.at") return "wu-auth";
+  if (host === "wu.ac.at" || host.endsWith(".wu.ac.at")) return "wu-other";
+  if (isMicrosoftLoginHost(host)) return "microsoft-login";
+  if (isMicrosoftAssetHost(host)) return "microsoft-asset";
+  return "other";
 }
 
 export function observeAlert(alert: string): AlertObservation {

@@ -117,7 +117,8 @@ export function createStructureCollector(vocab: Vocabulary, limit: Limits): { co
       }
       if (hasClass(node, "b3k_alert_content")) {
         const alert = textOf(node).trim();
-        if (alert && alertTexts.length < limit.alerts) alertTexts.push(alert);
+        // Eine Meldung über der Grenze zeigt main als alertsTruncated an (A1).
+        if (alert && alertTexts.length <= limit.alerts) alertTexts.push(alert);
       }
       const action = inAction || isForm || (name === "td" && hasClass(node, "action"));
       if (name === "a" && node.hasAttribute("href") && !action) {

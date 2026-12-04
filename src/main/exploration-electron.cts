@@ -5,11 +5,11 @@ import {
   app, BrowserWindow, dialog, ipcMain, net, session, WebContentsView,
   type IncomingMessage, type IpcMainInvokeEvent, type Session,
 } from "electron";
-import { inspectionScript, inspectionWithObservationsScript, type Inspection, type InspectionWithObservations } from "../core/lpis/exploration-dom.js";
-import { beginProjectionExport, endProjectionExport } from "../core/lpis/exploration-projection.js";
+import { structureScript, type CollectedPage } from "../core/lpis/exploration-structure.js";
 import { texts } from "../renderer/texte.js";
-import type { ExplorationCommand, ExplorationPage, ExplorationReport, ExplorationState, PageObservations, PageResult, Probe, ProbeResult } from "../shared/exploration.js";
-import { anonymizeHost, anonymizeLoginUrl, maskHostNumbers, observeAlert, observeProbe } from "./exploration-anonymizer.js";
+import type { ExplorationCommand, ExplorationState, Probe, ProbeResult } from "../shared/exploration.js";
+import { emptyExport, limits, parseExport, saturate, type ExplorationExportV3, type HostClass } from "../shared/exploration-schema.js";
+import { hostClass, observeProbe } from "./exploration-anonymizer.js";
 import { canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, lpisEntry } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -19,116 +19,76 @@ const config = {
   maxHtmlBytes: 2 * 1024 * 1024,
   partition: "persist:wu-erkundung",
   channel: "exploration:run",
-  maxReportEntries: 256,
 };
 
-const emptyReport: ExplorationReport = { schemaVersion: 2, snapshots: [], pages: [], probes: {}, hosts: [], loginUrls: [], observations: [] };
 type GuardEvent = { url: string; preventDefault(): void };
 interface Checkpoint {
-  readonly report: ExplorationReport;
+  readonly report: ExplorationExportV3;
   readonly loginAtMs?: number;
   readonly lastPathDigest?: string;
 }
-
-type StoredCheckpoint = Omit<Checkpoint, "report"> & { readonly report: Record<string, unknown> };
-const pageKinds = ["plan", "course", "exam", "number-entry"] as const satisfies readonly ExplorationPage[];
-const pageResults = ["captured", "not-found", "blocked", "unavailable"] as const satisfies readonly PageResult[];
-const probeKinds = ["restart", "silent", "idle"] as const satisfies readonly Probe[];
-const probeResults = ["direct", "silent", "manual-required", "expired", "unavailable"] as const satisfies readonly ProbeResult[];
+interface LoadedCheckpoint extends Partial<Checkpoint> {
+  /** F6: alter (v1/v2) oder ungültiger Zwischenstand, verworfen und gelöscht. */
+  readonly discarded: boolean;
+}
 
 const object = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
-const array = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
-const allowed = <T,>(value: unknown, values: readonly T[]): value is T => values.some((entry) => entry === value);
 const nonnegative = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
-async function loadCheckpoint(filename: string): Promise<StoredCheckpoint> {
+/** Fehler des Schemas vor dem Schreiben (A2): Es wird nichts geschrieben, der Schritt meldet „fehlgeschlagen“ (L5). */
+class ExportRejected extends Error {}
+
+/**
+ * Lädt nur einen gültigen Zwischenstand v3. Alles andere (v1/v2 mit HTML, beschädigt, fremde Felder) wird nicht gelesen
+ * oder umgerechnet, sondern sofort gelöscht (F6), weil es Seiten-HTML mit Personenbezug enthalten kann.
+ */
+async function loadCheckpoint(filename: string): Promise<LoadedCheckpoint> {
+  let raw: string;
   try {
-    const stored = object(JSON.parse(await readFile(filename, "utf8")));
-    const report = object(stored.report);
-    if (report.schemaVersion === 2) {
-      return {
-        report,
-        loginAtMs: nonnegative(stored.loginAtMs) ? stored.loginAtMs : undefined,
-        lastPathDigest: typeof stored.lastPathDigest === "string" && /^[a-f\d]{64}$/.test(stored.lastPathDigest)
-          ? stored.lastPathDigest : undefined,
-      };
-    }
-    if (stored.schemaVersion === 1) return { report: stored };
-    throw new Error("Invalid exploration report");
+    raw = await readFile(filename, "utf8");
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return { report: {} };
-    }
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return { discarded: false };
     throw error;
   }
+  let stored: Record<string, unknown> = {};
+  try {
+    stored = object(JSON.parse(raw));
+  } catch {
+    // Beschädigt: wie ein alter Stand verwerfen.
+  }
+  const report = parseExport(stored.report);
+  if (!report.ok) {
+    await rm(filename, { force: true });
+    return { discarded: true };
+  }
+  return {
+    discarded: false,
+    report: report.value,
+    loginAtMs: nonnegative(stored.loginAtMs) ? stored.loginAtMs : undefined,
+    lastPathDigest: typeof stored.lastPathDigest === "string" && /^[a-f\d]{64}$/.test(stored.lastPathDigest)
+      ? stored.lastPathDigest : undefined,
+  };
 }
 
-async function sanitizeStoredReport(stored: Record<string, unknown>, inspect: ReadTransport["inspect"]): Promise<ExplorationReport> {
-  const snapshots: ExplorationReport["snapshots"][number][] = [];
-  const indices = new Map<number, number>();
-  for (const [index, raw] of array(stored.snapshots).entries()) {
-    const { page, html } = object(raw);
-    if (!allowed(page, pageKinds) || typeof html !== "string") continue;
-    const projected = await inspect(html);
-    if (projected.html === null) continue;
-    indices.set(index, snapshots.length);
-    snapshots.push({ page, html: projected.html });
-  }
-  const pages = array(stored.pages).flatMap((raw) => {
-    const { page, result } = object(raw);
-    return allowed(page, pageKinds) && allowed(result, pageResults) ? [{ page, result }] : [];
-  });
-  const hosts = array(stored.hosts).flatMap((raw) => {
-    const { host, allowed: permit } = object(raw);
-    return typeof host === "string" && typeof permit === "boolean" ? [{ host, allowed: permit }] : [];
-  });
-  const probes: Partial<Record<Probe, ExplorationReport["probes"][Probe]>> = {};
-  const observations: PageObservations[] = [];
-  if (stored.schemaVersion === 2) {
-    const savedProbes = object(stored.probes);
-    for (const probe of probeKinds) {
-      const { result, minutesSinceLogin, durationMs, sessionPathChanged } = object(savedProbes[probe]);
-      if (allowed(result, probeResults) && nonnegative(minutesSinceLogin) && nonnegative(durationMs) && typeof sessionPathChanged === "boolean") {
-        probes[probe] = { result, minutesSinceLogin, durationMs, sessionPathChanged };
-      }
-    }
-    for (const raw of array(stored.observations)) {
-      const entry = object(raw);
-      const snapshotIndex = typeof entry.snapshotIndex === "number" ? indices.get(entry.snapshotIndex) : undefined;
-      if (snapshotIndex === undefined) continue;
-      const alerts: PageObservations["alerts"][number][] = [];
-      for (const alert of array(entry.alerts)) {
-        const { category, ruleId } = object(alert);
-        if (category === "WAITLISTED" && ruleId === "alert-waitlist") {
-          alerts.push({ category, ruleId });
-        }
-        if (category === "UNCLEAR" && ruleId === "alert-insufficient-evidence") {
-          alerts.push({ category, ruleId });
-        }
-      }
-      const actionCells = array(entry.actionCells).filter(Array.isArray).map((cell: readonly unknown[]) => cell.flatMap((rawToken) => {
-        const { token, element } = object(rawToken);
-        return allowed(token, ["abmeld", "austrag", "wldel"] as const) && allowed(element, ["text", "span"] as const) ? [{ token, element }] : [];
-      }));
-      observations.push({ snapshotIndex, alerts, actionCells });
-    }
-  }
-  const loginUrls = stored.schemaVersion === 2 ? array(stored.loginUrls).filter((value): value is string => typeof value === "string") : [];
-  return { schemaVersion: 2, snapshots, pages, probes, hosts, loginUrls, observations };
-}
-
-async function saveJson(filename: string, value: ExplorationReport | Checkpoint): Promise<void> {
+/** Schreibt Export oder Zwischenstand nur nach erfolgreicher Prüfung und nur die geprüfte Kopie (A2). */
+async function saveJson(filename: string, value: ExplorationExportV3 | Checkpoint): Promise<void> {
+  const report = parseExport("schemaVersion" in value ? value : value.report);
+  if (!report.ok) throw new ExportRejected();
+  const content: ExplorationExportV3 | Checkpoint = "schemaVersion" in value
+    ? report.value
+    : { report: report.value, loginAtMs: value.loginAtMs, lastPathDigest: value.lastPathDigest };
   const temporary = `${filename}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    await writeFile(temporary, `${JSON.stringify(content, null, 2)}\n`, { flag: "wx", mode: 0o600 });
     await rename(temporary, filename);
   } finally {
     await rm(temporary, { force: true });
   }
 }
 
-function commandFrom(value: unknown): ExplorationCommand | undefined {
+/** Prüft einen IPC-Befehl. Eine `names`-Nutzlast aus älteren Oberflächen wird sofort verworfen (F3), nie kopiert. */
+export function commandFrom(value: unknown): ExplorationCommand | undefined {
   if (typeof value !== "object" || value === null || !("action" in value)) {
     return undefined;
   }
@@ -140,10 +100,7 @@ function commandFrom(value: unknown): ExplorationCommand | undefined {
     case "idle":
       return { action: value.action };
     case "login":
-      if ("names" in value && Array.isArray(value.names) && value.names.length <= 40 &&
-        value.names.every((name: unknown) => typeof name === "string" && name.length <= 160)) {
-        return { action: "login", names: value.names };
-      }
+      return { action: "login" };
   }
 }
 
@@ -203,7 +160,8 @@ export function attachExploration(window: BrowserWindow): void {
 
   const reportPath = join(app.getPath("userData"), "erkundung-zwischenstand.json");
   const loaded = loadCheckpoint(reportPath);
-  let report = emptyReport;
+  let report: ExplorationExportV3 = emptyExport;
+  let discardedCheckpoint = false;
   let loginAtMs: number | undefined;
   let lastPathDigest: string | undefined;
   let pendingRead: string | undefined;
@@ -213,29 +171,32 @@ export function attachExploration(window: BrowserWindow): void {
   let busy = false;
   let canProbeRestart = false;
   let invalidReport = false;
-  const hosts = new Map<string, ExplorationReport["hosts"][number]>();
-  const loginUrls = new Set<string>();
-  const unmappedHostLabels = new Map<string, number>();
-  let projectedIds = new Map<string, string>();
+  // Nur Hostklassen und Zähler, nie Hostnamen oder URLs (D-093).
+  const network = new Map<string, { hostClass: HostClass; allowed: boolean; count: number }>();
+  let loginSteps = 0;
+  const loginClasses: HostClass[] = [];
+  let loginTruncated = false;
 
   const pathDigest = (root: string) => createHash("sha256").update(new URL(root).pathname).digest("hex");
 
-  function recordLoginUrl(value: string): void {
-    const sanitized = anonymizeLoginUrl(value);
-    if (sanitized && loginUrls.size < config.maxReportEntries) loginUrls.add(sanitized);
+  function recordLoginStep(value: string): void {
+    const hostname = URL.parse(value)?.hostname;
+    if (!hostname) return;
+    loginSteps = Math.min(loginSteps + 1, limits.count);
+    if (loginClasses.length < limits.loginSteps) loginClasses.push(hostClass(hostname));
+    else loginTruncated = true;
   }
 
-  function rememberHost(hostname: string, allowed: boolean): void {
-    const host = anonymizeHost(hostname);
-    if (hosts.size < config.maxReportEntries) {
-      hosts.set(`${host}:${allowed}`, { host, allowed });
-    }
+  function rememberHost(kind: HostClass, allowed: boolean, count = 1): void {
+    const key = `${kind}:${allowed}`;
+    const previous = network.get(key)?.count ?? 0;
+    network.set(key, { hostClass: kind, allowed, count: Math.min(previous + count, limits.count) });
   }
 
   function recordHost(value: string, allowed: boolean): void {
     const hostname = URL.parse(value)?.hostname;
     if (hostname) {
-      rememberHost(hostname, allowed);
+      rememberHost(hostClass(hostname), allowed);
     }
   }
 
@@ -250,7 +211,7 @@ export function attachExploration(window: BrowserWindow): void {
     const login = loginRequest && canLoadLoginRequest(details.url, details.method, details.resourceType);
     recordHost(details.url, read || login);
     if (loginRequest && (details.resourceType === "mainFrame" || details.resourceType === "subFrame")) {
-      recordLoginUrl(details.url);
+      recordLoginStep(details.url);
     }
     decide({ cancel: !read && !login });
   });
@@ -268,76 +229,50 @@ export function attachExploration(window: BrowserWindow): void {
         pendingRead = undefined;
       }
     },
-    async inspect(html) {
-      // Fremd-HTML bleibt im inerten Template des lokalen App-Fensters.
-      const result: Inspection = await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: inspectionScript(html) }]);
+    async collect(html) {
+      // Fremd-HTML bleibt im inerten Template des lokalen App-Fensters; das Ergebnis prüft der Rundgang (A2).
+      const result: CollectedPage = await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: structureScript(html) }]);
       return result;
     },
   };
 
-  async function withProjectionExport<T>(work: () => Promise<T>): Promise<T> {
-    await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: beginProjectionExport }]);
-    try {
-      return await work();
-    } finally {
-      const entries: readonly (readonly [string, string])[] | undefined =
-        await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: endProjectionExport }]);
-      projectedIds = new Map(Array.isArray(entries) ? entries : []);
+  const ready = loaded.then((checkpoint) => {
+    discardedCheckpoint = checkpoint.discarded;
+    if (checkpoint.report) {
+      report = checkpoint.report;
+      for (const { hostClass: kind, allowed, count } of checkpoint.report.network) rememberHost(kind, allowed, count);
+      loginSteps = checkpoint.report.login.steps;
+      loginClasses.push(...checkpoint.report.login.hostClasses);
+      loginTruncated = checkpoint.report.login.truncated;
     }
-  }
-
-  const ready = loaded.then(async (checkpoint) => {
-    const sanitize = () => sanitizeStoredReport(checkpoint.report, transport.inspect);
-    const stored = array(checkpoint.report.snapshots).length ? await withProjectionExport(sanitize) : await sanitize();
-    for (const { host, allowed } of stored.hosts) {
-      rememberHost(host, allowed);
-    }
-    for (const url of stored.loginUrls) recordLoginUrl(url);
     loginAtMs = checkpoint.loginAtMs;
     lastPathDigest = checkpoint.lastPathDigest;
-    report = stored;
-    report = reportForExport();
     canProbeRestart = loginAtMs !== undefined;
-    if (Object.hasOwn(checkpoint.report, "schemaVersion") && JSON.stringify(checkpoint.report) !== JSON.stringify(report)) {
-      await saveJson(reportPath, { report, loginAtMs, lastPathDigest });
-    }
   }).catch(() => { invalidReport = true; });
 
-  function reportForExport(): ExplorationReport {
-    const mask = maskHostNumbers(projectedIds, unmappedHostLabels);
-    const safeHosts = [...hosts.values()].map(({ host, allowed }) => ({ host: anonymizeHost(host, mask), allowed }));
-    const safeUrls = [...loginUrls].flatMap((url) => anonymizeLoginUrl(url, mask) ?? []);
+  function reportForExport(): ExplorationExportV3 {
     return {
-      schemaVersion: 2, snapshots: report.snapshots, pages: report.pages, probes: report.probes,
-      observations: report.observations, hosts: safeHosts, loginUrls: safeUrls,
+      schemaVersion: 3, pages: report.pages, structures: report.structures, rejectedStructures: report.rejectedStructures,
+      probes: report.probes, network: [...network.values()],
+      login: { steps: loginSteps, hostClasses: [...loginClasses], truncated: loginTruncated },
     };
   }
 
-  async function collectTour(root: string, names: readonly string[]): Promise<void> {
-    const observations: PageObservations[] = [];
-    const tour = await withProjectionExport(() => runReadOnlyTour(root, names, {
-      ...transport,
-      async inspect(html) {
-        const inspection: InspectionWithObservations = await window.webContents.executeJavaScriptInIsolatedWorld(
-          1001, [{ code: inspectionWithObservationsScript(html) }],
-        );
-        if (inspection.html) {
-          observations.push({
-            snapshotIndex: observations.length,
-            alerts: inspection.alerts.map(observeAlert),
-            actionCells: inspection.actionCells,
-          });
-        }
-        return inspection;
-      },
-    }));
-    report = { ...report, ...tour, probes: {}, observations: tour.snapshots.length ? observations : [] };
+  async function collectTour(root: string): Promise<void> {
+    const tour = await runReadOnlyTour(root, transport);
+    report = { ...report, ...tour, probes: {} };
   }
 
   function recordProbe(probe: Probe, result: ProbeResult, start: number, root?: string): void {
     if (loginAtMs === undefined) return;
     const digest = root === undefined ? undefined : pathDigest(root);
-    const observation = observeProbe(result, loginAtMs, performance.timeOrigin + start, performance.now() - start, lastPathDigest, digest);
+    const measured = observeProbe(result, loginAtMs, performance.timeOrigin + start, performance.now() - start, lastPathDigest, digest);
+    // F7: ganzzahlig und gesättigt (A1); Werte außerhalb des Bereichs werden nicht verworfen.
+    const observation = {
+      ...measured,
+      minutesSinceLogin: saturate(measured.minutesSinceLogin, 0, limits.probeMinutes),
+      durationMs: saturate(measured.durationMs, 0, limits.probeDurationMs, limits.probeDurationStep),
+    };
     lastPathDigest = digest ?? lastPathDigest;
     report = { ...report, probes: { ...report.probes, [probe]: observation } };
   }
@@ -365,13 +300,13 @@ export function attachExploration(window: BrowserWindow): void {
       const guard = (event: GuardEvent) => {
         if (!canNavigateLogin(event.url)) {
           recordHost(event.url, false);
-          recordLoginUrl(event.url);
+          recordLoginStep(event.url);
           event.preventDefault();
         }
       };
       contents.setWindowOpenHandler(({ url }: { url: string }) => {
         recordHost(url, false);
-        recordLoginUrl(url);
+        recordLoginStep(url);
         return { action: "deny" };
       });
       contents.on("will-frame-navigate", guard);
@@ -404,9 +339,10 @@ export function attachExploration(window: BrowserWindow): void {
 
   function state(result?: ExplorationState["result"]): ExplorationState {
     return {
-      pages: report.pages, probes: report.probes, hasReport: report.pages.length > 0 || hosts.size > 0,
+      pages: report.pages, probes: report.probes, hasReport: report.pages.length > 0 || network.size > 0,
       canProbeRestart, canProbeSilent: loginAtMs !== undefined,
       idleRemainingMs: idleStart === null ? null : Math.max(0, config.idleWaitMs - (performance.now() - idleStart)), result,
+      ...(discardedCheckpoint ? { notice: "checkpoint-discarded" as const } : {}),
     };
   }
 
@@ -435,7 +371,8 @@ export function attachExploration(window: BrowserWindow): void {
             if (sessionRoot) {
               loginAtMs = performance.timeOrigin + performance.now();
               lastPathDigest = pathDigest(sessionRoot);
-              await collectTour(sessionRoot, command.names);
+              await collectTour(sessionRoot);
+              discardedCheckpoint = false;
               canProbeRestart = false;
               idleStart = performance.now();
             } else {
@@ -453,11 +390,11 @@ export function attachExploration(window: BrowserWindow): void {
             const probe = await probeSession({
               ...transport,
               async request(request) {
-                recordLoginUrl(request.url);
+                recordLoginStep(request.url);
                 const response = await transport.request(request);
                 if (response.location) {
                   const redirect = URL.parse(response.location, request.url);
-                  if (redirect) recordLoginUrl(redirect.href);
+                  if (redirect) recordLoginStep(redirect.href);
                 }
                 return response;
               },
