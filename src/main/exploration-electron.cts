@@ -151,6 +151,55 @@ function get(browser: Session, url: string): Promise<ReadResponse> {
   });
 }
 
+const lpisOrigin = new URL(lpisEntry).origin;
+
+/**
+ * E1 (PR-08c): Host-Schranke im Lese-Zweig selbst, nicht nur beim Aufrufer. Gelesen werden darf nur der
+ * LPIS-Ursprung oder ein Login-Ziel nach exploration-policy (canNavigateLogin); https, ohne Port und Zugangsdaten.
+ */
+export function canReadHost(value: string): boolean {
+  const url = URL.parse(value);
+  if (!url || url.protocol !== "https:" || url.port || url.username || url.password) return false;
+  return url.origin === lpisOrigin || canNavigateLogin(value);
+}
+
+interface RequestDetails {
+  readonly url: string;
+  readonly method: string;
+  readonly webContentsId?: number;
+}
+
+/**
+ * Lese-Transport und die Entscheidung des Netzfilters für seinen Zweig. Eine Anfrage gilt nur als Lesezugriff, wenn
+ * genau sie gerade vom Transport kommt (GET, ohne Fenster) und ihr Host die Schranke besteht. Sonst bricht der
+ * Filter sie ab, `get` scheitert und der Aufrufer meldet den Schritt als fehlgeschlagen (L5).
+ */
+export function createReadTransport(browser: Session, window: Pick<BrowserWindow, "webContents">, refused: (url: string) => void) {
+  let pendingRead: string | undefined;
+  const transport: ReadTransport = {
+    async request({ url }) {
+      pendingRead = url;
+      try {
+        const reply = await get(browser, url);
+        if (reply.location && !canNavigateLogin(reply.location)) {
+          refused(reply.location);
+        }
+        return reply;
+      } finally {
+        pendingRead = undefined;
+      }
+    },
+    async collect(html) {
+      // Fremd-HTML bleibt im inerten Template des lokalen App-Fensters; das Ergebnis prüft der Rundgang (A2).
+      const result: CollectedPage = await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: structureScript(html) }]);
+      return result;
+    },
+  };
+  const isRead = (details: RequestDetails) =>
+    pendingRead === details.url && details.method === "GET" && details.webContentsId === undefined && canReadHost(details.url);
+  return { transport, isRead };
+}
+
 export function attachExploration(window: BrowserWindow): void {
   const browser = session.fromPartition(config.partition);
   browser.setUserAgent(chromeUserAgent(browser.getUserAgent()));
@@ -164,7 +213,6 @@ export function attachExploration(window: BrowserWindow): void {
   let discardedCheckpoint = false;
   let loginAtMs: number | undefined;
   let lastPathDigest: string | undefined;
-  let pendingRead: string | undefined;
   let loginContentsId: number | undefined;
   let sessionRoot: string | undefined;
   let idleStart: number | null = null;
@@ -200,13 +248,15 @@ export function attachExploration(window: BrowserWindow): void {
     }
   }
 
+  const { transport, isRead } = createReadTransport(browser, window, (url) => recordHost(url, false));
+
   browser.webRequest.onBeforeRequest((details: {
     url: string;
     method: string;
     webContentsId?: number;
     resourceType: string;
   }, decide: (result: { cancel: boolean }) => void) => {
-    const read = pendingRead === details.url && details.method === "GET" && details.webContentsId === undefined;
+    const read = isRead(details);
     const loginRequest = loginContentsId !== undefined && details.webContentsId === loginContentsId;
     const login = loginRequest && canLoadLoginRequest(details.url, details.method, details.resourceType);
     recordHost(details.url, read || login);
@@ -215,26 +265,6 @@ export function attachExploration(window: BrowserWindow): void {
     }
     decide({ cancel: !read && !login });
   });
-
-  const transport: ReadTransport = {
-    async request({ url }) {
-      pendingRead = url;
-      try {
-        const reply = await get(browser, url);
-        if (reply.location && !canNavigateLogin(reply.location)) {
-          recordHost(reply.location, false);
-        }
-        return reply;
-      } finally {
-        pendingRead = undefined;
-      }
-    },
-    async collect(html) {
-      // Fremd-HTML bleibt im inerten Template des lokalen App-Fensters; das Ergebnis prüft der Rundgang (A2).
-      const result: CollectedPage = await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: structureScript(html) }]);
-      return result;
-    },
-  };
 
   const ready = loaded.then((checkpoint) => {
     discardedCheckpoint = checkpoint.discarded;

@@ -8,7 +8,10 @@ import { build } from "vite";
 import { expect, test, vi } from "vitest";
 import { inspectionWithObservationsScript } from "../../src/core/lpis/exploration-dom.js";
 import type { InspectElement, InspectNode } from "../../src/core/lpis/exploration-projection.js";
-import type { attachExploration as AttachExploration, commandFrom as CommandFrom, saveJson as SaveJson } from "../../src/main/exploration-electron.cjs";
+import type {
+  attachExploration as AttachExploration, canReadHost as CanReadHost, commandFrom as CommandFrom,
+  createReadTransport as CreateReadTransport, saveJson as SaveJson,
+} from "../../src/main/exploration-electron.cjs";
 import type { ExplorationCommand, ExplorationState } from "../../src/shared/exploration.js";
 import { emptyExport, schemaWords, type ExplorationExportV3 } from "../../src/shared/exploration-schema.js";
 
@@ -71,6 +74,8 @@ interface ExplorationModule {
   readonly attachExploration: typeof AttachExploration;
   readonly commandFrom: typeof CommandFrom;
   readonly saveJson: typeof SaveJson;
+  readonly canReadHost: typeof CanReadHost;
+  readonly createReadTransport: typeof CreateReadTransport;
   /** Gebündelter Code des Hauptprozessmoduls (für den Bundle-Test T7). */
   readonly code: string;
 }
@@ -110,7 +115,7 @@ async function loadModule(clock: Pick<Performance, "now" | "timeOrigin"> = perfo
     exports,
     require: (name: string) => name === "electron" ? electronModule : require(name),
   });
-  if (!exports.attachExploration || !exports.commandFrom || !exports.saveJson) {
+  if (!exports.attachExploration || !exports.commandFrom || !exports.saveJson || !exports.canReadHost || !exports.createReadTransport) {
     throw new Error("Erkundungs-Einstieg fehlt");
   }
   return { ...exports, code } as ExplorationModule;
@@ -375,6 +380,62 @@ test("L5: eine Struktur mit fremdem Feld wird verworfen, gezählt und als nicht 
     expect(exported.rejectedStructures).toBeGreaterThanOrEqual(1);
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("E1 (PR-08c): Transport fordert fremden Host an → der Filter bricht ab, der Lesezugriff scheitert laut", async () => {
+  const { createReadTransport, canReadHost } = await loadModule();
+  const seen: [string, boolean][] = [];
+  // Wie Chromium: Jede net.request läuft durch den Lese-Zweig des Filters; abgebrochen heißt Fehler, keine Antwort.
+  let gate: ReturnType<typeof CreateReadTransport> | undefined;
+  electron.request.mockImplementation(({ url }) => {
+    const request = new EventEmitter();
+    return Object.assign(request, {
+      setHeader() {},
+      abort() { request.emit("close"); },
+      end() {
+        const read = gate!.isRead({ url, method: "GET" });
+        seen.push([url, read]);
+        if (read) {
+          const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: { "content-type": "text/html" } });
+          request.emit("response", response);
+          response.emit("data", Buffer.from("PLAN"));
+          response.emit("end");
+        } else {
+          request.emit("error", new Error("net::ERR_BLOCKED_BY_CLIENT"));
+        }
+        request.emit("close");
+      },
+    });
+  });
+  const refused = vi.fn<(url: string) => void>();
+  const browser = { getUserAgent: () => "" } as unknown as Parameters<typeof CreateReadTransport>[0];
+  gate = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], refused);
+  const read = (url: string) => gate!.transport.request({ url, method: "GET", redirect: "manual" });
+
+  const foreign = [
+    "https://evil.example/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/",
+    "https://lpis.wu.ac.at.evil.example/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/",
+    "https://lv763491.wu.ac.at/x",
+    "http://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/",
+    "https://lpis.wu.ac.at:8443/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/",
+    "https://user@lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/",
+  ];
+  for (const url of foreign) {
+    await expect(read(url), url).rejects.toThrow("Exploration request failed");
+  }
+  await expect(read(root)).resolves.toEqual({ status: 200, html: "PLAN" });
+  expect(seen).toEqual([...foreign.map((url) => [url, false]), [root, true]]);
+  // Auch ein erlaubter Host gilt nur, solange genau er vom Transport angefordert wird.
+  expect(gate.isRead({ url: root, method: "GET" })).toBe(false);
+  expect(refused).not.toHaveBeenCalled();
+
+  // Schranke selbst: LPIS-Ursprung und Login-Ziele der Policy, sonst nichts.
+  for (const url of [root, `${root}DLVO?SPP=900001`, "https://lpis.wu.ac.at/lpis", "https://bach.wu.ac.at/x", "https://login.microsoftonline.com/common"]) {
+    expect(canReadHost(url), url).toBe(true);
+  }
+  for (const url of [...foreign, "https://aadcdn.msauth.net/x.js", "https://www.wu.ac.at/", "not a url"]) {
+    expect(canReadHost(url), url).toBe(false);
   }
 });
 
