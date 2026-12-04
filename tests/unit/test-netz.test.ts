@@ -31,20 +31,32 @@ function fakeSession() {
   return { session: session as SessionLike & typeof session, registered, request };
 }
 
-function fakeApp(isPackaged: boolean) {
+function fakeApp(isPackaged: boolean, alreadyReady = false) {
   const created: ((session: SessionLike) => void)[] = [];
+  const switches: (readonly [string, string?])[] = [];
+  const resolver: unknown[] = [];
+  let isReady = alreadyReady;
   let ready: () => void = () => undefined;
   const whenReady = new Promise<void>((resolve) => {
     ready = resolve;
   });
   const app: AppLike = {
     isPackaged,
+    commandLine: {
+      appendSwitch(name, value) {
+        switches.push(value === undefined ? [name] : [name, value]);
+      },
+    },
+    isReady: () => isReady,
+    configureHostResolver(options) {
+      resolver.push(options);
+    },
     on(_event, listener) {
       created.push(listener);
     },
     whenReady: () => whenReady,
   };
-  return { app, created, ready: async () => { ready(); await whenReady; await Promise.resolve(); } };
+  return { app, created, switches, resolver, ready: async () => { isReady = true; ready(); await whenReady; await Promise.resolve(); } };
 }
 
 afterEach(() => {
@@ -118,7 +130,7 @@ describe("Testschalter PLATZHIRSCH_TESTNETZ (D-077)", () => {
     { name: "nicht gepackt, ohne Variable", isPackaged: false, env: {} },
     { name: "nicht gepackt, anderer Wert", isPackaged: false, env: { PLATZHIRSCH_TESTNETZ: "1" } },
   ])("$name → kein Handler, kein session-created-Listener", async ({ isPackaged, env }) => {
-    const { app, created, ready } = fakeApp(isPackaged);
+    const { app, created, switches, resolver, ready } = fakeApp(isPackaged);
     const standard = fakeSession();
     let asked = false;
     const partition = fakeSession();
@@ -138,6 +150,8 @@ describe("Testschalter PLATZHIRSCH_TESTNETZ (D-077)", () => {
     expect(standard.registered).toHaveLength(0);
     expect(standard.request("https://lpis.wu.ac.at/lpis")).toBe("ohne Handler");
     expect(sessions.fromPartition).toBe(fromPartition);
+    expect(switches).toEqual([]);
+    expect(resolver).toEqual([]);
     expect(partition.registered).toHaveLength(0);
     expect(globalThis.__platzhirschTestnetz).toBeUndefined();
   });
@@ -195,6 +209,28 @@ describe("Testschalter PLATZHIRSCH_TESTNETZ (D-077)", () => {
     expect(state?.sessions).toBe(2);
     sessions.fromPartition("a");
     expect(state?.sessions).toBe(2);
+  });
+
+  test("Nachtrag 3: zweite Schicht vor ready – host-resolver-rules und dns-prefetch-disable, nach ready DoH aus", async () => {
+    const { app, switches, resolver, ready } = fakeApp(false);
+    const standard = fakeSession();
+    installTestNetwork(app, { defaultSession: standard.session }, { PLATZHIRSCH_TESTNETZ: "sperren" });
+    // Sofort beim Aufruf, also vor ready (main.cts ruft auf oberster Ebene auf).
+    expect(switches).toEqual([
+      ["host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"],
+      ["dns-prefetch-disable"],
+    ]);
+    expect(resolver).toEqual([]);
+    await ready();
+    expect(resolver).toEqual([{ secureDnsMode: "off" }]);
+  });
+
+  test("Nachtrag 3: Aufruf erst nach ready → lauter Fehler, kein still wirkungsloser Switch (L5)", () => {
+    const { app, switches } = fakeApp(false, true);
+    expect(() => installTestNetwork(app, { defaultSession: fakeSession().session }, { PLATZHIRSCH_TESTNETZ: "sperren" }))
+      .toThrow(/vor app.ready/);
+    expect(switches).toEqual([]);
+    expect(globalThis.__platzhirschTestnetz).toBeUndefined();
   });
 
   test("testNetworkAllows: ungültige URL und fremde Schemata sind nicht erlaubt", () => {

@@ -28,9 +28,25 @@ export interface SessionLike {
 }
 export interface AppLike {
   readonly isPackaged: boolean;
+  readonly commandLine: { appendSwitch(name: string, value?: string): void };
+  isReady(): boolean;
+  configureHostResolver(options: { secureDnsMode?: "off" | "automatic" | "secure" }): void;
   on(event: "session-created", listener: (session: SessionLike) => void): unknown;
   whenReady(): Promise<unknown>;
 }
+
+/**
+ * Zweite Schicht (Nachtrag 3, D-077): Der CI-Runner hat echtes Internet; die Gegenprobe darf nicht an einer Schicht hängen.
+ * `host-resolver-rules` lässt jede Namensauflösung außer 127.0.0.1/localhost scheitern – im Netzwerkdienst gilt das für
+ * jede Auflösung, also auch für DNS-Prefetch, Preconnect und DNS-over-HTTPS. Electron 42 bietet keine Session- oder
+ * WebPreferences-Einstellung für DNS-Prefetching; deshalb zusätzlich der Chromium-Switch `dns-prefetch-disable`
+ * (Chrome-Schicht, Wirkung in Electron nicht garantiert – die Resolver-Regel ist der eigentliche Riegel) und nach
+ * `ready` `configureHostResolver({ secureDnsMode: "off" })` gegen DoH-Anfragen.
+ */
+export const testNetworkSwitches: readonly (readonly [string, string?])[] = [
+  ["host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"],
+  ["dns-prefetch-disable"],
+];
 export interface SessionModuleLike {
   /** Erst nach `whenReady` gelesen (vorher wirft Electron). */
   readonly defaultSession: SessionLike;
@@ -115,6 +131,17 @@ export function installTestNetwork(app: AppLike, sessions: SessionModuleLike, en
   if (env[testNetworkVariable] !== "sperren" || app.isPackaged) {
     return null;
   }
+  // Switches wirken nur vor `ready`; ein späterer Aufruf wäre still wirkungslos → laut scheitern (L5).
+  if (app.isReady()) {
+    throw new Error("installTestNetwork muss vor app.ready laufen (host-resolver-rules)");
+  }
+  for (const [name, value] of testNetworkSwitches) {
+    if (value === undefined) {
+      app.commandLine.appendSwitch(name);
+    } else {
+      app.commandLine.appendSwitch(name, value);
+    }
+  }
   const state: TestNetworkState = { blocked: [], sessions: 0 };
   const guarded = new WeakSet<SessionLike>();
   const guard = (session: SessionLike) => {
@@ -134,7 +161,10 @@ export function installTestNetwork(app: AppLike, sessions: SessionModuleLike, en
     }
   }
   app.on("session-created", guard);
-  void app.whenReady().then(() => guard(sessions.defaultSession));
+  void app.whenReady().then(() => {
+    app.configureHostResolver({ secureDnsMode: "off" });
+    guard(sessions.defaultSession);
+  });
   globalThis.__platzhirschTestnetz = state;
   return state;
 }
