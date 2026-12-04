@@ -50,6 +50,17 @@ describe("evaluateDocument: eine Auswertung für alle Kontexte (K1.2)", () => {
       .toEqual({ kind: "target", lv: "9002", action: "register" });
   });
 
+  test.each(contexts)("WLADD ohne Signatur wird nie Ziel und blockiert keine passende Alternativgruppe (%s)", (context) => {
+    const page = scanned({
+      tag: "input", attrs: { type: "submit", value: "eintragen" }, text: "", form: { name: "WLADD_9001" },
+    });
+    expect(evaluateDocument(page, job, new Map(), context)).toEqual({ kind: "refused", lv: "9001", reason: "unknown-signature" });
+    if (page.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+    const alternate = { lv: "9002", free: 3, button: rowControl("register", true, { lv: "9002" }) };
+    expect(evaluateDocument({ ...page, rowsByLv: { ...page.rowsByLv, "9002": alternate } }, job, new Map(), context))
+      .toEqual({ kind: "target", lv: "9002", action: "register" });
+  });
+
   test("Zustände ohne Gruppen", () => {
     expect(evaluateDocument({ kind: "BUSY" }, job, new Map(), "initial")).toEqual({ kind: "busy" });
     expect(evaluateDocument({ kind: "LOGGED_OUT" }, job, new Map(), "recovering")).toEqual({ kind: "logged-out" });

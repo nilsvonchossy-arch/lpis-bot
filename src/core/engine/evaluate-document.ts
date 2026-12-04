@@ -53,7 +53,7 @@ export function chooseTarget(
  * 1. Mehrdeutigkeit einer Wunschzeile → `refused` (deny wins, vor jedem Erfolg);
  * 2. eindeutiger Fixplatz/Warteliste einer Wunschzeile → `settled` mit Einstufung (`classify`, AC-09);
  * 3. Klickziel (nur `allowed`);
- * 4. Wunschzeile nur mit Link → `refused` (D-054: nie klicken);
+ * 4. Ohne Klickziel auf unbekannte Anmeldebedienung oder Link prüfen und mit `refused` melden;
  * 5. sonst `none`.
  * `clickedBefore`: In diesem Lauf wurde schon geklickt (auch vor einer Erholung); dann gilt die Seite als geändert.
  */
@@ -78,10 +78,6 @@ export function evaluateDocument(
   if (unclear !== undefined) {
     return { kind: "refused", lv: unclear, reason: "ambiguous-button" };
   }
-  const unknown = job.groups.find((lv) => rows[lv]?.button?.verdict === "refused");
-  if (unknown !== undefined) {
-    return { kind: "refused", lv: unknown, reason: "unknown-signature" };
-  }
   for (const lv of job.groups) {
     const button = rows[lv]?.button;
     if (button?.verdict !== "forbidden") {
@@ -98,6 +94,10 @@ export function evaluateDocument(
   const target = chooseTarget(job, rows, tries);
   if (target) {
     return { kind: "target", ...target };
+  }
+  const unknown = job.groups.find((lv) => rows[lv]?.button?.verdict === "refused");
+  if (unknown !== undefined) {
+    return { kind: "refused", lv: unknown, reason: "unknown-signature" };
   }
   const linkOnly = job.groups.find((lv) => rows[lv]?.button?.verdict === "link");
   if (linkOnly !== undefined) {
