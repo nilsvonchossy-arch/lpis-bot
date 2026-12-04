@@ -178,16 +178,15 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
   interface Projection {
     readonly page: Page;
     readonly courseRows: ReadonlySet<InspectElement>;
-    readonly capacityCells: ReadonlySet<InspectElement>;
+    readonly capacityEntries: ReadonlySet<InspectElement>;
     readonly tagNames: Map<string, number>;
     readonly attributeNames: Map<string, number>;
   }
   interface CourseContext {
     readonly row: boolean;
-    readonly capacity: boolean;
     readonly reference?: IdKind;
   }
-  const noCourse: CourseContext = { row: false, capacity: false };
+  const noCourse: CourseContext = { row: false };
 
   function numberName(names: Map<string, number>, key: string): number {
     const previous = names.get(key);
@@ -282,6 +281,10 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       if (anchor) return anchor;
     }
     if (name === "title" && page !== "unknown" && titles.has(normalize(value))) {
+      return normalize(value);
+    }
+    if (page === "course" && (name === "title" || name === "aria-label") &&
+      hasClass(element, "capacity_entry") && capacityHeaders.has(normalize(value).toLowerCase())) {
       return normalize(value);
     }
     if (page !== "unknown" && ((name === "href" && tag === "a") || (name === "action" && tag === "form"))) {
@@ -379,13 +382,12 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
       return start;
     }
     const row = projection.page === "course" && (tag === "tr" ? projection.courseRows.has(node) : tag !== "table" && parent.row);
-    const capacity = row && (tag === "td" ? projection.capacityCells.has(node) : parent.capacity);
     const label = anchorPattern.exec(node.getAttribute("id") ?? "") ?? anchorPattern.exec((node.getAttribute("href") ?? "").replace(/^#/, ""));
     const reference = label ? anchorKind(label[1]) : row && tag === "td" && hasClass(node, "ver_id") ? "lv" : parent.reference;
-    const context: CourseContext = { row, capacity, reference };
+    const context: CourseContext = { row, reference };
     const wholeText = normalize(node.textContent ?? "");
     // Zahlenpaare bedeuten nur in der Kapazitätsbox einer LV-Zeile Plätze. Plan und GP können Antritte enthalten.
-    const visibleValue = (capacity && hasClass(node, "capacity_entry") && capacityPattern.test(wholeText)) ||
+    const visibleValue = (row && projection.capacityEntries.has(node) && capacityPattern.test(wholeText)) ||
       (row && hasClass(node, "timestamp") && timestampPattern.test(wholeText)) ||
       ((tag === "button" || tag === "a") && actionValues.has(wholeText.toLowerCase())) ||
       (tag === "th" && projection.page !== "unknown" && (headers.has(wholeText.toLowerCase()) ||
@@ -414,7 +416,7 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     const links: Inspection["links"][number][] = [];
     const elements: InspectElement[] = [];
     const courseRows = new Set<InspectElement>();
-    const capacityCells = new Set<InspectElement>();
+    const capacityEntries = new Set<InspectElement>();
     interface TableRow { readonly cells: readonly InspectElement[]; readonly header: boolean; readonly row: InspectElement }
     const tableRows = new Map<InspectElement, TableRow[]>();
     let planForm = false;
@@ -458,9 +460,17 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
     }
 
     walk(fragment, false);
-    function contains(node: InspectElement, match: (child: InspectElement) => boolean): boolean {
-      return Array.from(node.childNodes).filter(isElement).some((child) =>
-        child.localName !== "table" && (match(child) || contains(child, match)));
+    function findCapacityEntries(node: InspectElement, knownHeading: boolean): void {
+      if (node.localName === "table") return;
+      if (hasClass(node, "capacity_entry")) {
+        const labels = [node.getAttribute("title"), node.getAttribute("aria-label")].filter((value) => value !== null);
+        if (labels.length ? labels.every((value) => capacityHeaders.has(normalize(value).toLowerCase())) : knownHeading) {
+          capacityEntries.add(node);
+        }
+      }
+      for (const child of node.childNodes) {
+        if (isElement(child)) findCapacityEntries(child, knownHeading);
+      }
     }
     for (const rows of tableRows.values()) {
       const headingRows = rows.filter(({ header }) => header);
@@ -472,23 +482,15 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
         if (!id || !capacity || !action || new Set([id, capacity, action]).size !== 3) continue;
         courseRows.add(row);
         const column = cells.indexOf(capacity);
-        // Kopflose LPIS-Ansichten verwenden capacity_entry als Maschinenlabel. Hier zusätzlich LV-Anker und DLVO-Aktion verlangen.
-        const headerlessCourse = headingRows.length === 0 &&
-          contains(id, (child) => child.localName === "a" && (child.getAttribute("href") ?? "").startsWith("#LV") &&
-            anchorPattern.test((child.getAttribute("href") ?? "").slice(1))) &&
-          contains(action, (child) => {
-            const reference = child.localName === "a" ? child.getAttribute("href") : child.localName === "form" ? child.getAttribute("action") : null;
-            return routePattern.exec(reference ?? "")?.[2].toUpperCase() === "DLVO";
-          });
         const knownHeading = headingRows.length > 0 && headingRows.every((heading) =>
           heading.cells.length === cells.length && capacityHeaders.has(normalize(heading.cells[column]?.textContent ?? "").toLowerCase()));
-        if (!ambiguous && (knownHeading || headerlessCourse)) capacityCells.add(capacity);
+        if (!ambiguous && (knownHeading || headingRows.length === 0)) findCapacityEntries(capacity, knownHeading);
       }
     }
     const studyPlan = planForm && dataTable;
     const page = studyPlan ? "plan" : examForm ? "exam" : courseRows.size > 0 ? "course" : "unknown";
     discoverIdentifiers(elements, page);
-    const projection = { page, courseRows, capacityCells, tagNames: new Map(), attributeNames: new Map() } satisfies Projection;
+    const projection = { page, courseRows, capacityEntries, tagNames: new Map(), attributeNames: new Map() } satisfies Projection;
     const projected = Array.from(fragment.childNodes, (node) => project(node, projection)).join("");
     return {
       studyPlan,

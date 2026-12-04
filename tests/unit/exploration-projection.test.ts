@@ -371,6 +371,20 @@ describe("Projektion", () => {
     }
     expect(inspect(el("table", { class: "b3k-data" }, [row])).html).not.toContain("7 / 9");
   });
+
+  test("LV-Anker und DLVO-Aktion allein geben den Antrittszähler einer kopflosen Tabelle nicht frei", () => {
+    const render = (label: string | null) => inspect(el("table", { class: "b3k-data" }, [el("tr", {}, [
+      el("td", { class: "ver_id" }, [el("a", { href: "#LV763491" }, [text("763491")])]),
+      el("td", { class: "capacity" }, [
+        el("span", {}, [text("Antrittsversuche")]),
+        el("div", { class: "capacity_entry", ...(label === null ? {} : { title: label }) }, [text("7 / 9")]),
+      ]),
+      el("td", { class: "action" }, [el("form", { action: "DLVO?LV=763491" }, [el("input", { type: "submit" })])]),
+    ])])).html;
+    expect(render(null)).not.toContain("7 / 9");
+    expect(render("Antrittsversuche")).not.toContain("7 / 9");
+    expect(render("Kapazität")).toContain('title="Kapazität">7 / 9<');
+  });
 });
 
 describe("Nützlichkeit der synthetischen Erkundungs-Fixtures", () => {
@@ -401,7 +415,7 @@ describe("Nützlichkeit der synthetischen Erkundungs-Fixtures", () => {
     const result = inspect(el("table", { class: "b3k-data" }, [el("tr", {}, [
       el("td", { class: "ver_id" }, [el("a", { href: "#LV9001" }, [text("9001")])]),
       el("td", { class: "box" }, [el("div", { class: "box possible" }, [text("Anmeldung")])]),
-      el("td", { class: "capacity" }, [el("div", { class: "capacity_entry" }, [text("19 / 25")])]),
+      el("td", { class: "capacity" }, [el("div", { class: "capacity_entry", title: "Plätze" }, [text("19 / 25")])]),
       el("td", { class: "action" }, [
         el("a", { href: "DLVO?SPP=900001&LV=9001" }),
         el("form", { name: "LVA_9001", action: "DLVO?SPP=900001", method: "post" }, [
@@ -415,7 +429,7 @@ describe("Nützlichkeit der synthetischen Erkundungs-Fixtures", () => {
       'href="#LV&lt;lv1:4d&gt;">&lt;lv1:4d&gt;</a>', 'href="DLVO?SPP=&lt;spp1:6d&gt;&amp;LV=&lt;lv1:4d&gt;"',
       '<form name="LVA_&lt;lv1:4d&gt;" action="DLVO?SPP=&lt;spp1:6d&gt;" method="post">',
       '<button type="submit" name="LVA_&lt;lv1:4d&gt;" value="anmelden" disabled="">',
-      'name="seed" value="⟨', 'class="box possible"', 'class="capacity_entry">19 / 25<',
+      'name="seed" value="⟨', 'class="box possible"', 'class="capacity_entry" title="Plätze">19 / 25<',
       '<div class="timestamp"><span>ab 03.12.2026 16:30</span></div>',
     ]) {
       expect(result.html).toContain(fragment);
