@@ -5,7 +5,7 @@ import { checkClick } from "../core/lpis/click-guard.js";
 import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
-import type { PageAdapter, PortError, Result } from "../core/ports.js";
+import type { Logger, PageAdapter, PortError, Result } from "../core/ports.js";
 
 /**
  * PageAdapter für Tests mit Playwright-Chromium (04 §2). Ein Tab, höchstens ein Aufruf zugleich (`busy`),
@@ -22,7 +22,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private base: string | null = null;
   readonly dialogs: string[] = [];
 
-  constructor(private readonly page: Page) {
+  constructor(private readonly page: Page, private readonly logger?: Logger) {
     page.on("dialog", (dialog: Dialog) => {
       this.dialogs.push(dialog.message());
       void dialog.dismiss().catch(() => undefined);
@@ -53,7 +53,13 @@ export class PlaywrightPageAdapter implements PageAdapter {
       }
       this.lastClicked = target.snapshotId;
       const navigation = this.page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
-      const outcome: ClickOutcome = await this.page.evaluate(courseClickScript(target.lv, target.action, token, allowed.value.button));
+      const button = allowed.value.button;
+      const { outcome, diff }: ClickOutcome = await this.page.evaluate(
+        courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null));
+      // Unterschied der Fakten zwischen Scan und Klick nur in die Timeline (D-061 b), nie als Klickhindernis.
+      if (diff.length > 0) {
+        this.logger?.log("adapter.click-facts-diff", { lv: target.lv, outcome, changed: diff.join(",") });
+      }
       if (outcome !== "clicked") {
         navigation.catch(() => undefined);
         // Das Dokument hat sich seit dem Scan geändert (eigenständige Navigation): Snapshot entwerten (B2, L1).

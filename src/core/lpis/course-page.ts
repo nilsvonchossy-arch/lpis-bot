@@ -1,5 +1,6 @@
+import { createElementJudge, type Candidate } from "./element-facts.js";
 import type { InspectElement, InspectNode } from "./exploration-projection.js";
-import type { ButtonAction, ClickAction, GroupRow, PageSnapshot } from "./model.js";
+import type { ClickAction, ElementFacts, GroupRow, PageSnapshot } from "./model.js";
 import { pageOpening } from "./opening.js";
 
 /** Ergebnis des In-Page-Scans; `snapshotId` vergibt der Adapter. */
@@ -20,16 +21,10 @@ export interface ClickableElement extends InspectElement {
 
 /**
  * Liest eine LPIS-Kursseite (Selektoren nur hier, P-004). Selbstenthalten, damit per `toString()` in die Seite
- * übertragbar; liest nur und löst nichts aus.
+ * übertragbar; liest nur und löst nichts aus. Erhebung und Urteil jeder Bedienung kommen ausschließlich aus dem
+ * Urteils-Kit (`createElementJudge`, LB-22b), das mit in die Seite übertragen wird.
  */
-export function createCourseReader() {
-  const prefixes: Readonly<Record<string, ButtonAction>> = {
-    LVA: "register", WLADD: "waitlist", LVDEL: "unregister", WLDEL: "leave-waitlist",
-  };
-  const labels: Readonly<Record<string, ButtonAction>> = {
-    anmelden: "register", eintragen: "waitlist", abmelden: "unregister", austragen: "leave-waitlist",
-  };
-
+export function createCourseReader(kit: ReturnType<typeof createElementJudge>) {
   const isElement = (node: InspectNode): node is InspectElement => node.nodeType === 1;
   const classes = (element: InspectElement) => Array.from(element.classList);
   // `document.textContent` ist null; dann den Text der Kindknoten verwenden.
@@ -73,108 +68,38 @@ export function createCourseReader() {
     return (guess - (shown - guess)) / 1000;
   }
 
-  type Control = { element: InspectElement; action: ButtonAction; enabled: boolean; button: NonNullable<GroupRow["button"]> };
-  const attribute = (element: InspectElement | null, name: string) => element?.getAttribute(name) ?? null;
-  // Absende-Element: <input type=submit> oder <button> mit type submit bzw. ohne type (HTML-Standard).
-  const isSubmit = (element: InspectElement) =>
-    (element.localName === "input" && (element.getAttribute("type") ?? "").toLowerCase() === "submit") ||
-    (element.localName === "button" && ["", "submit"].includes((element.getAttribute("type") ?? "").toLowerCase()));
-
-  /** Verbotstoken in einem Attribut (L2): Präfixe und Wortstämme, auch %-kodiert oder mit Kombinationszeichen. */
-  function forbiddenIn(value: string | null): ButtonAction | null {
-    let decoded = value ?? "";
-    for (let round = 0; round < 8; round++) {
-      let next = decoded;
-      try {
-        next = decodeURIComponent(decoded);
-      } catch {
-        next = decoded;
-      }
-      if (next === decoded) {
-        break;
-      }
-      decoded = next;
-    }
-    const plain = decoded.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z]/g, "");
-    if (/wldel|austrag/.test(plain)) {
-      return "leave-waitlist";
-    }
-    return /lvdel|abmeld/.test(plain) ? "unregister" : null;
-  }
-
   /**
-   * Aktion aus allen Quellen (B1): Präfix des Formulars, Wert, Beschriftung bzw. Linktext und Verbotstokens in
-   * name, id, Formularziel, Formularname und href. Nennt eine Quelle eine verbotene Aktion, gilt sie (deny wins);
-   * widersprechen sich die Quellen, ist der Button mehrdeutig.
+   * Kandidaten einer Zeile (Skizze §1): jedes interaktive Element der Zeile (button, input außer hidden, a, onclick,
+   * role=button) und jedes übrige Element der Aktionszelle (passiv, nur Verbotsprüfung). Das zugeordnete Formular ist
+   * `element.form` (echter DOM), sonst das umgebende Formular.
    */
-  function decide(sources: readonly (ButtonAction | null | undefined)[]): { action: ButtonAction; ambiguous: boolean } | null {
-    const found = sources.filter((source): source is ButtonAction => typeof source === "string");
-    const distinct = Array.from(new Set(found));
-    const forbidden = distinct.find((action) => action === "unregister" || action === "leave-waitlist");
-    const action = forbidden ?? distinct[0];
-    return action === undefined ? null : { action, ambiguous: distinct.length > 1 };
+  function candidates(row: InspectElement): { interactive: Candidate[]; passive: Candidate[] } {
+    const interactive: Candidate[] = [];
+    const passive: Candidate[] = [];
+    const walk = (node: InspectNode, form: InspectElement | null, inAction: boolean) => {
+      for (const child of node.childNodes) {
+        if (!isElement(child)) {
+          continue;
+        }
+        const own = (child as { form?: unknown }).form;
+        const assigned = own && typeof own === "object" && "localName" in own ? own as InspectElement : form;
+        const tag = child.localName.toLowerCase();
+        const action = inAction || (tag === "td" && classes(child).includes("action"));
+        if (kit.isInteractive(child)) {
+          interactive.push({ element: child, form: assigned });
+        } else if (action && tag !== "td") {
+          passive.push({ element: child, form: assigned });
+        }
+        walk(child, tag === "form" ? child : form, action);
+      }
+    };
+    walk(row, null, false);
+    return { interactive, passive };
   }
-  const word = (value: string | null) => labels[(value ?? "").trim().toLowerCase()];
-
-  /**
-   * Bedienelement einer Zeile: Absende-Button eines Formulars oder Aktionslink. Alle Felder, die die Klicksperre
-   * auf Verbotstokens prüft (D-033 b), werden mitgeliefert: value, name, id, Formularziel, Formularname, href.
-   */
-  function control(row: InspectElement): Control | null {
-    const action = cell(row, "action");
-    if (!action) {
-      return null;
-    }
-    const form = find(action, (element) => element.localName === "form");
-    if (form) {
-      const submit = find(form, isSubmit);
-      if (!submit) {
-        return null;
-      }
-      const value = attribute(submit, "value");
-      const label = text(submit) || (value ?? "");
-      const formName = attribute(form, "name");
-      const formAction = attribute(submit, "formaction") ?? attribute(form, "action");
-      const name = attribute(submit, "name");
-      const id = attribute(submit, "id");
-      const prefix = /^([A-Z]+)_/.exec(formName ?? "")?.[1] ?? "";
-      const decision = decide([
-        prefixes[prefix], word(value), word(label),
-        forbiddenIn(formName), forbiddenIn(formAction), forbiddenIn(name), forbiddenIn(id), forbiddenIn(value), forbiddenIn(label),
-      ]);
-      if (!decision) {
-        return null;
-      }
-      const enabled = !submit.hasAttribute("disabled");
-      return {
-        element: submit, action: decision.action, enabled,
-        button: {
-          action: decision.action, label, enabled, value, name, id, formAction, formName,
-          ...(decision.ambiguous ? { ambiguous: true } : {}),
-        },
-      };
-    }
-    const link = find(action, (element) => element.localName === "a" && element.hasAttribute("href"));
-    if (!link) {
-      return null;
-    }
-    const label = text(link);
-    const href = attribute(link, "href");
-    const id = attribute(link, "id");
-    const decision = decide([word(label), forbiddenIn(href), forbiddenIn(id), forbiddenIn(label)]);
-    return decision
-      ? {
-        element: link, action: decision.action, enabled: true,
-        button: { action: decision.action, label, enabled: true, id, href, ...(decision.ambiguous ? { ambiguous: true } : {}) },
-      }
-      : null;
-  }
-
-  /** Alle Felder, die die letzte Klickentscheidung im Dokument mit dem geprüften Snapshot vergleicht (B1). */
-  const fields = ["action", "label", "enabled", "value", "name", "id", "formAction", "formName", "href", "ambiguous"] as const;
-  const sameButton = (live: GroupRow["button"], expected: GroupRow["button"]) =>
-    live !== null && expected !== null &&
-    fields.every((field) => (live[field] ?? null) === (expected[field] ?? null));
+  const control = (row: InspectElement, lv: string) => {
+    const { interactive, passive } = candidates(row);
+    return kit.rowControl(lv, interactive, passive);
+  };
 
   function rows(root: InspectNode): InspectElement[] {
     const table = find(root, (element) => element.localName === "table" && classes(element).includes("b3k-data"));
@@ -202,7 +127,7 @@ export function createCourseReader() {
       }
       const capacity = find(row, (element) => classes(element).some((name) => name.startsWith("capacity_entry")));
       const free = capacity ? /(\d+)\s*\/\s*\d+/.exec(text(capacity))?.[1] : undefined;
-      rowsByLv[lv] = { lv, free: free === undefined ? null : Number(free), button: control(row)?.button ?? null };
+      rowsByLv[lv] = { lv, free: free === undefined ? null : Number(free), button: control(row, lv)?.control ?? null };
       const stamp = find(row, (element) => classes(element).includes("timestamp"));
       const opening = stamp && /^ab /.test(text(stamp)) ? viennaToUnix(text(stamp)) : null;
       // Ein „ab …“ mit Sekunden (hh:mm:ss) oder Bruchteilen wird nicht gelesen, sondern gemeldet (D-047).
@@ -231,27 +156,29 @@ export function createCourseReader() {
   }
 
   /**
-   * Echter DOM-Klick auf das aktive Bedienelement der Zeile (L1); nie Abmelden/Austragen (L2). Prüfung und Klick
-   * laufen im selben synchronen Durchlauf, damit sich das Dokument dazwischen nicht ändern kann.
+   * Echter DOM-Klick (L1); nie Abmelden/Austragen (L2). Das Klickskript erhebt frisch und urteilt erneut (B-b, D-061):
+   * geklickt wird nur bei gleichem Dokument-Token, gleicher Element-Identität und weiterhin `allowed` mit der
+   * gewünschten Aktion. Kein tiefer Vergleich aller Attribute; ein Unterschied der Fakten geht nur in die Timeline.
+   * Prüfung und Klick laufen im selben synchronen Durchlauf.
    */
-  function click(root: InspectNode, lv: string, wanted: ClickAction, token: string, expected: GroupRow["button"]): ClickOutcome {
+  function click(root: InspectNode, lv: string, wanted: ClickAction, token: string, expectedPath: string, expected: ElementFacts | null): ClickOutcome {
     if (tokenOf(root) !== token) {
-      return "stale-snapshot";
+      return { outcome: "stale-snapshot", diff: [] };
     }
     if (wanted !== "register" && wanted !== "waitlist") {
-      return "refused";
+      return { outcome: "refused", diff: [] };
     }
     const row = rows(root).find((candidate) => lvOf(candidate) === lv);
-    const found = row ? control(row) : null;
-    // Letzte Entscheidung auf den tatsächlichen DOM-Feldern: genau der geprüfte Button, eindeutig, erlaubt, aktiv.
-    if (!found || found.button.ambiguous || found.action !== wanted || !found.enabled) {
-      return "refused";
+    const found = row ? control(row, lv) : null;
+    const diff = kit.factsDiff(expected, found?.control.facts ?? null);
+    if (!found || found.control.verdict !== "allowed" || found.control.action !== wanted || !found.control.enabled) {
+      return { outcome: "refused", diff };
     }
-    if (!sameButton(found.button, expected)) {
-      return "changed";
+    if (found.control.path !== expectedPath) {
+      return { outcome: "changed", diff };
     }
     (found.element as ClickableElement).click();
-    return "clicked";
+    return { outcome: "clicked", diff };
   }
 
   return { scan, stamp, click };
@@ -270,17 +197,25 @@ export function snapshotFromScan(scan: CourseScan, snapshotId: number): PageSnap
   return { ...scan, opensAt: opening, openingRejected: rejected, snapshotId };
 }
 
-/** Ergebnis des In-Page-Klicks; nur `clicked` hat einen Klick ausgelöst. */
-export type ClickOutcome = "clicked" | "stale-snapshot" | "changed" | "refused";
+/** Ergebnis des In-Page-Klicks; nur `clicked` hat einen Klick ausgelöst. `diff`: geänderte Fakten (nur Timeline). */
+export interface ClickOutcome {
+  readonly outcome: "clicked" | "stale-snapshot" | "changed" | "refused";
+  readonly diff: readonly string[];
+}
+
+/** Leser für Node (Tests, Fake-Adapter): derselbe Code wie in der Seite. */
+export const courseReader = () => createCourseReader(createElementJudge());
+
+const pageReader = () => `(${createCourseReader.toString()})((${createElementJudge.toString()})())`;
 
 /** In-Page-Skript: Token setzen bzw. lesen und das aktuelle Dokument scannen. */
 export function courseScanScript(candidateToken: string): string {
-  return `(() => { const reader = (${createCourseReader.toString()})(); ` +
+  return `(() => { const reader = ${pageReader()}; ` +
     `return { token: reader.stamp(document, ${JSON.stringify(candidateToken)}), scan: reader.scan(document) }; })()`;
 }
 
-/** In-Page-Skript: echter Klick nur im Dokument mit `token`; liefert ein `ClickOutcome`. */
-export function courseClickScript(lv: string, action: ClickAction, token: string, expected: GroupRow["button"]): string {
-  return `(${createCourseReader.toString()})().click(document, ${JSON.stringify(lv)}, ${JSON.stringify(action)}, ` +
-    `${JSON.stringify(token)}, ${JSON.stringify(expected)})`;
+/** In-Page-Skript: echter Klick nur im Dokument mit `token` und am Element `path`; liefert ein `ClickOutcome`. */
+export function courseClickScript(lv: string, action: ClickAction, token: string, path: string, expected: ElementFacts | null): string {
+  return `${pageReader()}.click(document, ${JSON.stringify(lv)}, ${JSON.stringify(action)}, ` +
+    `${JSON.stringify(token)}, ${JSON.stringify(path)}, ${JSON.stringify(expected)})`;
 }

@@ -5,7 +5,7 @@ import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { checkClick } from "../../src/core/lpis/click-guard.js";
-import { createCourseReader, snapshotFromScan } from "../../src/core/lpis/course-page.js";
+import { courseReader, snapshotFromScan } from "../../src/core/lpis/course-page.js";
 import type { ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../../src/core/lpis/session-path.js";
 import type { EngineNotice, PageAdapter, Result, SessionPort, TimeTransport } from "../../src/core/ports.js";
@@ -57,7 +57,7 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
     throw new Error("Zu viele Redirects");
   }
 
-  const reader = createCourseReader();
+  const reader = courseReader();
   let beforeClick: (() => Promise<void>) | null = null;
 
   class HttpPage implements PageAdapter {
@@ -98,7 +98,8 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
           return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } } as const;
         }
         this.lastClicked = target.snapshotId;
-        const outcome = reader.click(root, target.lv, target.action, this.token, allowed.value.button);
+        const button = allowed.value.button;
+        const { outcome } = reader.click(root, target.lv, target.action, this.token, button?.path ?? "", button?.facts ?? null);
         const clicked = [...elements(root)].find((element) => element.clicked);
         if (outcome !== "clicked" || !clicked) {
           return { ok: false, error: { code: "invalid-state", details: outcome } } as const;

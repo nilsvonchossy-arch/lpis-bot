@@ -2,6 +2,8 @@ import type { InspectElement, InspectNode } from "../../src/core/lpis/exploratio
 
 /** Handgeschriebene Knoten mit der minimalen DOM-Sicht des Kerns (kein jsdom, D-024). */
 export interface FakeElement extends InspectElement {
+  /** Wie `NamedNodeMap` im echten DOM: alle Attribute als `{name, value}` (Erhebung über alle Attribute, K1.1). */
+  readonly attributes: readonly { readonly name: string; readonly value: string }[];
   readonly clicks: number;
   click(): void;
 }
@@ -21,6 +23,7 @@ export function el(localName: string, attributes: Record<string, string> = {}, c
     click() {
       clicks += 1;
     },
+    attributes: Object.entries(attributes).map(([name, value]) => ({ name, value })),
     classList: (attributes.class ?? "").split(/\s+/).filter(Boolean),
     getAttribute: (name) => attributes[name] ?? null,
     hasAttribute: (name) => name in attributes,

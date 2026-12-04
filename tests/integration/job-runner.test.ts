@@ -109,15 +109,19 @@ describe("JobRunner gegen den Fake-LPIS (Fake-Uhr, Speicherstreams)", () => {
     expectGentle(h);
   });
 
-  test("S24: nur bis-Frist → keine Öffnung daraus; offen → Jetzt anmelden über Aktionslink und Bestätigung → REGISTERED", async () => {
-    const h = engineHarness(scenario("S24"));
+  test("S24: nur bis-Frist → keine Öffnung daraus; offen → Jetzt anmelden → REGISTERED", async () => {
+    // D-061 (c): S24 ist der bis-Zeitstempel bei offener Anmeldung. Der Aktionslink im Fake ist Zufall der Umsetzung;
+    // Links werden nie geklickt (D-054). Bis worker-1 S24 im Fake auf einen Button umstellt, setzt der Test die
+    // Szenario-Konfiguration hier entsprechend (der Fake selbst bleibt unverändert, D-016).
+    const base = scenario("S24");
+    const h = engineHarness({ ...base, planPoints: base.planPoints.map((point) => ({
+      ...point, groups: point.groups.map(({ actionLink: _link, ...group }) => group),
+    })) });
     const report = await run(h);
     expect(report.phases).toEqual(["READY", "PREFLIGHT", "FIRING", "REGISTERED"]);
     expect(report.state).toMatchObject({ phase: "REGISTERED", immediate: true, opensAt: null });
-    const course = h.fake.getRequests().filter((entry) => entry.path.includes("DLVO"));
-    expect(course.some((entry) => entry.path.includes("LV=9001"))).toBe(true);
     expect(posts(h)).toHaveLength(1);
-    expect(report.fire?.clicks).toBe(2);
+    expect(report.fire?.clicks).toBe(1);
     expectGentle(h);
   });
 

@@ -4,11 +4,12 @@ import { chooseTarget, nextLoadAt, retryPause, runFireLoop } from "../../src/cor
 import type { ButtonAction, ClickTarget, GroupRow, PageSnapshot } from "../../src/core/lpis/model.js";
 import type { PageAdapter, Result } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
+import { rowControl } from "../gemeinsam/row-control.js";
 
 function groups(id: number, rows: Record<string, [ButtonAction | null, boolean, number | null]>): PageSnapshot {
   const rowsByLv: Record<string, GroupRow> = {};
   for (const [lv, [action, enabled, free]] of Object.entries(rows)) {
-    rowsByLv[lv] = { lv, free, button: action ? { action, label: action, enabled } : null };
+    rowsByLv[lv] = { lv, free, button: action ? rowControl(action, enabled, { lv }) : null };
   }
   return { kind: "GROUPS", snapshotId: id, opensAt: null, alert: null, rowsByLv };
 }
@@ -277,7 +278,7 @@ describe("Feuer-Schleife", () => {
     const clock = new JumpClock(1000);
     const ambiguous: PageSnapshot = {
       kind: "GROUPS", snapshotId: 1, opensAt: null, alert: null,
-      rowsByLv: { "9001": { lv: "9001", free: 24, button: { action: "unregister", label: "anmelden", enabled: true, ambiguous: true } } },
+      rowsByLv: { "9001": { lv: "9001", free: 24, button: { ...rowControl("unregister"), verdict: "ambiguous", label: "anmelden" } } },
     };
     const { page, log } = adapter(clock, () => ({ ok: true, value: ambiguous }), () => ({ ok: false, error: { code: "io" } }));
     const report = await runFireLoop({ ...job, groups: ["9001"] }, page, clock);
@@ -306,7 +307,7 @@ describe("Feuer-Schleife", () => {
 
 describe("Gruppenwahl und Backoff", () => {
   test("Regel none klickt bei vollen Gruppen nichts; Wunschreihenfolge zählt", () => {
-    const rows = { "9001": { lv: "9001", free: 0, button: { action: "waitlist", label: "", enabled: true } }, "9002": { lv: "9002", free: null, button: { action: "register", label: "", enabled: true } } } as const;
+    const rows = { "9001": { lv: "9001", free: 0, button: rowControl("waitlist") }, "9002": { lv: "9002", free: null, button: rowControl("register", true, { lv: "9002" }) } };
     expect(chooseTarget({ groups: ["9001", "9002"], waitlist: "none" }, rows, new Map())).toEqual({ lv: "9002", action: "register" });
     expect(chooseTarget({ groups: ["9001"], waitlist: "none" }, rows, new Map())).toBeNull();
     expect(chooseTarget({ groups: ["9002"], waitlist: "firstChoice" }, rows, new Map([["9002", 3]]))).toBeNull();

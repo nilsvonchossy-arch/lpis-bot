@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { JobSpec } from "../../src/core/engine/job-runner.js";
-import { createCourseReader, snapshotFromScan } from "../../src/core/lpis/course-page.js";
+import { courseReader, snapshotFromScan } from "../../src/core/lpis/course-page.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import { exactInstant, pageOpening, type ExactInstant, type PageOpening } from "../../src/core/lpis/opening.js";
 import { el, root, text } from "../gemeinsam/dom-nodes.js";
@@ -28,7 +28,7 @@ describe("Öffnungszeit-Typen (D-047)", () => {
     expect(pageOpening(Number.POSITIVE_INFINITY)).toBeNull();
   });
 
-  const reader = createCourseReader();
+  const reader = courseReader();
   const page = (stamp: string) => root(el("table", { class: "b3k-data" }, [el("tr", {}, [
     el("td", { class: "ver_id" }, [text("9001")]),
     el("td", { class: "action" }, [el("div", { class: "timestamp" }, [el("span", {}, [text(stamp)])])]),

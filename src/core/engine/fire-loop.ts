@@ -41,7 +41,8 @@ type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
 
 function settled(rows: Groups["rowsByLv"], groups: readonly string[]): FireResult | null {
   for (const lv of groups) {
-    const action = rows[lv]?.button?.action;
+    const button = rows[lv]?.button;
+    const action = button?.verdict === "forbidden" ? button.action : null;
     if (action === "unregister") {
       return { kind: "REGISTERED", lv };
     }
@@ -60,7 +61,7 @@ export function chooseTarget(
 ): { readonly lv: string; readonly action: "register" | "waitlist" } | null {
   const candidates = job.groups.filter((lv) => {
     const row = rows[lv];
-    return row?.button?.enabled === true && (tries.get(lv) ?? 0) < engineConfig.triesPerGroup;
+    return row?.button?.verdict === "allowed" && row.button.enabled && (tries.get(lv) ?? 0) < engineConfig.triesPerGroup;
   });
   const seat = candidates.find((lv) => {
     const row = rows[lv] as GroupRow;
@@ -78,7 +79,7 @@ export function chooseTarget(
 }
 
 function allLocked(rows: Groups["rowsByLv"], groups: readonly string[]): boolean {
-  return groups.every((lv) => rows[lv]?.button?.enabled !== true);
+  return groups.every((lv) => rows[lv]?.button?.verdict !== "allowed" || rows[lv]?.button?.enabled !== true);
 }
 
 /**
@@ -159,7 +160,7 @@ export async function runFireLoop(
       last = { snapshot, afterClick: false };
     }
     // B1/L5: Ein mehrdeutiger Button einer Wunschgruppe ist weder Erfolg noch Klickziel; laut abbrechen.
-    const unclear = job.groups.find((lv) => snapshot.rowsByLv[lv]?.button?.ambiguous === true);
+    const unclear = job.groups.find((lv) => snapshot.rowsByLv[lv]?.button?.verdict === "ambiguous");
     if (unclear !== undefined) {
       logger?.log("fire.ambiguous", { lv: unclear });
       return { kind: "CLICK_REFUSED", lv: unclear, reason: "ambiguous-button" };
@@ -181,7 +182,7 @@ export async function runFireLoop(
     }
     tries.set(target.lv, (tries.get(target.lv) ?? 0) + 1);
     // Ein Aktionslink lädt per GET eine Bestätigungsseite (S24); das zählt wie ein Seitenaufruf ins Budget (L3).
-    const viaLink = typeof snapshot.rowsByLv[target.lv]?.button?.href === "string";
+    const viaLink = snapshot.rowsByLv[target.lv]?.button?.verdict === "link";
     if (viaLink && clock.now() < job.fireAt + engineConfig.openingWindow) {
       loadsInWindow += 1;
     }

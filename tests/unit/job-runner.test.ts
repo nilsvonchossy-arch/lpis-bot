@@ -8,6 +8,7 @@ import type { ButtonAction, ClickTarget, PageSnapshot } from "../../src/core/lpi
 import type { EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, TimeTransport } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
+import { rowControl } from "../gemeinsam/row-control.js";
 
 const site = "https://lpis.fake.test";
 const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
@@ -23,7 +24,7 @@ function at(seconds: number): PageOpening {
 function groups(id: number, action: ButtonAction | null, enabled: boolean, opensAt: number | null, alert: string | null = null): Groups {
   return {
     kind: "GROUPS", snapshotId: id, opensAt: opensAt === null ? null : at(opensAt), alert,
-    rowsByLv: { "9001": { lv: "9001", free: 5, button: action ? { action, label: action, enabled } : null } },
+    rowsByLv: { "9001": { lv: "9001", free: 5, button: action ? rowControl(action, enabled) : null } },
   };
 }
 
