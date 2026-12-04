@@ -1,3 +1,6 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
 import { inspectionScript } from "../../src/core/lpis/exploration-dom.js";
 import { structureScript, type CollectedPage } from "../../src/core/lpis/exploration-structure.js";
@@ -100,6 +103,25 @@ test("Erkundungsexport v3: structureScript im Isolated World ergibt eine gültig
       capacity: { counterFormat: true }, timestamp: { format: "ab-exact" },
     });
     await expect(window).toHaveTitle("Platzhirsch");
+    expect(await blockedIn(application)).toEqual([]);
+  } finally {
+    await application.close();
+  }
+});
+
+// LB-45 (Weg B, E-024): Start aus dem App-Bündel (dist + minimale package.json, ohne node_modules), so wie Nils es mit
+// dem offiziellen Electron-Binary startet. Setzt `npm run build` voraus (im CI-Job vor diesem Test).
+test("Start aus Bündel: electron <app-bundle> --erkundung zeigt die LPIS-Erkundung", async ({}, testInfo) => {
+  const bundle = testInfo.outputPath("app-bundle");
+  const assembled = spawnSync(process.execPath, ["scripts/app-bundle.mjs", bundle], { encoding: "utf8" });
+  expect(assembled.status, assembled.stderr).toBe(0);
+  expect(existsSync(join(bundle, "node_modules"))).toBe(false);
+  const application = await launch([bundle, "--erkundung"]);
+  try {
+    const window = await application.firstWindow();
+    await expect(window.getByRole("heading", { name: "LPIS-Erkundung" })).toBeVisible();
+    await expect(window).toHaveTitle("Platzhirsch");
+    expect(await application.evaluate(({ app }) => app.getAppPath())).toBe(bundle);
     expect(await blockedIn(application)).toEqual([]);
   } finally {
     await application.close();
