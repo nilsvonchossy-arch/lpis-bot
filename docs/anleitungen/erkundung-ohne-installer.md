@@ -39,6 +39,8 @@ Die erste Zeile stellt sicher, dass der Testschalter `PLATZHIRSCH_TESTNETZ` nich
 
 Für den Neustart in Schritt 4 von `erkundung.md` nimmst du dieselben zwei Zeilen statt `Platzhirsch.exe`.
 
+Hängt das Anmeldefenster nach Microsofts „Angemeldet bleiben“ länger als 2 Minuten, schließe es und speichere den Bericht. Das Feld `loginOutcome` im Bericht zeigt dann, wo der Login hing (Erklärung in `erkundung.md`, Schritt 6).
+
 ## 4 · Weiter mit der Erkundung
 
 Ab hier gilt [erkundung.md](erkundung.md) ab Schritt 2 (**Login öffnen und Rundgang starten**) unverändert: Rundgang, Neustart, 35-Minuten-Prüfung, Bericht speichern, kurz drüberschauen und in `evidence/` ablegen. Die Variante B nutzt denselben Datenordner wie die installierte App (`%APPDATA%\Platzhirsch`). Ein Hinweis auf einen verworfenen alten Zwischenstand ist deshalb möglich und gewollt.
