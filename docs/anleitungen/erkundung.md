@@ -15,4 +15,17 @@ Führe die Erkundung nach Freigabe E-004 auf deinem Windows-Rechner durch. Plane
 \\wsl.localhost\Ubuntu\home\nilsvc\projekte\lpis-bot-control\evidence\
 ```
 
+## Zusatz: Wartelisten-Formular einer vollen LV erfassen (D-087)
+
+Zweck: Platzhirsch nimmt für das Eintragen in eine Warteliste bisher die Signatur `WLADD_` mit der Beschriftung „eintragen“ an. Diese Annahme stammt aus dem Fake-LPIS und ist deshalb im Live-Betrieb gesperrt. Die Erkundung soll sie bestätigen oder korrigieren.
+
+1. Sieh dir in LPIS vor dem Rundgang nur an, welche Planpunkte eine LV mit 0 freien Plätzen und aktiver Warteliste haben. Klicke dort nichts an: nicht „eintragen“, nicht „anmelden“, nicht „austragen“ (P-010).
+2. Der Rundgang liest die ersten drei LV-Seiten aus den Links deines Studienplans. Eine LV kannst du nicht gezielt auswählen. Liegt die volle LV auf keiner dieser Seiten, notiere „Wartelisten-Formular nicht erfasst“ und den Grund. Erzwinge nichts.
+3. Liegt sie auf einer erfassten Seite, halte aus dem maskierten Snapshot dieser LV-Seite im gespeicherten Bericht für die Zeile der vollen LV fest:
+   - den Formularnamen bzw. das Präfix vor der Nummer, z. B. `LVA_`, `WLDEL_` oder `other_`,
+   - Tag und Typ des Absende-Elements, z. B. `<input type="submit">` oder `<button>`,
+   - die genaue Beschriftung des Absende-Elements, z. B. „eintragen“.
+   Hinweis: Die Maske zeigt als Präfix derzeit nur `LVA`, `WLDEL` und `LVDEL` im Klartext. Jedes andere Präfix, auch ein echtes `WLADD`, erscheint als `other_`. `other_` heißt also nur „keines der drei bekannten Präfixe“. Notiere zusätzlich, was LPIS dir an dieser Stelle sichtbar anzeigt, aber nur die Beschriftung, keine Nummern oder Namen.
+4. Gib die drei Angaben mit dem Bericht an den Taskmanager. Er gleicht sie mit der Annahme `WLADD_` + „eintragen“ ab.
+
 Wenn der Login offen bleibt oder fehlschlägt, schließe das Anmeldefenster und speichere den Bericht. Die beobachteten Hostnamen bleiben für die Auswertung erhalten.
