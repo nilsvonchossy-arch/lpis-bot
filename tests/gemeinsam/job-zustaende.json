@@ -253,6 +253,30 @@
       "expected": { "phase": "READY", "attention": null, "effects": ["cancel-schedule", "notify:info:job.disarmed"] }
     },
     {
+      "name": "J1: Entschärfen nach Klick in FIRING endet laut in UNCLEAR",
+      "from": { "phase": "NEEDS_ATTENTION", "immediate": true, "attention": { "reason": "login", "from": "FIRING", "details": null }, "clicksByGroup": { "9001": 1 } },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "UNCLEAR", "attention": null, "immediate": false, "clicksByGroup": { "9001": 1 }, "outcome": { "lv": null, "position": null, "alert": null }, "effects": ["cancel-schedule", "notify:alarm:job.outcome.UNCLEAR", "archive"] }
+    },
+    {
+      "name": "J1: Entschärfen nach Klick und RECOVERING endet laut in UNCLEAR",
+      "from": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "login", "from": "RECOVERING", "details": null }, "clicksByGroup": { "9001": 0, "9002": 1 } },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "UNCLEAR", "attention": null, "clicksByGroup": { "9001": 0, "9002": 1 }, "outcome": { "lv": null, "position": null, "alert": null }, "effects": ["cancel-schedule", "notify:alarm:job.outcome.UNCLEAR", "archive"] }
+    },
+    {
+      "name": "J1: Entschärfen nach FIRING ohne Klick führt mit Alarm nach READY",
+      "from": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "login", "from": "FIRING", "details": null } },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "READY", "attention": null, "outcome": null, "effects": ["cancel-schedule", "notify:alarm:job.disarmed"] }
+    },
+    {
+      "name": "J1: Entschärfen nach RECOVERING mit Zähler null führt mit Alarm nach READY",
+      "from": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "login", "from": "RECOVERING", "details": null }, "clicksByGroup": { "9001": 0 } },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "READY", "attention": null, "outcome": null, "effects": ["cancel-schedule", "notify:alarm:job.disarmed"] }
+    },
+    {
       "name": "Abschalten aus HOLDING",
       "from": { "phase": "HOLDING", "opensAt": 1796400000 },
       "event": { "type": "disarm" },

@@ -142,7 +142,7 @@ export const jobTransitionTable: Readonly<Record<JobPhase, Partial<Record<JobEve
   FINAL_SYNC: { disarm: "READY", fireDue: "FIRING", problem: "NEEDS_ATTENTION", tabCrashed: "FINAL_SYNC" },
   FIRING: { finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "FIRING", stop: "GAVE_UP", clicked: "FIRING" },
   RECOVERING: { recovered: "FIRING", finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "RECOVERING", stop: "GAVE_UP" },
-  NEEDS_ATTENTION: { resume: "PREFLIGHT | RECOVERING", disarm: "READY" },
+  NEEDS_ATTENTION: { resume: "PREFLIGHT | RECOVERING", disarm: "READY | UNCLEAR (Klick nach Feuerbeginn)" },
   MISSED: { fireNow: "PREFLIGHT", disarm: "READY" },
   REGISTERED: {},
   WAITLISTED: {},
@@ -235,8 +235,22 @@ export function transitionJob(state: JobState, event: JobEvent): JobTransition {
         return guard(["plan-point-conflict"]);
       }
       return ok({ phase: "ARMED", immediate: false }, [{ type: "start-schedule" }]);
-    case "disarm":
-      return ok({ phase: "READY", immediate: false, attention: null }, [{ type: "cancel-schedule" }, notify("info", "job.disarmed")]);
+    case "disarm": {
+      const from = state.phase === "NEEDS_ATTENTION" ? state.attention?.from : undefined;
+      const interruptedFiring = from === "FIRING" || from === "RECOVERING";
+      // J1: laut und anhalten. Nach ausgelöstem Klick kann die Anmeldung bereits wirksam sein.
+      if (interruptedFiring && Object.values(state.clicksByGroup).some((clicks) => clicks > 0)) {
+        return ok(
+          { phase: "UNCLEAR", immediate: false, attention: null, outcome: { lv: null, position: null, alert: null } },
+          [{ type: "cancel-schedule" }, notify("alarm", "job.outcome.UNCLEAR"), { type: "archive" }],
+        );
+      }
+      // J1 ohne Klick: laut und anhalten. Der laufende Versuch endet, der Auftrag ist wieder bereit.
+      return ok(
+        { phase: "READY", immediate: false, attention: null },
+        [{ type: "cancel-schedule" }, notify(interruptedFiring ? "alarm" : "info", "job.disarmed")],
+      );
+    }
     case "preflightDue":
       return ok({ phase: "PREFLIGHT" }, [{ type: "run-preflight" }]);
     case "fireNow": {
