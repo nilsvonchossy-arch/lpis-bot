@@ -62,6 +62,9 @@ test("Erkundungsmodus zeigt den Rundgang und verarbeitet nur inertes HTML", asyn
   }
 });
 
+// Bestätigt (D-077, Nachtrag 2 zu LB-CI2): Dieser IPC-login unter aktivem Riegel ist der einzige zulässige Fall, in dem
+// ein Test lpisEntry anfordert – und nur mit der Vorbedingung unten, dass der Riegel nachweislich aktiv ist. Sonst
+// steuert kein Test eine wu.ac.at-Adresse an (LB-CI1).
 test("Gegenprobe: login unter dem Testschalter → Anfrage an lpisEntry abgebrochen und gezählt", async () => {
   const application = await launch([".", "--erkundung"]);
   try {
