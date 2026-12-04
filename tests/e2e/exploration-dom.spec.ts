@@ -108,7 +108,7 @@ test("Studienplan: Erkennung und Ansichtslinks im echten DOM", async () => {
   expect(result.html?.match(/<tr>/g)).toHaveLength(2);
   expect(result.html?.match(/<td[ >]/g)).toHaveLength(8);
   expect(result.html).not.toContain("<span>1</span> / <span>3</span>");
-  expect(result.html).not.toContain('id="S900001"');
+  expect(result.html).toContain('id="S900001"');
 });
 
 test("Offene LV: Formularstruktur bleibt, Seed und Freitext verschwinden", async () => {
@@ -118,7 +118,10 @@ test("Offene LV: Formularstruktur bleibt, Seed und Freitext verschwinden", async
   expect(result.html).toContain('<form name="WLADD_9002"');
   expect(result.html).toContain('<input type="hidden" name="seed" value="⟨');
   expect(result.html).toContain('<input type="submit" value="eintragen">');
-  expect(result.html).toContain('class="capacity_entry"');
+  expect(result.html).toContain('<div class="capacity_entry">19 / 25</div>');
+  expect(result.html).toContain('method="post" action="DLVO?SPP=900001"');
+  expect(result.html).toContain('href="DLVO?SPP=900001&amp;LV=9001"');
+  expect(result.html).toContain('<span>bis 10.12.2026 12:00</span>');
   expect(result.html).not.toMatch(/DEMO-SEED|DEMO-WERT|Lehrteam/);
 });
 

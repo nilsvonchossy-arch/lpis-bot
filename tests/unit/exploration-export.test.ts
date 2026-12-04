@@ -146,7 +146,8 @@ test("der fertige Export und der Zwischenstand maskieren alte Planwerte und unbe
     expect(exported.snapshots[0].html).toContain('<table class="b3k-data"><tbody><tr>');
     expect(exported.snapshots[0].html.match(/<td>/g)).toHaveLength(3);
     expect(exported.snapshots[0].html).toContain("<td>⟨N:1-2⟩</td>");
-    expect(exported.snapshots[0].html).not.toMatch(/1 \/ 2|>2<|S900001/);
+    expect(exported.snapshots[0].html).toContain('id="S900001"');
+    expect(exported.snapshots[0].html).not.toMatch(/1 \/ 2|>2</);
     expect(exported.hosts).toHaveLength(2);
     expect(exported.hosts).toEqual(expect.arrayContaining([
       { host: "login.microsoftonline.com", allowed: true },

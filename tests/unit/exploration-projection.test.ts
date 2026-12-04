@@ -210,4 +210,38 @@ describe("Projektion", () => {
     expect(result.html).not.toMatch(/Muster|submit\(\)/);
     expect(result.html).toContain("default-src 'none'; form-action 'none'; base-uri 'none'");
   });
+
+  test("normalisiert die Planüberschrift in NFC und maskiert Zahlenpaare auch unter Plätze", () => {
+    const result = plan(
+      el("tr", {}, [el("th", {}, [el("span", {}, [text("Pla\u0308tze")])]), el("th", {}, [text("Note")])]),
+      el("tr", {}, [el("td", {}, [text("7 / 9")]), el("td", {}, [text("2")])]),
+    );
+    expect(result.html).toContain("<th><span>Plätze</span></th><th>Note</th>");
+    expect(result.html).not.toMatch(/7 \/ 9|>2</);
+  });
+
+  test("exportiert Pfadmuster mit erlaubten Parametern, ohne Sitzungssegmente oder unbekannte Werte", () => {
+    const href = "/kdcs/DEMO-INSTANZ/DEMO-SESSION/DLVO?SPP=900001&LV=9001&GP=h12345678&DemoPerson=Testmarker#privat";
+    const result = plan(el("tr", {}, [el("td", { style: "padding-left: 16px; color: Testmarker" }, [
+      el("a", { id: "S900001", title: "Lehrveranstaltungsanmeldung", href }, [text("900001")]),
+    ])]));
+    expect(result.html).toContain('style="padding-left: 16px;"');
+    expect(result.html).toContain('id="S900001" title="Lehrveranstaltungsanmeldung"');
+    expect(result.html).toContain('href="/kdcs/INSTANZ/SESSION/DLVO?SPP=900001&amp;LV=9001&amp;GP=⟨');
+    expect(result.html).not.toMatch(/DEMO-INSTANZ|DEMO-SESSION|Testmarker|DemoPerson|h12345678|privat|>900001</);
+  });
+
+  test("gibt Plätze und Zeitstempel im LV-Kontext frei, auch bei gleicher Beschriftung auf GP nur als Formtoken", () => {
+    const row = el("tr", {}, [
+      el("td", { class: "ver_id" }, [text("9001")]),
+      el("td", { class: "capacity" }, [el("div", { class: "capacity_entry" }, [text("7 / 9")])]),
+      el("td", { class: "action" }, [el("div", { class: "timestamp" }, [el("span", {}, [text("ab 03.12.2026 16:30")])])]),
+    ]);
+    const table = el("table", { class: "b3k-data" }, [row]);
+    expect(inspect(table).html).toContain('<div class="capacity_entry">7 / 9</div>');
+    expect(inspect(table).html).toContain('<span>ab 03.12.2026 16:30</span>');
+    const exam = inspect(el("form", { action: "GP?SPP=900001" }), table);
+    expect(exam.html).toContain('action="GP?SPP=900001"');
+    expect(exam.html).not.toMatch(/7 \/ 9|ab 03\.12\.2026 16:30/);
+  });
 });
