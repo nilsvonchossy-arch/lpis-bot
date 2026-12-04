@@ -101,8 +101,9 @@ test("Studienplan: Erkennung und Ansichtslinks im echten DOM", async () => {
   expect(result.links).toContainEqual({ page: "course", href: "DLVO?SPP=900001" });
   expect(result.links).toContainEqual({ page: "course", href: "DLVO?SPP=900002" });
   expect(result.links).toContainEqual({ page: "exam", href: "GP?SPP=900002" });
-  expect(result.html?.match(/<td>DEMO-ANGABE<\/td>/g)).toHaveLength(4);
+  expect(result.html).toContain('<table class="b3k-data"><tbody><tr><td>DEMO-ANGABE</td></tr></tbody></table>');
   expect(result.html).not.toContain("<span>1</span> / <span>3</span>");
+  expect(result.html).not.toContain('id="S900001"');
 });
 
 test("Offene LV: Formularstruktur bleibt, Seed und Freitext verschwinden", async () => {

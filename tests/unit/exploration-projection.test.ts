@@ -67,67 +67,142 @@ describe("Studienplan-Erkennung", () => {
 });
 
 describe("Projektion", () => {
-  test("F8-1: zählt Kopf- und Datenzellen zur Studienplanspalte", () => {
-    const result = inspect(
-      el("form", { name: "ea_stupl" }),
-      el("table", { class: "b3k-data" }, [el("tr", {}, [
-        el("th", {}, [text("PI")]),
-        el("td", {}, [text("1 / 3")]),
-        el("th", { title: "2" }, [text("2")]),
-        el("td", {}, [text("2026")]),
-      ])]),
+  const maskedTable = '<table class="b3k-data"><tbody><tr><td>DEMO-ANGABE</td></tr></tbody></table>';
+  const header = (...headings: string[]) => el("tr", {}, headings.map((heading) => el("th", {}, [text(heading)])));
+  const projectPlan = (...children: InspectNode[]) => inspect(
+    el("form", { name: "ea_stupl" }),
+    el("table", { class: "b3k-data" }, children),
+  );
+  const plan = (...rows: InspectNode[]) => projectPlan(el("tbody", {}, rows));
+
+  const spannedCells: { column: number; attributes: Record<string, string> }[] = [
+    { column: 1, attributes: { rowspan: "2" } },
+    { column: 1, attributes: { rowspan: "3" } },
+    { column: 2, attributes: { rowspan: "2" } },
+    { column: 3, attributes: { rowspan: "2" } },
+    { column: 1, attributes: { colspan: "2" } },
+    { column: 1, attributes: { rowspan: "2", colspan: "2" } },
+    { column: 1, attributes: { rowspan: "0" } },
+    { column: 2, attributes: { rowspan: "-1" } },
+    { column: 3, attributes: { colspan: "2x" } },
+  ];
+  test.each(spannedCells)("maskiert bei Zellspannen in Spalte $column die ganze Tabelle ($attributes)", ({ column, attributes }) => {
+    const row = ["9001", "2 / 3", "Angemeldet"].map((value, index) =>
+      el("td", index + 1 === column ? attributes : {}, [text(value)]));
+    const result = plan(
+      header("LV-Nr.", "Plätze", "Status"),
+      el("tr", {}, row),
+      el("tr", {}, [el("td", {}, [text("7 / 9")]), el("td", {}, [text("2")])]),
+      el("tr", {}, [el("td", {}, [text("9002")]), el("td", {}, [text("1 / 4")]), el("td", {}, [text("Warteliste")])]),
     );
-    expect(body(result.html)).toContain("<tr><th>PI</th><td>DEMO-ANGABE</td><th>DEMO-ANGABE</th><td>2026</td></tr>");
-    expect(result.html).not.toMatch(/1 \/ 3|title="2"/);
+    expect(body(result.html)).toBe('<form name="ea_stupl"></form>' + maskedTable);
   });
 
-  test("F8-1: maskiert eine Zelle vollständig, wenn ihr colspan eine sensible Spalte berührt", () => {
-    const result = inspect(
-      el("form", { name: "ea_stupl" }),
-      el("table", { class: "b3k-data" }, [el("tr", {}, [
-        el("th", { colspan: "2", title: "1 / 3" }, [text("1 / 3")]),
-        el("td", {}, [text("2")]),
-        el("td", { colspan: "2" }, [text("2026")]),
-      ])]),
+  test("maskiert Kopfzellenspannen auch bei passenden Überschriften und Werten", () => {
+    const result = plan(
+      el("tr", {}, [el("th", { colspan: "2" }, [text("LV-Nr.")]), el("th", {}, [text("Typ")])]),
+      el("tr", {}, [el("td", {}, [text("9001")]), el("td", {}, [text("PI")])]),
     );
-    expect(body(result.html)).toContain('<tr><th colspan="2">DEMO-ANGABE</th><td>DEMO-ANGABE</td><td colspan="2">2026</td></tr>');
+    expect(body(result.html)).toContain(maskedTable);
   });
 
-  test("F8-1: maskiert bei mehrdeutigem colspan die betroffene Zelle und ihre Nachfolger", () => {
-    const result = inspect(
-      el("form", { name: "ea_stupl" }),
-      el("table", { class: "b3k-data" }, [el("tr", {}, [
-        el("th", { colspan: "2x" }, [text("1 / 3")]),
-        el("td", {}, [text("2")]),
-        el("td", {}, [text("3")]),
-        el("td", {}, [text("4")]),
-      ])]),
-    );
-    expect(body(result.html)).toContain(
-      "<tr><th>DEMO-ANGABE</th><td>DEMO-ANGABE</td><td>DEMO-ANGABE</td><td>DEMO-ANGABE</td></tr>",
-    );
-  });
-
-  test("F8-2: eine verschachtelte Tabelle erbt die Maske und zählt ihre Spalten separat", () => {
-    const nested = el("table", {}, [el("tr", {}, [
-      el("th", {}, [text("PI")]),
-      el("td", {}, [text("2 / 3")]),
-      el("td", {}, [text("2")]),
-    ])]);
-    const result = inspect(
-      el("form", { name: "ea_stupl" }),
-      el("table", { class: "b3k-data" }, [el("tr", {}, [
+  test("maskiert die ganze Plantabelle bei einer verschachtelten Tabelle", () => {
+    const nested = el("table", {}, [el("tr", {}, [el("td", {}, [text("2 / 3")])])]);
+    const result = plan(
+      header("LV-Nr.", "Plätze", "Status"),
+      el("tr", {}, [
+        el("td", {}, [text("9001")]),
         el("td", {}, [nested]),
-        el("td", {}, [text("1 / 4")]),
-        el("td", {}, [text("3")]),
-        el("td", {}, [text("2026")]),
-      ])]),
+        el("td", {}, [text("Angemeldet")]),
+      ]),
+    );
+    expect(body(result.html)).toContain(maskedTable);
+  });
+
+  test.each(["Unbekannt", "", "LV-Nr."])("maskiert die ganze Tabelle bei unklarer Überschrift %j", (heading) => {
+    const result = plan(
+      header("LV-Nr.", heading),
+      el("tr", {}, [el("td", {}, [text("9001")]), el("td", {}, [text("7 / 9")])]),
+    );
+    expect(body(result.html)).toContain(maskedTable);
+  });
+
+  test("gibt nur passende Werte aus bekannten Spalten frei", () => {
+    const row = (...values: string[]) => el("tr", {}, values.map((value) =>
+      el("td", { title: "Testperson h98765432" }, [text(value)])));
+    const result = plan(
+      header("LV-NR.", "Typ", "Termin", "Plätze", "Status", "Titel", "Note"),
+      row("9001", "PI", "Di 09:30", "19 / 25", "Angemeldet", "Beispiel Person", "2"),
+      row("h01234567", "2", "Di 25:99", "2", "Testperson", "PI", "1"),
     );
     expect(body(result.html)).toContain(
-      "<tr><td><table><tr><th>PI</th><td>DEMO-ANGABE</td><td>DEMO-ANGABE</td></tr></table></td>" +
-      "<td>DEMO-ANGABE</td><td>DEMO-ANGABE</td><td>2026</td></tr>",
+      '<tr><td>9001</td><td>PI</td><td>Di 09:30</td><td>19 / 25</td><td>Angemeldet</td><td>DEMO-ANGABE</td><td>DEMO-ANGABE</td></tr>' +
+      '<tr>' + '<td>DEMO-ANGABE</td>'.repeat(7) + '</tr>',
     );
-    expect(result.html).not.toMatch(/2 \/ 3|1 \/ 4/);
+    expect(result.html).not.toMatch(/Testperson|Beispiel Person|h01234567|h98765432|>2</);
+  });
+
+  test("exportiert in 2.200 generierten Plantabellen keine synthetischen Personenmarker", () => {
+    let seed = 0x2103b055;
+    const pick = (limit: number) => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return (seed >>> 0) % limit;
+    };
+    const headings = ["LV-Nr.", "Typ", "Termin", "Plätze", "Status", "Note"];
+    const safeValues = ["9001", "PI", "Di 09:30", "19 / 25", "Angemeldet", "2"];
+    let qualified = 0;
+    for (let trial = 0; trial < 2200; trial++) {
+      const rowCount = 2 + pick(5);
+      const width = 3 + pick(4);
+      const shift = pick(headings.length);
+      const columns = Array.from({ length: width }, (_, index) => (index + shift) % headings.length);
+      const markers = [
+        `Testperson ${trial} Muster`,
+        `${trial % 2 ? "h" : ""}${9_000_000 + trial}`,
+        `Note ${1 + pick(5)} Prüfmarker ${trial}`,
+      ];
+      const free = Array.from({ length: rowCount * width }, (_, index) => index);
+      const placements = new Map(markers.map((marker) => [free.splice(pick(free.length), 1)[0], marker]));
+      const kind = pick(8);
+      const rows = Array.from({ length: rowCount }, (_, r) => el("tr", {}, columns.map((column, c) => {
+        const marker = placements.get(r * width + c);
+        const value = marker ?? (r === 0 ? headings[column] : safeValues[column]);
+        const children = r === 1 && c === 0 && kind === 2
+          ? [el("table", {}, [el("tr", {}, [el("td", {}, [text(value)])])])]
+          : [el("span", {}, [text(value)])];
+        const attributes: Record<string, string> = marker ? { title: marker } : {};
+        if (r === 1 && c === 0 && kind === 0) {
+          attributes.rowspan = String(2 + pick(2));
+        }
+        if (r === 0 && c === 0 && kind === 1) {
+          attributes.colspan = "2";
+        }
+        return el(r === 0 ? "th" : "td", attributes, children);
+      })));
+      const [first, ...data] = rows;
+      const tableBody = el("tbody", {}, data);
+      const layouts = [
+        [el("tbody", {}, rows)],
+        [el("tbody", {}, rows)],
+        [el("tbody", {}, rows)],
+        [el("div", {}, rows)],
+        [el("thead", {}, rows)],
+        [el("tbody", {}, [first, el("div", {}, data)])],
+        [el("thead", {}, [first]), tableBody],
+        rows,
+      ];
+      const html = projectPlan(...layouts[kind]).html ?? "";
+      expect(html).toContain('<table class="b3k-data">');
+      if (html.includes("<thead>")) {
+        qualified++;
+      }
+      for (const marker of markers) {
+        expect(html, `Seed 0x2103b055, Tabelle ${trial}`).not.toContain(marker);
+      }
+    }
+    expect(qualified).toBeGreaterThan(0);
   });
 
   test("maskiert Antritte und Note im Rundgang auch bei später erkanntem Studienplanformular", async () => {
@@ -146,10 +221,8 @@ describe("Projektion", () => {
       async inspect() { return plan; },
     });
     expect(tour.snapshots).toHaveLength(1);
-    expect(body(tour.snapshots[0].html)).toContain(
-      '<td><a id="S900001"></a>PI</td> <td>DEMO-ANGABE</td><td>DEMO-ANGABE</td><td></td>',
-    );
-    expect(tour.snapshots[0].html).not.toMatch(/1 \/ 2|>2<|title="2"/);
+    expect(body(tour.snapshots[0].html)).toContain(maskedTable);
+    expect(tour.snapshots[0].html).not.toMatch(/1 \/ 2|>2<|title="2"|S900001/);
   });
 
   test("übernimmt nur oberste Fangelemente und verdoppelt verschachtelte nicht", () => {
