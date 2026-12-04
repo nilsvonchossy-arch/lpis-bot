@@ -125,8 +125,8 @@ describe("JobRunner gegen den Fake-LPIS (Fake-Uhr, Speicherstreams)", () => {
     expectGentle(h);
   });
 
-  test("D-054: unverändertes S24 mit Aktionslink → Link nie geklickt (0 POST, 0 Link-GET), Lauf endet laut", async () => {
-    const h = engineHarness(scenario("S24"));
+  test("D-054: S31 nur Aktionslink → Link nie geklickt (0 POST, 0 Link-GET), Lauf endet laut", async () => {
+    const h = engineHarness(scenario("S31"));
     const report = await run(h);
     expect(report.state.phase).not.toBe("REGISTERED");
     expect(posts(h)).toHaveLength(0);

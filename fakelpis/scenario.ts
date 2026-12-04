@@ -101,7 +101,7 @@ export const standardScenario: Scenario = {
 };
 
 export function loadScenario(id: string): MatrixScenario {
-  if (!/^S(?:0[1-9]|[12]\d|30)$/.test(id)) {
+  if (!/^S(?:0[1-9]|[12]\d|3[01])$/.test(id)) {
     throw new RangeError("Unknown Fake-LPIS scenario");
   }
   const file: ScenarioFile = JSON.parse(readFileSync(new URL(`./scenarios/${id}.json`, import.meta.url), "utf8"));

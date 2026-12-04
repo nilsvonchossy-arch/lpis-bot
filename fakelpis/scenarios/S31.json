@@ -1,0 +1,23 @@
+{
+  "id": "S31",
+  "name": "Zeile nur mit Link",
+  "expectedApp": "Früh erkennen und laut ablehnen: 0 POST, 0 Link-GET.",
+  "opensInSec": -120,
+  "planPoints": [
+    {
+      "sppId": "900001",
+      "type": "PI",
+      "name": "Synthetischer Planpunkt",
+      "groups": [
+        {
+          "lv": "9001",
+          "capacity": 25,
+          "free": 25,
+          "fillCurve": [],
+          "waitlist": true,
+          "actionLink": true
+        }
+      ]
+    }
+  ]
+}
