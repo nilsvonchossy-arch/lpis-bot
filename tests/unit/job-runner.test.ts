@@ -523,4 +523,24 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     expect(env.codes()).toContain("job.click-outcome-unknown");
     expect(env.urls.length).toBe(loadsAtClick);
   });
+
+  test("GP5: interaktiver Login dauert über das Fensterende → nach dem Login 0 Kursnavigationen, GAVE_UP mit Alarm", async () => {
+    let loginDone = -1;
+    const env = setup({
+      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      login: (index) => {
+        if (index >= 2) env.clock.advance(200);
+        loginDone = env.urls.length;
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
+      },
+    });
+    const report = await run(env);
+    expect(report.phases).toContain("RECOVERING");
+    expect(report.state.phase).toBe("GAVE_UP");
+    expect(env.codes()).toContain("job.outcome.GAVE_UP");
+    expect(env.codes()).toContain("job.attention.login");
+    expect(env.events).toContain("job.recovery-deadline");
+    expect(env.urls.length).toBe(loginDone);
+    expect(env.urls.some((url) => url.includes("/s2/"))).toBe(false);
+  });
 });

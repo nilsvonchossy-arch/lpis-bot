@@ -193,10 +193,27 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * die Seite geht über das Gate und `evaluateDocument` („recovering“). Zeigt die Zielzeile schon Fixplatz oder
    * Warteliste (der Klick ging vor dem Logout durch), wird der Endzustand übernommen, ohne zweiten Klick. Die Klicks je
    * Gruppe zählen weiter (`clicksByGroup`). Ergebnis: weiter feuern, fertig oder gescheitert (laut).
+   * GP5 (LB-42): Die absolute Feuerfrist gilt auch hier. Sie wird vor jedem Versuch geprüft (also nach jeder
+   * Session-Erholung, die z. B. auf einen interaktiven Login warten kann) und bis ins Gate gereicht. Ist sie abgelaufen,
+   * endet der Auftrag laut mit GAVE_UP, ohne weitere Kursnavigation (L3, L5, AC-08).
    */
-  const recoveryCheck = async (clockWarnings: FireReport["clockWarnings"]): Promise<"fire" | "done" | "failed"> => {
+  const recoveryCheck = async (clockWarnings: FireReport["clockWarnings"], deadline: number): Promise<"fire" | "done" | "failed"> => {
+    const expired = (): boolean => {
+      if (clock.now() < deadline) {
+        return false;
+      }
+      logger?.log("job.recovery-deadline", { over: clock.now() - deadline });
+      finish("GAVE_UP", null, null, clockWarnings);
+      return true;
+    };
     for (let attempt = 0; attempt < 2; attempt++) {
-      const loaded = await gate.load(url);
+      if (expired()) {
+        return "done";
+      }
+      const loaded = await gate.load(url, deadline);
+      if (!loaded.ok && loaded.error.code === "timeout" && expired()) {
+        return "done";
+      }
       if (!loaded.ok) {
         step({ type: "problem", reason: "network", details: loaded.error.code });
         return "failed";
@@ -408,7 +425,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (!(await recover("login"))) {
         return;
       }
-      const next = await recoveryCheck(fire.clockWarnings);
+      const next = await recoveryCheck(fire.clockWarnings, fireAt + engineConfig.giveUpAfter);
       if (next !== "fire") {
         return;
       }
