@@ -1,14 +1,15 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   app, BrowserWindow, dialog, ipcMain, net, session, WebContentsView,
   type IncomingMessage, type IpcMainInvokeEvent, type Session,
 } from "electron";
-import { inspectionScript, type Inspection } from "../core/lpis/exploration-dom.js";
+import { inspectionScript, inspectionWithObservationsScript, type Inspection, type InspectionWithObservations } from "../core/lpis/exploration-dom.js";
+import { beginProjectionExport, endProjectionExport } from "../core/lpis/exploration-projection.js";
 import { texts } from "../renderer/texte.js";
-import type { ExplorationCommand, ExplorationReport, ExplorationState } from "../shared/exploration.js";
-import { anonymizeHost } from "./exploration-anonymizer.js";
+import type { ExplorationCommand, ExplorationPage, ExplorationReport, ExplorationState, PageObservations, PageResult, Probe, ProbeResult } from "../shared/exploration.js";
+import { anonymizeHost, anonymizeLoginUrl, observeAlert, observeProbe } from "./exploration-anonymizer.js";
 import { canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, lpisEntry } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -18,33 +19,109 @@ const config = {
   maxHtmlBytes: 2 * 1024 * 1024,
   partition: "persist:wu-erkundung",
   channel: "exploration:run",
+  maxReportEntries: 256,
 };
 
-const emptyReport: ExplorationReport = { schemaVersion: 1, snapshots: [], pages: [], probes: {}, hosts: [] };
+const emptyReport: ExplorationReport = { schemaVersion: 2, snapshots: [], pages: [], probes: {}, hosts: [], loginUrls: [], observations: [] };
 type GuardEvent = { url: string; preventDefault(): void };
+interface Checkpoint {
+  readonly report: ExplorationReport;
+  readonly loginAtMs?: number;
+  readonly lastPathDigest?: string;
+}
 
-async function loadReport(filename: string): Promise<ExplorationReport> {
+type StoredCheckpoint = Omit<Checkpoint, "report"> & { readonly report: Record<string, unknown> };
+const pageKinds = ["plan", "course", "exam", "number-entry"] as const satisfies readonly ExplorationPage[];
+const pageResults = ["captured", "not-found", "blocked", "unavailable"] as const satisfies readonly PageResult[];
+const probeKinds = ["restart", "silent", "idle"] as const satisfies readonly Probe[];
+const probeResults = ["direct", "silent", "manual-required", "expired", "unavailable"] as const satisfies readonly ProbeResult[];
+
+const object = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const array = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
+const allowed = <T,>(value: unknown, values: readonly T[]): value is T => values.some((entry) => entry === value);
+const nonnegative = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+async function loadCheckpoint(filename: string): Promise<StoredCheckpoint> {
   try {
-    const report: unknown = JSON.parse(await readFile(filename, "utf8"));
-    if (typeof report === "object" && report !== null && "schemaVersion" in report && report.schemaVersion === 1 &&
-      "snapshots" in report && Array.isArray(report.snapshots) && "pages" in report && Array.isArray(report.pages) &&
-      "hosts" in report && Array.isArray(report.hosts) && "probes" in report && typeof report.probes === "object" &&
-      report.probes !== null) {
-      return report as ExplorationReport;
+    const stored = object(JSON.parse(await readFile(filename, "utf8")));
+    const report = object(stored.report);
+    if (report.schemaVersion === 2) {
+      return {
+        report,
+        loginAtMs: nonnegative(stored.loginAtMs) ? stored.loginAtMs : undefined,
+        lastPathDigest: typeof stored.lastPathDigest === "string" && /^[a-f\d]{64}$/.test(stored.lastPathDigest)
+          ? stored.lastPathDigest : undefined,
+      };
     }
+    if (stored.schemaVersion === 1) return { report: stored };
     throw new Error("Invalid exploration report");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return emptyReport;
+      return { report: {} };
     }
     throw error;
   }
 }
 
-async function saveReport(filename: string, report: ExplorationReport): Promise<void> {
+async function sanitizeStoredReport(stored: Record<string, unknown>, inspect: ReadTransport["inspect"]): Promise<ExplorationReport> {
+  const snapshots: ExplorationReport["snapshots"][number][] = [];
+  const indices = new Map<number, number>();
+  for (const [index, raw] of array(stored.snapshots).entries()) {
+    const { page, html } = object(raw);
+    if (!allowed(page, pageKinds) || typeof html !== "string") continue;
+    const projected = await inspect(html);
+    if (projected.html === null) continue;
+    indices.set(index, snapshots.length);
+    snapshots.push({ page, html: projected.html });
+  }
+  const pages = array(stored.pages).flatMap((raw) => {
+    const { page, result } = object(raw);
+    return allowed(page, pageKinds) && allowed(result, pageResults) ? [{ page, result }] : [];
+  });
+  const hosts = array(stored.hosts).flatMap((raw) => {
+    const { host, allowed: permit } = object(raw);
+    return typeof host === "string" && typeof permit === "boolean" ? [{ host, allowed: permit }] : [];
+  });
+  const probes: Partial<Record<Probe, ExplorationReport["probes"][Probe]>> = {};
+  const observations: PageObservations[] = [];
+  if (stored.schemaVersion === 2) {
+    const savedProbes = object(stored.probes);
+    for (const probe of probeKinds) {
+      const { result, minutesSinceLogin, durationMs, sessionPathChanged } = object(savedProbes[probe]);
+      if (allowed(result, probeResults) && nonnegative(minutesSinceLogin) && nonnegative(durationMs) && typeof sessionPathChanged === "boolean") {
+        probes[probe] = { result, minutesSinceLogin, durationMs, sessionPathChanged };
+      }
+    }
+    for (const raw of array(stored.observations)) {
+      const entry = object(raw);
+      const snapshotIndex = typeof entry.snapshotIndex === "number" ? indices.get(entry.snapshotIndex) : undefined;
+      if (snapshotIndex === undefined) continue;
+      const alerts: PageObservations["alerts"][number][] = [];
+      for (const alert of array(entry.alerts)) {
+        const { category, ruleId } = object(alert);
+        if (category === "WAITLISTED" && ruleId === "alert-waitlist") {
+          alerts.push({ category, ruleId });
+        }
+        if (category === "UNCLEAR" && ruleId === "alert-insufficient-evidence") {
+          alerts.push({ category, ruleId });
+        }
+      }
+      const actionCells = array(entry.actionCells).filter(Array.isArray).map((cell: readonly unknown[]) => cell.flatMap((rawToken) => {
+        const { token, element } = object(rawToken);
+        return allowed(token, ["abmeld", "austrag", "wldel"] as const) && allowed(element, ["text", "span"] as const) ? [{ token, element }] : [];
+      }));
+      observations.push({ snapshotIndex, alerts, actionCells });
+    }
+  }
+  const loginUrls = stored.schemaVersion === 2 ? array(stored.loginUrls).filter((value): value is string => typeof value === "string") : [];
+  return { schemaVersion: 2, snapshots, pages, probes, hosts, loginUrls, observations };
+}
+
+async function saveJson(filename: string, value: ExplorationReport | Checkpoint): Promise<void> {
   const temporary = `${filename}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, `${JSON.stringify(report, null, 2)}\n`, { flag: "wx" });
+    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { flag: "wx", mode: 0o600 });
     await rename(temporary, filename);
   } finally {
     await rm(temporary, { force: true });
@@ -125,20 +202,30 @@ export function attachExploration(window: BrowserWindow): void {
   browser.on("will-download", (event: { preventDefault(): void }) => event.preventDefault());
 
   const reportPath = join(app.getPath("userData"), "erkundung-zwischenstand.json");
-  const loaded = loadReport(reportPath);
+  const loaded = loadCheckpoint(reportPath);
   let report = emptyReport;
+  let loginAtMs: number | undefined;
+  let lastPathDigest: string | undefined;
   let pendingRead: string | undefined;
   let loginContentsId: number | undefined;
   let sessionRoot: string | undefined;
-  let idleStart: { wall: number; monotonic: number } | null = null;
+  let idleStart: number | null = null;
   let busy = false;
   let canProbeRestart = false;
   let invalidReport = false;
   const hosts = new Map<string, ExplorationReport["hosts"][number]>();
+  const loginUrls = new Set<string>();
+
+  const pathDigest = (root: string) => createHash("sha256").update(new URL(root).pathname).digest("hex");
+
+  function recordLoginUrl(value: string): void {
+    const sanitized = anonymizeLoginUrl(value);
+    if (sanitized && loginUrls.size < config.maxReportEntries) loginUrls.add(sanitized);
+  }
 
   function rememberHost(hostname: string, allowed: boolean): void {
     const host = anonymizeHost(hostname);
-    if (hosts.size < 256) {
+    if (hosts.size < config.maxReportEntries) {
       hosts.set(`${host}:${allowed}`, { host, allowed });
     }
   }
@@ -157,9 +244,12 @@ export function attachExploration(window: BrowserWindow): void {
     resourceType: string;
   }, decide: (result: { cancel: boolean }) => void) => {
     const read = pendingRead === details.url && details.method === "GET" && details.webContentsId === undefined;
-    const login = loginContentsId !== undefined && details.webContentsId === loginContentsId &&
-      canLoadLoginRequest(details.url, details.method, details.resourceType);
+    const loginRequest = loginContentsId !== undefined && details.webContentsId === loginContentsId;
+    const login = loginRequest && canLoadLoginRequest(details.url, details.method, details.resourceType);
     recordHost(details.url, read || login);
+    if (loginRequest && (details.resourceType === "mainFrame" || details.resourceType === "subFrame")) {
+      recordLoginUrl(details.url);
+    }
     decide({ cancel: !read && !login });
   });
 
@@ -183,27 +273,67 @@ export function attachExploration(window: BrowserWindow): void {
     },
   };
 
-  const ready = loaded.then(async (stored) => {
-    // Ältere Zwischenstände können Planwerte und unmaskierte Hosts enthalten.
-    const snapshots = await Promise.all(stored.snapshots.map(async (snapshot) => {
-      if (snapshot.page !== "plan") {
-        return snapshot;
-      }
-      const projection = await transport.inspect(snapshot.html);
-      if (!projection.studyPlan || projection.html === null) {
-        throw new Error("Invalid stored study plan");
-      }
-      return { ...snapshot, html: projection.html };
-    }));
+  async function withProjectionExport<T>(work: () => Promise<T>): Promise<T> {
+    await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: beginProjectionExport }]);
+    try {
+      return await work();
+    } finally {
+      await window.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: endProjectionExport }]);
+    }
+  }
+
+  const ready = loaded.then(async (checkpoint) => {
+    const sanitize = () => sanitizeStoredReport(checkpoint.report, transport.inspect);
+    const stored = array(checkpoint.report.snapshots).length ? await withProjectionExport(sanitize) : await sanitize();
     for (const { host, allowed } of stored.hosts) {
       rememberHost(host, allowed);
     }
-    report = { ...stored, snapshots, hosts: [...hosts.values()] };
-    canProbeRestart = snapshots.some(({ page }) => page === "plan");
-    if (JSON.stringify(report) !== JSON.stringify(stored)) {
-      await saveReport(reportPath, report);
+    stored.loginUrls.forEach(recordLoginUrl);
+    loginAtMs = checkpoint.loginAtMs;
+    lastPathDigest = checkpoint.lastPathDigest;
+    report = stored;
+    report = reportForExport();
+    canProbeRestart = loginAtMs !== undefined;
+    if (Object.hasOwn(checkpoint.report, "schemaVersion") && JSON.stringify(checkpoint.report) !== JSON.stringify(report)) {
+      await saveJson(reportPath, { report, loginAtMs, lastPathDigest });
     }
   }).catch(() => { invalidReport = true; });
+
+  function reportForExport(): ExplorationReport {
+    return {
+      schemaVersion: 2, snapshots: report.snapshots, pages: report.pages, probes: report.probes,
+      observations: report.observations, hosts: [...hosts.values()], loginUrls: [...loginUrls],
+    };
+  }
+
+  async function collectTour(root: string, names: readonly string[]): Promise<void> {
+    const observations: PageObservations[] = [];
+    const tour = await withProjectionExport(() => runReadOnlyTour(root, names, {
+      ...transport,
+      async inspect(html) {
+        const inspection: InspectionWithObservations = await window.webContents.executeJavaScriptInIsolatedWorld(
+          1001, [{ code: inspectionWithObservationsScript(html) }],
+        );
+        if (inspection.html) {
+          observations.push({
+            snapshotIndex: observations.length,
+            alerts: inspection.alerts.map(observeAlert),
+            actionCells: inspection.actionCells,
+          });
+        }
+        return inspection;
+      },
+    }));
+    report = { ...report, ...tour, probes: {}, observations: tour.snapshots.length ? observations : [] };
+  }
+
+  function recordProbe(probe: Probe, result: ProbeResult, start: number, root?: string): void {
+    if (loginAtMs === undefined) return;
+    const digest = root === undefined ? undefined : pathDigest(root);
+    const observation = observeProbe(result, loginAtMs, performance.timeOrigin + start, performance.now() - start, lastPathDigest, digest);
+    lastPathDigest = digest ?? lastPathDigest;
+    report = { ...report, probes: { ...report.probes, [probe]: observation } };
+  }
 
   function openLogin(): Promise<string | undefined> {
     return new Promise((resolve) => {
@@ -228,11 +358,13 @@ export function attachExploration(window: BrowserWindow): void {
       const guard = (event: GuardEvent) => {
         if (!canNavigateLogin(event.url)) {
           recordHost(event.url, false);
+          recordLoginUrl(event.url);
           event.preventDefault();
         }
       };
       contents.setWindowOpenHandler(({ url }: { url: string }) => {
         recordHost(url, false);
+        recordLoginUrl(url);
         return { action: "deny" };
       });
       contents.on("will-frame-navigate", guard);
@@ -266,7 +398,8 @@ export function attachExploration(window: BrowserWindow): void {
   function state(result?: ExplorationState["result"]): ExplorationState {
     return {
       pages: report.pages, probes: report.probes, hasReport: report.pages.length > 0 || hosts.size > 0,
-      canProbeRestart, idleSince: idleStart?.wall ?? null, idleWaitMs: config.idleWaitMs, result,
+      canProbeRestart, canProbeSilent: loginAtMs !== undefined,
+      idleRemainingMs: idleStart === null ? null : Math.max(0, config.idleWaitMs - (performance.now() - idleStart)), result,
     };
   }
 
@@ -293,10 +426,11 @@ export function attachExploration(window: BrowserWindow): void {
           case "login": {
             sessionRoot = await openLogin();
             if (sessionRoot) {
-              const tour = await runReadOnlyTour(sessionRoot, command.names, transport);
-              report = { ...report, ...tour, probes: {} };
+              loginAtMs = performance.timeOrigin + performance.now();
+              lastPathDigest = pathDigest(sessionRoot);
+              await collectTour(sessionRoot, command.names);
               canProbeRestart = false;
-              idleStart = { wall: Date.now(), monotonic: performance.now() };
+              idleStart = performance.now();
             } else {
               idleStart = null;
               result = "login-closed";
@@ -305,22 +439,35 @@ export function attachExploration(window: BrowserWindow): void {
           }
           case "restart":
           case "silent": {
-            if (command.action === "restart" && !canProbeRestart) {
+            if (loginAtMs === undefined || (command.action === "restart" && !canProbeRestart)) {
               return state("not-ready");
             }
-            const probe = await probeSession(transport).catch(() => ({ result: "unavailable" as const, root: undefined }));
+            const start = performance.now();
+            const probe = await probeSession({
+              ...transport,
+              async request(request) {
+                recordLoginUrl(request.url);
+                const response = await transport.request(request);
+                if (response.location) {
+                  const redirect = URL.parse(response.location, request.url);
+                  if (redirect) recordLoginUrl(redirect.href);
+                }
+                return response;
+              },
+            }).catch(() => ({ result: "unavailable" as const, root: undefined }));
             sessionRoot = probe.root;
-            idleStart = sessionRoot ? { wall: Date.now(), monotonic: performance.now() } : null;
-            report = { ...report, probes: { ...report.probes, [command.action]: probe.result } };
+            idleStart = sessionRoot ? performance.now() : null;
+            recordProbe(command.action, probe.result, start, sessionRoot);
             break;
           }
           case "idle": {
-            if (!sessionRoot || !idleStart || performance.now() - idleStart.monotonic < config.idleWaitMs) {
+            const start = performance.now();
+            if (!sessionRoot || idleStart === null || start - idleStart < config.idleWaitMs) {
               return state("not-ready");
             }
-            const result = await probeIdleSession(sessionRoot, transport).catch(() => "unavailable" as const);
-            report = { ...report, probes: { ...report.probes, idle: result } };
-            idleStart = result === "direct" ? { wall: Date.now(), monotonic: performance.now() } : null;
+            const idleResult = await probeIdleSession(sessionRoot, transport).catch(() => "unavailable" as const);
+            recordProbe("idle", idleResult, start, idleResult === "direct" ? sessionRoot : undefined);
+            idleStart = idleResult === "direct" ? performance.now() : null;
             break;
           }
           case "export": {
@@ -330,14 +477,14 @@ export function attachExploration(window: BrowserWindow): void {
               filters: [{ name: texts.exploration.fileType, extensions: ["json"] }],
             });
             if (!destination.canceled && destination.filePath) {
-              await saveReport(destination.filePath, { ...report, hosts: [...hosts.values()] });
+              await saveJson(destination.filePath, reportForExport());
               return state("saved");
             }
             return state();
           }
         }
-        report = { ...report, hosts: [...hosts.values()] };
-        await saveReport(reportPath, report);
+        report = reportForExport();
+        await saveJson(reportPath, { report, loginAtMs, lastPathDigest });
         return state(result);
       } finally {
         busy = false;

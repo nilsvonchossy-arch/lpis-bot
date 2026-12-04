@@ -10,6 +10,8 @@ export interface InspectNode {
 export interface InspectElement extends InspectNode {
   readonly localName: string;
   readonly classList: Iterable<string>;
+  readonly content?: Pick<InspectNode, "childNodes">;
+  getAttributeNames(): string[];
   getAttribute(name: string): string | null;
   hasAttribute(name: string): boolean;
 }
@@ -20,6 +22,10 @@ export interface Inspection {
   readonly links: readonly { readonly page: Exclude<ExplorationPage, "plan">; readonly href: string }[];
 }
 
+/** Die Zuordnung lebt nur während eines Rundgangs oder beim erneuten Projizieren eines Zwischenstands. */
+export const beginProjectionExport = "globalThis.__lpisProjectionIds = { tokens: new Map(), kinds: new Map(), counts: { lv: 0, spp: 0, id: 0 } }; void 0";
+export const endProjectionExport = "delete globalThis.__lpisProjectionIds; void 0";
+
 /**
  * Konservative Projektion fremden LPIS-HTMLs: liest nur, ruft keine Methode auf, die etwas auslöst
  * (kein click, kein submit), und erzeugt die Ausgabe als Zeichenkette.
@@ -28,166 +34,362 @@ export interface Inspection {
  * außerhalb ihres eigenen Rumpfs verwenden – keine Importe, keine Modulkonstanten.
  */
 export function createInspector(): { inspectFragment(fragment: InspectNode): Inspection } {
+  type IdKind = "lv" | "spp" | "id";
+  interface Identifiers {
+    readonly tokens: Map<string, string>;
+    readonly kinds: Map<string, IdKind>;
+    readonly counts: Record<IdKind, number>;
+  }
+  const identifiers: Identifiers = (globalThis as { __lpisProjectionIds?: Identifiers }).__lpisProjectionIds ??
+    { tokens: new Map(), kinds: new Map(), counts: { lv: 0, spp: 0, id: 0 } };
   const elementNode = 1;
   const textNode = 3;
-  const tags = new Set(["table", "thead", "tbody", "tr", "th", "td", "div", "span", "a", "form", "select", "option", "input", "button", "label", "p"]);
-  const voidTags = new Set(["input"]);
-  const classes = new Set(["b3k-data", "b3k_alert_content", "ver_id", "ver_title", "box", "active", "possible", "capacity", "action", "timestamp"]);
-  const labels = new Set([
-    "Anmelden", "Anmeldung", "Anmeldung nicht möglich", "Angemeldet", "Warteliste", "Wartelisteneintrag",
-    "Anzahl Warteliste", "aktuelle Wartelistenposition / Anzahl Wartelisteneinträge", "Lehrveranstaltungsanmeldung",
-    "anmelden", "eintragen", "abmelden", "austragen", "Nummerneingabe", "PI", "VUE", "LVP",
+  const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+  const htmlNames = {
+    tags: new Set([
+      ...voidTags, "html", "head", "body", "div", "span", "table", "caption", "colgroup", "thead", "tbody", "tfoot", "tr", "td", "th",
+      "form", "button", "select", "option", "optgroup", "textarea", "fieldset", "legend", "label", "a", "p", "h1", "h2", "h3", "h4", "h5", "h6",
+      "ul", "ol", "li", "dl", "dt", "dd", "b", "strong", "i", "em", "u", "s", "small", "sub", "sup", "code", "pre", "mark", "abbr", "time",
+      "header", "footer", "main", "nav", "aside", "section", "article", "address", "details", "summary", "figure", "figcaption",
+      "script", "style", "title", "noscript", "iframe", "template", "audio", "video", "object", "canvas",
+    ]),
+    attributes: new Set([
+      "id", "class", "name", "type", "value", "href", "action", "method", "disabled", "readonly", "required", "multiple", "checked", "selected",
+      "title", "style", "src", "srcset", "alt", "for", "colspan", "rowspan", "scope", "headers", "target", "rel", "lang", "dir", "hidden", "tabindex",
+      "form", "formaction", "formmethod", "enctype", "accept-charset", "autocomplete", "autofocus", "placeholder", "maxlength", "minlength", "pattern",
+      "min", "max", "step", "size", "rows", "cols", "width", "height", "loading", "charset", "content", "http-equiv", "media", "sandbox",
+      "onclick", "onsubmit", "onchange", "oninput", "onload", "onerror", "onfocus", "onblur", "role", "aria-label", "aria-labelledby",
+      "aria-describedby", "aria-description", "aria-controls", "aria-expanded", "aria-hidden", "aria-selected", "aria-checked", "aria-disabled",
+      "aria-current", "aria-live", "aria-haspopup", "aria-pressed", "aria-required", "aria-invalid", "aria-sort", "aria-rowindex", "aria-colindex",
+    ]),
+  };
+  const classes = new Set([
+    "b3k-data", "b3k_alert_content", "ver_id", "ver_title", "box", "active", "possible",
+    "capacity", "capacity_entry", "action", "timestamp",
   ]);
-  const safePattern = /^(?:\d{1,6}(?:\s*\/\s*\d{1,6})?|(?:WS|SS) \d{4}|(?:ab|bis) \d{1,2}\.\d{1,2}\.\d{4} \d{1,2}:\d{2})$/;
-  const hrefPattern = /^(?:DLVO|GP)(?:\?(?:(?:ASPP|SPP|GP)=\d{1,6})(?:[;&](?:ASPP|SPP|GP)=\d{1,6})*)?$/;
-  const namePattern = /^(?:ea_stupl|seed|(?:LVA|LVDEL|WLADD|WLDEL)\d*_\d{1,6})$/;
-  const typePattern = /^(?:text|number|hidden|submit|button)$/;
-  const paddingPattern = /(?:^|;)\s*padding(?:-left)?\s*:\s*(\d{1,3}px)\b/i;
-  const maskedCell = "DEMO-ANGABE";
-  // Nur bekannte Überschriften mit eng begrenztem Datenformat dürfen Zelltext freigeben.
-  // Freitextfelder wie Titel können Personennamen enthalten. Private Spalten bleiben maskiert.
-  const planColumns = new Map([
-    ["lv-nr.", { label: "LV-Nr.", format: /^\d{4}$/ }],
-    ["typ", { label: "Typ", format: /^(?:PI|VUE|LVP)$/ }],
-    ["termin", { label: "Termin", format: /^(?:Mo|Di|Mi|Do|Fr|Sa|So) (?:[01]\d|2[0-3]):[0-5]\d$/ }],
-    ["plätze", { label: "Plätze", format: /^\d{1,3} \/ \d{1,3}$/ }],
-    ["status", { label: "Status", format: /^(?:Anmeldung|Angemeldet|Anmeldung nicht möglich|Warteliste|Wartelisteneintrag)$/ }],
-  ]);
-  const maskedPlanHeaders = new Set(["titel", "antritte", "antrittsversuche", "ergebnis", "note", "datum", maskedCell.toLowerCase()]);
+  const actionValues = new Set(["anmelden", "abmelden", "eintragen", "austragen", "warteliste", "anmeldung"]);
+  const headers = new Set(["lv-nr.", "typ", "titel", "termin", "plätze", "status", "antritte", "antrittsversuche", "ergebnis", "note", "datum", "prüfung"]);
+  const capacityHeaders = new Set(["plätze", "kapazität", "freie plätze / gesamt"]);
+  const inlineTextTags = new Set(["span", "b", "strong", "i", "em", "u", "small", "sub", "sup", "mark", "abbr", "time", "br"]);
+  const titles = new Set(["Lehrveranstaltungsanmeldung", "Anzahl Warteliste", "aktuelle Wartelistenposition / Anzahl Wartelisteneinträge"]);
+  const inputTypes = new Set(["text", "number", "hidden", "submit", "button", "password", "reset", "checkbox", "radio"]);
+  const signatureClasses = new Set(["LVA", "WLDEL", "LVDEL"]);
+  const rawId = String.raw`\d{1,12}(?:[./_-]\d{1,12}){0,3}`;
+  const savedId = String.raw`<(lv|spp|id)([1-9]\d*)(?::((?:[1-9]|1[0-2])d(?:[./_-](?:[1-9]|1[0-2])d){0,3}))?>`;
+  const numberPattern = new RegExp(`^${rawId}$`);
+  const tokenPattern = new RegExp(`^${savedId}$`);
+  const idValue = `(?:${rawId}|${savedId})`;
+  const signaturePattern = new RegExp(`^(?:([a-z]+)\\d{0,6}_)?(${idValue})$`, "i");
+  const anchorPattern = new RegExp(`^(LV|S)(${idValue})$`);
+  const objectNamePattern = new RegExp(`^(?:[a-z][a-z\\d_-]*?[-_:]?)?(${idValue})$`, "i");
+  const planCourseCaption = /^(?:PI|VUE|LVP|VO|UE|SE|AG|KU|PS|PR|FP)\s+(\d{4})(?!\d)\b/u;
+  const textIdPattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:(LV|ASPP|SPP|GP|ID|S)([ :_-]*))?(${idValue})(?![\\p{L}\\p{N}])`, "gu");
+  const routePattern = /^((?:https?:\/\/[^/?#\\]+)?\/kdcs\/[^/?#\\]+\/[^/?#\\]+\/|\/)?(DLVO|GP|Nummerneingabe)(?:\?([^#]*))?(?:#(.*))?$/i;
+  const idKeys: ReadonlyMap<string, IdKind> = new Map([["SPP", "spp"], ["ASPP", "spp"], ["LV", "lv"], ["GP", "id"], ["ID", "id"]]);
+  const paddingPattern = /(?:^|;)\s*padding-left\s*:\s*(\d{1,3}px)\s*(?=;|$)/i;
+  const timestampPattern = /^(?:ab|bis) \d{2}\.\d{2}\.\d{4} (?:[01]\d|2[0-3]):[0-5]\d$/;
+  const capacityPattern = /^\d{1,3}\s*\/\s*\d{1,3}$/;
+  const tokenSyntax = /^⟨[NT]:(?:0|1-2|3-4|5-9|10-20|21-40|41\+)(?:,A?a?L?9?S?x?)?⟩$/u;
+  const projectionHeader = "data-lpis-projection";
+  const csp = "default-src 'none'; form-action 'none'; base-uri 'none'";
 
   const isElement = (node: InspectNode): node is InspectElement => node.nodeType === elementNode;
   const hasClass = (element: InspectElement, name: string) => Array.from(element.classList).includes(name);
-  const escape = (value: string) => value.replace(/[&<>" ]/g, (character) => (
-    { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", " ": "&nbsp;" }[character] ?? character
+  const normalize = (value: string) => value.normalize("NFC").trim().replace(/\s+/gu, " ");
+  const numberKey = (value: string) => /^\d+$/.test(value) ? value.replace(/^0+(?=\d)/, "") : value;
+  const escape = (value: string) => value.replace(/[&<>"]/g, (character) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[character] ?? character
   ));
 
-  function safeText(value: string): string {
-    const text = value.trim().replace(/\s+/g, " ");
-    if (!text || labels.has(text) || safePattern.test(text)) {
-      return text;
+  function formToken(value: string): string {
+    if (tokenSyntax.test(value)) {
+      return value;
     }
-    return text.includes("/") ? "DEMO-STUDIUM / DEMO-ABSCHNITT" : "DEMO-TEXT";
+    const length = Array.from(value).length;
+    const size = length === 0 ? "0" : length <= 2 ? "1-2" : length <= 4 ? "3-4" : length <= 9 ? "5-9" :
+      length <= 20 ? "10-20" : length <= 40 ? "21-40" : "41+";
+    if (/^\p{Nd}+$/u.test(value)) {
+      return `⟨N:${size}⟩`;
+    }
+    const features = [
+      [/\p{Lu}/u, "A"], [/\p{Ll}/u, "a"], [/[\p{Lo}\p{Lt}\p{Lm}]/u, "L"],
+      [/\p{Nd}/u, "9"], [/\s/u, "S"], [/[^\p{L}\p{Nd}\s]/u, "x"],
+    ] as const;
+    const letters = features.filter(([pattern]) => pattern.test(value)).map(([, feature]) => feature).join("");
+    return `⟨T:${size}${letters ? `,${letters}` : ""}⟩`;
   }
 
-  function attributes(element: InspectElement): [string, string][] {
-    const tag = element.localName;
-    const result: [string, string][] = [];
-    const kept = Array.from(element.classList).filter((value) => classes.has(value) || /^capacity_entry\w{0,12}$/.test(value));
-    if (kept.length) {
-      result.push(["class", kept.join(" ")]);
+  function identifier(value: string, knownKind?: IdKind): string | undefined {
+    const saved = tokenPattern.exec(value);
+    if (!saved && !numberPattern.test(value)) return undefined;
+    const key = saved ? `${saved[1]}${saved[2]}` : numberKey(value);
+    let token = identifiers.tokens.get(key);
+    if (!token) {
+      const kind = saved ? saved[1] as IdKind : identifiers.kinds.get(key) ?? knownKind;
+      if (!kind) return undefined;
+      token = `${kind}${++identifiers.counts[kind]}`;
+      identifiers.tokens.set(key, token);
     }
-    const title = element.getAttribute("title");
-    if (title) {
-      result.push(["title", safeText(title)]);
-    }
-    const id = element.getAttribute("id") ?? "";
-    if (tag === "a" && /^S\d{1,6}$/.test(id)) {
-      result.push(["id", id]);
-    }
-    if (tag === "a") {
-      const href = element.getAttribute("href") ?? "";
-      const local = href.slice(href.lastIndexOf("/") + 1);
-      if (hrefPattern.test(local)) {
-        result.push(["href", local]);
-      }
-    }
-    if (tag === "td") {
-      const padding = paddingPattern.exec(element.getAttribute("style") ?? "");
-      if (padding) {
-        result.push(["style", `padding-left: ${padding[1]};`]);
-      }
-    }
-    if (tag === "form" || tag === "select" || tag === "input") {
-      const name = element.getAttribute("name");
-      if (name) {
-        result.push(["name", namePattern.test(name) ? name : "demo_feld"]);
-      }
-    }
-    if (tag === "input") {
-      const kind = element.getAttribute("type") ?? "text";
-      if (typePattern.test(kind)) {
-        result.push(["type", kind]);
-      }
-      if (kind === "submit" || kind === "button") {
-        result.push(["value", safeText(element.getAttribute("value") ?? "")]);
-      }
-    }
-    if (element.hasAttribute("disabled")) {
-      result.push(["disabled", ""]);
-    }
-    return result;
+    const format = saved ? saved[3] : value.replace(/\d+/g, (digits) => `${digits.length}d`);
+    return `<${token}${format ? `:${format}` : ""}>`;
   }
 
-  function hasAmbiguousGrid(node: InspectNode): boolean {
-    if (isElement(node) && (node.localName === "table" || node.hasAttribute("rowspan") || node.hasAttribute("colspan"))) {
-      return true;
-    }
-    return Array.from(node.childNodes).some(hasAmbiguousGrid);
+  function opaqueId(value: string): string {
+    const key = `id:${value}`;
+    const previous = identifiers.tokens.get(key);
+    if (previous) return previous;
+    const token = `<id${++identifiers.counts.id}>`;
+    identifiers.tokens.set(key, token);
+    return token;
   }
 
-  const normalizedText = (node: InspectNode) => (node.textContent ?? "").trim().replace(/\s+/gu, " ");
+  function queryFields(query: string) {
+    return query.split(/([&;])/u).map((part, index) => {
+      if (index % 2 === 1) return { separator: part };
+      const equals = part.indexOf("=");
+      return { key: equals < 0 ? part : part.slice(0, equals), value: equals < 0 ? undefined : part.slice(equals + 1) };
+    });
+  }
 
-  function projectPlanTable(table: InspectElement): string {
-    const tableStart = hasClass(table, "b3k-data") ? '<table class="b3k-data">' : "<table>";
-    const mask = `${tableStart}<tbody><tr><td>${maskedCell}</td></tr></tbody></table>`;
-    const children = Array.from(table.childNodes);
-    if (children.some(hasAmbiguousGrid)) {
-      return mask;
+  function projectReference(value: string): string | undefined {
+    const match = routePattern.exec(value);
+    if (!match) {
+      return undefined;
     }
-    const sections = children.filter(isElement);
-    if (sections.some(({ localName }, index) =>
-      localName !== "tr" && localName !== "tbody" && !(localName === "thead" && index === 0))) {
-      return mask;
-    }
-    if (sections[0]?.localName === "thead" && Array.from(sections[0].childNodes).filter(isElement).length !== 1) {
-      return mask;
-    }
-    const rows = sections.flatMap((section) => section.localName === "tr" ? [section] : Array.from(section.childNodes).filter(isElement));
-    if (rows.some(({ localName }) => localName !== "tr")) {
-      return mask;
-    }
-    const [header, ...data] = rows.map((row) => Array.from(row.childNodes).filter(isElement));
-    if (!header?.length || header.some(({ localName }) => localName !== "th") ||
-      data.some((row) => row.length !== header.length || row.some(({ localName }) => localName !== "td"))) {
-      return mask;
-    }
-    const headings = header.map((cell) => normalizedText(cell).toLowerCase());
-    const namedHeadings = headings.filter((heading) => heading !== maskedCell.toLowerCase());
-    if (new Set(namedHeadings).size !== namedHeadings.length ||
-      headings.some((heading) => !planColumns.has(heading) && !maskedPlanHeaders.has(heading))) {
-      return mask;
-    }
-
-    const rules = headings.map((heading) => planColumns.get(heading));
-    const headingHtml = rules.map((rule) => `<th>${rule?.label ?? maskedCell}</th>`).join("");
-    const rowHtml = data.map((row) => {
-      const cells = row.map((cell, index) => {
-        const value = normalizedText(cell);
-        const content = rules[index]?.format.test(value) ? escape(value) : maskedCell;
-        return `<td>${content}</td>`;
-      });
-      return `<tr>${cells.join("")}</tr>`;
+    const [, prefix, endpoint, query, hash] = match;
+    const path = prefix && prefix !== "/" ? "/kdcs/INSTANZ/SESSION/" + endpoint : (prefix ?? "") + endpoint;
+    const unknownKeys = new Map<string, number>();
+    const parameters = query && queryFields(query).map(({ separator, key, value: rawValue }) => {
+      if (key === undefined) return separator;
+      const kind = idKeys.get(key);
+      const label = kind ? key : key ? `k${numberName(unknownKeys, key)}` : "";
+      if (rawValue === undefined) return label;
+      const safe = (kind && identifier(rawValue, kind)) || formToken(rawValue);
+      return `${label}=${safe}`;
     }).join("");
-    return `${tableStart}<thead><tr>${headingHtml}</tr></thead><tbody>${rowHtml}</tbody></table>`;
+    return path + (parameters ? `?${parameters}` : "") + (hash === undefined ? "" : `#${projectAnchor(hash) ?? formToken(hash)}`);
   }
 
-  function project(node: InspectNode, studyPlan: boolean): string {
-    if (node.nodeType === textNode) {
-      // Abstände erhalten, damit benachbarte Beschriftungen getrennt bleiben.
-      return escape(safeText(node.textContent ?? "") || " ");
+  type Page = "plan" | "course" | "exam" | "unknown";
+  interface Projection {
+    readonly page: Page;
+    readonly courseRows: ReadonlySet<InspectElement>;
+    readonly capacityCells: ReadonlySet<InspectElement>;
+    readonly tagNames: Map<string, number>;
+    readonly attributeNames: Map<string, number>;
+  }
+  interface CourseContext {
+    readonly row: boolean;
+    readonly capacity: boolean;
+    readonly reference?: IdKind;
+  }
+  const noCourse: CourseContext = { row: false, capacity: false };
+
+  function numberName(names: Map<string, number>, key: string): number {
+    const previous = names.get(key);
+    if (previous !== undefined) return previous;
+    const next = names.size + 1;
+    names.set(key, next);
+    return next;
+  }
+
+  function signature(value: string): string | undefined {
+    const match = signaturePattern.exec(value);
+    if (!match) return undefined;
+    const [, prefix = "", number] = match;
+    const saved = tokenPattern.exec(number);
+    if (!prefix && saved && saved[1] !== "lv") return undefined;
+    const label = signatureClasses.has(prefix.toUpperCase()) ? prefix.toUpperCase() : "other";
+    return `${label}_${identifier(number, "lv")}`;
+  }
+
+  const anchorKind = (prefix: string): IdKind => prefix === "LV" ? "lv" : "spp";
+
+  function projectAnchor(value: string): string | undefined {
+    const match = anchorPattern.exec(value);
+    return match ? match[1] + identifier(match[2], anchorKind(match[1])) : undefined;
+  }
+
+  function discoverIdentifiers(elements: readonly InspectElement[], page: Page): void {
+    if (page === "unknown") return;
+    const declare = (value: string | undefined, kind: IdKind) => {
+      if (!value || !numberPattern.test(value)) return;
+      const key = numberKey(value);
+      if (!identifiers.kinds.has(key)) identifiers.kinds.set(key, kind);
+    };
+    for (const element of elements) {
+      const { localName: tag } = element;
+      const id = element.getAttribute("id") ?? "";
+      const address = tag === "a" ? element.getAttribute("href") : tag === "form" ? element.getAttribute("action") : null;
+      for (const value of [id, address?.startsWith("#") ? address.slice(1) : ""]) {
+        const anchor = anchorPattern.exec(value);
+        if (anchor) declare(anchor[2], anchorKind(anchor[1]));
+      }
+      const route = routePattern.exec(address ?? "");
+      for (const { key, value } of route?.[3] ? queryFields(route[3]) : []) {
+        const kind = key === undefined ? undefined : idKeys.get(key);
+        if (kind) declare(value, kind);
+      }
+      if (page === "plan" && route?.[2].toUpperCase() === "DLVO" && tag === "a" &&
+        element.getAttribute("title") === "Lehrveranstaltungsanmeldung") {
+        declare(planCourseCaption.exec(normalize(element.textContent ?? ""))?.[1], "lv");
+      }
+      if (page === "course" && tag === "td" && hasClass(element, "ver_id")) {
+        declare(normalize(element.textContent ?? ""), "lv");
+      }
+      if (page === "plan" || (tag !== "form" && tag !== "button" && tag !== "input")) continue;
+      for (const name of ["name", "id", "value"]) {
+        const value = element.getAttribute(name) ?? "";
+        const parsed = signaturePattern.exec(value);
+        const fieldKind = tag === "input" && name === "value" ? idKeys.get(element.getAttribute("name") ?? "") : undefined;
+        if (fieldKind) declare(value, fieldKind);
+        else if (parsed?.[1] && (name !== "value" || tag !== "input" || /^(?:submit|button)$/i.test(element.getAttribute("type") ?? ""))) {
+          declare(parsed[2], "lv");
+        }
+      }
     }
-    if (!isElement(node) || !tags.has(node.localName)) {
+    for (const element of elements) {
+      const objectId = objectNamePattern.exec(element.getAttribute("id") ?? "")?.[1];
+      declare(objectId, "id");
+    }
+  }
+
+  function attributeValue(element: InspectElement, name: string, value: string, page: Page): string {
+    const tag = element.localName;
+    if (name === "class") {
+      return Array.from(element.classList, (item) => classes.has(item) ? item : formToken(item)).join(" ");
+    }
+    if (name === "method" && tag === "form" && /^(?:get|post)$/i.test(value)) {
+      return value.toLowerCase();
+    }
+    if ((name === "rowspan" || name === "colspan") && (tag === "th" || tag === "td") && /^\d{1,3}$/.test(value)) {
+      return value;
+    }
+    if (name === "style" && page === "plan" && tag === "td") {
+      const padding = paddingPattern.exec(value);
+      if (padding) {
+        return `padding-left: ${padding[1]};`;
+      }
+    }
+    if (page !== "unknown" && name === "id") {
+      const anchor = projectAnchor(value);
+      if (anchor) return anchor;
+    }
+    if (name === "title" && page !== "unknown" && titles.has(normalize(value))) {
+      return normalize(value);
+    }
+    if (page !== "unknown" && ((name === "href" && tag === "a") || (name === "action" && tag === "form"))) {
+      if (name === "href" && value.startsWith("#")) {
+        const fragment = value.slice(1);
+        const anchor = projectAnchor(fragment) ?? identifier(fragment);
+        if (anchor) return `#${anchor}`;
+      }
+      return projectReference(value) ?? formToken(value);
+    }
+    const registration = page === "course" || page === "exam";
+    if (name === "name" && ((page === "plan" && tag === "form" && value === "ea_stupl") ||
+      (page !== "unknown" && tag === "input" && idKeys.has(value)) || (registration && tag === "input" && value === "seed"))) {
+      return value;
+    }
+    if (page !== "unknown" && name === "value" && tag === "input") {
+      const kind = idKeys.get(element.getAttribute("name") ?? "");
+      if (kind) return identifier(value, kind) ?? formToken(value);
+      if (!/^(?:submit|button)$/i.test(element.getAttribute("type") ?? "")) return formToken(value);
+    }
+    if (name === "type" && (tag === "input" || tag === "button") && inputTypes.has(value.toLowerCase())) {
+      return value.toLowerCase();
+    }
+    if (name === "disabled" && (tag === "input" || tag === "button" || tag === "select" || tag === "textarea" || tag === "option")) {
       return "";
     }
-    const tag = node.localName;
-    if (studyPlan && tag === "table") {
-      return projectPlanTable(node);
+    const actionElement = tag === "button" || (tag === "input" && /^(?:submit|button)$/i.test(element.getAttribute("type") ?? ""));
+    if (registration && name === "value" && actionElement &&
+      actionValues.has(normalize(value).toLowerCase())) {
+      return normalize(value);
     }
-    const attributeText = attributes(node)
-      .map(([name, value]) => ` ${name}="${escape(value)}"`)
-      .join("");
-    const children = Array.from(node.childNodes, (child) => project(child, studyPlan)).join("");
-    return voidTags.has(tag) ? `<${tag}${attributeText}>` : `<${tag}${attributeText}>${children}</${tag}>`;
+    if (registration && (tag === "form" || tag === "button" || tag === "input") &&
+      (name === "name" || name === "id" || (name === "value" && (actionElement || tag === "form")))) {
+      const signed = signature(value);
+      if (signed) return signed;
+    }
+    if (page !== "unknown" && (name === "id" || name === "name" || name === "value")) {
+      const objectId = objectNamePattern.exec(value)?.[1];
+      if (objectId && (name === "id" || identifiers.kinds.has(numberKey(objectId)))) return identifier(objectId, "id") ?? formToken(value);
+      if (name === "id" && value && !tokenSyntax.test(value)) return opaqueId(value);
+    }
+    return formToken(value);
+  }
+
+  function projectText(value: string, page: Page, reference?: IdKind): string {
+    if (!value) return " ";
+    if (page === "unknown") return formToken(value);
+    const parts: string[] = [];
+    let offset = 0;
+    for (const match of value.matchAll(textIdPattern)) {
+      const [raw, prefix, separator, number] = match;
+      const kind = prefix ? (prefix === "S" ? "spp" : idKeys.get(prefix)) : value === raw ? reference : undefined;
+      const token = identifier(number, kind);
+      if (!token) continue;
+      const before = value.slice(offset, match.index);
+      if (before) parts.push(before.trim() ? formToken(before) : " ");
+      parts.push(escape(prefix ? `${prefix}${separator}${token}` : token));
+      offset = match.index + raw.length;
+    }
+    if (offset === 0) return formToken(value);
+    const rest = value.slice(offset);
+    if (rest) parts.push(rest.trim() ? formToken(rest) : " ");
+    return parts.join("");
+  }
+
+  function inlineTextOnly(node: InspectNode): boolean {
+    return !isElement(node) || (inlineTextTags.has(node.localName) && Array.from(node.childNodes).every(inlineTextOnly));
+  }
+
+  function project(node: InspectNode, projection: Projection, parent = noCourse, allowText = false): string {
+    if (node.nodeType === textNode) {
+      const raw = node.textContent ?? "";
+      const value = normalize(raw);
+      if (allowText) return escape(raw.normalize("NFC").replace(/\s+/gu, " "));
+      return projectText(value, projection.page, parent.reference);
+    }
+    if (!isElement(node)) {
+      return Array.from(node.childNodes, (child) => project(child, projection, parent)).join("");
+    }
+    const originalTag = node.localName.toLowerCase();
+    if (originalTag === "meta" && node.hasAttribute(projectionHeader)) {
+      return "";
+    }
+    const tag = htmlNames.tags.has(originalTag) ? originalTag : `x-el${numberName(projection.tagNames, originalTag)}`;
+    const names = node.getAttributeNames();
+    const attributes = names.map((name) => {
+      const key = name.toLowerCase();
+      const standard = htmlNames.attributes.has(key);
+      const attribute = standard ? key : `${key.startsWith("data-") ? "data-" : ""}attr${numberName(projection.attributeNames, key)}`;
+      const raw = node.getAttribute(name) ?? "";
+      const value = standard ? attributeValue(node, key, raw, projection.page) : formToken(raw);
+      return ` ${attribute}="${escape(value)}"`;
+    }).join("");
+    const start = `<${tag}${attributes}>`;
+    if (voidTags.has(tag)) {
+      return start;
+    }
+    const row = projection.page === "course" && (tag === "tr" ? projection.courseRows.has(node) : tag !== "table" && parent.row);
+    const capacity = row && (tag === "td" ? projection.capacityCells.has(node) : parent.capacity);
+    const label = anchorPattern.exec(node.getAttribute("id") ?? "") ?? anchorPattern.exec((node.getAttribute("href") ?? "").replace(/^#/, ""));
+    const reference = label ? anchorKind(label[1]) : row && tag === "td" && hasClass(node, "ver_id") ? "lv" : parent.reference;
+    const context: CourseContext = { row, capacity, reference };
+    const wholeText = normalize(node.textContent ?? "");
+    // Zahlenpaare bedeuten nur in der Kapazitätsbox einer LV-Zeile Plätze. Plan und GP können Antritte enthalten.
+    const visibleValue = (capacity && hasClass(node, "capacity_entry") && capacityPattern.test(wholeText)) ||
+      (row && hasClass(node, "timestamp") && timestampPattern.test(wholeText)) ||
+      ((projection.page === "course" || projection.page === "exam") &&
+        (tag === "button" || (tag === "a" && row)) && actionValues.has(wholeText.toLowerCase())) ||
+      (tag === "th" && projection.page !== "unknown" && (headers.has(wholeText.toLowerCase()) ||
+        (projection.page === "course" && capacityHeaders.has(wholeText.toLowerCase()))));
+    const children = Array.from(node.content?.childNodes ?? node.childNodes);
+    // Nur den geprüften Textbaum freigeben. Template-Inhalte gehören nicht zum textContent des Elements.
+    const visible = allowText || (visibleValue && !node.content && children.every(inlineTextOnly));
+    return `${start}${children.map((child) => project(child, projection, context, visible)).join("")}</${tag}>`;
   }
 
   function linkPage(link: InspectElement, href: string): Exclude<ExplorationPage, "plan"> | null {
@@ -206,23 +408,36 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
 
   function inspectFragment(fragment: InspectNode): Inspection {
     const links: Inspection["links"][number][] = [];
-    const captured: InspectElement[] = [];
+    const elements: InspectElement[] = [];
+    const courseRows = new Set<InspectElement>();
+    const capacityCells = new Set<InspectElement>();
+    interface TableRow { readonly cells: readonly InspectElement[]; readonly header: boolean; readonly row: InspectElement }
+    const tableRows = new Map<InspectElement, TableRow[]>();
     let planForm = false;
     let dataTable = false;
+    let examForm = false;
 
-    // Ein Durchlauf in Dokumentreihenfolge; `inAction` entspricht closest("form, td.action").
-    function walk(node: InspectNode, inAction: boolean, inCapture: boolean): void {
+    function walk(node: InspectNode, inAction: boolean, currentTable?: InspectElement, inHead = false): void {
       if (!isElement(node)) {
         for (const child of node.childNodes) {
-          walk(child, inAction, inCapture);
+          walk(child, inAction, currentTable, inHead);
         }
         return;
       }
+      elements.push(node);
       const tag = node.localName;
       const form = tag === "form";
       const table = tag === "table" && hasClass(node, "b3k-data");
       planForm ||= form && node.getAttribute("name") === "ea_stupl";
       dataTable ||= table;
+      examForm ||= form && routePattern.exec(node.getAttribute("action") ?? "")?.[2].toUpperCase() === "GP";
+      const owner = tag === "table" ? (table ? node : undefined) : currentTable;
+      const heading = tag === "table" ? false : inHead || tag === "thead";
+      if (table) tableRows.set(node, []);
+      if (owner && tag === "tr") {
+        const cells = Array.from(node.childNodes).filter(isElement).filter((child) => child.localName === "td" || child.localName === "th");
+        tableRows.get(owner)?.push({ cells, header: heading || cells.some((cell) => cell.localName === "th"), row: node });
+      }
 
       const action = inAction || form || (tag === "td" && hasClass(node, "action"));
       if (tag === "a" && node.hasAttribute("href") && !action) {
@@ -233,23 +448,49 @@ export function createInspector(): { inspectFragment(fragment: InspectNode): Ins
         }
       }
 
-      const capture = form || table || hasClass(node, "b3k_alert_content");
-      if (capture && !inCapture) {
-        captured.push(node);
-      }
       for (const child of node.childNodes) {
-        walk(child, action, inCapture || capture);
+        walk(child, action, owner, heading);
       }
     }
 
-    walk(fragment, false, false);
+    walk(fragment, false);
+    function contains(node: InspectElement, match: (child: InspectElement) => boolean): boolean {
+      return Array.from(node.childNodes).filter(isElement).some((child) =>
+        child.localName !== "table" && (match(child) || contains(child, match)));
+    }
+    for (const rows of tableRows.values()) {
+      const headingRows = rows.filter(({ header }) => header);
+      const ambiguous = rows.some(({ cells }) => cells.some((cell) =>
+        ["colspan", "rowspan"].some((attribute) => cell.hasAttribute(attribute) && cell.getAttribute(attribute) !== "1")));
+      for (const { cells, row, header } of rows) {
+        if (header) continue;
+        const [id, capacity, action] = ["ver_id", "capacity", "action"].map((name) => cells.find((cell) => hasClass(cell, name)));
+        if (!id || !capacity || !action || new Set([id, capacity, action]).size !== 3) continue;
+        courseRows.add(row);
+        const column = cells.indexOf(capacity);
+        // Kopflose LPIS-Ansichten verwenden capacity_entry als Maschinenlabel. Hier zusätzlich LV-Anker und DLVO-Aktion verlangen.
+        const headerlessCourse = headingRows.length === 0 &&
+          contains(id, (child) => child.localName === "a" && (child.getAttribute("href") ?? "").startsWith("#LV") &&
+            anchorPattern.test((child.getAttribute("href") ?? "").slice(1))) &&
+          contains(action, (child) => {
+            const reference = child.localName === "a" ? child.getAttribute("href") : child.localName === "form" ? child.getAttribute("action") : null;
+            return routePattern.exec(reference ?? "")?.[2].toUpperCase() === "DLVO";
+          });
+        const knownHeading = headingRows.length > 0 && headingRows.every((heading) =>
+          heading.cells.length === cells.length && capacityHeaders.has(normalize(heading.cells[column]?.textContent ?? "").toLowerCase()));
+        if (!ambiguous && (knownHeading || headerlessCourse)) capacityCells.add(capacity);
+      }
+    }
     const studyPlan = planForm && dataTable;
-    const projected = captured.map((node) => project(node, studyPlan)).join("");
+    const page = studyPlan ? "plan" : examForm ? "exam" : courseRows.size > 0 ? "course" : "unknown";
+    discoverIdentifiers(elements, page);
+    const projection = { page, courseRows, capacityCells, tagNames: new Map(), attributeNames: new Map() } satisfies Projection;
+    const projected = Array.from(fragment.childNodes, (node) => project(node, projection)).join("");
     return {
       studyPlan,
       links,
-      html: projected
-        ? `<!doctype html><html lang="de"><head><meta charset="utf-8"></head><body>${projected}</body></html>`
+      html: projected.trim()
+        ? `<!doctype html><html lang="de"><head><meta charset="utf-8" ${projectionHeader}=""><meta http-equiv="Content-Security-Policy" content="${csp}" ${projectionHeader}=""></head><body>${projected}</body></html>`
         : null,
     };
   }
