@@ -110,13 +110,8 @@ describe("JobRunner gegen den Fake-LPIS (Fake-Uhr, Speicherstreams)", () => {
   });
 
   test("S24: nur bis-Frist → keine Öffnung daraus; offen → Jetzt anmelden → REGISTERED", async () => {
-    // D-061 (c): S24 ist der bis-Zeitstempel bei offener Anmeldung. Der Aktionslink im Fake ist Zufall der Umsetzung;
-    // Links werden nie geklickt (D-054). Bis worker-1 S24 im Fake auf einen Button umstellt, setzt der Test die
-    // Szenario-Konfiguration hier entsprechend (der Fake selbst bleibt unverändert, D-016).
-    const base = scenario("S24");
-    const h = engineHarness({ ...base, planPoints: base.planPoints.map((point) => ({
-      ...point, groups: point.groups.map(({ actionLink: _link, ...group }) => group),
-    })) });
+    // D-061 (c): S24 im Fake mit Standard-Formular (LB-26).
+    const h = engineHarness(scenario("S24"));
     const report = await run(h);
     expect(report.phases).toEqual(["READY", "PREFLIGHT", "FIRING", "REGISTERED"]);
     expect(report.state).toMatchObject({ phase: "REGISTERED", immediate: true, opensAt: null });
@@ -125,8 +120,8 @@ describe("JobRunner gegen den Fake-LPIS (Fake-Uhr, Speicherstreams)", () => {
     expectGentle(h);
   });
 
-  test("D-054: unverändertes S24 mit Aktionslink → Link nie geklickt (0 POST, 0 Link-GET), Lauf endet laut", async () => {
-    const h = engineHarness(scenario("S24"));
+  test("D-054: S31 nur Aktionslink → Link nie geklickt (0 POST, 0 Link-GET), Lauf endet laut", async () => {
+    const h = engineHarness(scenario("S31"));
     const report = await run(h);
     expect(report.state.phase).not.toBe("REGISTERED");
     expect(posts(h)).toHaveLength(0);

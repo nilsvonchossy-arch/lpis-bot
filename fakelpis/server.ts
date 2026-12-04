@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
 import { createGentlenessCounter, type RequestTiming } from "./gentleness.js";
 import { createOpeningQueue } from "./opening-queue.js";
-import { courseMarkup, document, pageEnd, studyPlanPage, waitingPageStart, type CourseRow, type FormAction, type FormGrant } from "./pages.js";
+import { busyPage, courseMarkup, document, pageEnd, studyPlanPage, waitingPageStart, type CourseRow, type FormAction, type FormGrant } from "./pages.js";
 import { nextOpeningMs, remainingSeats, requestDelayMs, standardScenario, type Group, type PlanPoint, type Scenario } from "./scenario.js";
 
 const loopback = "127.0.0.1";
@@ -156,6 +156,10 @@ export function createFakeLpis({
   }
   if (!Number.isFinite(forwardExtraMsAfterOpening) || forwardExtraMsAfterOpening < 0) {
     throw new RangeError("Fake-LPIS latency.forwardExtraMsAfterOpening must be finite and non-negative");
+  }
+  const { busyPageRefreshSec } = scenario.faults;
+  if (busyPageRefreshSec !== undefined && (!Number.isSafeInteger(busyPageRefreshSec) || busyPageRefreshSec <= 0)) {
+    throw new RangeError("Fake-LPIS faults.busyPageRefreshSec must be a positive integer");
   }
   const [minProcessingMs, maxProcessingMs] = processingRange(processingMsBeforeDate);
   const serverNowMs = () => nowMs() + scenario.serverClockOffsetMs;
@@ -420,7 +424,7 @@ export function createFakeLpis({
       }
       if (relative >= 0 && relative < scenario.faults.busyPageSec * 1000) {
         active.forms.delete(planPoint.sppId);
-        if (scenario.faults.queueInResponse) {
+        if (scenario.faults.queueInResponse && busyPageRefreshSec === undefined) {
           return { status: 200, queue: {
             readyAtMs: opensAtMs + scenario.faults.busyPageSec * 1000,
             render: (atMs) => active === session
@@ -429,7 +433,7 @@ export function createFakeLpis({
               : "<p>Testsitzung gewechselt.</p>",
           } };
         }
-        return { status: 200, body: document("<p>Bitte warten …</p>") };
+        return { status: 200, body: busyPage(busyPageRefreshSec) };
       }
       return { status: 200, body: document(showCourses(active, planPoint, relative, undefined, url.searchParams.get("LV") ?? undefined, visibleAt)) };
     }

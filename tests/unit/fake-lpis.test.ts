@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { nextOpeningMs, remainingSeats, requestDelayMs, standardScenario, type Scenario } from "../../fakelpis/scenario.js";
 import { createFakeLpis } from "../../fakelpis/server.js";
+import { courses, login, setup, testScenario } from "../gemeinsam/fake-lpis-http.js";
 
 test("die Öffnung liegt auf der nächsten vollen Serverminute", () => {
   expect(nextOpeningMs(60_350, 20)).toBe(120_000);
@@ -55,6 +56,36 @@ test("akzeptiert 0 und 100 ms als Verarbeitungszeit und als Bereichsgrenzen", ()
   expect(() => createFakeLpis({ processingMsBeforeDate: 0 })).not.toThrow();
   expect(() => createFakeLpis({ processingMsBeforeDate: 100 })).not.toThrow();
   expect(() => createFakeLpis({ processingMsBeforeDate: [0, 100] })).not.toThrow();
+});
+
+test.each([
+  { name: "ohne Refresh", queueInResponse: false, refreshSec: undefined, refreshTags: [] },
+  { name: "mit Refresh statt Antwortschlange", queueInResponse: true, refreshSec: 2,
+    refreshTags: ['<meta http-equiv="refresh" content="2">'] },
+])("liefert während BUSY eine Warteseite $name", async ({ queueInResponse, refreshSec, refreshTags }) => {
+  const fake = setup({
+    ...testScenario,
+    faults: { ...testScenario.faults, busyPageSec: 5, busyPageRefreshSec: refreshSec, queueInResponse },
+  });
+  const path = courses(await login(fake));
+
+  fake.moveTo(0);
+  const waiting = await fake.request(path);
+  expect(waiting.status).toBe(200);
+  expect(waiting.body).toContain("Bitte warten …");
+  expect(waiting.body).not.toContain('class="b3k-data"');
+  expect(waiting.body.match(/<meta http-equiv="refresh"[^>]*>/g) ?? []).toEqual(refreshTags);
+
+  fake.moveTo(5000);
+  const ready = await fake.request(path);
+  expect(ready.body).toContain('class="b3k-data"');
+  expect(ready.body).not.toContain('http-equiv="refresh"');
+  expect(fake.getGentleness()).toMatchObject([{ pageLoadsFirst10s: 2 }]);
+});
+
+test.each([0, -1, 0.5, Infinity])("lehnt ein ungültiges Meta-Refresh-Intervall ab (%s)", (busyPageRefreshSec) => {
+  const scenario = { ...standardScenario, faults: { ...standardScenario.faults, busyPageRefreshSec } };
+  expect(() => createFakeLpis({ scenario })).toThrow(RangeError);
 });
 
 test("alle vier HTML-Fixtures sind als synthetisch gekennzeichnet", () => {

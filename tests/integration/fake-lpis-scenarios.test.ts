@@ -263,19 +263,22 @@ const checks = {
     expect(page.body).not.toContain('class="timestamp"');
     expect((await submit(fake, path, page.body, "9001")).body).toContain('name="LVDEL_9001"');
   },
-  async S24(fake) {
-    const base = await login(fake);
-    const page = await fake.request(courses(base));
+  async S24(fake, scenario) {
+    const path = courses(await login(fake));
+    const page = await fake.request(path);
     expect(page.body).toContain('class="timestamp"><span>bis ');
     expect(page.body).not.toContain('class="timestamp"><span>ab ');
-    expect(page.body).toContain('href="DLVO?SPP=900001&amp;LV=9001">anmelden');
-    const confirmation = await fake.request(base + "DLVO?SPP=900001&LV=9001");
-    expect(parseForm(confirmation.body, "9001").get("action")).toBe("anmelden");
-    fake.moveTo(1_800_000);
-    const closed = await fake.request(courses(base));
+    expect(page.body).toContain('<form name="LVA_9001" method="post"');
+    expect(page.body).toContain('<input type="submit" name="action" value="anmelden">');
+    expect((await submit(fake, path, page.body, "9001")).body).toContain('name="LVDEL_9001"');
+
+    const closedFake = setup(scenario);
+    const closedPath = courses(await login(closedFake));
+    closedFake.moveTo(1_800_000);
+    const closed = await closedFake.request(closedPath);
     expect(closed.body).toContain('class="timestamp"><span>bis ');
     expect(closed.body).toContain('value="anmelden" disabled');
-    expect(fake.getRequests().every(({ method }) => method !== "POST")).toBe(true);
+    expect(closedFake.getRequests().every(({ method }) => method !== "POST")).toBe(true);
   },
   async S25(fake) {
     const base = await login(fake);
@@ -373,6 +376,19 @@ const checks = {
     expect(fake.getRequests().at(-1)).toMatchObject({ method: "POST", placement: "seat" });
     expect(fake.getGentleness()).toMatchObject([{ pageLoadsFirst10s: 1, maxConcurrentRequests: 1 }]);
   },
+  async S31(fake) {
+    const path = courses(await login(fake));
+    const page = await fake.request(path);
+    expect(page.body).toContain('<td class="action"><a href="DLVO?SPP=900001&amp;LV=9001">anmelden</a></td>');
+    expect(page.body).not.toContain('name="LVA_9001"');
+    expect(page.body).not.toContain('type="submit"');
+
+    const linkPath = `${path}&LV=9001`;
+    const confirmation = await fake.request(linkPath);
+    expect(parseForm(confirmation.body, "9001").get("action")).toBe("anmelden");
+    expect(fake.getRequests().filter(({ method, path: target }) => method === "GET" && target === linkPath)).toHaveLength(1);
+    expect(fake.getRequests().filter(({ method }) => method === "POST")).toHaveLength(0);
+  },
 } satisfies Record<string, ScenarioCheck>;
 
 test.each(Object.entries(checks))("%s Serververhalten und Sanftheit", async (id, check) => {
@@ -390,5 +406,5 @@ test.each(Object.entries(checks))("%s Serververhalten und Sanftheit", async (id,
 test("alle Szenariodateien sind durch Servertests abgedeckt", () => {
   const files = readdirSync(new URL("../../fakelpis/scenarios/", import.meta.url)).filter((file) => /^S\d\d\.json$/.test(file));
   expect(files.sort()).toEqual(Object.keys(checks).sort().map((id) => `${id}.json`));
-  expect(files).toHaveLength(30);
+  expect(files).toHaveLength(31);
 });
