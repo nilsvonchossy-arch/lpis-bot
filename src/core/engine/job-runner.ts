@@ -1,0 +1,409 @@
+import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
+import { engineConfig } from "../config.js";
+import type { PageSnapshot } from "../lpis/model.js";
+import type { ExactInstant, Opening } from "../lpis/opening.js";
+import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
+import { evaluateDocument } from "./evaluate-document.js";
+import { runFireLoop, type FireReport } from "./fire-loop.js";
+import { RequestGate } from "./request-gate.js";
+import type { SessionBrake } from "./session-brake.js";
+import {
+  initialJobState, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
+} from "./job-machine.js";
+import type { SessionManager } from "./session-manager.js";
+
+/** Ein Auftrag (04 §1): Planpunkt, Wunschgruppen in Reihenfolge, Wartelistenregel, Öffnung (LPIS-Zeit, optional). */
+export interface JobSpec {
+  readonly id: string;
+  readonly sppId: string;
+  readonly groups: readonly string[];
+  readonly waitlist: "firstChoice" | "none";
+  /** Exakte Öffnung (manuell oder Test, nur über `exactInstant`, D-047); sonst der minutengenaue Seitenwert. */
+  readonly opensAt?: ExactInstant | null;
+}
+
+/** Zeitplan eines Laufs in Sekunden (04 §5, §10); Standard aus `engineConfig`, kürzer nur in Tests. */
+export interface JobTimeline {
+  readonly preflightBefore: number;
+  readonly keepaliveEvery: number;
+  readonly finalSyncBefore: number;
+  /** Angenommene Session-Lebensdauer (Standard `engineConfig.sessionTtl`), für die Prüfung bei FINAL_SYNC (D-048). */
+  readonly sessionTtl?: number;
+}
+
+/** Was der JobRunner von der Uhr braucht; der Scheduler reicht eine geteilte Messung für alle Aufträge durch. */
+export type JobClock = Pick<ClockService, "measure" | "current" | "fireAt" | "waitPrecisely">;
+
+export interface JobRunnerDeps {
+  readonly clock: Clock;
+  readonly page: PageAdapter;
+  readonly session: SessionManager;
+  readonly clockService: JobClock;
+  readonly sink?: EngineEventSink;
+  readonly logger?: Logger;
+  readonly timeline?: JobTimeline;
+  /** Andere aktive Aufträge desselben Planpunkts (L6); der Scheduler liefert sie, Standard: keine. */
+  readonly conflicts?: () => readonly string[];
+  /** Versatz auf fireAt in Sekunden (Scheduler: feste Auslösereihenfolge bei gleicher Öffnung, AC-10). */
+  readonly fireOffset?: number;
+  /** Wird bei jedem Zustandswechsel gerufen (Scheduler: Belegung der Planpunkte für L6). */
+  readonly onPhase?: (phase: JobPhase) => void;
+  /** Erzeugt nach einem Tab-Absturz einen neuen Tab (AC-29); ohne diese Funktion bleibt der Fehler bestehen. */
+  readonly recreatePage?: () => PageAdapter;
+  /** Session-Fehlerbremse über alle Tabs (D-049 a), vom Scheduler geteilt. */
+  readonly brake?: SessionBrake;
+}
+
+export interface JobRunReport {
+  readonly state: JobState;
+  readonly phases: readonly JobPhase[];
+  readonly fire: FireReport | null;
+}
+
+/** Kurs-URL eines Planpunkts im aktuellen Session-Pfad (LpisNavigator, vereinfacht). */
+export const courseUrl = (baseUrl: string, sppId: string) => `${baseUrl}DLVO?SPP=${encodeURIComponent(sppId)}`;
+
+type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
+
+/** Endzustand aus Feuer-Schleife und Klassifikation der Zielzeile (K7-3, AC-09). */
+export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string | null; alert: string | null } {
+  const { result, last } = fire;
+  switch (result.kind) {
+    case "REGISTERED":
+    case "WAITLISTED": {
+      // Die Einstufung stammt aus der einzigen Auswertung `evaluateDocument` (K1.2); hier nur Abbildung.
+      const { classification } = result;
+      const outcome: JobOutcome = classification.kind === "NOT_REGISTERED_RETRY" ? "UNCLEAR" : classification.kind;
+      return { outcome, lv: result.lv, alert: classification.alert };
+    }
+    case "NEVER_OPENED":
+    case "GAVE_UP":
+      return { outcome: result.kind, lv: null, alert: last?.snapshot.alert ?? null };
+    case "LAYOUT":
+      return { outcome: "UNCLEAR", lv: null, alert: null };
+    case "CLICK_REFUSED":
+      return { outcome: "UNCLEAR", lv: result.lv, alert: last?.snapshot.alert ?? null };
+    case "SESSION_BRAKE":
+      // Wird vom JobRunner vorher als NEEDS_ATTENTION behandelt; hier nur als letzter Ausweg laut.
+      return { outcome: "UNCLEAR", lv: null, alert: null };
+    case "LOGGED_OUT":
+      // Wird vom JobRunner vorher über die Session-Erholung behandelt; hier nur als letzter Ausweg laut.
+      return { outcome: "UNCLEAR", lv: null, alert: null };
+  }
+}
+
+/**
+ * JobRunner (04 §5, §6, §9): führt einen Auftrag durch die Zustände des Auftragsautomaten. Jeder Übergang geht durch
+ * `transitionJob`; abgelehnte Übergänge werden laut gemeldet (L5). Bei ausgeloggter Seite: Session-Erholung über den
+ * SessionManager (stiller Re-Login, neuer Session-Pfad, Kurs-URL neu), dann weiter. Der JobRunner löst nie selbst
+ * einen Login aus und meldet nie ab (L2/L4).
+ */
+export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRunReport> {
+  const { clock, session, clockService, logger } = deps;
+  const timeline = deps.timeline ?? engineConfig;
+  let state = initialJobState;
+  const phases: JobPhase[] = [];
+  let fire: FireReport | null = null;
+  let url = "";
+
+  const notify = (level: "info" | "result" | "alarm", code: string) => {
+    try {
+      deps.sink?.report({ kind: "notify", source: "job", jobId: spec.id, level, code });
+    } catch (error) {
+      logger?.log("job.sink-failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+  const step = (event: JobEvent): boolean => {
+    const result = transitionJob(state, event);
+    if (!result.ok) {
+      logger?.log("job.rejected", { ...result.error, problems: "problems" in result.error ? result.error.problems.join(",") : "" });
+      notify("alarm", result.error.code === "guard-failed" ? "job.guard-failed" : "job.invalid-transition");
+      return false;
+    }
+    state = result.state;
+    // Der Klickzähler ist kein Phasenwechsel (FIRING bleibt FIRING); nur echte Übergänge in die Historie.
+    if (event.type !== "clicked") {
+      phases.push(state.phase);
+    }
+    deps.onPhase?.(state.phase);
+    for (const effect of result.effects) {
+      if (effect.type === "notify") {
+        notify(effect.level, effect.code);
+      }
+    }
+    return true;
+  };
+  const done = (): JobRunReport => ({ state, phases, fire });
+
+  // Tab-Absturz (AC-29): neuen Tab erzeugen und fortsetzen. Ein Klick, dessen Tab abstürzte, gilt als veraltet: die
+  // Feuer-Schleife lädt neu und prüft, statt blind erneut zu klicken (kein Doppelklick, L1/L3). Jede Navigation dieses
+  // Auftrags läuft über ein einziges RequestGate (L3.1/L3.2); den PageAdapter selbst ruft der JobRunner nie auf.
+  const gate = new RequestGate(deps.page, clock, logger, () => {
+    if (!deps.recreatePage) {
+      return null;
+    }
+    if (!step({ type: "tabCrashed" })) {
+      notify("info", "job.tab-recreated");
+    }
+    return deps.recreatePage();
+  }, deps.brake ? { brake: deps.brake, jobId: spec.id } : undefined);
+
+  /** Session-Pfad holen bzw. erneuern und die Kurs-URL neu auflösen (04 §9). */
+  const resolve = async (): Promise<boolean> => {
+    const base = await session.ensure(spec.id);
+    if (base.ok) {
+      url = courseUrl(base.value, spec.sppId);
+    }
+    return base.ok;
+  };
+  /** Laden mit einmaliger Session-Erholung, falls die Seite ausgeloggt ist (vor ARMED, ohne Zustandswechsel). */
+  const loadFresh = async (): Promise<Result<PageSnapshot>> => {
+    const first = await gate.load(url);
+    if (!first.ok || first.value.kind !== "LOGGED_OUT") {
+      return first;
+    }
+    session.reportExpired();
+    return (await resolve()) ? gate.load(url) : first;
+  };
+  /**
+   * Session-Erholung aus einer aktiven Phase (AC-11): NEEDS_ATTENTION mit Alarm, Re-Login über den SessionManager
+   * (bei interaktivem Login wartet er auf den Nutzer), neue Kurs-URL, dann `resume` zurück (PREFLIGHT bzw. FIRING).
+   */
+  const recover = async (reason: AttentionReason): Promise<boolean> => {
+    if (!step({ type: "problem", reason })) {
+      return false;
+    }
+    session.reportExpired();
+    if (!(await resolve())) {
+      return false;
+    }
+    return step({ type: "resume" });
+  };
+  /** Endzustand setzen und melden (Feuer-Schleife oder Mini-Vorprüfung). */
+  const finish = (outcome: JobOutcome, lv: string | null, alert: string | null, clockWarnings: FireReport["clockWarnings"]): void => {
+    step({ type: "finished", outcome, lv, alert });
+    try {
+      deps.sink?.report({ kind: "job-finished", jobId: spec.id, outcome, lv, alert, clockWarnings });
+    } catch (error) {
+      logger?.log("job.sink-failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+  /**
+   * D-056: Mini-Vorprüfung in RECOVERING (nach Unterbrechung in FIRING). Session ist erneuert, die URL neu aufgelöst;
+   * die Seite geht über das Gate und `evaluateDocument` („recovering“). Zeigt die Zielzeile schon Fixplatz oder
+   * Warteliste (der Klick ging vor dem Logout durch), wird der Endzustand übernommen, ohne zweiten Klick. Die Klicks je
+   * Gruppe zählen weiter (`clicksByGroup`). Ergebnis: weiter feuern, fertig oder gescheitert (laut).
+   */
+  const recoveryCheck = async (clockWarnings: FireReport["clockWarnings"]): Promise<"fire" | "done" | "failed"> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const loaded = await gate.load(url);
+      if (!loaded.ok) {
+        step({ type: "problem", reason: "network", details: loaded.error.code });
+        return "failed";
+      }
+      const clicked = Object.values(state.clicksByGroup).some((count) => count > 0);
+      const verdict = evaluateDocument(loaded.value, spec, new Map(Object.entries(state.clicksByGroup)), "recovering", clicked);
+      logger?.log("job.recovery-check", { kind: verdict.kind, attempt });
+      switch (verdict.kind) {
+        case "logged-out":
+          if (!(await recover("login"))) {
+            return "failed";
+          }
+          continue;
+        case "layout":
+          step({ type: "problem", reason: "layout" });
+          return "failed";
+        case "settled": {
+          const outcome: JobOutcome = verdict.classification.kind === "NOT_REGISTERED_RETRY" ? "UNCLEAR" : verdict.classification.kind;
+          finish(outcome, verdict.lv, verdict.classification.alert, clockWarnings);
+          return "done";
+        }
+        case "refused":
+          logger?.log("job.click-refused", { lv: verdict.lv, reason: verdict.reason });
+          notify("alarm", "job.click-refused");
+          finish("UNCLEAR", verdict.lv, null, clockWarnings);
+          return "done";
+        default:
+          return step({ type: "recovered" }) ? "fire" : "failed";
+      }
+    }
+    step({ type: "problem", reason: "login" });
+    return "failed";
+  };
+  /** Preflight-Prüfung der Seite; nach Erholung erneut. Liefert die Seite oder null (dann NEEDS_ATTENTION). */
+  const preflight = async (opensAt: Opening | null): Promise<Groups | null> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const loaded = await gate.load(url);
+      if (loaded.ok && loaded.value.kind === "LOGGED_OUT") {
+        if (!(await recover("login"))) {
+          return null;
+        }
+        continue;
+      }
+      if (!loaded.ok || loaded.value.kind !== "GROUPS") {
+        step({ type: "problem", reason: "layout" });
+        return null;
+      }
+      const snapshot = loaded.value;
+      if (!spec.groups.some((lv) => snapshot.rowsByLv[lv])) {
+        step({ type: "problem", reason: "lv-missing" });
+        return null;
+      }
+      if (opensAt !== null && snapshot.opensAt !== null && snapshot.opensAt !== opensAt) {
+        step({ type: "problem", reason: "opening-changed" });
+        return null;
+      }
+      return snapshot;
+    }
+    step({ type: "problem", reason: "login" });
+    return null;
+  };
+
+  /** Ablauf des Auftrags; eine unerwartete Ausnahme setzt nur diesen Auftrag auf NEEDS_ATTENTION (AC-29). */
+  const body = async (): Promise<void> => {
+    // 1. Session, Seite, Validierung (READY verlangt keine Kollision im Planpunkt, L6).
+    if (!(await resolve())) {
+      notify("alarm", "job.session-unavailable");
+      return;
+    }
+    const scanned = await loadFresh();
+    const snapshot = scanned.ok && scanned.value.kind === "GROUPS" ? scanned.value : null;
+    // „Jetzt anmelden“ nur, wenn die einzige Auswertung ein Klickziel findet (K1.2): offen, erlaubte aktive Bedienung.
+    const openNow = snapshot !== null && snapshot.opensAt === null &&
+      evaluateDocument(snapshot, spec, new Map(), "initial").kind === "target";
+    if (snapshot?.openingRejected && (spec.opensAt ?? null) === null) {
+      // D-047/L5: Ein nicht minutengenauer „ab …“-Wert wird nie gerundet, sondern laut gemeldet.
+      logger?.log("job.opening-rejected", { text: snapshot.openingRejected });
+      notify("alarm", "job.opening-rejected");
+      return;
+    }
+    const opensAt: Opening | null = spec.opensAt ?? snapshot?.opensAt ?? null;
+    const conflicts = deps.conflicts?.() ?? [];
+    if (!step({
+      type: "validate",
+      check: {
+        planPointFound: snapshot !== null && spec.groups.some((lv) => snapshot.rowsByLv[lv]),
+        groups: spec.groups.length, opensAt: openNow ? null : opensAt, openNow, conflicts,
+      },
+    })) {
+      return;
+    }
+
+    let sync: MeasuredSync;
+    let fireAt: number;
+    if (openNow) {
+      // „Jetzt anmelden“ (AC-26): offen ohne „ab …“-Zeitstempel, Button aktiv → PREFLIGHT → FIRING sofort.
+      if (!step({ type: "fireNow", opensAt: snapshot.opensAt, buttonActive: true, conflicts })) {
+        return;
+      }
+      sync = await clockService.current();
+      if (!step({ type: "preflightOk" })) {
+        return;
+      }
+      fireAt = clock.now();
+    } else {
+      if (opensAt === null || !step({ type: "arm", conflicts })) {
+        return;
+      }
+      // 2. Zeitplan auf der Engine-Uhr (P-009): LPIS-Zeit − Offset.
+      sync = await clockService.measure();
+      const engineAt = (lpis: number) => lpis - sync.offset;
+      await clock.sleepUntil(engineAt(opensAt - timeline.preflightBefore));
+      if (!step({ type: "preflightDue" }) || !(await preflight(opensAt))) {
+        return;
+      }
+      if (!step({ type: "preflightOk" })) {
+        return;
+      }
+      // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle und Öffnungszeit prüfen (04 §9).
+      const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
+      for (let next = clock.now() + timeline.keepaliveEvery; next < finalSyncAt(); next += timeline.keepaliveEvery) {
+        await clock.sleepUntil(next);
+        const kept = await gate.load(url);
+        if (kept.ok && kept.value.kind === "LOGGED_OUT") {
+          if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
+            return;
+          }
+        }
+      }
+      // 4. FINAL_SYNC: Uhr neu messen, fireAt neu berechnen, letzter Reload mit Session-Prüfung.
+      await clock.sleepUntil(finalSyncAt());
+      if (!step({ type: "finalSyncDue" })) {
+        return;
+      }
+      // D-048: kostenlose Prüfung ohne Request. Ist die Session älter als TTL − Marge (gemessen ab dem Login, also
+      // auch für absolute Abläufe sicher), erneuern wir sie jetzt, damit die Erholung nicht erst in FIRING nötig wird.
+      const current = session.current;
+      const ttl = timeline.sessionTtl ?? engineConfig.sessionTtl;
+      if (current.phase === "LOGGED_IN" && current.since !== null && clock.now() - current.since > ttl - engineConfig.sessionRenewMargin) {
+        logger?.log("job.session-renew", { age: clock.now() - current.since, ttl });
+        session.reportExpired();
+        if (!(await resolve())) {
+          step({ type: "problem", reason: "login" });
+          return;
+        }
+      }
+      sync = await clockService.measure();
+      const last = await gate.load(url);
+      if (last.ok && last.value.kind === "LOGGED_OUT") {
+        if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" }) || !step({ type: "finalSyncDue" })) {
+          return;
+        }
+      }
+      fireAt = clockService.fireAt(opensAt, sync, url);
+      if (!step({ type: "fireDue" })) {
+        return;
+      }
+    }
+
+    // 5. FIRING: Feuer-Schleife; ausgeloggt → Erholung und weiter mit derselben Frist (S14–S16).
+    for (;;) {
+      const previous: FireReport | null = fire;
+      fire = await runFireLoop(
+        {
+          url, groups: spec.groups, fireAt: fireAt + (deps.fireOffset ?? 0), waitlist: spec.waitlist, clockWarnings: sync.warnings,
+          clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
+        },
+        gate, clock, (deadline) => clockService.waitPrecisely(deadline), logger,
+      );
+      // Ohne neue Beobachtung (das Gate durfte vor der Frist nicht mehr laden) bleibt die letzte stehen: ausgeloggt.
+      if (fire.loads === 0 && previous?.result.kind === "LOGGED_OUT") {
+        fire = { ...fire, result: previous.result };
+      }
+      if (fire.result.kind !== "LOGGED_OUT" || clock.now() >= fireAt + engineConfig.giveUpAfter) {
+        break;
+      }
+      // D-056: nach der Erholung nie direkt feuern, sondern über RECOVERING mit Mini-Vorprüfung.
+      if (!(await recover("login"))) {
+        return;
+      }
+      const next = await recoveryCheck(fire.clockWarnings);
+      if (next !== "fire") {
+        return;
+      }
+    }
+    if (fire.result.kind === "SESSION_BRAKE") {
+      // D-049 a: Fehlerbremse der Session — laut anhalten, keine weiteren Aufrufe (L3, L5).
+      logger?.log("job.session-brake", { loads: fire.loads, clicks: fire.clicks });
+      step({ type: "problem", reason: "load-brake" });
+      return;
+    }
+    if (fire.result.kind === "CLICK_REFUSED") {
+      logger?.log("job.click-refused", { lv: fire.result.lv, reason: fire.result.reason });
+      notify("alarm", "job.click-refused");
+    }
+    const { outcome, lv, alert } = outcomeOf(fire);
+    finish(outcome, lv, alert, fire.clockWarnings);
+  };
+
+  try {
+    await body();
+  } catch (error) {
+    const details = error instanceof Error ? error.message : String(error);
+    logger?.log("job.exception", { details });
+    if (!step({ type: "problem", reason: "exception", details })) {
+      notify("alarm", "job.attention.exception");
+    }
+  }
+  return done();
+}

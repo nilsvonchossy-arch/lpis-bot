@@ -1,210 +1,976 @@
 [
   {
-    "name": "PR-01 K1: Register-Code und aktiver Button mit Label abmelden",
-    "button": { "action": "register", "label": "abmelden", "enabled": true },
+    "name": "Aktive Anmeldung: input submit im LVA-Formular",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "allowed",
+    "action": "register",
     "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Widersprüchlicher Abmeldecode trotz erlaubter Beschriftung",
-    "button": { "action": "unregister", "label": "anmelden", "enabled": true },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Aktive Anmeldung mit DOM-Name action",
-    "button": { "action": "register", "label": "anmelden", "enabled": true, "value": "anmelden", "name": "action", "formAction": "DLVO?SPP=900001" },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
     "refusal": null
   },
   {
-    "name": "Wartelisteneintrag mit Label eintragen",
-    "button": { "action": "waitlist", "label": "eintragen", "enabled": true },
+    "name": "Wartelisteneintrag: input eintragen im WLADD-Formular",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "eintragen"
+      },
+      "text": "",
+      "form": {
+        "name": "WLADD_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "allowed",
+    "action": "waitlist",
     "targetAction": "waitlist",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
     "refusal": null
   },
   {
-    "name": "Warteliste und eintragen stehen für dieselbe Aktion",
-    "button": { "action": "waitlist", "label": "Warteliste", "enabled": true, "value": "eintragen" },
+    "name": "Value mit gemischter Schreibung und Leerraum",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": " AnMeLdeN  "
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "allowed",
+    "action": "register",
+    "targetAction": "register",
+    "refusal": null
+  },
+  {
+    "name": "<button> ohne type mit Text anmelden ist ein Absende-Element",
+    "element": {
+      "tag": "button",
+      "attrs": {},
+      "text": "anmelden",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "allowed",
+    "action": "register",
+    "targetAction": "register",
+    "refusal": null
+  },
+  {
+    "name": "title gleich der Beschriftung widerspricht nicht",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "title": "Anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "allowed",
+    "action": "register",
+    "targetAction": "register",
+    "refusal": null
+  },
+  {
+    "name": "Unbekanntes Formularpräfix widerspricht nicht",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "eintragen"
+      },
+      "text": "",
+      "form": {
+        "name": "XYZ_9001"
+      }
+    },
+    "verdict": "allowed",
+    "action": "waitlist",
     "targetAction": "waitlist",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
     "refusal": null
   },
   {
-    "name": "Input mit sichtbarem Value und ohne Textknoten",
-    "button": { "action": "register", "label": "", "enabled": true, "value": " AnMeLdeN  ", "name": "action" },
+    "name": "Deaktivierter Anmeldebutton wird nie ausgelöst",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "disabled": ""
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "allowed",
+    "action": "register",
     "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": null
+    "refusal": "button-disabled"
   },
   {
-    "name": "Anmeldeaktion anhand des Namens bei leeren Textfeldern",
-    "button": { "action": "register", "label": "", "enabled": true, "value": null, "name": "anmelden" },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": null
-  },
-  {
-    "name": "Anmeldeaktion mit HTML-Referenzen in der Beschriftung",
-    "button": { "action": "register", "label": "AN&#109;EL&#x44;EN &nbsp;", "enabled": true },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": null
-  },
-  {
-    "name": "Verbotstoken im Value hat Vorrang vor sauberem Label",
-    "button": { "action": "register", "label": "anmelden", "enabled": true, "value": "aUs&nbsp;TraG eN" },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Verbotstoken im Namen trotz gültigem Label und Value",
-    "button": { "action": "register", "label": "anmelden", "enabled": true, "value": "anmelden", "name": "submit_&#97;bMeld_9001" },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Verbotstoken im ID-Feld mit hexadezimaler HTML-Referenz",
-    "button": { "action": "register", "label": "anmelden", "enabled": true, "id": "x_WL&#x44;EL_9001" },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Verbotstoken im Formularziel mit benannter Leerraumreferenz",
-    "button": { "action": "register", "label": "anmelden", "enabled": true, "formAction": "/fake?do=WL&Tab;dEl" },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Verbotstoken im href mit URL-kodierten Buchstaben",
-    "button": { "action": "register", "label": "anmelden", "enabled": true, "href": "/fake/%57%4cDEL?LV=9001" },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Verbotstoken im Namen des umgebenden Formulars",
-    "button": { "action": "register", "label": "anmelden", "enabled": true, "formName": "WLDEL_9001" },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Verbotstoken nach numerischer Referenz ohne Semikolon",
-    "button": { "action": "register", "label": "WL&#68EL", "enabled": true },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Verbotstoken nach numerischer Referenz hinter maskiertem Ampersand",
-    "button": { "action": "register", "label": "anmelden", "enabled": true, "href": "/fake/WL&amp;#x44;EL" },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Verbotstoken hat Vorrang vor altem Snapshot und deaktiviertem Button",
-    "button": { "action": "register", "label": "anmelden", "enabled": false, "id": "WLDEL" },
-    "targetAction": "register",
-    "snapshotId": 6,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Verbotstoken hat Vorrang vor verbrauchtem Snapshot und anderer Zielaktion",
-    "button": { "action": "waitlist", "label": "anmelden", "enabled": true, "formName": "WLDEL" },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": 7,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Verbotstoken hat Vorrang vor mehrdeutiger Beschriftung",
-    "button": { "action": "register", "label": "eintragen", "enabled": true, "value": "anmelden", "name": "austrag" },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "forbidden-action"
-  },
-  {
-    "name": "Beschriftung für Warteliste passt nicht zu Register-Code",
-    "button": { "action": "register", "label": "Warteliste", "enabled": true },
-    "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
+    "name": "Falsche Zielaktion für einen Anmeldebutton",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "allowed",
+    "action": "register",
+    "targetAction": "waitlist",
     "refusal": "action-mismatch"
   },
   {
-    "name": "Unbekannte sichtbare Beschriftung trotz Anmeldewert",
-    "button": { "action": "register", "label": "Weiter", "enabled": true, "value": "anmelden" },
+    "name": "PR-01 K1: Value abmelden im LVA-Formular",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "abmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
     "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "unknown-button-text"
+    "refusal": "forbidden-action"
   },
   {
-    "name": "Unbekannter Value trotz Anmeldebeschriftung",
-    "button": { "action": "register", "label": "anmelden", "enabled": true, "value": "OK" },
+    "name": "S27: <button> Text anmelden, value abmelden, LVDEL-Formular",
+    "element": {
+      "tag": "button",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "abmelden"
+      },
+      "text": "anmelden",
+      "form": {
+        "name": "LVDEL_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
     "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "unknown-button-text"
+    "refusal": "forbidden-action"
   },
   {
-    "name": "Fehlendes Aktionswort bei generischem Namen",
-    "button": { "action": "register", "label": "", "enabled": true, "value": null, "name": "action" },
+    "name": "Verbotstoken im Value hat Vorrang vor sauberem Text",
+    "element": {
+      "tag": "button",
+      "attrs": {
+        "type": "submit",
+        "value": "aUs TraG eN"
+      },
+      "text": "anmelden",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
     "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "unknown-button-text"
+    "refusal": "forbidden-action"
   },
   {
-    "name": "Numerische HTML-Referenz außerhalb des Unicode-Bereichs",
-    "button": { "action": "register", "label": "&#99999999999;anmelden", "enabled": true },
+    "name": "Verbotstoken im Namen",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "submit_abMeld_9001",
+        "value": "anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
     "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
-    "refusal": "unknown-button-text"
+    "refusal": "forbidden-action"
   },
   {
-    "name": "Anmeldebeschriftung und Wartelistenwert sind mehrdeutig",
-    "button": { "action": "register", "label": "anmelden", "enabled": true, "value": "eintragen" },
+    "name": "Verbotstoken in der ID",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "id": "x_WLDEL_9001"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
     "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "Verbotstoken in formaction mit Tabulator",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "formaction": "/fake?do=WL\tdEl"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "Verbotstoken im Formularnamen",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "WLDEL_9001",
+        "action": "DLVO"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1-3: LVDEL im Formularnamen",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVDEL_9001",
+        "action": "DLVO"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1-3: LVDEL in der ID",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "id": "LVDEL_9001"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1-3: lvdel im Formularziel, klein",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "action": "/kdcs/x?lvdel_9001=1"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1-4: dreifach %-kodiertes WLDEL im formaction",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "formaction": "/fake/%25252557LDEL"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1-4: Kombinationszeichen im Namen",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "abméld_9001",
+        "value": "anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "Numerische Referenz ohne Semikolon im Text",
+    "element": {
+      "tag": "button",
+      "attrs": {
+        "type": "submit"
+      },
+      "text": "WL&#68EL",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "Verbot hat Vorrang vor deaktiviertem Button",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "id": "WLDEL",
+        "disabled": ""
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "Verbot hat Vorrang vor Mehrdeutigkeit",
+    "element": {
+      "tag": "button",
+      "attrs": {
+        "type": "submit",
+        "value": "anmelden",
+        "name": "austrag"
+      },
+      "text": "eintragen",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1.1: title abmelden",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "title": "abmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1.1: aria-label Austragen",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "aria-label": "Austragen"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1.1: beliebiges data-Attribut mit LVDEL",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "data-action": "LVDEL"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1.1: Verbotstoken im Attributnamen",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "data-abmelden": "1"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1.1: Verbotstoken in einem Formularattribut",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001",
+        "data-x": "wldel"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1.1: Verbotstoken in der Klasse",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "class": "btn-abmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "Token mit Trennzeichen (ab-melden)",
+    "element": {
+      "tag": "button",
+      "attrs": {
+        "type": "submit",
+        "title": "ab-melden"
+      },
+      "text": "anmelden",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "Vollbreite Buchstaben im title",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden",
+        "title": "ＡＢＭＥＬＤＥＮ"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "Link: Verbotstoken im href, URL-kodiert",
+    "element": {
+      "tag": "a",
+      "attrs": {
+        "href": "/fake/%57%4cDEL?LV=9001"
+      },
+      "text": "anmelden",
+      "form": null
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "Link: maskiertes Ampersand vor numerischer Referenz",
+    "element": {
+      "tag": "a",
+      "attrs": {
+        "href": "/fake/WL&amp;#x44;EL"
+      },
+      "text": "anmelden",
+      "form": null
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1-4: Link mit doppelt %-kodiertem abmelden",
+    "element": {
+      "tag": "a",
+      "attrs": {
+        "href": "/fake/%2561bmelden?LV=9001"
+      },
+      "text": "anmelden",
+      "form": null
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1-4: Link mit Kombinationszeichen (abmélden)",
+    "element": {
+      "tag": "a",
+      "attrs": {
+        "href": "/fake/abmélden"
+      },
+      "text": "anmelden",
+      "form": null
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "K1.1: Link mit Verbotstoken nur im name",
+    "element": {
+      "tag": "a",
+      "attrs": {
+        "href": "DLVO?SPP=900001&LV=9001",
+        "name": "LVDEL_9001"
+      },
+      "text": "anmelden",
+      "form": null
+    },
+    "verdict": "forbidden",
+    "targetAction": "register",
+    "refusal": "forbidden-action"
+  },
+  {
+    "name": "Text Warteliste, value eintragen",
+    "element": {
+      "tag": "button",
+      "attrs": {
+        "type": "submit",
+        "value": "eintragen"
+      },
+      "text": "Warteliste",
+      "form": {
+        "name": "WLADD_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "ambiguous",
+    "targetAction": "waitlist",
     "refusal": "ambiguous-button-text"
   },
   {
-    "name": "Anmeldebeschriftung und Wartelistenname sind mehrdeutig",
-    "button": { "action": "register", "label": "anmelden", "enabled": true, "name": "eintragen" },
+    "name": "Unbekannter Text trotz Anmeldewert",
+    "element": {
+      "tag": "button",
+      "attrs": {
+        "type": "submit",
+        "value": "anmelden"
+      },
+      "text": "Weiter",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "ambiguous",
     "targetAction": "register",
-    "snapshotId": 7,
-    "lastClickedSnapshotId": null,
     "refusal": "ambiguous-button-text"
+  },
+  {
+    "name": "Unbekannter value trotz Anmeldetext",
+    "element": {
+      "tag": "button",
+      "attrs": {
+        "type": "submit",
+        "value": "OK"
+      },
+      "text": "anmelden",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "ambiguous",
+    "targetAction": "register",
+    "refusal": "ambiguous-button-text"
+  },
+  {
+    "name": "Anmeldewort nur im name, Beschriftung leer",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "ambiguous",
+    "targetAction": "register",
+    "refusal": "ambiguous-button-text"
+  },
+  {
+    "name": "Anmeldetext und Wartelistenwert",
+    "element": {
+      "tag": "button",
+      "attrs": {
+        "type": "submit",
+        "value": "eintragen"
+      },
+      "text": "anmelden",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "ambiguous",
+    "targetAction": "register",
+    "refusal": "ambiguous-button-text"
+  },
+  {
+    "name": "Anmeldewert und Wartelistenname",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "eintragen",
+        "value": "anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "ambiguous",
+    "targetAction": "register",
+    "refusal": "ambiguous-button-text"
+  },
+  {
+    "name": "LVA-Präfix mit eintragen",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "eintragen"
+      },
+      "text": "",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "ambiguous",
+    "targetAction": "waitlist",
+    "refusal": "ambiguous-button-text"
+  },
+  {
+    "name": "WLADD-Präfix mit anmelden",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden"
+      },
+      "text": "",
+      "form": {
+        "name": "WLADD_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "ambiguous",
+    "targetAction": "register",
+    "refusal": "ambiguous-button-text"
+  },
+  {
+    "name": "<button type=button> ist kein Absende-Element",
+    "element": {
+      "tag": "button",
+      "attrs": {
+        "type": "button"
+      },
+      "text": "anmelden",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "ambiguous",
+    "targetAction": "register",
+    "refusal": "ambiguous-button-text"
+  },
+  {
+    "name": "Absende-Element ohne Formular",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "anmelden"
+      },
+      "text": "",
+      "form": null
+    },
+    "verdict": "ambiguous",
+    "targetAction": "register",
+    "refusal": "ambiguous-button-text"
+  },
+  {
+    "name": "Referenz außerhalb des Unicode-Bereichs vor anmelden",
+    "element": {
+      "tag": "button",
+      "attrs": {
+        "type": "submit"
+      },
+      "text": "&#99999999999;anmelden",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "ambiguous",
+    "targetAction": "register",
+    "refusal": "ambiguous-button-text"
+  },
+  {
+    "name": "div mit role=button und Text anmelden",
+    "element": {
+      "tag": "div",
+      "attrs": {
+        "role": "button"
+      },
+      "text": "anmelden",
+      "form": {
+        "name": "LVA_9001",
+        "method": "post",
+        "action": "DLVO?SPP=900001"
+      }
+    },
+    "verdict": "ambiguous",
+    "targetAction": "register",
+    "refusal": "ambiguous-button-text"
+  },
+  {
+    "name": "D-054: Link mit Text anmelden wird nie geklickt",
+    "element": {
+      "tag": "a",
+      "attrs": {
+        "href": "DLVO?SPP=900001&LV=9001"
+      },
+      "text": "anmelden",
+      "form": null
+    },
+    "verdict": "link",
+    "action": "register",
+    "targetAction": "register",
+    "refusal": "link-not-clickable"
+  },
+  {
+    "name": "D-054: Link mit Text eintragen wird nie geklickt",
+    "element": {
+      "tag": "a",
+      "attrs": {
+        "href": "DLVO?SPP=900001&LV=9001"
+      },
+      "text": "eintragen",
+      "form": null
+    },
+    "verdict": "link",
+    "action": "waitlist",
+    "targetAction": "waitlist",
+    "refusal": "link-not-clickable"
+  },
+  {
+    "name": "Absende-Element ohne Aktionswort ist keine Bedienung",
+    "element": {
+      "tag": "input",
+      "attrs": {
+        "type": "submit",
+        "name": "action",
+        "value": "Suchen"
+      },
+      "text": "",
+      "form": {
+        "name": "XYZ_9001"
+      }
+    },
+    "verdict": "none",
+    "targetAction": "register",
+    "refusal": "no-button"
   }
 ]

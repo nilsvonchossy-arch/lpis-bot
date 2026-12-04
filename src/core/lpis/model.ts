@@ -1,3 +1,5 @@
+import type { PageOpening } from "./opening.js";
+
 /** Alle Button-Arten, die der Parser in einer Gruppenzeile erkennen kann. */
 export type ButtonAction = "register" | "waitlist" | "unregister" | "leave-waitlist";
 
@@ -6,22 +8,46 @@ export type ClickAction = Extract<ButtonAction, "register" | "waitlist">;
 
 export const clickActions: readonly ClickAction[] = ["register", "waitlist"];
 
+/** Ein Attribut als Paar [Name, Wert], in der Reihenfolge des DOM. */
+export type AttributePair = readonly [string, string];
+
+/**
+ * Fakten eines Bedienelements aus dem einzigen Erhebungspunkt (`collect` in `element-facts.ts`, K1.1): alle Attribute
+ * des Elements und seines Formulars, generisch erhoben, nie über eine Feldliste von Hand.
+ */
+export interface ElementFacts {
+  readonly tag: string;
+  /** `null`: Das Element ließ seine Attribute nicht aufzählen; das Urteil ist dann immer mehrdeutig. */
+  readonly attrs: readonly AttributePair[] | null;
+  readonly text: string;
+  /** Attribute des zugeordneten Formulars; `null`: kein Formular. */
+  readonly form: readonly AttributePair[] | null;
+  readonly formUnreadable?: true;
+}
+
+/**
+ * Urteil einer Gruppenzeile über ihre Bedienung (deny wins, D-054):
+ * - `allowed`: genau ein Absende-Element mit Beschriftung „anmelden“/„eintragen“, nichts widerspricht; nur dann Klick.
+ * - `forbidden`: eindeutige Abmelde-/Austrage-Bedienung; daraus folgt „angemeldet“/„auf der Warteliste“, nie ein Klick.
+ * - `link`: Anmeldung nur über einen Link; nie geklickt.
+ * - `ambiguous`: Widerspruch; nie geklickt, nie als Erfolg gewertet, laut abbrechen (L5).
+ */
+export interface RowControl {
+  readonly verdict: "allowed" | "forbidden" | "link" | "ambiguous";
+  /** Erkannte Aktion; bei `ambiguous` nur ein Hinweis (eine verbotene Aktion, falls eine Quelle sie nennt). */
+  readonly action: ButtonAction;
+  readonly label: string;
+  readonly enabled: boolean;
+  /** Identität des Elements in der Zeile (`lv/Index/Tag`); der Klick verlangt dieselbe Identität (B-b). */
+  readonly path: string;
+  readonly facts: ElementFacts;
+  readonly reason?: string;
+}
+
 export interface GroupRow {
   readonly lv: string;
   readonly free: number | null;
-  readonly button: {
-    readonly action: ButtonAction;
-    readonly label: string;
-    readonly enabled: boolean;
-    readonly value?: string | null;
-    readonly name?: string | null;
-    readonly id?: string | null;
-    readonly href?: string | null;
-    /** Wirksames Formularziel, einschließlich eines formAction-Attributs am Button. */
-    readonly formAction?: string | null;
-    /** Name des zugehörigen Formulars, z. B. mit WLDEL-Präfix. */
-    readonly formName?: string | null;
-  } | null;
+  readonly button: RowControl | null;
 }
 
 export type PageSnapshot =
@@ -32,7 +58,10 @@ export type PageSnapshot =
      * neuer Seite) erzeugt eine neue Kennung; `scan()` auf demselben Dokument behält sie.
      */
     readonly snapshotId: number;
-    readonly opensAt: number | null;
+    /** Öffnung laut „ab …“-Zeitstempel, minutengenau; entsteht nur über den Parser (D-047). */
+    readonly opensAt: PageOpening | null;
+    /** Nicht minutengenauer „ab …“-Wert; die Engine meldet ihn laut statt ihn zu verwenden (D-047, L5). */
+    readonly openingRejected?: string | null;
     readonly rowsByLv: Readonly<Partial<Record<string, GroupRow>>>;
     readonly alert: string | null;
   }

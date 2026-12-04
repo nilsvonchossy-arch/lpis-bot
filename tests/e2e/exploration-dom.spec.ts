@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { chromium, expect, test, type Browser } from "@playwright/test";
+import { chromium, expect, test, type Browser } from "./riegel.js";
 import { inspectionWithObservationsScript, type InspectionWithObservations } from "../../src/core/lpis/exploration-dom.js";
 import type { Inspection } from "../../src/core/lpis/exploration-projection.js";
 

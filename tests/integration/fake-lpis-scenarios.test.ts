@@ -313,13 +313,20 @@ const checks = {
     const decision = checkClick({
       kind: "GROUPS",
       snapshotId: 7,
-      opensAt: fake.opensAtMs,
+      opensAt: null,
       alert: null,
       rowsByLv: {
         "9001": {
           lv: "9001",
           free: 24,
-          button: { action: "register", enabled: true, label, name, value, formName, formAction },
+          // Urteil absichtlich gefälscht („allowed“); die Klicksperre urteilt auf den Fakten neu (LB-22b, deny wins).
+          button: {
+            verdict: "allowed", action: "register", enabled: true, label: label ?? "", path: "9001/0/button",
+            facts: {
+              tag: "button", attrs: [["type", "submit"], ["name", name ?? ""], ["value", value ?? ""]], text: label ?? "",
+              form: [["name", formName ?? ""], ["method", "post"], ["action", formAction ?? ""]],
+            },
+          },
         },
       },
     }, null, { snapshotId: 7, lv: "9001", action: "register" });

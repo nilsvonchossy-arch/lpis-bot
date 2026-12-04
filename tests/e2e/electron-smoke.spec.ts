@@ -1,8 +1,21 @@
 import { _electron as electron, expect, test } from "@playwright/test";
 import { inspectionScript } from "../../src/core/lpis/exploration-dom.js";
+import { lpisEntry } from "../../src/main/exploration-policy.js";
+
+/**
+ * Electron-Rauchtest unter dem Testschalter PLATZHIRSCH_TESTNETZ=sperren (LB-CI2, D-077, P-001): Jede Session der App
+ * bricht alles außer file:, devtools: und Loopback ab und zählt es. Jeder Test endet mit „0 externe Anfragen“; die
+ * Gegenprobe löst `login` aus und belegt, dass die Anfrage an lpisEntry abgebrochen wird und den Runner nie verlässt.
+ */
+const launch = (args: string[]) =>
+  electron.launch({ args, env: { ...process.env, PLATZHIRSCH_TESTNETZ: "sperren" } });
+type ElectronApp = Awaited<ReturnType<typeof launch>>;
+/** Abgebrochene Anfragen laut Riegel im Hauptprozess; null, wenn der Riegel nicht aktiv ist. */
+const blockedIn = (application: ElectronApp) =>
+  application.evaluate(() => (globalThis.__platzhirschTestnetz ? [...globalThis.__platzhirschTestnetz.blocked] : null));
 
 test("Platzhirsch öffnet das Startfenster", async ({}, testInfo) => {
-  const application = await electron.launch({ args: ["."] });
+  const application = await launch(["."]);
   try {
     const window = await application.firstWindow();
     await expect(window.getByRole("heading", { name: "Hallo, Platzhirsch!" })).toBeVisible();
@@ -12,13 +25,14 @@ test("Platzhirsch öffnet das Startfenster", async ({}, testInfo) => {
       await window.emulateMedia({ colorScheme });
       await window.screenshot({ path: testInfo.outputPath(`startfenster-${colorScheme}.png`) });
     }
+    expect(await blockedIn(application)).toEqual([]);
   } finally {
     await application.close();
   }
 });
 
 test("Erkundungsmodus zeigt den Rundgang und verarbeitet nur inertes HTML", async ({}, testInfo) => {
-  const application = await electron.launch({ args: [".", "--erkundung"] });
+  const application = await launch([".", "--erkundung"]);
   try {
     const window = await application.firstWindow();
     await expect(window.getByRole("heading", { name: "LPIS-Erkundung" })).toBeVisible();
@@ -42,6 +56,46 @@ test("Erkundungsmodus zeigt den Rundgang und verarbeitet nur inertes HTML", asyn
       await window.emulateMedia({ colorScheme });
       await window.screenshot({ path: testInfo.outputPath(`erkundung-${colorScheme}.png`) });
     }
+    expect(await blockedIn(application)).toEqual([]);
+  } finally {
+    await application.close();
+  }
+});
+
+// Bestätigt (D-077, Nachtrag 2 zu LB-CI2): Dieser IPC-login unter aktivem Riegel ist der einzige zulässige Fall, in dem
+// ein Test lpisEntry anfordert – und nur mit der Vorbedingung unten, dass der Riegel nachweislich aktiv ist. Sonst
+// steuert kein Test eine wu.ac.at-Adresse an (LB-CI1).
+test("Gegenprobe: login unter dem Testschalter → Anfrage an lpisEntry abgebrochen und gezählt", async () => {
+  const application = await launch([".", "--erkundung"]);
+  try {
+    const window = await application.firstWindow();
+    await expect(window.getByRole("heading", { name: "LPIS-Erkundung" })).toBeVisible();
+
+    // Vorbedingung, bevor irgendetwas Richtung LPIS geht: Riegel aktiv, auch in der Erkundungs-Partition
+    // (Probe an eine erfundene .invalid-Domain muss dort abgebrochen und gezählt werden). Sonst endet der Test hier.
+    const before = await application.evaluate(async ({ session }) => {
+      const state = globalThis.__platzhirschTestnetz;
+      if (!state) {
+        return null;
+      }
+      const outcome = await session.fromPartition("persist:wu-erkundung").fetch("https://riegel-probe.invalid/")
+        .then(() => "erreicht", () => "abgebrochen");
+      return { sessions: state.sessions, outcome, blocked: [...state.blocked] };
+    });
+    expect(before).not.toBeNull();
+    expect(before?.sessions).toBeGreaterThanOrEqual(2);
+    expect(before).toMatchObject({ outcome: "abgebrochen", blocked: ["https://riegel-probe.invalid/"] });
+
+    // IPC-Befehl login wie aus dem Renderer; nicht abwarten (er endet erst, wenn das Login-Fenster schließt).
+    await window.evaluate(() => {
+      const bridge = Reflect.get(globalThis, "exploration") as { run(command: unknown): Promise<unknown> };
+      void bridge.run({ action: "login", names: [] });
+    });
+    await expect.poll(async () => (await blockedIn(application))?.some((url) => url.startsWith(lpisEntry)) ?? false,
+      { timeout: 15_000 }).toBe(true);
+    const blocked = (await blockedIn(application)) ?? [];
+    console.log(`Testschalter: abgebrochen ${JSON.stringify(blocked)}`);
+    expect(blocked.every((url) => ["riegel-probe.invalid", new URL(lpisEntry).hostname].includes(new URL(url).hostname))).toBe(true);
   } finally {
     await application.close();
   }

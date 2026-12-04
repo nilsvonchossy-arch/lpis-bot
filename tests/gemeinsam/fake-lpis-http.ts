@@ -15,7 +15,7 @@ interface Response {
 }
 
 /** Führt den Node-HTTP-Parser über einen Speicherstream aus. */
-async function exchange(
+export async function exchange(
   server: HttpServer,
   path: string,
   method: string,

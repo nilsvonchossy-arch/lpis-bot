@@ -26,8 +26,27 @@ jobs:
       - run: npm run check:no-any
       - run: npm run test:imports
 
+  # Browsertests tests/e2e/*.spec.ts (LB-CI1). Alle Specs laufen über den Netzriegel tests/e2e/riegel.ts (P-001):
+  # nur 127.0.0.1/localhost, alles andere route.abort(). Chromium im Runner: E-002 (a) freigegeben D-078 (LB-CI3).
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      # E-002 (a) freigegeben D-078. `npx` nimmt die lokale Playwright-Version aus node_modules, also genau die in
+      # package-lock.json fixierte (1.65.1).
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --workers=1
+
   electron-smoke:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Auch auf Kandidatenzweigen (LB-CI2, D-077), damit der Netzriegel-Rauchtest vor dem Tag läuft.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/kandidat/'))
     needs: linux
     strategy:
       fail-fast: false
@@ -46,7 +65,10 @@ jobs:
       - name: Electron-Binary für den Rauchtest bereitstellen
         run: node node_modules/electron/install.js
       - run: npm run build
+      # Netzriegel im Rauchtest (LB-CI2, D-077): nur file:, devtools:, Loopback; wirkungslos in gepackten Builds.
       - run: npm run test:electron
+        env:
+          PLATZHIRSCH_TESTNETZ: sperren
       - uses: actions/upload-artifact@v4
         with:
           name: Platzhirsch-Rauchtest-${{ matrix.os }}

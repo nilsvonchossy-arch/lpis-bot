@@ -1,0 +1,368 @@
+import { describe, expect, test } from "vitest";
+import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
+import { ClockService } from "../../src/core/clock/clock-service.js";
+import type { FireReport } from "../../src/core/engine/fire-loop.js";
+import { courseUrl, outcomeOf, runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
+import { SessionManager } from "../../src/core/engine/session-manager.js";
+import type { ButtonAction, ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
+import type { EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, TimeTransport } from "../../src/core/ports.js";
+import { JumpClock } from "../gemeinsam/jump-clock.js";
+import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
+import { rowControl } from "../gemeinsam/row-control.js";
+import { SessionBrake } from "../../src/core/engine/session-brake.js";
+import type { Classification } from "../../src/core/lpis/classify.js";
+
+const site = "https://lpis.fake.test";
+const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
+const timeline = { preflightBefore: 600, keepaliveEvery: 120, finalSyncBefore: 45 };
+
+type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
+/** Seitenwert wie vom Parser (D-047): nur volle Minuten. */
+function at(seconds: number): PageOpening {
+  const value = pageOpening(seconds);
+  if (value === null) throw new RangeError("keine volle Minute");
+  return value;
+}
+function groups(id: number, action: ButtonAction | null, enabled: boolean, opensAt: number | null, alert: string | null = null): Groups {
+  return {
+    kind: "GROUPS", snapshotId: id, opensAt: opensAt === null ? null : at(opensAt), alert,
+    rowsByLv: { "9001": { lv: "9001", free: 5, button: action ? rowControl(action, enabled) : null } },
+  };
+}
+
+/** Skriptbare Umgebung: Seite, Session (stiller Login mit wechselndem Pfad), Uhr ohne Offset. */
+function setup(options: {
+  load: (index: number, url: string, now: number) => Result<PageSnapshot>;
+  click?: (target: ClickTarget, now: number) => Result<PageSnapshot>;
+  login?: (index: number) => Result<SessionStatus>;
+  sinkThrows?: boolean;
+}) {
+  const clock = new JumpClock(1_000_000, 0.0001);
+  const urls: string[] = [];
+  let logins = 0;
+  const page: PageAdapter = {
+    loadAndScan: async (url) => {
+      urls.push(url);
+      clock.advance(0.03);
+      return options.load(urls.length - 1, url, clock.time);
+    },
+    scan: async () => options.load(urls.length - 1, urls.at(-1) ?? "", clock.time),
+    clickAndWait: async (target) => {
+      clock.advance(0.03);
+      return options.click?.(target, clock.time) ?? { ok: false, error: { code: "io" } };
+    },
+  };
+  const port: SessionPort = {
+    check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+    silentLogin: async () => {
+      logins += 1;
+      return options.login?.(logins) ?? { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${logins}/`, since: clock.now() } };
+    },
+  };
+  const transport: TimeTransport = {
+    measureHttpDate: async () => {
+      const t0 = clock.now();
+      clock.advance(0.01);
+      const server = Math.floor(clock.time - 0.005);
+      clock.advance(0.01);
+      return { ok: true, value: { t0, t1: clock.now(), server } };
+    },
+    measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
+  };
+  const notices: EngineNotice[] = [];
+  const events: string[] = [];
+  const sink = {
+    report: (notice: EngineNotice) => {
+      notices.push(notice);
+      if (options.sinkThrows) throw new Error("UI weg");
+    },
+  };
+  const logger = { log: (event: string) => events.push(event) };
+  const session = new SessionManager(port, sink, logger);
+  const clockService = new ClockService(clock, transport, clockProbeFor(`${site}/`), [], logger, sink);
+  const codes = () => notices.flatMap((notice) => (notice.kind === "notify" ? [notice.code] : []));
+  return { clock, page, session, clockService, notices, events, sink, logger, urls, codes, logins: () => logins };
+}
+
+function run(env: ReturnType<typeof setup>, overrides: Partial<Parameters<typeof runJob>[1]> = {}, job: JobSpec = spec) {
+  return runJob(job, { clock: env.clock, page: env.page, session: env.session, clockService: env.clockService, sink: env.sink, logger: env.logger, timeline, ...overrides });
+}
+
+const opensAt = 1_000_000 + 920;
+
+describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
+  test("keine Session möglich → Alarm, kein Übergang", async () => {
+    const env = setup({ load: () => ({ ok: true, value: groups(1, "register", false, opensAt) }), login: () => ({ ok: false, error: { code: "io" } }) });
+    const report = await run(env);
+    expect(report.state.phase).toBe("DRAFT");
+    expect(report.phases).toEqual([]);
+    expect(env.codes()).toEqual(["session.login-failed", "job.session-unavailable"]);
+  });
+
+  test("Planpunkt ohne gewünschte Gruppe → Validierung scheitert laut", async () => {
+    const env = setup({ load: () => ({ ok: true, value: { ...groups(1, null, false, opensAt), rowsByLv: {} } }) });
+    const report = await run(env);
+    expect(report.state.phase).toBe("DRAFT");
+    expect(env.codes()).toContain("job.guard-failed");
+  });
+
+  test("L6: Kollision mit einem anderen Auftrag desselben Planpunkts → nicht READY", async () => {
+    const env = setup({ load: () => ({ ok: true, value: groups(1, "register", false, opensAt) }) });
+    const report = await run(env, { conflicts: () => ["job-2"] });
+    expect(report.state.phase).toBe("DRAFT");
+    expect(env.codes()).toContain("job.guard-failed");
+  });
+
+  test("D-047: nicht minutengenauer Seitenwert → laut abgelehnt, kein Lauf", async () => {
+    const env = setup({ load: () => ({ ok: true, value: { ...groups(1, "register", false, null), openingRejected: "ab 03.12.2026 16:30:15" } }) });
+    const report = await run(env);
+    expect(report.state.phase).toBe("DRAFT");
+    expect(env.codes()).toContain("job.opening-rejected");
+    expect(env.events).toContain("job.opening-rejected");
+  });
+
+  test("D-047: exakte Öffnung (manuell) hat Vorrang vor einem abgelehnten Seitenwert", async () => {
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: { ...groups(index + 1, "register", now >= opensAt, null), openingRejected: "ab 03.12.2026 16:30:15" } }),
+      click: () => ({ ok: true, value: groups(99, "unregister", true, null, "Testanmeldung erfolgreich.") }),
+    });
+    const report = await run(env, {}, { ...spec, opensAt: exactInstant(opensAt) });
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.codes()).not.toContain("job.opening-rejected");
+  });
+
+  test("ohne Öffnungszeit und nicht offen → nicht scharf", async () => {
+    const env = setup({ load: () => ({ ok: true, value: groups(1, "register", false, null) }) });
+    const report = await run(env);
+    expect(report.state.phase).toBe("DRAFT");
+    expect(env.codes()).toContain("job.guard-failed");
+  });
+
+  test.each([
+    ["layout", { kind: "NO_TABLE" } as const],
+    ["lv-missing", { ...groups(2, null, false, opensAt), rowsByLv: {} }],
+    ["opening-changed", groups(2, "register", false, opensAt + 60)],
+  ] as const)("Preflight erkennt %s → NEEDS_ATTENTION mit Alarm", async (reason, preflight) => {
+    const env = setup({ load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : preflight }) });
+    const report = await run(env);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason, from: "PREFLIGHT" } });
+    expect(env.codes()).toContain(`job.attention.${reason}`);
+  });
+
+  test("Preflight bleibt trotz Erholung ausgeloggt → NEEDS_ATTENTION login", async () => {
+    const env = setup({ load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : { kind: "LOGGED_OUT" } }) });
+    const report = await run(env);
+    expect(report.state.phase).toBe("NEEDS_ATTENTION");
+    expect(report.state.attention?.reason).toBe("login");
+  });
+
+  test("Erholung scheitert (Login unmöglich) → bleibt NEEDS_ATTENTION", async () => {
+    const env = setup({
+      load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : { kind: "LOGGED_OUT" } }),
+      login: (index) => (index === 1 ? { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s1/`, since: 1_000_000 } } : { ok: false, error: { code: "io" } }),
+    });
+    const report = await run(env);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "login" } });
+    expect(env.codes()).toContain("session.login-failed");
+  });
+
+  test("erste Seite ausgeloggt → Erholung vor der Validierung, neue Kurs-URL", async () => {
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: index === 0 ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: (target) => ({ ok: true, value: groups(99, "unregister", true, opensAt, "Testanmeldung erfolgreich.") }),
+    });
+    const report = await run(env);
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.urls[0]).toBe(courseUrl(`${site}/kdcs/i/s1/`, "900001"));
+    expect(env.urls[1]).toBe(courseUrl(`${site}/kdcs/i/s2/`, "900001"));
+  });
+
+  test("Final-Sync sieht ausgeloggt → Erholung über PREFLIGHT/HOLDING, dann feuern", async () => {
+    let finalSyncSeen = false;
+    const env = setup({
+      load: (index, _url, now) => {
+        if (index > 0 && !finalSyncSeen && now >= opensAt - 45 && now < opensAt) {
+          finalSyncSeen = true;
+          return { ok: true, value: { kind: "LOGGED_OUT" } };
+        }
+        return { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) };
+      },
+      click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt, "Testanmeldung erfolgreich.") }),
+    });
+    const report = await run(env);
+    expect(report.state.phase).toBe("REGISTERED");
+    const sync = report.phases.indexOf("FINAL_SYNC");
+    expect(report.phases.slice(sync, sync + 6)).toEqual(["FINAL_SYNC", "NEEDS_ATTENTION", "PREFLIGHT", "HOLDING", "FINAL_SYNC", "FIRING"]);
+  });
+
+  test("verweigerter Klick → UNCLEAR mit Alarm job.click-refused; Empfängerfehler brechen den Lauf nicht ab", async () => {
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: () => ({ ok: false, error: { code: "invalid-state", details: "forbidden-action" } }),
+      sinkThrows: true,
+    });
+    const report = await run(env);
+    expect(report.state.phase).toBe("UNCLEAR");
+    expect(env.codes()).toContain("job.click-refused");
+    expect(env.notices).toContainEqual(expect.objectContaining({ kind: "job-finished", outcome: "UNCLEAR", lv: "9001" }));
+    expect(env.events).toContain("job.sink-failed");
+  });
+
+  test("D-056: Seite bleibt nach dem Re-Login ausgeloggt → Erholung scheitert laut (NEEDS_ATTENTION), kein endloses Erholen", async () => {
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      login: (index) => {
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: 0 } };
+      },
+    });
+    const report = await run(env);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "login", from: "FIRING" } });
+    expect(env.codes()).toContain("job.attention.login");
+    expect(report.phases).toContain("RECOVERING");
+    expect(env.clock.now()).toBeLessThan(opensAt + 120);
+  });
+});
+
+describe("outcomeOf: Endzustand aus Feuer-Schleife und Zielzeile (K7-3, AC-09)", () => {
+  const base = { loads: 1, clicks: 1, firstLoadLate: 0, clockWarnings: [] };
+  const report = (result: FireReport["result"], last: FireReport["last"] = null): FireReport => ({ ...base, result, last });
+
+  const settled = (kind: "REGISTERED" | "WAITLISTED", classification: Classification): FireReport["result"] => ({ kind, lv: "9001", classification });
+  test.each([
+    ["Einstufung REGISTERED", report(settled("REGISTERED", { kind: "REGISTERED", alert: "ok" })), "REGISTERED"],
+    ["Einstufung ALREADY_REGISTERED", report(settled("REGISTERED", { kind: "ALREADY_REGISTERED", alert: null })), "ALREADY_REGISTERED"],
+    ["Einstufung WAITLISTED", report(settled("WAITLISTED", { kind: "WAITLISTED", alert: null, position: null })), "WAITLISTED"],
+    ["Einstufung UNCLEAR", report(settled("REGISTERED", { kind: "UNCLEAR", alert: "Anmeldung nicht möglich." })), "UNCLEAR"],
+    ["Einstufung NOT_REGISTERED_RETRY → unklar", report(settled("REGISTERED", { kind: "NOT_REGISTERED_RETRY", alert: null })), "UNCLEAR"],
+    ["nie geöffnet", report({ kind: "NEVER_OPENED" }), "NEVER_OPENED"],
+    ["aufgegeben", report({ kind: "GAVE_UP" }), "GAVE_UP"],
+    ["Layout", report({ kind: "LAYOUT" }), "UNCLEAR"],
+    ["verweigert", report({ kind: "CLICK_REFUSED", lv: "9001", reason: "ambiguous-button" }), "UNCLEAR"],
+    ["ausgeloggt (letzter Ausweg)", report({ kind: "LOGGED_OUT" }), "UNCLEAR"],
+  ] as const)("%s", (_name, fire, outcome) => {
+    expect(outcomeOf(fire).outcome).toBe(outcome);
+  });
+});
+
+/** D-056 (PR-03b B1): Erholung aus FIRING über RECOVERING mit Mini-Vorprüfung. Sollwerte aus D-056 und 04 §10. */
+describe("D-056: RECOVERING → FIRING", () => {
+  /** 04 §10: höchstens 3 Klicks je Gruppe, über die Erholung hinweg (fester Sollwert, L3.3). */
+  const triesPerGroupLimit = 3;
+  const firingStarted = (now: number) => now >= opensAt - 1;
+
+  test("Logout nach erfolgreichem Klick: kein zweiter Klick, Endzustand übernommen (REGISTERED)", async () => {
+    let clicks = 0;
+    let registered = false;
+    const env = setup({
+      load: (index, _url, now) => ({
+        ok: true,
+        value: firingStarted(now) && registered
+          ? groups(index + 1, "unregister", true, opensAt, null)
+          : groups(index + 1, "register", firingStarted(now), opensAt),
+      }),
+      click: () => {
+        clicks += 1;
+        registered = true; // der Klick ging durch …
+        return { ok: true, value: { kind: "LOGGED_OUT" } }; // … aber die Antwort zeigt die Login-Seite
+      },
+    });
+    const report = await run(env);
+    expect(clicks).toBe(1);
+    expect(report.state).toMatchObject({ phase: "REGISTERED", clicksByGroup: { "9001": 1 } });
+    expect(report.phases.slice(report.phases.indexOf("FIRING"))).toEqual(["FIRING", "NEEDS_ATTENTION", "RECOVERING", "REGISTERED"]);
+    expect(env.events).toContain("job.recovery-check");
+  });
+
+  test("Logout vor dem Klick: Erholung, Mini-Vorprüfung, dann Klick → REGISTERED mit genau 1 Klick", async () => {
+    let clicks = 0;
+    let loggedOutOnce = false;
+    const env = setup({
+      load: (index, _url, now) => {
+        if (firingStarted(now) && !loggedOutOnce) {
+          loggedOutOnce = true;
+          return { ok: true, value: { kind: "LOGGED_OUT" } };
+        }
+        return { ok: true, value: groups(index + 1, clicks > 0 ? "unregister" : "register", firingStarted(now), opensAt, clicks > 0 ? "Testanmeldung erfolgreich." : null) };
+      },
+      click: (target) => {
+        clicks += 1;
+        return { ok: true, value: groups(target.snapshotId + 100, "unregister", true, opensAt, "Testanmeldung erfolgreich.") };
+      },
+    });
+    const report = await run(env);
+    expect(clicks).toBe(1);
+    expect(report.state).toMatchObject({ phase: "REGISTERED", clicksByGroup: { "9001": 1 } });
+    expect(report.phases.slice(report.phases.indexOf("FIRING"))).toEqual(["FIRING", "NEEDS_ATTENTION", "RECOVERING", "FIRING", "REGISTERED"]);
+  });
+
+  test("Erholung scheitert (kein stiller Login) → laut NEEDS_ATTENTION, kein Klick", async () => {
+    let clicks = 0;
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      click: () => {
+        clicks += 1;
+        return { ok: false, error: { code: "io" } };
+      },
+      login: (index) => (index === 1 ? { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s1/`, since: 1_000_000 } } : { ok: false, error: { code: "io" } }),
+    });
+    const report = await run(env);
+    expect(clicks).toBe(0);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "login", from: "FIRING" } });
+    expect(env.codes()).toContain("job.attention.login");
+  });
+
+  test("Klickgrenze zählt über die Erholung hinweg: 2 Klicks vorher, danach höchstens 1 weiterer (3 je Gruppe)", async () => {
+    let clicks = 0;
+    let loggedOut = false;
+    const env = setup({
+      load: (index, _url, now) => {
+        if (clicks === 2 && !loggedOut) {
+          loggedOut = true;
+          return { ok: true, value: { kind: "LOGGED_OUT" } };
+        }
+        return { ok: true, value: groups(index + 1, "register", firingStarted(now), opensAt) };
+      },
+      click: (target) => {
+        clicks += 1;
+        return { ok: true, value: groups(target.snapshotId + 100, "register", true, opensAt) };
+      },
+    });
+    const report = await run(env);
+    expect(loggedOut).toBe(true);
+    expect(clicks).toBe(triesPerGroupLimit);
+    expect(report.state.clicksByGroup).toEqual({ "9001": triesPerGroupLimit });
+    expect(report.phases).toContain("RECOVERING");
+  });
+});
+
+/** D-049 a: Session-Fehlerbremse im JobRunner. */
+describe("D-049 a: Session-Fehlerbremse", () => {
+  test("doppelte Schleife (derselbe Auftrag läuft zweimal) → Bremse greift, beide halten laut an (NEEDS_ATTENTION), keine weiteren Aufrufe", async () => {
+    const env = setup({ load: (index) => ({ ok: true, value: groups(index + 1, "register", false, opensAt) }) });
+    const brake = new SessionBrake();
+    const reports = await Promise.all([run(env, { brake }), run(env, { brake })]);
+    for (const report of reports) {
+      expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "load-brake", from: "FIRING" } });
+    }
+    expect(env.codes()).toContain("job.attention.load-brake");
+    expect(env.events).toContain("job.session-brake");
+    expect(brake.isTripped(opensAt + 1) || brake.isTripped(opensAt)).toBe(true);
+    const loadsAtTrip = env.urls.length;
+    await Promise.resolve();
+    expect(env.urls).toHaveLength(loadsAtTrip);
+  });
+
+  test("Normalbetrieb: ein Auftrag mit Bremse läuft unverändert, die Bremse greift nie", async () => {
+    let clicked = false;
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: groups(index + 1, clicked ? "unregister" : "register", now >= opensAt, opensAt) }),
+      click: (target) => {
+        clicked = true;
+        return { ok: true, value: groups(target.snapshotId + 100, "unregister", true, opensAt, "Testanmeldung erfolgreich.") };
+      },
+    });
+    const report = await run(env, { brake: new SessionBrake() });
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.events).not.toContain("gate.session-brake");
+  });
+});

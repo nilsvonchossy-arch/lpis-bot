@@ -1,3 +1,5 @@
+import type { ClockWarning } from "./clock/clock-math.js";
+import type { ClockProbe } from "./clock/clock-probe.js";
 import type { ClickTarget, PageSnapshot } from "./lpis/model.js";
 
 export type Result<T, E = PortError> =
@@ -5,8 +7,11 @@ export type Result<T, E = PortError> =
   | { readonly ok: false; readonly error: E };
 
 export interface PortError {
-  /** `busy`: im selben Tab läuft schon ein Aufruf (L3, nie zwei Requests gleichzeitig). */
-  readonly code: "timeout" | "unavailable" | "invalid-state" | "busy" | "io";
+  /**
+   * `busy`: im selben Tab läuft schon ein Aufruf (L3, nie zwei Requests gleichzeitig).
+   * `crashed`: der Tab (Renderer) ist abgestürzt (`render-process-gone`); der JobRunner erzeugt ihn neu (AC-29).
+   */
+  readonly code: "timeout" | "unavailable" | "invalid-state" | "busy" | "io" | "crashed";
   readonly details?: string;
 }
 
@@ -30,6 +35,11 @@ export interface PageAdapter {
    * Unerwartete Dialoge werden gemeldet, nie bestätigt.
    */
   clickAndWait(target: ClickTarget): Promise<Result<PageSnapshot>>;
+  /**
+   * Anzahl der Navigationen, die der Browser seit dem letzten Aufruf selbst ausgelöst hat (meta refresh, Seiten-JS),
+   * also nicht durch Laden oder Klick des Adapters. Nur zur Aufzeichnung im RequestGate (D-061 e).
+   */
+  takeSelfNavigations?(): number;
 }
 
 export type SessionStatus =
@@ -57,7 +67,8 @@ export interface NtpSample {
 }
 
 export interface TimeTransport {
-  measureHttpDate(): Promise<Result<HttpDateSample>>;
+  /** Eine Date-Stichprobe genau gegen `probe` (D-037 Auflage 2: derselbe Host und dieselbe Anfrageart wie der Reload). */
+  measureHttpDate(probe: ClockProbe): Promise<Result<HttpDateSample>>;
   measureNtp(server: string): Promise<Result<NtpSample>>;
 }
 
@@ -78,4 +89,39 @@ export interface Logger {
     event: string,
     fields?: Readonly<Record<string, string | number | boolean | null>>,
   ): void;
+}
+
+/**
+ * Ereignisse der Engine nach außen (B8, D-023 Auflage b). Die UI (T2) zeigt `visible` an und alarmiert bei `alarm`;
+ * `warnings` enthält alle Codes einschließlich der nur protokollierten. Jede Uhrmessung meldet sich, auch ohne
+ * Warnung, damit eine frühere Anzeige zurückgesetzt werden kann.
+ */
+export type EngineNotice =
+  | {
+    readonly kind: "clock-warnings";
+    readonly measuredAt: number;
+    readonly warnings: readonly ClockWarning[];
+    readonly visible: readonly ClockWarning[];
+    readonly alarm: boolean;
+  }
+  /** Meldung aus Auftrag oder Session (LB-15); `code` hat einen Text in `texte.ts` (P-004), `alarm` laut melden (L5). */
+  | {
+    readonly kind: "notify";
+    readonly source: "job" | "session";
+    readonly jobId: string | null;
+    readonly level: "info" | "result" | "alarm";
+    readonly code: string;
+  }
+  /** Endergebnis eines Auftrags mit LPIS-Originaltext (AC-09) und den Uhrwarnungen des Laufs. */
+  | {
+    readonly kind: "job-finished";
+    readonly jobId: string;
+    readonly outcome: string;
+    readonly lv: string | null;
+    readonly alert: string | null;
+    readonly clockWarnings: readonly ClockWarning[];
+  };
+
+export interface EngineEventSink {
+  report(notice: EngineNotice): void;
 }

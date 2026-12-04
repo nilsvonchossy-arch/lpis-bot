@@ -1,0 +1,247 @@
+import { engineConfig } from "../config.js";
+import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
+import type { Clock, Logger, PageAdapter, Result } from "../ports.js";
+import type { SessionBrake } from "./session-brake.js";
+
+/** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
+export function retryPause(sinceFire: number): number {
+  const step = engineConfig.retryPauses.find(({ until }) => sinceFire < until);
+  return Math.max(step?.pause ?? engineConfig.minRetryPause, engineConfig.minRetryPause);
+}
+
+/**
+ * Zeitpunkt des nächsten Ladevorgangs (L3, AC-08). Grundtakt `retryPause` ab Start der letzten Navigation. In den
+ * ersten `openingWindow` Sekunden gilt zusätzlich das Budget `openingLoadBudget` für alle Navigationen (Laden und
+ * Absenden, L3.1): im Burst (bis zur ersten Pausenstufe, 2 s) höchstens Budget − Reserve, danach verteilen sich die
+ * restlichen gleichmäßig bis zum Fensterende; ist das Budget verbraucht, erst nach dem Fenster wieder.
+ */
+export function nextLoadAt(fireAt: number, lastStarted: number, now: number, loadsInWindow: number): number {
+  const since = now - fireAt;
+  const paced = lastStarted + retryPause(since);
+  const windowEnd = fireAt + engineConfig.openingWindow;
+  if (now >= windowEnd) {
+    return paced;
+  }
+  const burstEnd = engineConfig.retryPauses[0]?.until ?? 0;
+  const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
+  if (since < burstEnd && loadsInWindow < burstLimit) {
+    return paced;
+  }
+  const remaining = engineConfig.openingLoadBudget - loadsInWindow;
+  if (remaining <= 0) {
+    return Math.max(paced, windowEnd);
+  }
+  return Math.max(paced, now + (windowEnd - now) / (remaining + 1));
+}
+
+/** Zähler des Gates (Timeline und Tests). */
+export interface GateStats {
+  readonly loads: number;
+  readonly submits: number;
+  /** Navigationen im Öffnungsfenster (Laden + Absenden), gegen `openingLoadBudget`. */
+  readonly inWindow: number;
+  /** Navigationen, die der Browser selbst ausgelöst hat (meta refresh, Seiten-JS): aufgezeichnet, nie blockiert (D-061 e). */
+  readonly selfNavigations: number;
+}
+
+/**
+ * Der einzige Netzweg eines Tabs (LB-22b, Skizze §3): Laden, Absenden und das Abwarten einer Warteseite laufen nur
+ * hier, mit einem gemeinsamen L3-Budget und nie zwei Aufrufen zugleich. Feuer-Schleife und JobRunner sehen den
+ * `PageAdapter` nicht; ein Statik-Test belegt, dass seine Methoden nur hier aufgerufen werden.
+ *
+ * Absenden zählt ins Budget (L3.1), wird aber nicht durch den Grundtakt verzögert (der Klick folgt dem Laden desselben
+ * Versuchs sofort); ist das Fensterbudget erschöpft, wird nicht abgesendet. Liefert Laden oder Absenden eine
+ * Warteseite, liest das Gate dasselbe Dokument erneut, ohne neu zu laden (L3.2, B4). Ein abgestürzter Tab wird über
+ * `onCrash` neu erzeugt (AC-29).
+ */
+export class RequestGate {
+  private fireAt: number | null = null;
+  private lastStarted = Number.NEGATIVE_INFINITY;
+  private active = false;
+  private counts = { loads: 0, submits: 0, inWindow: 0, selfNavigations: 0 };
+  private busySettled = false;
+  private readonly identity = Symbol("gate");
+
+  constructor(
+    private page: PageAdapter,
+    private readonly clock: Clock,
+    private readonly logger?: Logger,
+    private readonly onCrash?: () => PageAdapter | null,
+    /** Session-Fehlerbremse über alle Tabs (D-049 a); ohne sie gilt nur das Budget dieses Gates. */
+    private readonly brake?: { readonly brake: SessionBrake; readonly jobId: string },
+  ) {}
+
+  get stats(): GateStats {
+    return { ...this.counts };
+  }
+
+  /** Start der letzten Navigation (Engine-Uhr). */
+  get lastStartedAt(): number {
+    return this.lastStarted;
+  }
+
+  /** Ob das letzte Ergebnis von Laden/Absenden eine abgewartete Warteseite war (Kontext `after-busy`). */
+  get lastSettledBusy(): boolean {
+    return this.busySettled;
+  }
+
+  /** Beginn des Öffnungsfensters (fireAt); ab hier gelten Burst, Budget und Backoff nach AC-08. */
+  openWindow(fireAt: number): void {
+    // Dieselbe Öffnung nach einer Erholung: das Budget läuft weiter, es beginnt nicht von vorn (L3 über die Erholung).
+    if (this.fireAt !== fireAt) {
+      this.fireAt = fireAt;
+      this.counts.inWindow = 0;
+    }
+    this.brake?.brake.register(this.brake.jobId, this.identity, fireAt);
+  }
+
+  /** Frühester Start der nächsten Navigation. */
+  nextAt(): number {
+    const now = this.clock.now();
+    return this.fireAt === null
+      ? Math.max(now, this.lastStarted + engineConfig.minRetryPause)
+      : Math.max(now, nextLoadAt(this.fireAt, this.lastStarted, now, this.counts.inWindow));
+  }
+
+  /** Lädt die Seite frisch, frühestens zu `nextAt()`; eine Warteseite wird ohne neues Laden abgewartet. */
+  async load(url: string, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
+    return this.exclusive(async () => {
+      await this.clock.sleepUntil(this.nextAt());
+      const braked = this.braked();
+      if (braked) {
+        return braked;
+      }
+      this.started("load");
+      let result = await this.page.loadAndScan(url);
+      if (this.crashed(result)) {
+        this.started("load");
+        result = await this.page.loadAndScan(url);
+      }
+      return this.settleBusy(result, busyUntil);
+    });
+  }
+
+  /** Echter Klick über den Adapter (dort `checkClick` und frisches Urteil); zählt ins Budget (L3.1). */
+  async submit(target: ClickTarget, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
+    return this.exclusive(async () => {
+      if (this.inOpeningWindow(this.clock.now()) && this.counts.inWindow >= engineConfig.openingLoadBudget) {
+        this.logger?.log("gate.budget-exhausted", { inWindow: this.counts.inWindow });
+        return { ok: false, error: { code: "invalid-state", details: "budget" } };
+      }
+      const braked = this.braked();
+      if (braked) {
+        return braked;
+      }
+      this.started("submit");
+      const result = await this.page.clickAndWait(target);
+      if (this.crashed(result)) {
+        // Ein Klick, dessen Tab abstürzte, wird nie blind wiederholt: als veraltet melden, neu laden und prüfen.
+        return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } };
+      }
+      return this.settleBusy(result, busyUntil);
+    });
+  }
+
+  /** Liest das aktuelle Dokument erneut, ohne Netz (kein Budget). */
+  async observe(): Promise<Result<PageSnapshot>> {
+    return this.exclusive(async () => this.observeNow());
+  }
+
+  private async observeNow(): Promise<Result<PageSnapshot>> {
+    let result: Result<PageSnapshot>;
+    try {
+      result = await this.page.scan();
+    } catch (error) {
+      // Lesen genau während einer Selbst-Navigation des Browsers (meta refresh): kein Abbruch, später erneut lesen.
+      this.logger?.log("gate.observe-failed", { error: error instanceof Error ? error.message : String(error) });
+      return { ok: false, error: { code: "io", details: "observe-failed" } };
+    }
+    if (this.crashed(result)) {
+      return { ok: false, error: { code: "io", details: "tab-recreated" } };
+    }
+    return result;
+  }
+
+  /** Warteseite: dasselbe Dokument erneut lesen, bis die Tabelle steht oder `busyTimeout`/Frist abläuft (L3.2). */
+  private async settleBusy(first: Result<PageSnapshot>, busyUntil: number): Promise<Result<PageSnapshot>> {
+    this.busySettled = first.ok && first.value.kind === "BUSY";
+    if (!first.ok || first.value.kind !== "BUSY") {
+      return first;
+    }
+    const until = Math.min(this.clock.now() + engineConfig.busyTimeout, busyUntil);
+    let current: Result<PageSnapshot> = first;
+    while (current.ok && current.value.kind === "BUSY" && this.clock.now() < until) {
+      await this.clock.sleepUntil(Math.min(this.clock.now() + engineConfig.busyPoll, until));
+      const observed = await this.observeNow();
+      current = !observed.ok && observed.error.details === "observe-failed" ? first : observed;
+      this.recordSelfNavigations();
+    }
+    this.logger?.log("gate.busy-ended", { kind: current.ok ? current.value.kind : current.error.code, loads: this.counts.loads });
+    return current;
+  }
+
+  /**
+   * Session-Fehlerbremse (D-049 a): nach dem Auslösen keine Navigation mehr für diese Öffnung; im Fenster zählt jede
+   * Navigation in die Session-Summe. Liefert die Ablehnung oder null.
+   */
+  private braked(): Result<PageSnapshot> | null {
+    if (!this.brake || this.fireAt === null) {
+      return null;
+    }
+    const { brake } = this.brake;
+    const refused = brake.isTripped(this.fireAt) || (this.inOpeningWindow(this.clock.now()) && !brake.admit(this.fireAt));
+    if (!refused) {
+      return null;
+    }
+    this.logger?.log("gate.session-brake", { count: brake.count(this.fireAt), limit: brake.limit(this.fireAt) });
+    return { ok: false, error: { code: "invalid-state", details: "session-brake" } };
+  }
+
+  private started(kind: "load" | "submit"): void {
+    const now = this.clock.now();
+    this.recordSelfNavigations();
+    this.lastStarted = now;
+    this.counts[kind === "load" ? "loads" : "submits"] += 1;
+    if (this.inOpeningWindow(now)) {
+      this.counts.inWindow += 1;
+    }
+    this.logger?.log("gate.navigate", { kind, inWindow: this.counts.inWindow });
+  }
+
+  private inOpeningWindow(at: number): boolean {
+    return this.fireAt !== null && at >= this.fireAt && at < this.fireAt + engineConfig.openingWindow;
+  }
+
+  /** Navigationen des Browsers selbst nur zählen und in die Timeline schreiben (D-061 e). */
+  private recordSelfNavigations(): void {
+    const seen = this.page.takeSelfNavigations?.() ?? 0;
+    if (seen > 0) {
+      this.counts.selfNavigations += seen;
+      this.logger?.log("gate.self-navigation", { count: seen, total: this.counts.selfNavigations });
+    }
+  }
+
+  private crashed(result: Result<PageSnapshot>): boolean {
+    if (result.ok || result.error.code !== "crashed" || !this.onCrash) {
+      return false;
+    }
+    const next = this.onCrash();
+    if (!next) {
+      return false;
+    }
+    this.page = next;
+    return true;
+  }
+
+  private async exclusive(run: () => Promise<Result<PageSnapshot>>): Promise<Result<PageSnapshot>> {
+    if (this.active) {
+      return { ok: false, error: { code: "busy" } };
+    }
+    this.active = true;
+    try {
+      return await run();
+    } finally {
+      this.active = false;
+    }
+  }
+}

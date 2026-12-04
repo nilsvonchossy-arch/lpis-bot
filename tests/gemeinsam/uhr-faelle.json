@@ -71,6 +71,37 @@
       "expected": { "source": "ntp", "webStatus": "unavailable", "offset": 2, "uncertainty": 0.017, "trip": 0.05, "warnings": ["web-unavailable"] }
     },
     {
+      "name": "B7: ohne HTTP-Mehrheit und mit langsamem NTP (1,2 s RTT) gilt die PC-Uhr mit Alarm, Unsicherheit höchstens 0,5 s",
+      "httpSamples": [
+        { "t0": 100, "t1": 100.125, "server": 100 },
+        { "t0": 100.25, "t1": 100.5, "server": 102 }
+      ],
+      "ntpSamples": [
+        { "offset": 0.3, "rtt": 1.2 }
+      ],
+      "expected": { "source": "local", "webStatus": "inconsistent", "offset": 0, "uncertainty": 0.5, "trip": 0.1875, "warnings": ["web-inconsistent", "ntp-imprecise", "local-fallback"] }
+    },
+    {
+      "name": "B7: ungenaues NTP wird verworfen, ein genaues gleichzeitig verwendet",
+      "httpSamples": [],
+      "ntpSamples": [
+        { "offset": 0.3, "rtt": 1.2 },
+        { "offset": 0.31, "rtt": 0.04 }
+      ],
+      "expected": { "source": "ntp", "webStatus": "unavailable", "offset": 0.31, "uncertainty": 0.025, "trip": 0.05, "warnings": ["web-unavailable"] }
+    },
+    {
+      "name": "Mittelpunkt-Schätzung außerhalb der harten Schranken wird auf sie geklemmt, Unsicherheit mindestens Klemmabstand (D-037 Auflage 1)",
+      "httpSamples": [
+        { "t0": 101.875, "t1": 102.25, "server": 101 },
+        { "t0": 101, "t1": 101.375, "server": 101 },
+        { "t0": 101.625, "t1": 102, "server": 102 },
+        { "t0": 102.75, "t1": 103.25, "server": 103 }
+      ],
+      "ntpSamples": [],
+      "expected": { "source": "web", "webStatus": "consistent", "offset": 0.125, "uncertainty": 0.375, "trip": 0.375, "warnings": ["web-clamped"] }
+    },
+    {
       "name": "NTP an der oberen Toleranzgrenze wird auf die Serverschranke begrenzt, Unsicherheit mindestens Klemmabstand, Median aus vier RTT",
       "httpSamples": [
         { "t0": 101.75, "t1": 101.875, "server": 101 },

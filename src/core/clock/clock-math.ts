@@ -27,12 +27,18 @@ export type ClockWarning =
   | "web-unavailable"
   /** Einzelne HTTP-Stichproben widersprechen der Mehrheit und wurden verworfen. */
   | "web-outliers"
+  /** Die Mittelpunkt-Schätzung lag außerhalb der harten Schranken und wurde auf sie geklemmt (D-037 Auflage 1). */
+  | "web-clamped"
   /** HTTP-Stichproben widersprechen sich ohne Mehrheit. */
   | "web-inconsistent"
   /** Die HTTP-Schranken sind breiter als die gedeckelte Unsicherheit; der Klick kann zu früh kommen. */
   | "web-imprecise"
   /** NTP widerspricht der Serveruhr und wurde verworfen (Serveruhr hat Vorrang). */
   | "ntp-rejected"
+  /** Keine HTTP-Laufzeit gemessen: `trip` ist der Rückfallwert, der Ursprung wird nicht geprüft (D-037 b′). */
+  | "trip-default"
+  /** Alle NTP-Stichproben waren zu ungenau (Unsicherheit über der Grenze) und wurden verworfen (B7). */
+  | "ntp-imprecise"
   /** NTP lag knapp außerhalb der Serverschranken und wurde auf sie begrenzt. */
   | "ntp-clamped"
   /** Kein Abgleich möglich, es gilt die PC-Uhr. */
@@ -50,7 +56,10 @@ export const clockWarningLevels: Readonly<Record<ClockWarning, "alarm" | "notice
   "web-imprecise": "alarm",
   "clock-drift": "alarm",
   "web-outliers": "notice",
+  "web-clamped": "notice",
   "ntp-rejected": "notice",
+  "ntp-imprecise": "notice",
+  "trip-default": "notice",
   "web-unavailable": "log",
   "ntp-clamped": "log",
 };
@@ -157,17 +166,29 @@ function medianTrip(trips: readonly number[]): number {
   return (lower + upper) / 2;
 }
 
-function bestNtpSample(samples: readonly NtpSample[]): NtpSample | undefined {
+/** Unsicherheit einer NTP-Stichprobe (halbe RTT plus Zuschlag). */
+const ntpUncertainty = (sample: NtpSample) => sample.rtt / 2 + clockConfig.ntpUncertaintyMargin;
+
+/**
+ * Beste brauchbare NTP-Stichprobe (kleinste RTT). Stichproben, deren Unsicherheit schon über der Grenze
+ * `maxWebUncertainty` läge, sind unbrauchbar (B7, D-023 Auflage b) und werden gezählt, nicht verwendet.
+ */
+function bestNtpSample(samples: readonly NtpSample[]): { best: NtpSample | undefined; imprecise: number } {
   let best: NtpSample | undefined;
+  let imprecise = 0;
   for (const sample of samples) {
     if (!Number.isFinite(sample.offset) || !Number.isFinite(sample.rtt) || sample.rtt < 0) {
+      continue;
+    }
+    if (ntpUncertainty(sample) > clockConfig.maxWebUncertainty) {
+      imprecise += 1;
       continue;
     }
     if (!best || sample.rtt < best.rtt) {
       best = sample;
     }
   }
-  return best;
+  return { best, imprecise };
 }
 
 function webWarnings(web: HttpDateBounds): ClockWarning[] {
@@ -189,15 +210,18 @@ export function combineClockSamples(
 ): ClockSync {
   const web = httpDateBounds(httpSamples);
   const { bounds, status: webStatus } = web;
-  const ntp = bestNtpSample(ntpSamples);
+  const { best: ntp, imprecise } = bestNtpSample(ntpSamples);
   const trip = medianTrip(web.trips);
   const warnings = webWarnings(web);
+  if (!ntp && imprecise > 0) {
+    warnings.push("ntp-imprecise");
+  }
 
   if (ntp) {
     if (!bounds) {
       return {
         offset: ntp.offset,
-        uncertainty: ntp.rtt / 2 + clockConfig.ntpUncertaintyMargin,
+        uncertainty: ntpUncertainty(ntp),
         trip,
         source: "ntp",
         webStatus,
@@ -210,7 +234,7 @@ export function combineClockSamples(
       return {
         offset,
         // Auflage D-023 a: mindestens der Klemmabstand, damit nie zu früh gefeuert wird.
-        uncertainty: Math.max(ntp.rtt / 2 + clockConfig.ntpUncertaintyMargin, Math.abs(ntp.offset - offset)),
+        uncertainty: Math.max(ntpUncertainty(ntp), Math.abs(ntp.offset - offset)),
         trip,
         source: "ntp",
         webStatus,
@@ -225,12 +249,20 @@ export function combineClockSamples(
     const midpoint = httpDateBounds(httpSamples, "midpoint").bounds;
     const estimate = midpoint ?? bounds;
     const halfWidth = (estimate.hi - estimate.lo) / 2;
-    const uncertainty = midpoint ? halfWidth + clockConfig.webAsymmetryMargin : halfWidth;
+    const center = estimate.lo + halfWidth;
+    // Auflage D-037 (1): Die harte Schranke bleibt Leitplanke. Liegt die Schätzung außerhalb, wird geklemmt,
+    // gewarnt und die Unsicherheit mindestens auf den Klemmabstand gesetzt (wie D-023 a).
+    const offset = Math.min(Math.max(center, bounds.lo), bounds.hi);
+    const estimated = midpoint ? halfWidth + clockConfig.webAsymmetryMargin : halfWidth;
+    const uncertainty = Math.max(estimated, Math.abs(center - offset));
+    if (offset !== center) {
+      warnings.push("web-clamped");
+    }
     if (uncertainty > clockConfig.maxWebUncertainty) {
       warnings.push("web-imprecise");
     }
     return {
-      offset: estimate.lo + halfWidth,
+      offset,
       uncertainty: Math.min(uncertainty, clockConfig.maxWebUncertainty),
       trip,
       source: "web",
@@ -249,9 +281,15 @@ export function combineClockSamples(
   };
 }
 
-/** true, wenn der Abgleich laut gemeldet werden muss (L5), etwa beim Fallback auf die PC-Uhr. */
-export function clockNeedsAlarm(sync: Pick<ClockSync, "warnings">): boolean {
-  return sync.warnings.some((warning) => clockWarningLevels[warning] === "alarm");
+/**
+ * true, wenn der Abgleich laut gemeldet werden muss (L5). Den Alarm bestimmt das Ergebnis (U1, D-061 a): wirksame
+ * Unsicherheit über `clockAlarmUncertainty`, die PC-Uhr als Quelle oder eine Warnung der Stufe `alarm`. Eine verworfene
+ * NTP-Messung (`ntp-imprecise`) allein ist kein Alarm, solange die Web-Uhr genau genug ist (keine Alarmmüdigkeit).
+ */
+export function clockNeedsAlarm(sync: Pick<ClockSync, "warnings"> & Partial<Pick<ClockSync, "uncertainty" | "source">>): boolean {
+  return sync.warnings.some((warning) => clockWarningLevels[warning] === "alarm") ||
+    sync.source === "local" ||
+    (sync.uncertainty !== undefined && sync.uncertainty > clockConfig.clockAlarmUncertainty);
 }
 
 /** Warnungen, die Nutzer sehen müssen (`alarm` und `notice`), in fester Reihenfolge. */

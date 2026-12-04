@@ -1,5 +1,6 @@
 import type { Result } from "../ports.js";
-import { clickActions, type ClickAction, type ClickTarget, type GroupRow, type PageSnapshot } from "./model.js";
+import { createElementJudge } from "./element-facts.js";
+import { clickActions, type ClickTarget, type GroupRow, type PageSnapshot } from "./model.js";
 
 export type ClickRefusal =
   /** Kein Gruppen-Dokument geladen. */
@@ -10,46 +11,23 @@ export type ClickRefusal =
   | "already-clicked"
   | "unknown-lv"
   | "no-button"
-  /** Der Button ist eine Abmelde- oder Austrage-Aktion (L2). */
+  /** Die Bedienung ist eine Abmelde- oder Austrage-Aktion oder trägt ein Verbotstoken (L2). */
   | "forbidden-action"
-  /** Der Button passt nicht zur gewünschten Aktion. */
+  /** Die Bedienung passt nicht zur gewünschten Aktion. */
   | "action-mismatch"
-  | "unknown-button-text"
+  /** Widersprüchliche oder unklare Bedienung (L5): nie klicken. */
   | "ambiguous-button-text"
+  /** Links werden nie geklickt (D-054). */
+  | "link-not-clickable"
   /** Deaktivierte Buttons werden nie ausgelöst (L1, kein Direktschuss). */
   | "button-disabled";
 
-const allowedButtonText = new Map<string, ClickAction>([
-  ["anmelden", "register"],
-  ["eintragen", "waitlist"],
-  ["warteliste", "waitlist"],
-]);
-const forbiddenToken = /abmeld|austrag|wldel/u;
-const namedSpace = /&(?:amp;)*(?:nbsp(?:;|(?![\da-z=]))|(?:nonbreakingspace|tab|newline|ensp|emsp(?:1[34])?|numsp|puncsp|thinsp|thinspace|hairsp|verythinspace|mediumspace|thickspace|negative(?:verythin|thin|medium|thick)space|zerowidthspace|shy|zwnj|zwj|lrm|rlm);)/giu;
-
-function normalizeText(value: string | null | undefined): string {
-  // DOM-Attribute kommen üblicherweise dekodiert an. Auch numerische HTML-Referenzen und
-  // benannte Leerraumreferenzen dürfen die Aktionswörter nicht verdecken.
-  return (value ?? "")
-    .replace(/&(?:amp;)*#(x[\da-f]+|\d+);?/giu, (_reference, code: string) => {
-      const hex = code[0].toLowerCase() === "x";
-      const point = Number.parseInt(hex ? code.slice(1) : code, hex ? 16 : 10);
-      return point > 0x10ffff ? "\ufffd" : String.fromCodePoint(point);
-    })
-    .replace(namedSpace, "")
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/[\p{White_Space}\p{Default_Ignorable_Code_Point}]/gu, "");
-}
-
-function normalizeRoute(value: string | null | undefined): string {
-  return normalizeText(value?.replace(/%([0-7][\da-f])/giu, (_encoded, hex: string) =>
-    String.fromCharCode(Number.parseInt(hex, 16))));
-}
+const kit = createElementJudge();
 
 /**
- * Prüft vor jedem echten DOM-Klick, ob er die Leitplanken L1 und L2 einhält. Jeder `PageAdapter`
- * ruft das unmittelbar vor dem Klick mit seinem aktuellen Dokument auf und klickt nur bei `ok`.
+ * Prüft vor jedem echten DOM-Klick L1 und L2 (dünne Prüfung, LB-22b): Snapshot frisch, Ziel ist die einzige erlaubte
+ * Bedienung der Zeile, nicht doppelt. Das Urteil stammt aus `element-facts.ts`; hier wird es zusätzlich auf den
+ * gespeicherten Fakten wiederholt (deny wins), falls ein Aufrufer ein Urteil von Hand gesetzt hat.
  */
 export function checkClick(
   current: PageSnapshot | null,
@@ -62,22 +40,19 @@ export function checkClick(
     return refuse("no-groups-page");
   }
   const row = Object.hasOwn(current.rowsByLv, target.lv) ? current.rowsByLv[target.lv] : undefined;
-  const button = row?.button;
-  const label = normalizeText(button?.label);
-  const value = normalizeText(button?.value);
-  const name = normalizeText(button?.name);
-
-  const observedFields = [
-    label,
-    value,
-    name,
-    normalizeText(button?.id),
-    normalizeText(button?.formName),
-    normalizeRoute(button?.formAction),
-    normalizeRoute(button?.href),
-  ];
-  if (observedFields.some((text) => forbiddenToken.test(text))) {
+  const button = row?.button ?? null;
+  const again = button ? kit.judge(button.facts) : null;
+  // Deny wins: Verbot vor allen anderen Prüfungen, auch vor veraltetem oder verbrauchtem Snapshot (Laufzeitprüfung
+  // zusätzlich zum Typ, weil die Werte aus dem DOM stammen).
+  if (!(clickActions as readonly string[]).includes(target.action) || button?.verdict === "forbidden" ||
+    again?.kind === "forbidden" || (button !== null && !(clickActions as readonly string[]).includes(button.action) && button.verdict !== "ambiguous")) {
     return refuse("forbidden-action");
+  }
+  if (button?.verdict === "ambiguous" || again?.kind === "ambiguous") {
+    return refuse("ambiguous-button-text");
+  }
+  if (button?.verdict === "link" || again?.kind === "link") {
+    return refuse("link-not-clickable");
   }
   if (current.snapshotId !== target.snapshotId) {
     return refuse("stale-snapshot");
@@ -88,31 +63,13 @@ export function checkClick(
   if (!row) {
     return refuse("unknown-lv");
   }
-  if (!button) {
+  if (!button || again?.kind !== "allowed") {
     return refuse("no-button");
   }
-  // Laufzeitprüfung zusätzlich zum Typ, weil die Werte aus dem DOM stammen.
-  if (!(clickActions as readonly string[]).includes(button.action) ||
-    !(clickActions as readonly string[]).includes(target.action)) {
-    return refuse("forbidden-action");
-  }
-  if (button.action !== target.action) {
+  if (button.action !== target.action || again.action !== target.action) {
     return refuse("action-mismatch");
   }
-  const labelAction = allowedButtonText.get(label);
-  const valueAction = allowedButtonText.get(value);
-  const nameAction = allowedButtonText.get(name);
-  const textAction = labelAction ?? valueAction ?? nameAction;
-  if (!textAction || (label && !labelAction) || (value && !valueAction)) {
-    return refuse("unknown-button-text");
-  }
-  if ([labelAction, valueAction, nameAction].some((action) => action !== undefined && action !== textAction)) {
-    return refuse("ambiguous-button-text");
-  }
-  if (textAction !== button.action) {
-    return refuse("action-mismatch");
-  }
-  if (!button.enabled) {
+  if (!button.enabled || !again.enabled) {
     return refuse("button-disabled");
   }
   return { ok: true, value: row };

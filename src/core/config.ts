@@ -5,17 +5,25 @@ export const clockConfig = {
   ntpUncertaintyMargin: 0.005,
   maxWebUncertainty: 0.5,
   localUncertainty: 0.5,
+  /** SAFETY_MARGIN (04 §4.3): fester Zuschlag auf fireAt, damit nie vor der Öffnung angekommen wird (D-037 Auflage 3). */
   safetyMargin: 0.02,
+  /**
+   * Wirksame Unsicherheit, ab der der Uhrabgleich laut gemeldet wird (U1, D-061 a). Den Alarm bestimmt das Ergebnis,
+   * nicht die Quelle einer Warnung: darüber oder bei PC-Uhr Alarm, sonst nur sichtbarer Hinweis.
+   */
+  clockAlarmUncertainty: 0.15,
   /** Offset-Änderung zwischen zwei Messungen, ab der „PC-Uhr instabil“ gewarnt wird. */
   driftWarnThreshold: 0.25,
-  /** Zuschlag auf die Mittelpunkt-Schätzung der Serveruhr für unsymmetrische Wege. */
+  /** Zuschlag auf die Mittelpunkt-Schätzung der Serveruhr für unsymmetrische Wege (D-037, Auflage 3). */
   webAsymmetryMargin: 0.005,
-  /** HTTP-Date-Messung: Grundstichproben und Abstand (04 §10: 12–16 à ~60 ms). */
+  /** HTTP-Date-Messung (K2): Grundstichproben und Abstand in Sekunden (04 §§4.2/10: 12–16 à ~60 ms). */
   httpSamples: 12,
   httpSpacing: 0.06,
   /** Sekundenkanten-Messung (04 §4.2 SOLL): höchstens so viele Zusatzstichproben, Ziel-Halbbreite. */
   edgeSamples: 8,
   edgeTargetHalfWidth: 0.002,
+  /** Mindestvorlauf, mit dem eine Sekundenkanten-Stichprobe geplant wird. */
+  edgeLead: 0.01,
   /** NTP-Versuche insgesamt (04 §4.2). */
   ntpAttempts: 4,
   /** Präzises Warten: ab fireAt minus diesem Wert aktiv auf der monotonen Uhr warten (04 §4.3: 30–50 ms). */
@@ -39,6 +47,20 @@ export const engineConfig = {
     { until: 10, pause: 0.5 },
     { until: Infinity, pause: 2 },
   ],
+  /** Höchstens so viele Seitenaufrufe je Auftrag in den ersten `openingWindow` Sekunden nach fireAt (AC-08). */
+  openingLoadBudget: 15,
+  openingWindow: 10,
+  /** Vom Budget für die Zeit nach dem Burst (2–10 s) zurückgehaltene Aufrufe (B3, Stufe-1-Wahl). */
+  openingLoadReserve: 3,
+  /** Warteseite: Abstand der erneuten DOM-Lesung desselben Dokuments, ohne Netzaufruf (B4, S12). */
+  busyPoll: 0.25,
+  /** Angenommene Lebensdauer einer LPIS-Session (04 §5: 30 min) und Erneuerungsmarge bei FINAL_SYNC (D-048). */
+  sessionTtl: 1800,
+  sessionRenewMargin: 60,
+  /** Höchstzahl gleichzeitiger Aufträge in einer Session (04 §12, AC-10). */
+  maxParallelJobs: 10,
+  /** Auslöseversatz je Platz bei gleicher Öffnung: 1 ms × Reihenfolge, höchstens 9 ms bei 10 Aufträgen (AC-10). */
+  fireStagger: 0.001,
   /** Untergrenze jeder Retry-Pause (AC-08). */
   minRetryPause: 0.15,
   triesPerGroup: 3,

@@ -21,3 +21,10 @@ test("Sicherheitsmarge und Drift-Schwelle des Uhrabgleichs", () => {
   expect(clockConfig.safetyMargin).toBe(0.02);
   expect(clockConfig.driftWarnThreshold).toBe(0.25);
 });
+
+test("Asymmetrie-Zuschlag und SAFETY_MARGIN stehen zentral und wirken im Kern (D-037 Auflage 3)", () => {
+  expect(clockConfig.webAsymmetryMargin).toBe(0.005);
+  expect(clockConfig.httpSamples).toBeGreaterThanOrEqual(12);
+  expect(clockConfig.httpSamples).toBeLessThanOrEqual(16);
+  expect(clockConfig.httpSpacing).toBe(0.06);
+});
