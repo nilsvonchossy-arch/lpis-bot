@@ -210,7 +210,7 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
     const found = row?.count === 1 && row.courseRow ? control(row.courseRow, lv, row.forms) : null;
     const diff = kit.factsDiff(expected, found?.control.facts ?? null);
     const pinned = pinnedNodes(root)?.get(lv);
-    if (pinned && row?.count !== undefined && row.count > 1) {
+    if ((row?.count ?? 0) > 1) {
       return { outcome: "refused", diff };
     }
     if (pinned && (!row?.courseRow || (found?.element !== pinned && !find(row.courseRow, (element) => element === pinned)))) {

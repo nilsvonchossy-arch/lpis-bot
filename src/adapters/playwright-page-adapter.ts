@@ -14,6 +14,7 @@ import type { Logger, PageAdapter, PortError, Result } from "../core/ports.js";
  */
 export class PlaywrightPageAdapter implements PageAdapter {
   private busy = false;
+  private didCrash = false;
   private nextId = 1;
   private current: PageSnapshot | null = null;
   /** Token des Dokuments, zu dem `current` gehört (B2). */
@@ -28,6 +29,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private reportedSelf = 0;
 
   constructor(private readonly page: Page, private readonly logger?: Logger, private readonly mode: ClickMode = "live") {
+    page.on("crash", () => { this.didCrash = true; });
     page.on("framenavigated", (frame) => {
       if (frame === page.mainFrame()) {
         this.navigations += 1;
@@ -64,6 +66,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
       }
       this.lastClicked = target.snapshotId;
       const navigation = this.page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
+      void navigation.catch(() => undefined);
       const button = allowed.value.button;
       const { outcome, diff }: ClickOutcome = await this.page.evaluate(
         courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode));
@@ -72,7 +75,6 @@ export class PlaywrightPageAdapter implements PageAdapter {
         this.logger?.log("adapter.click-facts-diff", { lv: target.lv, outcome, changed: diff.join(",") });
       }
       if (outcome !== "clicked") {
-        navigation.catch(() => undefined);
         // Das Dokument hat sich seit dem Scan geändert (eigenständige Navigation): Snapshot entwerten (B2, L1).
         if (outcome === "stale-snapshot") {
           this.current = null;
@@ -128,10 +130,14 @@ export class PlaywrightPageAdapter implements PageAdapter {
     }
     this.busy = true;
     try {
+      if (this.didCrash) {
+        return { ok: false, error: { code: "crashed" } };
+      }
       return await run();
     } catch (error) {
       const timeout = error instanceof Error && error.name === "TimeoutError";
-      const failure: PortError = { code: timeout ? "timeout" : "io", details: error instanceof Error ? error.message : String(error) };
+      const code = this.didCrash ? "crashed" : timeout ? "timeout" : "io";
+      const failure: PortError = { code, details: error instanceof Error ? error.message : String(error) };
       return { ok: false, error: failure };
     } finally {
       this.busy = false;

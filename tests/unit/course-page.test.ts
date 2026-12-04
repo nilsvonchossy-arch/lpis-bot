@@ -261,6 +261,16 @@ describe("Zeilen-Urteil, deny wins (B1, L2)", () => {
 describe("PR-04: Formular und Zeile gehören zur Klicksignatur", () => {
   const table = (...rows: FakeElement[]) => el("table", { class: "b3k-data" }, rows);
 
+  test.each([null, "OTHER_9001"])("B1: Anmeldelabel ohne LVA-Aktionscode im Formular %s wird abgelehnt", (name) => {
+    const submit = el("button", { type: "submit" }, [text("anmelden")]);
+    const doc = root(table(row("9001", "3 / 25", el("form", name === null ? {} : { name }, [submit]))));
+    const token = reader.stamp(doc, "scan");
+    const checked = buttonOf(doc, "9001");
+    expect(checked).toMatchObject({ verdict: "refused", reason: "unknown-signature" });
+    expect(clickAs(doc, "9001", "register", token, checked)).toBe("refused");
+    expect(submit.clicks).toBe(0);
+  });
+
   test("B2: zweiter Submit in einem anderen Formular derselben Zeile zählt auch mit neutralem Label", () => {
     const first = form("LVA", "9001", "anmelden");
     const second = el("form", {}, [el("button", {}, [text("Weiter")])]);
@@ -276,6 +286,22 @@ describe("PR-04: Formular und Zeile gehören zur Klicksignatur", () => {
     expect(buttonOf(doc, "9001")).toMatchObject({ verdict: "ambiguous", facts: { form: [["name", "WLDEL_9001"]] } });
     expect(clickAs(doc, "9001", "register", reader.stamp(doc, "scan"))).toBe("refused");
     expect(link.clicks).toBe(0);
+  });
+
+  test("B3: extern zugeordnetes Formular und verbotenes Formular um die Tabelle werden beide geprüft", () => {
+    const owner = el("form", { id: "registration", name: "LVA_9001" });
+    const submit = Object.assign(el("input", { form: "registration", type: "submit", value: "anmelden" }), { form: owner });
+    const plainRow = el("tr", {}, [
+      el("td", { class: "ver_id" }, [text("9001")]),
+      el("td", { class: "action" }, [submit]),
+    ]);
+    const doc = root(owner, el("form", { name: "WLDEL_9001" }, [table(plainRow)]));
+    expect(buttonOf(doc, "9001")).toMatchObject({
+      verdict: "ambiguous",
+      facts: { form: [["id", "registration"], ["name", "LVA_9001"]], ancestorFormAttrs: [["name", "WLDEL_9001"]] },
+    });
+    expect(clickAs(doc, "9001", "register", reader.stamp(doc, "scan"))).toBe("refused");
+    expect(submit.clicks).toBe(0);
   });
 
   test("B4: eine zweite LV-Zeile in anderer Tabelle sperrt die bekannte Signatur", () => {

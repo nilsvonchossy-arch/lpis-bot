@@ -1,5 +1,5 @@
 import { clickSignatures, type ClickSignature } from "./click-signatures.js";
-import type { InspectElement, InspectNode } from "./exploration-projection.js";
+import type { InspectElement } from "./exploration-projection.js";
 import type { ButtonAction, ClickAction, ElementFacts, RowControl } from "./model.js";
 
 /**

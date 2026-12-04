@@ -134,9 +134,9 @@ export class RequestGate {
       }
       this.started("submit");
       const result = await this.page.clickAndWait(target);
-      if (this.crashed(result)) {
-        // Ein Klick, dessen Tab abstürzte, wird nie blind wiederholt: als veraltet melden, neu laden und prüfen.
-        return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } };
+      if (!result.ok && result.error.code === "crashed") {
+        // Der Klick könnte bereits ausgelöst worden sein. Der Submit bleibt im Budget, der Lauf endet unklar.
+        return { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } };
       }
       return this.settleBusy(result, busyUntil);
     });
