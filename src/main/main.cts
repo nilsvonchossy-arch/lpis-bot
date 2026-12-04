@@ -4,7 +4,7 @@ import { attachExploration } from "./exploration-electron.cjs";
 import { installTestNetwork } from "./test-netz.js";
 
 // Netzriegel nur für Tests (LB-CI2, D-077): wirkt nur mit PLATZHIRSCH_TESTNETZ=sperren und nicht gepackter App.
-installTestNetwork(app, () => session, process.env);
+installTestNetwork(app, session, process.env);
 
 const exploration = process.argv.includes("--erkundung");
 

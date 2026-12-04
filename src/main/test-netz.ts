@@ -32,7 +32,10 @@ export interface AppLike {
   whenReady(): Promise<unknown>;
 }
 export interface SessionModuleLike {
+  /** Erst nach `whenReady` gelesen (vorher wirft Electron). */
   readonly defaultSession: SessionLike;
+  fromPartition?(partition: string, options?: object): SessionLike;
+  fromPath?(path: string, options?: object): SessionLike;
 }
 
 export interface TestNetworkState {
@@ -100,10 +103,15 @@ function guardSession(session: SessionLike, state: TestNetworkState): void {
 
 /**
  * Installiert den Riegel, falls Variable gesetzt und App nicht gepackt; sonst geschieht nichts (Rückgabe `null`).
- * Muss vor `app.whenReady()`-Handlern anderer Module aufgerufen werden, damit jede Session vor ihrer ersten Anfrage
- * geprüft wird.
+ *
+ * Der Riegel sperrt nur zusätzlich, er gibt nie etwas frei (Nachtrag D-077): Ein bestehender Handler der App
+ * (z. B. die Navigations-Allowlist der Erkundung) entscheidet weiter, abgebrochen wird, wenn einer von beiden abbricht.
+ * Electron bietet keine Möglichkeit, einen schon registrierten `onBeforeRequest`-Handler auszulesen; deshalb muss die Hülle
+ * vor jedem App-Handler stehen. Das sichert die Reihenfolge: `session.fromPartition`/`fromPath` werden umschlossen, so
+ * dass jede Session geschützt ist, bevor App-Code sie erhält; `session-created` deckt intern erzeugte Sessions ab;
+ * die Standard-Session wird in `whenReady` vor den Handlern anderer Module geschützt (Aufruf ganz oben in main.cts).
  */
-export function installTestNetwork(app: AppLike, sessions: () => SessionModuleLike, env: Readonly<Record<string, string | undefined>>): TestNetworkState | null {
+export function installTestNetwork(app: AppLike, sessions: SessionModuleLike, env: Readonly<Record<string, string | undefined>>): TestNetworkState | null {
   if (env[testNetworkVariable] !== "sperren" || app.isPackaged) {
     return null;
   }
@@ -115,8 +123,18 @@ export function installTestNetwork(app: AppLike, sessions: () => SessionModuleLi
       guardSession(session, state);
     }
   };
+  for (const factory of ["fromPartition", "fromPath"] as const) {
+    const original = sessions[factory]?.bind(sessions);
+    if (original) {
+      sessions[factory] = (name: string, options?: object) => {
+        const created = original(name, options);
+        guard(created);
+        return created;
+      };
+    }
+  }
   app.on("session-created", guard);
-  void app.whenReady().then(() => guard(sessions().defaultSession));
+  void app.whenReady().then(() => guard(sessions.defaultSession));
   globalThis.__platzhirschTestnetz = state;
   return state;
 }

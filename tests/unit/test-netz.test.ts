@@ -55,7 +55,7 @@ describe("Testschalter PLATZHIRSCH_TESTNETZ (D-077)", () => {
   test("Variable gesetzt, nicht gepackt → Standard-Session gesperrt außer file/devtools/Loopback, Abbrüche gezählt", async () => {
     const { app, ready } = fakeApp(false);
     const standard = fakeSession();
-    const state = installTestNetwork(app, () => ({ defaultSession: standard.session }), { PLATZHIRSCH_TESTNETZ: "sperren" });
+    const state = installTestNetwork(app, { defaultSession: standard.session }, { PLATZHIRSCH_TESTNETZ: "sperren" });
     expect(state).not.toBeNull();
     await ready();
     expect(standard.registered).toHaveLength(1);
@@ -79,7 +79,7 @@ describe("Testschalter PLATZHIRSCH_TESTNETZ (D-077)", () => {
   test("später erzeugte Session (Erkundungs-Partition): Riegel vor dem App-Listener, Abbruch gewinnt", async () => {
     const { app, created, ready } = fakeApp(false);
     const standard = fakeSession();
-    const state = installTestNetwork(app, () => ({ defaultSession: standard.session }), { PLATZHIRSCH_TESTNETZ: "sperren" });
+    const state = installTestNetwork(app, { defaultSession: standard.session }, { PLATZHIRSCH_TESTNETZ: "sperren" });
     await ready();
     const partition = fakeSession();
     for (const listener of created) {
@@ -121,17 +121,80 @@ describe("Testschalter PLATZHIRSCH_TESTNETZ (D-077)", () => {
     const { app, created, ready } = fakeApp(isPackaged);
     const standard = fakeSession();
     let asked = false;
-    const state = installTestNetwork(app, () => {
-      asked = true;
-      return { defaultSession: standard.session };
-    }, env);
+    const partition = fakeSession();
+    const fromPartition = () => partition.session;
+    const sessions = {
+      get defaultSession() {
+        asked = true;
+        return standard.session;
+      },
+      fromPartition,
+    };
+    const state = installTestNetwork(app, sessions, env);
     await ready();
     expect(state).toBeNull();
     expect(created).toHaveLength(0);
     expect(asked).toBe(false);
     expect(standard.registered).toHaveLength(0);
     expect(standard.request("https://lpis.wu.ac.at/lpis")).toBe("ohne Handler");
+    expect(sessions.fromPartition).toBe(fromPartition);
+    expect(partition.registered).toHaveLength(0);
     expect(globalThis.__platzhirschTestnetz).toBeUndefined();
+  });
+
+  test("Nachtrag D-077: vom bestehenden Riegel der App abgebrochene Anfrage bleibt mit Schalter abgebrochen; Schalter gibt nie frei", async () => {
+    const { app, ready } = fakeApp(false);
+    const standard = fakeSession();
+    const partition = fakeSession();
+    const sessions = { defaultSession: standard.session, fromPartition: (_name: string) => partition.session };
+    const state = installTestNetwork(app, sessions, { PLATZHIRSCH_TESTNETZ: "sperren" });
+    await ready();
+    // Wie attachExploration: Session holen, sofort den eigenen Riegel registrieren (Navigations-Allowlist).
+    const created = sessions.fromPartition("persist:wu-erkundung");
+    expect(created).toBe(partition.session);
+    expect(partition.registered).toHaveLength(1);
+    const appSeen: string[] = [];
+    created.webRequest.onBeforeRequest((details: { url: string }, decide: (response: { cancel?: boolean }) => void) => {
+      appSeen.push(details.url);
+      // Bestehender Riegel: erlaubt nur LPIS-Login und eine lokale Leseadresse, bricht alles andere ab.
+      decide({ cancel: !(details.url === "https://lpis.wu.ac.at/lpis" || details.url === "http://127.0.0.1:4000/lesen") });
+    });
+    // Die Hülle bleibt der einzige registrierte Listener: der App-Handler ist nicht überschrieben, sondern kombiniert.
+    expect(partition.registered).toHaveLength(1);
+    const outcome = (url: string) => partition.request(url);
+    // Vom App-Riegel abgebrochen, vom Schalter erlaubt (Loopback) → bleibt abgebrochen.
+    expect(outcome("http://127.0.0.1:4000/anderes")).toBe("abgebrochen");
+    expect(outcome("file:///etc/hosts")).toBe("abgebrochen");
+    // Vom App-Riegel erlaubt, vom Schalter abgebrochen → abgebrochen (LPIS verlässt den Runner nicht).
+    expect(outcome("https://lpis.wu.ac.at/lpis")).toBe("abgebrochen");
+    // Von beiden erlaubt → erlaubt.
+    expect(outcome("http://127.0.0.1:4000/lesen")).toBe("erlaubt");
+    // Von beiden abgebrochen → abgebrochen.
+    expect(outcome("https://riegel-probe.invalid/")).toBe("abgebrochen");
+    expect(appSeen).toEqual(["http://127.0.0.1:4000/anderes", "file:///etc/hosts", "http://127.0.0.1:4000/lesen"]);
+    expect(state?.blocked).toEqual(["https://lpis.wu.ac.at/lpis", "https://riegel-probe.invalid/"]);
+  });
+
+  test("Reihenfolge: fromPartition/fromPath liefern nur geschützte Sessions, auch vor session-created", async () => {
+    const { app } = fakeApp(false);
+    const partition = fakeSession();
+    const path = fakeSession();
+    const sessions = {
+      get defaultSession(): SessionLike {
+        throw new Error("vor whenReady nicht lesbar");
+      },
+      fromPartition: (_name: string) => partition.session,
+      fromPath: (_name: string) => path.session,
+    };
+    const state = installTestNetwork(app, sessions, { PLATZHIRSCH_TESTNETZ: "sperren" });
+    // Noch vor whenReady und ohne session-created: die Session ist beim Zurückgeben schon umschlossen.
+    expect(sessions.fromPartition("a").webRequest).toBe(partition.session.webRequest);
+    expect(partition.registered).toHaveLength(1);
+    sessions.fromPath("/tmp/x");
+    expect(path.registered).toHaveLength(1);
+    expect(state?.sessions).toBe(2);
+    sessions.fromPartition("a");
+    expect(state?.sessions).toBe(2);
   });
 
   test("testNetworkAllows: ungültige URL und fremde Schemata sind nicht erlaubt", () => {
