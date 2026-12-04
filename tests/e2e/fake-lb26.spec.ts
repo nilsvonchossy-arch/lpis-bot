@@ -113,11 +113,10 @@ test("c) D-061 (e): S12 mit meta refresh 2 s → Selbst-Navigationen in der Time
   expect(gate.slice(firstSelf, busyEnded).filter(({ event }) => event === "gate.navigate")).toHaveLength(0);
 });
 
-// Befund LB-NL3 (nicht in diesem Auftrag zu beheben): Trifft das Lesen während BUSY genau die Refresh-Navigation, liefert
-// PlaywrightPageAdapter.scan() {code:"io", details:"page.evaluate: Execution context was destroyed …"} statt zu werfen.
-// RequestGate.settleBusy erkennt nur details "observe-failed" als harmlos und beendet BUSY mit io; der Auftrag endet in
-// NEEDS_ATTENTION (7 von 45 Läufen in LB-NL3). Nach dem Fix fixme entfernen.
-test.fixme("c2) D-061 (e): nach BUSY erscheint die Kurstabelle, REGISTERED, Server sah nur Gate- und Selbst-Navigationen", async () => {
+// Regression B1 (LB-NL3, behoben in LB-31): Trifft das Lesen während BUSY genau die Refresh-Navigation, meldet
+// PlaywrightPageAdapter.scan() {code:"io", details:"navigation-in-progress"}; RequestGate.settleBusy liest bis zur Frist
+// weiter wie bei "observe-failed" (vorher NEEDS_ATTENTION in 7 von 45 Läufen).
+test("c2) D-061 (e): nach BUSY erscheint die Kurstabelle, REGISTERED, Server sah nur Gate- und Selbst-Navigationen", async () => {
   const { report, gate, busyEnded, ownNavigations, selfTotal, requests } = await runBusyRefresh();
   expect(gate[busyEnded]?.fields?.kind).toBe("GROUPS");
   expect(report.state.phase).toBe("REGISTERED");

@@ -197,3 +197,64 @@ describe("RequestGate: Lesen während einer Selbst-Navigation", () => {
     expect(gate.stats.loads).toBe(1);
   });
 });
+
+describe("RequestGate: Kontextverlust während BUSY (LB-31, B1)", () => {
+  const navigating: Result<PageSnapshot> = { ok: false, error: { code: "io", details: "navigation-in-progress" } };
+
+  test("io navigation-in-progress beim Lesen der Warteseite: weiter lesen, kein zusätzliches Laden, Selbst-Navigation gezählt", async () => {
+    const clock = new JumpClock(1000, 0);
+    let pendingSelf = 0;
+    const { page, log } = tab(clock, {
+      load: () => ({ ok: true, value: { kind: "BUSY" } }),
+      scan: (index) => {
+        if (index === 1) {
+          pendingSelf += 1;
+          return navigating;
+        }
+        return clock.time < 1003 ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: open(7) };
+      },
+      self: () => {
+        const seen = pendingSelf;
+        pendingSelf = 0;
+        return seen;
+      },
+    });
+    const gate = new RequestGate(page, clock);
+    gate.openWindow(1000);
+    const result = await gate.load("u");
+    expect(result.ok && result.value.kind).toBe("GROUPS");
+    expect(log.loads).toHaveLength(1);
+    expect(log.scans.length).toBeGreaterThan(2);
+    expect(gate.stats.selfNavigations).toBe(1);
+  });
+
+  test("io navigation-in-progress bis zur Frist: BUSY bleibt, danach laut weiter (kein Laden, keine Endlosschleife)", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, { load: () => ({ ok: true, value: { kind: "BUSY" } }), scan: () => navigating });
+    const gate = new RequestGate(page, clock);
+    const result = await gate.load("u", 1004);
+    expect(result).toEqual({ ok: true, value: { kind: "BUSY" } });
+    expect(clock.time).toBeGreaterThanOrEqual(1004);
+    expect(log.loads).toHaveLength(1);
+  });
+
+  test("anderes io während BUSY beendet das Warten sofort wie bisher", async () => {
+    const clock = new JumpClock(1000, 0);
+    const broken: Result<PageSnapshot> = { ok: false, error: { code: "io", details: "Target page, context or browser has been closed" } };
+    const { page, log } = tab(clock, { load: () => ({ ok: true, value: { kind: "BUSY" } }), scan: () => broken });
+    const gate = new RequestGate(page, clock);
+    expect(await gate.load("u")).toEqual(broken);
+    expect(log.scans).toHaveLength(1);
+    expect(log.loads).toHaveLength(1);
+  });
+
+  test("io außerhalb von BUSY (auch navigation-in-progress) wird unverändert zurückgegeben, ohne Lesen oder erneutes Laden", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, { load: () => navigating });
+    const gate = new RequestGate(page, clock);
+    expect(await gate.load("u")).toEqual(navigating);
+    expect(gate.lastSettledBusy).toBe(false);
+    expect(log.loads).toHaveLength(1);
+    expect(log.scans).toHaveLength(0);
+  });
+});

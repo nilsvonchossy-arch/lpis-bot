@@ -34,6 +34,9 @@ export function nextLoadAt(fireAt: number, lastStarted: number, now: number, loa
   return Math.max(paced, now + (windowEnd - now) / (remaining + 1));
 }
 
+/** Lesefehler, die während einer Warteseite nur eine Navigation des Browsers selbst bedeuten (D-061 e, LB-31 B1). */
+const TRANSIENT_DURING_BUSY = new Set(["observe-failed", "navigation-in-progress"]);
+
 /** Zähler des Gates (Timeline und Tests). */
 export interface GateStats {
   readonly loads: number;
@@ -173,7 +176,8 @@ export class RequestGate {
     while (current.ok && current.value.kind === "BUSY" && this.clock.now() < until) {
       await this.clock.sleepUntil(Math.min(this.clock.now() + engineConfig.busyPoll, until));
       const observed = await this.observeNow();
-      current = !observed.ok && observed.error.details === "observe-failed" ? first : observed;
+      // Lesen während einer Selbst-Navigation (observe-failed, navigation-in-progress): bis zur Frist erneut lesen (B1).
+      current = !observed.ok && TRANSIENT_DURING_BUSY.has(observed.error.details ?? "") ? first : observed;
       this.recordSelfNavigations();
     }
     this.logger?.log("gate.busy-ended", { kind: current.ok ? current.value.kind : current.error.code, loads: this.counts.loads });

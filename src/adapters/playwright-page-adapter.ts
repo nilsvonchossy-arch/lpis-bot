@@ -8,6 +8,9 @@ import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
 import type { Logger, PageAdapter, PortError, Result } from "../core/ports.js";
 
+/** Playwright-Meldungen, wenn ein evaluate das Dokument wegen einer Navigation verliert. */
+const NAVIGATION_IN_PROGRESS = /Execution context was destroyed|Cannot find context with specified id/;
+
 /**
  * PageAdapter für Tests mit Playwright-Chromium (04 §2). Ein Tab, höchstens ein Aufruf zugleich (`busy`),
  * Klick nur nach `checkClick` auf dem aktuellen Dokument (L1/L2). Dialoge werden abgelehnt und gemeldet (L5).
@@ -137,7 +140,13 @@ export class PlaywrightPageAdapter implements PageAdapter {
     } catch (error) {
       const timeout = error instanceof Error && error.name === "TimeoutError";
       const code = this.didCrash ? "crashed" : timeout ? "timeout" : "io";
-      const failure: PortError = { code, details: error instanceof Error ? error.message : String(error) };
+      const message = error instanceof Error ? error.message : String(error);
+      // Kontextverlust, weil das Dokument gerade navigiert (meta refresh, Seiten-JS): eindeutig melden (LB-31, B1).
+      const details = code === "io" && NAVIGATION_IN_PROGRESS.test(message) ? "navigation-in-progress" : message;
+      if (details !== message) {
+        this.logger?.log("adapter.navigation-in-progress", { error: message });
+      }
+      const failure: PortError = { code, details };
       return { ok: false, error: failure };
     } finally {
       this.busy = false;
