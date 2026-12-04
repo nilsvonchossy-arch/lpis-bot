@@ -9,6 +9,7 @@ import { texts } from "../../src/renderer/texte.js";
 test("alle notify-Codes haben einen Text", () => {
   const codes = new Set<string>([
     "job.invalid-transition", "job.guard-failed", "job.session-unavailable", "job.click-refused", "job.opening-rejected",
+    "job.click-synthetic-signature",
     "session.invalid-transition", "session.show-login-window", "session.hide-login-window",
     ...jobOutcomes.map((outcome) => `job.outcome.${outcome}`),
     ...attentionReasons.map((reason) => `job.attention.${reason}`),

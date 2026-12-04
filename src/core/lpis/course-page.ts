@@ -1,4 +1,4 @@
-import { clickSignatures } from "./click-signatures.js";
+import { clickSignatures, type ClickMode } from "./click-signatures.js";
 import { createElementJudge, type Candidate } from "./element-facts.js";
 import type { InspectElement, InspectNode } from "./exploration-projection.js";
 import type { ClickAction, ElementFacts, GroupRow, PageSnapshot } from "./model.js";
@@ -25,7 +25,7 @@ export interface ClickableElement extends InspectElement {
  * übertragbar; liest nur und löst nichts aus. Erhebung und Urteil jeder Bedienung kommen ausschließlich aus dem
  * Urteils-Kit (`createElementJudge`, LB-22b), das mit in die Seite übertragen wird.
  */
-export function createCourseReader(kit: ReturnType<typeof createElementJudge>) {
+export function createCourseReader(kit: ReturnType<typeof createElementJudge>, mode: ClickMode = "live") {
   const isElement = (node: InspectNode): node is InspectElement => node.nodeType === 1;
   const classes = (element: InspectElement) => Array.from(element.classList);
   // `document.textContent` ist null; dann den Text der Kindknoten verwenden.
@@ -222,6 +222,9 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>) {
     if (found.element !== pinned || found.control.path !== expectedPath) {
       return { outcome: "changed", diff };
     }
+    if (mode !== "fake" && found.quelle !== "erkundung") {
+      return { outcome: "synthetic-signature", diff };
+    }
     (found.element as ClickableElement).click();
     return { outcome: "clicked", diff };
   }
@@ -244,14 +247,15 @@ export function snapshotFromScan(scan: CourseScan, snapshotId: number): PageSnap
 
 /** Ergebnis des In-Page-Klicks; nur `clicked` hat einen Klick ausgelöst. `diff`: geänderte Fakten (nur Timeline). */
 export interface ClickOutcome {
-  readonly outcome: "clicked" | "stale-snapshot" | "changed" | "refused";
+  readonly outcome: "clicked" | "stale-snapshot" | "changed" | "refused" | "synthetic-signature";
   readonly diff: readonly string[];
 }
 
 /** Leser für Node (Tests, Fake-Adapter): derselbe Code wie in der Seite. */
-export const courseReader = () => createCourseReader(createElementJudge());
+export const courseReader = (mode: ClickMode = "live") => createCourseReader(createElementJudge(), mode);
 
-const pageReader = () => `(${createCourseReader.toString()})((${createElementJudge.toString()})(${JSON.stringify(clickSignatures)}))`;
+const pageReader = (mode: ClickMode = "live") =>
+  `(${createCourseReader.toString()})((${createElementJudge.toString()})(${JSON.stringify(clickSignatures)}), ${JSON.stringify(mode)})`;
 
 /** In-Page-Skript: Token setzen bzw. lesen und das aktuelle Dokument scannen. */
 export function courseScanScript(candidateToken: string): string {
@@ -260,7 +264,7 @@ export function courseScanScript(candidateToken: string): string {
 }
 
 /** In-Page-Skript: echter Klick nur im Dokument mit `token` und am Element `path`; liefert ein `ClickOutcome`. */
-export function courseClickScript(lv: string, action: ClickAction, token: string, path: string, expected: ElementFacts | null): string {
-  return `${pageReader()}.click(document, ${JSON.stringify(lv)}, ${JSON.stringify(action)}, ` +
+export function courseClickScript(lv: string, action: ClickAction, token: string, path: string, expected: ElementFacts | null, mode: ClickMode = "live"): string {
+  return `${pageReader(mode)}.click(document, ${JSON.stringify(lv)}, ${JSON.stringify(action)}, ` +
     `${JSON.stringify(token)}, ${JSON.stringify(path)}, ${JSON.stringify(expected)})`;
 }

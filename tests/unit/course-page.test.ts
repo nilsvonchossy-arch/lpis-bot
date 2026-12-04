@@ -4,7 +4,7 @@ import { checkClick } from "../../src/core/lpis/click-guard.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import { el, root, text, type FakeElement } from "../gemeinsam/dom-nodes.js";
 
-const reader = courseReader();
+const reader = courseReader("fake");
 
 /** Bedienung der Zeile laut Scan, wie sie der Adapter nach checkClick an den Klick weitergibt. */
 function buttonOf(doc: Parameters<typeof reader.scan>[0], lv: string) {
@@ -127,7 +127,7 @@ describe("Echter Klick (L1/L2)", () => {
   });
 
   test("In-Page-Skripte sind selbstenthalten (Leser und Urteils-Kit werden mitübertragen)", () => {
-    expect(courseScanScript("t")).toMatch(/^\(\(\) => \{ const reader = \(function createCourseReader\(kit\)[\s\S]*\(\(function createElementJudge\(signatures[^)]*\)[\s\S]*reader\.stamp\(document, "t"\)[\s\S]*\}\)\(\)$/);
+    expect(courseScanScript("t")).toMatch(/^\(\(\) => \{ const reader = \(function createCourseReader\(kit, mode[^)]*\)[\s\S]*\(\(function createElementJudge\(signatures[^)]*\)[\s\S]*reader\.stamp\(document, "t"\)[\s\S]*\}\)\(\)$/);
     expect(courseClickScript("9001", "register", "t", "9001/1/input", null)).toMatch(/\.click\(document, "9001", "register", "t", "9001\/1\/input", null\)$/);
   });
 });

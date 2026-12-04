@@ -390,7 +390,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     }
     if (fire.result.kind === "CLICK_REFUSED") {
       logger?.log("job.click-refused", { lv: fire.result.lv, reason: fire.result.reason });
-      notify("alarm", "job.click-refused");
+      notify("alarm", fire.result.reason === "synthetic-signature" ? "job.click-synthetic-signature" : "job.click-refused");
     }
     const { outcome, lv, alert } = outcomeOf(fire);
     finish(outcome, lv, alert, fire.clockWarnings);

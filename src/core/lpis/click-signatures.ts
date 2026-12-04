@@ -1,5 +1,7 @@
 import type { ClickAction } from "./model.js";
 
+export type ClickMode = "live" | "fake";
+
 export interface ClickSignature {
   readonly formPrefix: string;
   readonly tag: "button" | "input";

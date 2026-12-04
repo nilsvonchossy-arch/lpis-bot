@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Dialog, Page } from "@playwright/test";
 import { engineConfig } from "../core/config.js";
 import { checkClick } from "../core/lpis/click-guard.js";
+import type { ClickMode } from "../core/lpis/click-signatures.js";
 import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
@@ -26,7 +27,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private ownNavigations = 0;
   private reportedSelf = 0;
 
-  constructor(private readonly page: Page, private readonly logger?: Logger) {
+  constructor(private readonly page: Page, private readonly logger?: Logger, private readonly mode: ClickMode = "live") {
     page.on("framenavigated", (frame) => {
       if (frame === page.mainFrame()) {
         this.navigations += 1;
@@ -65,7 +66,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
       const navigation = this.page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
       const button = allowed.value.button;
       const { outcome, diff }: ClickOutcome = await this.page.evaluate(
-        courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null));
+        courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode));
       // Unterschied der Fakten zwischen Scan und Klick nur in die Timeline (D-061 b), nie als Klickhindernis.
       if (diff.length > 0) {
         this.logger?.log("adapter.click-facts-diff", { lv: target.lv, outcome, changed: diff.join(",") });
@@ -77,7 +78,12 @@ export class PlaywrightPageAdapter implements PageAdapter {
           this.current = null;
           this.currentToken = null;
         }
-        const details = outcome === "stale-snapshot" ? "stale-snapshot" : outcome === "changed" ? "button-changed" : "click-refused-in-page";
+        const details = {
+          "stale-snapshot": "stale-snapshot",
+          "changed": "button-changed",
+          "refused": "click-refused-in-page",
+          "synthetic-signature": "synthetic-signature",
+        }[outcome];
         return { ok: false, error: { code: "invalid-state", details } };
       }
       this.ownNavigations += 1;

@@ -57,7 +57,7 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
     throw new Error("Zu viele Redirects");
   }
 
-  const reader = courseReader();
+  const reader = courseReader("fake");
   let beforeClick: (() => Promise<void>) | null = null;
 
   class HttpPage implements PageAdapter {

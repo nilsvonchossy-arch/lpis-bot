@@ -192,7 +192,9 @@ export function createElementJudge(signatures: readonly ClickSignature[] = click
    * Zeilen-Urteil aus allen Kandidaten der Zeile (interaktive Elemente der Zeile, passive Elemente der Aktionszelle).
    * Deny wins; jeder Widerspruch ergibt `ambiguous`. `null`: keine Bedienung.
    */
-  function rowControl(lv: string, interactive: readonly Candidate[], passive: readonly Candidate[]): { control: RowControl; element: InspectElement } | null {
+  function rowControl(lv: string, interactive: readonly Candidate[], passive: readonly Candidate[]): {
+    control: RowControl; element: InspectElement; quelle: ClickSignature["quelle"] | undefined;
+  } | null {
     const judged = interactive.map((candidate, index) => {
       const facts = collect(candidate);
       return { facts, verdict: judge(facts), path: `${lv}/${index}/${facts.tag}`, element: candidate.element };
@@ -204,6 +206,7 @@ export function createElementJudge(signatures: readonly ClickSignature[] = click
         ...(reason ? { reason } : {}),
       },
       element: entry.element,
+      quelle: entry.verdict.kind === "allowed" ? entry.verdict.quelle : undefined,
     });
     const forbidden = judged.filter((entry) => entry.verdict.kind === "forbidden");
     const allowed = judged.filter((entry) => entry.verdict.kind === "allowed");
