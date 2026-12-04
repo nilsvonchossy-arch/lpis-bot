@@ -525,7 +525,7 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     expect(env.urls.length).toBe(loadsAtClick);
   });
 
-  test("GP5: interaktiver Login dauert über das Fensterende → nach dem Login 0 Kursnavigationen, GAVE_UP mit Alarm", async () => {
+  test("GP5: verzögerter stiller Login dauert über das Fensterende → nach dem Login 0 Kursnavigationen, GAVE_UP mit Alarm", async () => {
     let loginDone = -1;
     const env = setup({
       load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
@@ -617,5 +617,47 @@ describe("LB-42b-N1: werfender Logger (R4) und echter interaktiver Login nach Fr
     expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "click-outcome-unknown" });
     expect(report.clicks).toBe(1);
     expect(clicked).toEqual(["9001"]);
+  });
+
+  /** Login ab `slowFrom` braucht Passwort/2FA: INTERACTIVE_REQUIRED, der Nutzer meldet sich erst 200 s später an. */
+  const interactive = (env: ReturnType<typeof setup>, slowFrom: number, marks: { done: number }) => (index: number): Result<SessionStatus> => {
+    if (index < slowFrom) {
+      return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
+    }
+    setTimeout(() => {
+      env.clock.advance(200);
+      marks.done = env.urls.length;
+      env.session.userLoggedIn(`${site}/kdcs/i/u${index}/`, env.clock.now());
+    }, 0);
+    return { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } };
+  };
+
+  test("GP5: echter interaktiver Übergang (INTERACTIVE_REQUIRED, userLoggedIn nach Fristende) → 0 Kursnavigationen danach, GAVE_UP", async () => {
+    const marks = { done: -1 };
+    const env = setup({
+      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      login: (index) => interactive(env, 2, marks)(index),
+    });
+    const report = await run(env);
+    expect(env.session.current.phase).toBe("LOGGED_IN");
+    expect(env.codes()).toEqual(expect.arrayContaining(["job.attention.login", "session.show-login-window", "job.recovery-deadline", "job.outcome.GAVE_UP"]));
+    expect(report.state.phase).toBe("GAVE_UP");
+    expect(marks.done).toBeGreaterThan(0);
+    expect(env.urls.length).toBe(marks.done);
+    expect(env.urls.some((url) => url.includes("/u2/"))).toBe(false);
+  });
+
+  test("GP5: Recovery-Load erneut ausgeloggt, nächster (interaktiver) Login kehrt erst nach Fristende zurück → 0 Navigationen danach, GAVE_UP", async () => {
+    const marks = { done: -1 };
+    const env = setup({
+      load: (index, url, now) => ({ ok: true, value: (url.includes("/s1/") && now >= opensAt) || url.includes("/s2/") ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      login: (index) => interactive(env, 3, marks)(index),
+    });
+    const report = await run(env);
+    expect(env.urls.some((url) => url.includes("/s2/"))).toBe(true);
+    expect(env.codes()).toEqual(expect.arrayContaining(["session.show-login-window", "job.recovery-deadline"]));
+    expect(report.state.phase).toBe("GAVE_UP");
+    expect(env.urls.length).toBe(marks.done);
+    expect(env.urls.some((url) => url.includes("/u3/"))).toBe(false);
   });
 });
