@@ -2,7 +2,7 @@ import type { ClockWarning } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
 import type { Classification } from "../lpis/classify.js";
 import type { PageSnapshot } from "../lpis/model.js";
-import type { Clock, Logger } from "../ports.js";
+import type { Clock, Logger, Result } from "../ports.js";
 import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
 import { nextLoadAt, retryPause, type RequestGate } from "./request-gate.js";
 import type { OpeningKey } from "./session-brake.js";
@@ -113,7 +113,14 @@ export async function runFireLoop(
       return { kind: "GAVE_UP" };
     }
     tries.set(verdict.lv, (tries.get(verdict.lv) ?? 0) + 1);
-    const after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, deadline);
+    let after: Result<PageSnapshot>;
+    try {
+      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, deadline);
+    } catch (error) {
+      // GP2: Eine Ausnahme nach dem Start des Submits kann nach einem ausgelösten Klick kommen: zählen, unklar enden.
+      logger?.log("fire.submit-exception", { lv: verdict.lv, error: error instanceof Error ? error.message : String(error) });
+      after = { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } };
+    }
     if (!after.ok && after.error.code === "invalid-state" && after.error.details === "session-brake") {
       return { kind: "SESSION_BRAKE" };
     }

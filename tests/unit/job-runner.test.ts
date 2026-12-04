@@ -469,3 +469,58 @@ describe("D-049 a: Session-Fehlerbremse", () => {
     expect(env.events).not.toContain("gate.session-brake");
   });
 });
+
+describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der Erholung (GP5)", () => {
+  const open = (index: number): Result<PageSnapshot> => ({ ok: true, value: groups(index + 1, "register", true, null) });
+
+  test("GP2: Warteseite nach dem Klick, Tab stürzt ab, recreatePage würde werfen → 1 Klick, gezählt, UNCLEAR, Alarm, 0 Folge-Loads, kein neuer Tab", async () => {
+    let clicks = 0;
+    let recreated = 0;
+    const env = setup({ load: open, click: () => { clicks += 1; return { ok: true, value: { kind: "BUSY" } }; } });
+    env.page.scan = async () => (clicks > 0 ? { ok: false, error: { code: "crashed" } } : open(0));
+    const loadsBefore = () => env.urls.length;
+    let loadsAtClick = -1;
+    const click = env.page.clickAndWait;
+    env.page.clickAndWait = async (target) => { loadsAtClick = loadsBefore(); return click(target); };
+    const report = await run(env, { recreatePage: () => { recreated += 1; throw new Error("Tab nicht erzeugbar"); } });
+    expect(clicks).toBe(1);
+    expect(recreated).toBe(0);
+    expect(report.state).toMatchObject({ phase: "UNCLEAR", clicksByGroup: { "9001": 1 } });
+    expect(report.fire).toMatchObject({ clicks: 1 });
+    expect(env.codes()).toContain("job.click-outcome-unknown");
+    expect(env.codes()).not.toContain("job.attention.exception");
+    expect(env.urls.length).toBe(loadsAtClick);
+  });
+
+  test("GP2: Ausnahme aus dem lokalen Lesen nach BUSY (nicht nur aus dem Klick) → gezählt, UNCLEAR, Alarm", async () => {
+    let clicks = 0;
+    const env = setup({ load: open, click: () => { clicks += 1; return { ok: true, value: { kind: "BUSY" } }; } });
+    const gateLogs: string[] = [];
+    env.page.takeSelfNavigations = () => { if (clicks > 0) throw new Error("Zähler weg"); return 0; };
+    const report = await run(env, { logger: { log: (event) => void gateLogs.push(event) } });
+    expect(clicks).toBe(1);
+    expect(report.state).toMatchObject({ phase: "UNCLEAR", clicksByGroup: { "9001": 1 } });
+    expect(env.codes()).toContain("job.click-outcome-unknown");
+    expect(gateLogs).toContain("gate.click-outcome-unknown");
+  });
+
+  test("GP1: BUSY länger als busyTimeout bei toleriertem Navigationsverlust → 1 Klick, kein Folge-Load, unknown", async () => {
+    let clicks = 0;
+    let scans = 0;
+    const env = setup({ load: open, click: () => { clicks += 1; return { ok: true, value: { kind: "BUSY" } }; } });
+    env.page.scan = async () => {
+      scans += 1;
+      env.clock.advance(1);
+      return scans % 2 === 0 ? { ok: false, error: { code: "io", details: "navigation-in-progress" } } : { ok: true, value: { kind: "BUSY" } };
+    };
+    let loadsAtClick = -1;
+    const click = env.page.clickAndWait;
+    env.page.clickAndWait = async (target) => { loadsAtClick = env.urls.length; return click(target); };
+    const report = await run(env);
+    expect(clicks).toBe(1);
+    expect(scans).toBeGreaterThan(4);
+    expect(report.state).toMatchObject({ phase: "UNCLEAR", clicksByGroup: { "9001": 1 } });
+    expect(env.codes()).toContain("job.click-outcome-unknown");
+    expect(env.urls.length).toBe(loadsAtClick);
+  });
+});

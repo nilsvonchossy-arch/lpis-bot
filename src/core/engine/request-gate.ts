@@ -162,7 +162,16 @@ export class RequestGate {
         this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: error instanceof Error ? error.message : String(error) });
         return unknownClick;
       }
-      const settled = await this.settleBusy(result, busyUntil);
+      // GP2 (LB-42): Das gesamte Abwarten nach einem möglichen Klick steht unter der Unknown-Regel. Es liest nur noch
+      // lokal und erzeugt keinen neuen Tab (ein neuer Tab brächte keine Klarheit und könnte laden); auch eine Ausnahme
+      // aus diesem Pfad ergibt einen unklaren Klickausgang statt eines allgemeinen Fehlers.
+      let settled: Result<PageSnapshot>;
+      try {
+        settled = await this.settleBusy(result, busyUntil, false);
+      } catch (error) {
+        this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: error instanceof Error ? error.message : String(error) });
+        return unknownClick;
+      }
       if (result.ok && !settled.ok) {
         // Nach einer BUSY-Antwort kann ein Lesefehler kein sicherer Klickabbruch mehr sein (B10).
         this.logger?.log("gate.click-outcome-unknown", { code: settled.error.code, details: settled.error.details ?? "after-busy" });
@@ -190,7 +199,8 @@ export class RequestGate {
     return this.exclusive(async () => this.observeNow());
   }
 
-  private async observeNow(): Promise<Result<PageSnapshot>> {
+  /** Lokales Lesen; `recreate`: ein abgestürzter Tab wird über `onCrash` ersetzt (nie nach einem möglichen Klick, GP2). */
+  private async observeNow(recreate = true): Promise<Result<PageSnapshot>> {
     let result: Result<PageSnapshot>;
     try {
       result = await this.page.scan();
@@ -199,14 +209,14 @@ export class RequestGate {
       this.logger?.log("gate.observe-failed", { error: error instanceof Error ? error.message : String(error) });
       return { ok: false, error: { code: "io", details: "observe-failed" } };
     }
-    if (this.crashed(result)) {
+    if (recreate && this.crashed(result)) {
       return { ok: false, error: { code: "io", details: "tab-recreated" } };
     }
     return result;
   }
 
   /** Warteseite: dasselbe Dokument erneut lesen, bis die Tabelle steht oder `busyTimeout`/Frist abläuft (L3.2). */
-  private async settleBusy(first: Result<PageSnapshot>, busyUntil: number): Promise<Result<PageSnapshot>> {
+  private async settleBusy(first: Result<PageSnapshot>, busyUntil: number, recreate = true): Promise<Result<PageSnapshot>> {
     this.busySettled = first.ok && first.value.kind === "BUSY";
     if (!first.ok || first.value.kind !== "BUSY") {
       return first;
@@ -215,7 +225,7 @@ export class RequestGate {
     let current: Result<PageSnapshot> = first;
     while (current.ok && current.value.kind === "BUSY" && this.clock.now() < until) {
       await this.clock.sleepUntil(Math.min(this.clock.now() + engineConfig.busyPoll, until));
-      const observed = await this.observeNow();
+      const observed = await this.observeNow(recreate);
       // Lesen während einer Selbst-Navigation (observe-failed, navigation-in-progress): bis zur Frist erneut lesen (B1).
       current = !observed.ok && TRANSIENT_DURING_BUSY.has(observed.error.details ?? "") ? first : observed;
       this.recordSelfNavigations();

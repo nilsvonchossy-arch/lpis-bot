@@ -382,3 +382,52 @@ describe("RequestGate: Fehler nach einem möglicherweise ausgelösten Klick (LB-
     expect(log.loads).toHaveLength(1);
   });
 });
+
+describe("RequestGate: Abwarten nach möglichem Klick ohne Tab-Neuerstellung (LB-42, GP2)", () => {
+  const target = { snapshotId: 1, lv: "9001", action: "register" } as const;
+  const unknown = { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } };
+
+  test("Absturz beim Lesen der Warteseite: onCrash wird nicht gerufen (auch wenn es werfen würde), Ergebnis unknown", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, { click: () => ({ ok: true, value: { kind: "BUSY" } }), scan: () => ({ ok: false, error: { code: "crashed" } }) });
+    let recreated = 0;
+    const gate = new RequestGate(page, clock, undefined, () => { recreated += 1; throw new Error("kein Tab"); });
+    expect(await gate.submit(target)).toEqual(unknown);
+    expect(recreated).toBe(0);
+    expect(log.clicks).toHaveLength(1);
+    expect(log.loads).toHaveLength(0);
+  });
+
+  test("Ausnahme im Abwarten (nicht im Klick) → unknown statt abgelehnter Promise", async () => {
+    const clock = new JumpClock(1000, 0);
+    let clicked = false;
+    const { page } = tab(clock, { click: () => { clicked = true; return { ok: true, value: { kind: "BUSY" } }; } });
+    page.takeSelfNavigations = () => { if (clicked) throw new Error("weg"); return 0; };
+    await expect(new RequestGate(page, clock).submit(target)).resolves.toEqual(unknown);
+  });
+
+  test("außerhalb eines Klicks erzeugt das Gate bei Absturz während BUSY weiter einen neuen Tab (Laden, AC-29)", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page } = tab(clock, { load: () => ({ ok: true, value: { kind: "BUSY" } }), scan: () => ({ ok: false, error: { code: "crashed" } }) });
+    let recreated = 0;
+    const fresh = tab(clock);
+    const gate = new RequestGate(page, clock, undefined, () => { recreated += 1; return fresh.page; });
+    expect(await gate.load("u")).toEqual({ ok: false, error: { code: "io", details: "tab-recreated" } });
+    expect(recreated).toBe(1);
+  });
+});
+
+describe("Feuer-Schleife: abgelehnte Promise aus dem Submit (LB-42, GP2)", () => {
+  test("gate.submit wirft → Klick gezählt, CLICK_REFUSED click-outcome-unknown, kein Folge-Load", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock);
+    const gate = new RequestGate(page, clock);
+    gate.submit = async () => { throw new Error("Abwarten gescheitert"); };
+    const clicked: string[] = [];
+    const report = await runFireLoop({ url: "u", groups: ["9001"], fireAt: 1000, waitlist: "firstChoice", onClick: (lv) => void clicked.push(lv) }, gate, clock);
+    expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "click-outcome-unknown" });
+    expect(report.clicks).toBe(1);
+    expect(clicked).toEqual(["9001"]);
+    expect(log.loads).toHaveLength(1);
+  });
+});
