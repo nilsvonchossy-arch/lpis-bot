@@ -8,6 +8,12 @@ const isAuthHost = (host: string) => host === "bach-id.wu.ac.at" || isMicrosoftL
 const entryHosts = new Set(["short.wu.ac.at", "bach.wu.ac.at"]);
 const loginResourceTypes = new Set(["stylesheet", "script", "image", "font"]);
 const sessionPath = /^\/kdcs\/[a-z\d_-]+\/[a-z\d_-]+\/$/i;
+/**
+ * LB-46 (OR-ERK1): Keycloak leitet nach dem Microsoft-Login mit einer OIDC-Query zu LPIS zurück. Zugelassen sind nur
+ * diese Schlüssel, roh geschrieben (keine %-Kodierung), je höchstens einmal, mit nicht leerem Wert ohne Sonderzeichen.
+ */
+const oidcReturnKeys = new Set(["state", "session_state", "code", "iss"]);
+const oidcValue = /^[\w.~%+-]+$/;
 
 export function isKnownExplorationHost(host: string): boolean {
   return host === lpisHost || entryHosts.has(host) || isAuthHost(host) || isMicrosoftAssetHost(host);
@@ -32,19 +38,56 @@ export function getSessionRoot(value: string): string | undefined {
   }
 }
 
-export function canNavigateLogin(value: string): boolean {
+/**
+ * Navigationsschranke des Login-Fensters. `mainFrame` nur aus dem Hauptframe des Login-Fensters setzen: Nur dort ist die
+ * OIDC-Rückleitung zu LPIS zusätzlich erlaubt (LB-46). Alle anderen Aufrufer (Lese-Transport, Proben) bleiben ohne.
+ */
+export function canNavigateLogin(value: string, mainFrame = false): boolean {
   const url = httpsUrl(value);
   if (!url) {
     return false;
   }
   if (url.origin === lpisOrigin) {
-    return isLpisLoginPath(url);
+    return isLpisLoginPath(url) || (mainFrame && isOidcReturn(url));
   }
   return entryHosts.has(url.hostname) || isAuthHost(url.hostname);
 }
 
+function isLpisLoginTarget(url: URL): boolean {
+  return url.pathname === "/lpis" || url.pathname === "/lpispd" || sessionPath.test(url.pathname);
+}
+
 function isLpisLoginPath(url: URL): boolean {
-  return !url.search && (url.pathname === "/lpis" || url.pathname === "/lpispd" || sessionPath.test(url.pathname));
+  return !url.search && isLpisLoginTarget(url);
+}
+
+/** Query aus mindestens einem OIDC-Schlüssel, jeder höchstens einmal, sonst nichts; geprüft auf der Rohform. */
+export function isOidcOnlyQuery(search: string): boolean {
+  if (!search.startsWith("?") || search.length < 2) return false;
+  const seen = new Set<string>();
+  for (const parameter of search.slice(1).split("&")) {
+    const separator = parameter.indexOf("=");
+    const key = separator < 0 ? parameter : parameter.slice(0, separator);
+    const value = separator < 0 ? "" : parameter.slice(separator + 1);
+    if (!oidcReturnKeys.has(key) || seen.has(key) || !oidcValue.test(value)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
+/** OIDC-Rückleitung: Login-Pfad mit reiner OIDC-Query und ohne Fragment (LB-46). */
+function isOidcReturn(url: URL): boolean {
+  return isLpisLoginTarget(url) && !url.hash && isOidcOnlyQuery(url.search);
+}
+
+/** Pfadklasse auf dem LPIS-Ursprung für die Diagnose gesperrter Anfragen (LB-46); nie der Pfad selbst. */
+export function lpisPathClass(value: string): "lpis" | "lpispd" | "session" | "favicon" | "other" {
+  const { pathname } = new URL(value);
+  if (pathname === "/lpis") return "lpis";
+  if (pathname === "/lpispd") return "lpispd";
+  if (sessionPath.test(pathname)) return "session";
+  if (pathname === "/favicon.ico") return "favicon";
+  return "other";
 }
 
 export function canLoadLoginRequest(value: string, method: string, resourceType: string): boolean {
@@ -55,6 +98,7 @@ export function canLoadLoginRequest(value: string, method: string, resourceType:
   if (url.origin === lpisOrigin) {
     return method === "GET" && (
       ((resourceType === "mainFrame" || resourceType === "subFrame") && isLpisLoginPath(url)) ||
+      (resourceType === "mainFrame" && isOidcReturn(url)) ||
       (resourceType === "image" && url.pathname === "/favicon.ico" && !url.search)
     );
   }

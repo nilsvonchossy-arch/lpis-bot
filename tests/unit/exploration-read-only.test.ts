@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { Script } from "node:vm";
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { inspectionScript } from "../../src/core/lpis/exploration-dom.js";
 import { createStructureCollector, type CollectedPage } from "../../src/core/lpis/exploration-structure.js";
 import { limits, vocabulary } from "../../src/shared/exploration-schema.js";
 import {
-  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, lpisEntry, readOnlyUrl,
+  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isOidcOnlyQuery, lpisEntry, readOnlyUrl,
 } from "../../src/main/exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadRequest, type ReadResponse } from "../../src/main/exploration-tour.js";
 
@@ -171,4 +171,76 @@ test("prüft die bisherige Session ohne erneuten Login", async () => {
   });
   expect(requests).toEqual([{ url: root, method: "GET", redirect: "manual" }]);
   expect(result).toBe("expired");
+});
+
+describe("LB-46: OIDC-Rückleitung von Keycloak zu LPIS, eng freigegeben", () => {
+  const origin = new URL(lpisEntry).origin;
+  const allowed = [
+    `${origin}/lpispd?state=a&code=b&session_state=c`,
+    `${origin}/lpis?code=x&state=y`,
+    `${origin}/lpispd?state=a.b-c_d&session_state=0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b&code=e.f.g&iss=https%3A%2F%2Fbach-id.wu.ac.at%2Frealms%2Fx`,
+    `${root}?state=a&code=b`,
+  ];
+  test.each(allowed)("erlaubt GET + mainFrame aus dem Login-Fenster: %s", (url) => {
+    expect(canLoadLoginRequest(url, "GET", "mainFrame")).toBe(true);
+    expect(canNavigateLogin(url, true)).toBe(true);
+  });
+
+  test.each(allowed)("bleibt gesperrt für POST, subFrame, Ressourcen und ohne Hauptframe: %s", (url) => {
+    expect(canLoadLoginRequest(url, "POST", "mainFrame")).toBe(false);
+    for (const resourceType of ["subFrame", "image", "script", "stylesheet", "font", "xhr", "other"]) {
+      expect(canLoadLoginRequest(url, "GET", resourceType), resourceType).toBe(false);
+    }
+    // Lese-Transport, Proben und Subframes rufen ohne Hauptframe-Kennung auf.
+    expect(canNavigateLogin(url)).toBe(false);
+    expect(canNavigateLogin(url, false)).toBe(false);
+  });
+
+  test("getSessionRoot bleibt ohne Query: ein Session-Pfad mit OIDC-Query wird nicht übernommen", () => {
+    expect(getSessionRoot(`${root}?state=a&code=b`)).toBeUndefined();
+    expect(getSessionRoot(root)).toBe(root);
+  });
+
+  test.each([
+    ["fremder Schlüssel", `${origin}/lpispd?state=a&code=b&x=1`],
+    ["nur fremder Schlüssel", `${origin}/lpispd?redirect_uri=https%3A%2F%2Fevil.example`],
+    ["code doppelt", `${origin}/lpispd?code=a&code=b`],
+    ["state doppelt", `${origin}/lpis?state=a&code=b&state=c`],
+    ["leerer Wert", `${origin}/lpispd?code=&state=a`],
+    ["Schlüssel ohne Wert", `${origin}/lpispd?code`],
+    ["leerer Parameter", `${origin}/lpispd?code=a&&state=b`],
+    ["Semikolon als Trenner", `${origin}/lpispd?code=a;state=b`],
+    ["anderer Pfad", `${origin}/lpispd/x?code=a`],
+    ["Aktionsroute", `${root}WLDEL?code=a&state=b`],
+    ["Favicon mit OIDC-Query", `${origin}/favicon.ico?code=a`],
+    ["Fragment", `${origin}/lpispd?code=a&state=b#x`],
+    ["Fragment versteckt fremden Schlüssel", `${origin}/lpispd?code=a#&x=1`],
+    ["%-kodierter Schlüssel", `${origin}/lpispd?st%61te=a&code=b`],
+    ["%-kodiertes Gleichheitszeichen", `${origin}/lpispd?code%3Da&state=b`],
+    ["Großschreibung", `${origin}/lpispd?CODE=a`],
+    ["Gleichheitszeichen im Wert", `${origin}/lpispd?code=a=b`],
+    ["anderer Host", "https://lpis.wu.ac.at.example.invalid/lpispd?code=a&state=b"],
+    ["http", "http://lpis.wu.ac.at/lpispd?code=a&state=b"],
+    ["Port", "https://lpis.wu.ac.at:8443/lpispd?code=a&state=b"],
+  ])("sperrt %s", (_name, url) => {
+    for (const resourceType of ["mainFrame", "subFrame", "image"]) {
+      expect(canLoadLoginRequest(url, "GET", resourceType), resourceType).toBe(false);
+    }
+    expect(canNavigateLogin(url, true)).toBe(false);
+  });
+
+  test("unverändert wie vor LB-46: leere Query und reines Fragment sind der bloße Login-Pfad (nichts davon geht als Query zum Server)", () => {
+    for (const url of [`${origin}/lpispd?`, `${origin}/lpispd#?code=a&state=b`]) {
+      expect(new URL(url).search, url).toBe("");
+      expect(canLoadLoginRequest(url, "GET", "mainFrame"), url).toBe(true);
+      expect(canLoadLoginRequest(url, "GET", "image"), url).toBe(false);
+    }
+  });
+
+  test("isOidcOnlyQuery prüft die Rohform", () => {
+    expect(isOidcOnlyQuery("?state=a&code=b&session_state=c&iss=d")).toBe(true);
+    expect(isOidcOnlyQuery("")).toBe(false);
+    expect(isOidcOnlyQuery("?")).toBe(false);
+    expect(isOidcOnlyQuery("?st%61te=a")).toBe(false);
+  });
 });

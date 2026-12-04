@@ -21,7 +21,7 @@ const config = {
   channel: "exploration:run",
 };
 
-type GuardEvent = { url: string; preventDefault(): void };
+type GuardEvent = { url: string; isMainFrame?: boolean; preventDefault(): void };
 interface Checkpoint {
   readonly report: ExplorationExportV3;
   readonly loginAtMs?: number;
@@ -328,7 +328,7 @@ export function attachExploration(window: BrowserWindow): void {
       resize();
 
       const guard = (event: GuardEvent) => {
-        if (!canNavigateLogin(event.url)) {
+        if (!canNavigateLogin(event.url, event.isMainFrame === true)) {
           recordHost(event.url, false);
           recordLoginStep(event.url);
           event.preventDefault();
