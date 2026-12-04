@@ -51,7 +51,7 @@ async function run(scenario: Scenario, timeline?: JobTimeline) {
     const clockService = new ClockService(clock, transport, clockProbeFor(`${fake.baseUrl}/`), [], undefined, sink);
     const report = await runJob(
       { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" },
-      { clock, page: new PlaywrightPageAdapter(page), session, clockService, sink, logger, ...(timeline ? { timeline } : {}) },
+      { clock, page: new PlaywrightPageAdapter(page, undefined, "fake"), session, clockService, sink, logger, ...(timeline ? { timeline } : {}) },
     );
     const requests = fake.getRequests().filter((entry) => entry.path.includes("DLVO"));
     return { report, notices, events, requests, gentleness: fake.getGentleness(), opensAtMs: fake.opensAtMs };
