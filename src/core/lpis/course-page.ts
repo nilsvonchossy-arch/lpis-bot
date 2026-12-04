@@ -133,10 +133,19 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>) {
     return byLv;
   }
 
+  const pinnedNodesKey = "__platzhirschScannedNodes";
+  const pinnedNodes = (root: InspectNode) =>
+    (root as unknown as Record<string, Map<string, InspectElement> | undefined>)[pinnedNodesKey];
+
   function scan(root: InspectNode): CourseScan {
     const table = find(root, (element) => element.localName === "table" && classes(element).includes("b3k-data"));
     if (!table) {
       return { kind: /bitte warten/i.test(text(root)) ? "BUSY" : "NO_TABLE" };
+    }
+    let pins = pinnedNodes(root);
+    if (!pins) {
+      pins = new Map<string, InspectElement>();
+      Object.defineProperty(root, pinnedNodesKey, { value: pins });
     }
     const rowsByLv: Record<string, GroupRow> = {};
     let opensAt: number | null = null;
@@ -147,9 +156,14 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>) {
       }
       const capacity = find(row, (element) => classes(element).some((name) => name.startsWith("capacity_entry")));
       const free = capacity ? /(\d+)\s*\/\s*\d+/.exec(text(capacity))?.[1] : undefined;
+      const found = count === 1 ? control(row, lv, forms) : null;
+      // Ein weiterer Scan desselben Dokuments darf den geprüften Knoten nicht durch einen neuen ersetzen.
+      if (found?.control.verdict === "allowed" && !pins.has(lv)) {
+        pins.set(lv, found.element);
+      }
       rowsByLv[lv] = {
         lv, free: free === undefined ? null : Number(free),
-        button: count === 1 ? control(row, lv, forms)?.control ?? null : null,
+        button: found?.control ?? null,
         ...(count > 1 ? { ambiguous: "duplicate-lv" } as const : {}),
       };
       const stamp = find(row, (element) => classes(element).includes("timestamp"));
@@ -195,10 +209,17 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>) {
     const row = rows(root).get(lv);
     const found = row?.count === 1 && row.courseRow ? control(row.courseRow, lv, row.forms) : null;
     const diff = kit.factsDiff(expected, found?.control.facts ?? null);
+    const pinned = pinnedNodes(root)?.get(lv);
+    if (pinned && row?.count !== undefined && row.count > 1) {
+      return { outcome: "refused", diff };
+    }
+    if (pinned && (!row?.courseRow || (found?.element !== pinned && !find(row.courseRow, (element) => element === pinned)))) {
+      return { outcome: "changed", diff };
+    }
     if (!found || found.control.verdict !== "allowed" || found.control.action !== wanted || !found.control.enabled) {
       return { outcome: "refused", diff };
     }
-    if (found.control.path !== expectedPath) {
+    if (found.element !== pinned || found.control.path !== expectedPath) {
       return { outcome: "changed", diff };
     }
     (found.element as ClickableElement).click();

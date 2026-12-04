@@ -178,6 +178,7 @@ describe("Frisches Urteil vor dem Klick (D-061 b)", () => {
   test("andere Element-Identität (Pfad) → changed, kein Klick", () => {
     const submit = el("input", { type: "submit", value: "anmelden" });
     const doc = cellWith(formWith("LVA_9001", submit));
+    buttonOf(doc, "9001");
     const token = reader.stamp(doc, "d");
     expect(reader.click(doc, "9001", "register", token, "9001/0/button", null).outcome).toBe("changed");
     expect(submit.clicks).toBe(0);
@@ -189,10 +190,25 @@ describe("Frisches Urteil vor dem Klick (D-061 b)", () => {
     const doc = cellWith(formWith("LVA_9001", submit));
     const checked = buttonOf(doc, "9001");
     const token = reader.stamp(doc, "d");
-    const tampered = cellWith(formWith("LVA_9001", el("input", { ...attrs, "data-x": "LVDEL" })));
-    reader.stamp(tampered, "d");
-    expect(clickAs(tampered, "9001", "register", "d", checked)).toBe("refused");
-    expect(clickAs(doc, "9001", "register", token, checked)).toBe("clicked");
+    Object.defineProperty(submit, "attributes", { value: [...submit.attributes, { name: "data-x", value: "LVDEL" }] });
+    expect(clickAs(doc, "9001", "register", token, checked)).toBe("refused");
+    expect(submit.clicks).toBe(0);
+  });
+
+  test("B8: identischer Ersatzknoten bleibt auch nach erneutem Scan desselben Dokuments changed", () => {
+    const attrs = { type: "submit", value: "anmelden" };
+    const original = el("input", attrs);
+    const replacement = el("input", attrs);
+    const children = [original];
+    const doc = cellWith(el("form", { name: "LVA_9001" }, children));
+    const run = (script: string): unknown => Function("document", `return (${script});`)(doc);
+    expect(run(courseScanScript("scanned"))).toMatchObject({ token: "scanned", scan: { kind: "GROUPS" } });
+    const checked = buttonOf(doc, "9001");
+    children[0] = replacement;
+    expect(buttonOf(doc, "9001")).toEqual(checked);
+    const result = run(courseClickScript("9001", "register", "scanned", checked?.path ?? "", checked?.facts ?? null));
+    expect(result).toEqual({ outcome: "changed", diff: [] });
+    expect([original.clicks, replacement.clicks]).toEqual([0, 0]);
   });
 });
 

@@ -40,7 +40,7 @@ export interface RowControl {
   readonly action: ButtonAction;
   readonly label: string;
   readonly enabled: boolean;
-  /** Identität des Elements in der Zeile (`lv/Index/Tag`); der Klick verlangt dieselbe Identität (B-b). */
+  /** Position des Elements in der Zeile (`lv/Index/Tag`), zusätzlich zur geprüften Knotenidentität (B8). */
   readonly path: string;
   readonly facts: ElementFacts;
   readonly reason?: string;
