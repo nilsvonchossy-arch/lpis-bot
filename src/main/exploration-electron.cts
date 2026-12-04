@@ -38,7 +38,7 @@ const probeResults = ["direct", "silent", "manual-required", "expired", "unavail
 const object = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const array = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
-const allowed = <T>(value: unknown, values: readonly T[]): value is T => values.some((entry) => entry === value);
+const allowed = <T,>(value: unknown, values: readonly T[]): value is T => values.some((entry) => entry === value);
 const nonnegative = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
 async function loadCheckpoint(filename: string): Promise<StoredCheckpoint> {
@@ -99,7 +99,10 @@ async function sanitizeStoredReport(stored: Record<string, unknown>, inspect: Re
       const alerts: PageObservations["alerts"][number][] = [];
       for (const alert of array(entry.alerts)) {
         const { category, ruleId } = object(alert);
-        if ((category === "WAITLISTED" && ruleId === "alert-waitlist") || (category === "UNCLEAR" && ruleId === "alert-insufficient-evidence")) {
+        if (category === "WAITLISTED" && ruleId === "alert-waitlist") {
+          alerts.push({ category, ruleId });
+        }
+        if (category === "UNCLEAR" && ruleId === "alert-insufficient-evidence") {
           alerts.push({ category, ruleId });
         }
       }
