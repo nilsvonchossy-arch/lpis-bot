@@ -122,19 +122,20 @@ export async function runFireLoop(
       logger?.log("fire.click-skipped", { lv: verdict.lv, reason: after.error.details });
       return null;
     }
-    if (!after.ok && after.error.code === "invalid-state") {
-      const reason = after.error.details ?? "invalid-state";
+    if (!after.ok && (after.error.code === "busy" ||
+      (after.error.code === "invalid-state" && after.error.details !== "click-outcome-unknown"))) {
+      const reason = after.error.details ?? after.error.code;
       logger?.log("fire.click-refused", { lv: verdict.lv, action: verdict.action, reason });
       return { kind: "CLICK_REFUSED", lv: verdict.lv, reason };
     }
     clicks += 1;
     job.onClick?.(verdict.lv);
     logger?.log("fire.click", { lv: verdict.lv, action: verdict.action, ok: after.ok });
-    // Liefert das Gate nach dem lokalen Warten noch BUSY, kann der Submit weiterhin verarbeitet werden (B7).
-    if (after.ok && after.value.kind === "BUSY") {
+    // Nach Übertragungsfehlern oder weiterem BUSY kann der Submit weiterhin verarbeitet werden (B7/B10).
+    if (!after.ok || after.value.kind === "BUSY") {
       return { kind: "CLICK_REFUSED", lv: verdict.lv, reason: "click-outcome-unknown" };
     }
-    return after.ok ? handle(after.value, "click-response") : null;
+    return handle(after.value, "click-response");
   }
 
   while (clock.now() < deadline) {

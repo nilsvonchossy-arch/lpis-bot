@@ -221,9 +221,9 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
   });
 
   test.each([
-    ["synthetic-signature", "job.click-synthetic-signature"],
-    ["click-outcome-unknown", "job.click-outcome-unknown"],
-  ])("Klickabbruch %s meldet Alarm %s", async (details, code) => {
+    ["synthetic-signature", "job.click-synthetic-signature", 0],
+    ["click-outcome-unknown", "job.click-outcome-unknown", 1],
+  ] as const)("Klickabbruch %s meldet Alarm %s", async (details, code, clicks) => {
     const env = setup({
       load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
       click: () => ({ ok: false, error: { code: "invalid-state", details } }),
@@ -231,7 +231,25 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     const report = await run(env);
     expect(report.state.phase).toBe("UNCLEAR");
     expect(env.notices).toContainEqual(expect.objectContaining({ kind: "notify", level: "alarm", code }));
-    expect(report.fire).toMatchObject({ loads: 1, clicks: 0 });
+    expect(report.fire).toMatchObject({ loads: 1, clicks });
+  });
+
+  test.each(["crashed", "io", "timeout", "exception"] as const)("B10: unklarer dritter Submit (%s) zählt und beendet den Lauf", async (code) => {
+    let attempts = 0;
+    const env = setup({
+      load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }),
+      click: (target) => {
+        attempts += 1;
+        if (attempts < 3) return { ok: true, value: groups(target.snapshotId + 100, "register", true, null) };
+        if (code === "exception") throw new Error("Klickantwort fehlt");
+        return { ok: false, error: { code } };
+      },
+    });
+    const report = await run(env);
+    expect(report.state).toMatchObject({ phase: "UNCLEAR", clicksByGroup: { "9001": 3 } });
+    expect(report.fire).toMatchObject({ loads: 3, clicks: 3 });
+    expect(attempts).toBe(3);
+    expect(env.codes()).toContain("job.click-outcome-unknown");
   });
 
   test("D-056: Seite bleibt nach dem Re-Login ausgeloggt → Erholung scheitert laut (NEEDS_ATTENTION), kein endloses Erholen", async () => {

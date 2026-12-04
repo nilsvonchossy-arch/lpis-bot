@@ -5,6 +5,7 @@ import type { SessionBrake } from "./session-brake.js";
 
 const burstEnd = engineConfig.retryPauses[0].until;
 const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
+const unknownClick = { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } } as const;
 
 /** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
 export function retryPause(sinceFire: number): number {
@@ -142,12 +143,19 @@ export class RequestGate {
         return braked;
       }
       this.started("submit");
-      const result = await this.page.clickAndWait(target);
+      let result: Result<PageSnapshot>;
+      try {
+        result = await this.page.clickAndWait(target);
+      } catch {
+        return unknownClick;
+      }
       if (!result.ok && result.error.code === "crashed") {
         // Der Klick könnte bereits ausgelöst worden sein. Der Submit bleibt im Budget, der Lauf endet unklar.
-        return { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } };
+        return unknownClick;
       }
-      return this.settleBusy(result, busyUntil);
+      const settled = await this.settleBusy(result, busyUntil);
+      // Nach einer BUSY-Antwort kann ein Lesefehler kein sicherer Klickabbruch mehr sein.
+      return result.ok && !settled.ok ? unknownClick : settled;
     });
   }
 

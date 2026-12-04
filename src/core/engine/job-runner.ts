@@ -135,8 +135,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   };
   const done = (): JobRunReport => ({ state, phases, fire });
 
-  // Tab-Absturz (AC-29): neuen Tab erzeugen und fortsetzen. Ein Klick, dessen Tab abstürzte, gilt als veraltet: die
-  // Feuer-Schleife lädt neu und prüft, statt blind erneut zu klicken (kein Doppelklick, L1/L3). Jede Navigation dieses
+  // Tab-Absturz beim Laden (AC-29): neuen Tab erzeugen und über das Gate fortsetzen. Ein möglicher Klick beim
+  // Absturz zählt und beendet den Lauf unklar (B10). Jede Navigation dieses
   // Auftrags läuft über ein einziges RequestGate (L3.1/L3.2); den PageAdapter selbst ruft der JobRunner nie auf.
   const gate = new RequestGate(deps.page, clock, logger, () => {
     if (!deps.recreatePage) {

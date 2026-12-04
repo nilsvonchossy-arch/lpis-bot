@@ -221,6 +221,36 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
     expect(fresh.log.clicks).toHaveLength(0);
     expect(recreated).toBe(1);
   });
+
+  test("B10: wirft der Klick eine Ausnahme, bleibt der Submit gezählt und der Ausgang unklar", async () => {
+    const clock = new JumpClock(1000, 0);
+    const page: PageAdapter = {
+      loadAndScan: async () => ({ ok: true, value: open(1) }),
+      clickAndWait: async () => {
+        throw new Error("Klickantwort fehlt");
+      },
+      scan: async () => ({ ok: true, value: open(2) }),
+    };
+    const gate = new RequestGate(page, clock);
+    gate.openWindow(1000);
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" })).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(gate.stats).toMatchObject({ submits: 1, inWindow: 1 });
+  });
+
+  test("B10: Absturz beim Abwarten der Warteseite nach dem Klick → unklar, kein erneutes Laden", async () => {
+    const clock = new JumpClock(1000, 0);
+    const busy = tab(clock, {
+      click: () => ({ ok: true, value: { kind: "BUSY" } }),
+      scan: () => ({ ok: false, error: { code: "crashed" } }),
+    });
+    const fresh = tab(clock);
+    const gate = new RequestGate(busy.page, clock, undefined, () => fresh.page);
+    gate.openWindow(1000);
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" })).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(gate.stats).toMatchObject({ loads: 0, submits: 1 });
+    expect(fresh.log.loads).toHaveLength(0);
+    expect(fresh.log.clicks).toHaveLength(0);
+  });
 });
 
 describe("RequestGate: Lesen während einer Selbst-Navigation", () => {
