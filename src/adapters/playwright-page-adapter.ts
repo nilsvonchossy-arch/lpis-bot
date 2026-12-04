@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Dialog, Page } from "@playwright/test";
 import { engineConfig } from "../core/config.js";
 import { checkClick } from "../core/lpis/click-guard.js";
+import type { ClickMode } from "../core/lpis/click-signatures.js";
 import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
@@ -13,6 +14,7 @@ import type { Logger, PageAdapter, PortError, Result } from "../core/ports.js";
  */
 export class PlaywrightPageAdapter implements PageAdapter {
   private busy = false;
+  private didCrash = false;
   private nextId = 1;
   private current: PageSnapshot | null = null;
   /** Token des Dokuments, zu dem `current` gehört (B2). */
@@ -26,7 +28,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private ownNavigations = 0;
   private reportedSelf = 0;
 
-  constructor(private readonly page: Page, private readonly logger?: Logger) {
+  constructor(private readonly page: Page, private readonly logger?: Logger, private readonly mode: ClickMode = "live") {
+    page.on("crash", () => { this.didCrash = true; });
     page.on("framenavigated", (frame) => {
       if (frame === page.mainFrame()) {
         this.navigations += 1;
@@ -63,21 +66,26 @@ export class PlaywrightPageAdapter implements PageAdapter {
       }
       this.lastClicked = target.snapshotId;
       const navigation = this.page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
+      void navigation.catch(() => undefined);
       const button = allowed.value.button;
       const { outcome, diff }: ClickOutcome = await this.page.evaluate(
-        courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null));
+        courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode));
       // Unterschied der Fakten zwischen Scan und Klick nur in die Timeline (D-061 b), nie als Klickhindernis.
       if (diff.length > 0) {
         this.logger?.log("adapter.click-facts-diff", { lv: target.lv, outcome, changed: diff.join(",") });
       }
       if (outcome !== "clicked") {
-        navigation.catch(() => undefined);
         // Das Dokument hat sich seit dem Scan geändert (eigenständige Navigation): Snapshot entwerten (B2, L1).
         if (outcome === "stale-snapshot") {
           this.current = null;
           this.currentToken = null;
         }
-        const details = outcome === "stale-snapshot" ? "stale-snapshot" : outcome === "changed" ? "button-changed" : "click-refused-in-page";
+        const details = {
+          "stale-snapshot": "stale-snapshot",
+          "changed": "button-changed",
+          "refused": "click-refused-in-page",
+          "synthetic-signature": "synthetic-signature",
+        }[outcome];
         return { ok: false, error: { code: "invalid-state", details } };
       }
       this.ownNavigations += 1;
@@ -122,10 +130,14 @@ export class PlaywrightPageAdapter implements PageAdapter {
     }
     this.busy = true;
     try {
+      if (this.didCrash) {
+        return { ok: false, error: { code: "crashed" } };
+      }
       return await run();
     } catch (error) {
       const timeout = error instanceof Error && error.name === "TimeoutError";
-      const failure: PortError = { code: timeout ? "timeout" : "io", details: error instanceof Error ? error.message : String(error) };
+      const code = this.didCrash ? "crashed" : timeout ? "timeout" : "io";
+      const failure: PortError = { code, details: error instanceof Error ? error.message : String(error) };
       return { ok: false, error: failure };
     } finally {
       this.busy = false;

@@ -32,7 +32,7 @@ test("Warteseite mit meta refresh: 1 eigenes Laden, Selbst-Navigationen gezählt
     const page = await browser.newPage();
     const clock = new EngineClock({ timeOrigin: performance.timeOrigin, now: () => performance.now() });
     const events: string[] = [];
-    const gate = new RequestGate(new PlaywrightPageAdapter(page), clock, { log: (event) => events.push(event) });
+    const gate = new RequestGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock, { log: (event) => events.push(event) });
     gate.openWindow(clock.now());
     const result = await gate.load(`http://127.0.0.1:${port}/kdcs/i/s/DLVO?SPP=1`);
     console.log(JSON.stringify({ stats: gate.stats, gets: gets.length, kind: result.ok ? result.value.kind : result.error }));

@@ -208,6 +208,20 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     expect(env.events).toContain("job.sink-failed");
   });
 
+  test.each([
+    ["synthetic-signature", "job.click-synthetic-signature"],
+    ["click-outcome-unknown", "job.click-outcome-unknown"],
+  ])("Klickabbruch %s meldet Alarm %s", async (details, code) => {
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: () => ({ ok: false, error: { code: "invalid-state", details } }),
+    });
+    const report = await run(env);
+    expect(report.state.phase).toBe("UNCLEAR");
+    expect(env.notices).toContainEqual(expect.objectContaining({ kind: "notify", level: "alarm", code }));
+    expect(report.fire).toMatchObject({ loads: 1, clicks: 0 });
+  });
+
   test("D-056: Seite bleibt nach dem Re-Login ausgeloggt → Erholung scheitert laut (NEEDS_ATTENTION), kein endloses Erholen", async () => {
     const env = setup({
       load: (index, _url, now) => ({ ok: true, value: now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),

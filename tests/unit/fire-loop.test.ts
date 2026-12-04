@@ -267,19 +267,33 @@ describe("Feuer-Schleife", () => {
     expect(events[2]?.data).toEqual({ lv: "9001", action: "register", reason: "forbidden-action" });
   });
 
-  test("B2: veraltetes Dokument beim Klick → kein Klick gezählt, neu laden und im frischen Dokument klicken", async () => {
+  test.each(["stale-snapshot", "button-changed"])("B2/B9: %s → kein Klick gezählt, Reload mit Backoff", async (details) => {
     const clock = new JumpClock(1000);
     let attempt = 0;
     const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }), (target) => {
       attempt += 1;
       return attempt === 1
-        ? { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }
+        ? { ok: false, error: { code: "invalid-state", details } }
         : { ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) };
     });
     const report = await runFireLoop({ ...job, groups: ["9001"] }, new RequestGate(page, clock), clock);
     expect(report.result).toMatchObject({ kind: "REGISTERED", lv: "9001" });
     expect(report).toMatchObject({ loads: 2, clicks: 1 });
     expect(log.clicks.map(({ snapshotId }) => snapshotId)).toEqual([1, 2]);
+    expect(log.loadTimes[1]! - log.clickTimes[0]!).toBeGreaterThanOrEqual(acMinPause - 1e-9);
+  });
+
+  test("B9: wiederholter Knotentausch hält das gemeinsame Navigationsbudget ein", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
+      () => ({ ok: false, error: { code: "invalid-state", details: "button-changed" } }));
+    const gate = new RequestGate(page, clock);
+    const report = await runFireLoop(job, gate, clock);
+    const inOpeningWindow = [...log.loadTimes, ...log.clickTimes].filter((at) => at < job.fireAt + 10);
+    expect(inOpeningWindow.length).toBeLessThanOrEqual(acLoadLimit);
+    expect(inOpeningWindow.length).toBe(gate.stats.inWindow);
+    expect(log.maxActive).toBe(1);
+    expect(report).toMatchObject({ result: { kind: "GAVE_UP" }, clicks: 0 });
   });
 
   test("B1: mehrdeutiger Abmeldebutton (S27) gilt nicht als angemeldet und wird nicht geklickt", async () => {

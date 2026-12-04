@@ -110,7 +110,7 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           const page = await context.newPage();
           await page.goto(`${fake.baseUrl}/lpis`, { waitUntil: "domcontentloaded" });
           const course = `${page.url()}DLVO?SPP=900001`;
-          const adapter = new PlaywrightPageAdapter(page);
+          const adapter = new PlaywrightPageAdapter(page, undefined, "fake");
           const preflight = await adapter.loadAndScan(course);
           expect(preflight.ok && preflight.value.kind).toBe("GROUPS");
 

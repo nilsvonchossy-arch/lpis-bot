@@ -114,9 +114,10 @@ export async function runFireLoop(
     if (!after.ok && after.error.code === "invalid-state" && after.error.details === "session-brake") {
       return { kind: "SESSION_BRAKE" };
     }
-    if (!after.ok && after.error.code === "invalid-state" && (after.error.details === "stale-snapshot" || after.error.details === "budget")) {
-      // Nicht geklickt: Dokument seit dem Scan geändert (B2) oder Fensterbudget erschöpft (L3.1). Neu laden, wenn das
-      // Gate es erlaubt; der Versuch zählt nicht.
+    if (!after.ok && after.error.code === "invalid-state" &&
+      (after.error.details === "stale-snapshot" || after.error.details === "button-changed" || after.error.details === "budget")) {
+      // Bei Änderung von Dokument oder Knoten (B2/B9) und bei erschöpftem Budget geht der nächste Load über das Gate.
+      // In diesen Fällen wurde kein Klick ausgelöst.
       tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
       logger?.log("fire.click-skipped", { lv: verdict.lv, reason: after.error.details });
       return null;

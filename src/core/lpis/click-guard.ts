@@ -17,6 +17,7 @@ export type ClickRefusal =
   | "action-mismatch"
   /** Widersprüchliche oder unklare Bedienung (L5): nie klicken. */
   | "ambiguous-button-text"
+  | "unknown-signature"
   /** Links werden nie geklickt (D-054). */
   | "link-not-clickable"
   /** Deaktivierte Buttons werden nie ausgelöst (L1, kein Direktschuss). */
@@ -48,11 +49,14 @@ export function checkClick(
     again?.kind === "forbidden" || (button !== null && !(clickActions as readonly string[]).includes(button.action) && button.verdict !== "ambiguous")) {
     return refuse("forbidden-action");
   }
-  if (button?.verdict === "ambiguous" || again?.kind === "ambiguous") {
+  if (row?.ambiguous || button?.verdict === "ambiguous" || again?.kind === "ambiguous") {
     return refuse("ambiguous-button-text");
   }
   if (button?.verdict === "link" || again?.kind === "link") {
     return refuse("link-not-clickable");
+  }
+  if (button?.verdict === "refused" || again?.kind === "refused") {
+    return refuse("unknown-signature");
   }
   if (current.snapshotId !== target.snapshotId) {
     return refuse("stale-snapshot");
@@ -63,7 +67,7 @@ export function checkClick(
   if (!row) {
     return refuse("unknown-lv");
   }
-  if (!button || again?.kind !== "allowed") {
+  if (button?.verdict !== "allowed" || again?.kind !== "allowed") {
     return refuse("no-button");
   }
   if (button.action !== target.action || again.action !== target.action) {

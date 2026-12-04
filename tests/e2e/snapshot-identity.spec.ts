@@ -15,7 +15,7 @@ test("eigenständige Navigation zwischen Scan und Klick → stale-snapshot, kein
     await page.goto(`${fake.baseUrl}/lpis`, { waitUntil: "domcontentloaded" });
     const course = `${page.url()}DLVO?SPP=900001`;
     await page.waitForTimeout(Math.max(0, fake.opensAtMs - Date.now()) + 300);
-    const adapter = new PlaywrightPageAdapter(page);
+    const adapter = new PlaywrightPageAdapter(page, undefined, "fake");
     const first = await adapter.loadAndScan(course);
     expect(first.ok && first.value.kind).toBe("GROUPS");
     if (!first.ok || first.value.kind !== "GROUPS") return;

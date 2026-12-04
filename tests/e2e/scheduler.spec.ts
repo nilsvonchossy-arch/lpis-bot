@@ -46,7 +46,7 @@ test("S18: fünf Tabs derselben Öffnung → erste Reloads innerhalb 10 ms, alle
     for (let index = 1; index <= 5; index++) {
       const page = await context.newPage();
       await page.setExtraHTTPHeaders({ "x-fake-job": `job-${index}`, "x-fake-tab": `tab-${index}` });
-      tabs.set(`job-${index}`, new PlaywrightPageAdapter(page));
+      tabs.set(`job-${index}`, new PlaywrightPageAdapter(page, undefined, "fake"));
     }
     const plan = new Scheduler({
       clock, session: new SessionManager(sessionPort), clockService: new ClockService(clock, transport, clockProbeFor(`${fake.baseUrl}/`)),

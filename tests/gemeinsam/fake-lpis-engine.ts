@@ -57,7 +57,7 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
     throw new Error("Zu viele Redirects");
   }
 
-  const reader = courseReader();
+  const reader = courseReader("fake");
   let beforeClick: (() => Promise<void>) | null = null;
 
   class HttpPage implements PageAdapter {
@@ -102,7 +102,7 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
         const { outcome } = reader.click(root, target.lv, target.action, this.token, button?.path ?? "", button?.facts ?? null);
         const clicked = [...elements(root)].find((element) => element.clicked);
         if (outcome !== "clicked" || !clicked) {
-          return { ok: false, error: { code: "invalid-state", details: outcome } } as const;
+          return { ok: false, error: { code: "invalid-state", details: outcome === "changed" ? "button-changed" : outcome } } as const;
         }
         if (clicked.localName === "a") {
           await this.show(new URL(clicked.getAttribute("href") ?? "", this.url).href);

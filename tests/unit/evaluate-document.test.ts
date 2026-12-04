@@ -33,6 +33,23 @@ function scanned(element: MatrixElement): PageSnapshot {
 }
 
 describe("evaluateDocument: eine Auswertung für alle Kontexte (K1.2)", () => {
+  test.each(contexts)("B4: doppelte LV kann weder Ziel noch Erfolg werden (%s)", (context) => {
+    const row = (formName: string, value: string) => el("tr", {}, [
+      el("td", { class: "ver_id" }, [text("9001")]),
+      el("td", { class: "action" }, [el("form", { name: formName }, [el("input", { type: "submit", value })])]),
+    ]);
+    const scan = reader.scan(root(el("table", { class: "b3k-data" }, [
+      row("LVA_9001", "anmelden"), row("LVDEL_9001", "abmelden"),
+    ])));
+    expect(evaluateDocument(snapshotFromScan(scan, 1), job, new Map(), context))
+      .toEqual({ kind: "refused", lv: "9001", reason: "ambiguous-button" });
+  });
+
+  test.each(contexts)("S31: reine Link-Zeile vom DOM bis zur Auswertung abgelehnt (%s)", (context) => {
+    const page = scanned({ tag: "a", attrs: { href: "DLVO?LV=9001" }, text: "anmelden", form: null });
+    expect(evaluateDocument(page, job, new Map(), context)).toEqual({ kind: "refused", lv: "9001", reason: "link-only" });
+  });
+
   test.each(contexts)("PR-03a K1.2: mehrdeutige Zielzeile mit Aktionscode unregister → refused, nie REGISTERED (%s)", (context) => {
     const verdict = evaluateDocument(snapshot({ "9001": ambiguous("unregister") }, "Testanmeldung erfolgreich."), job, new Map(), context, true);
     expect(verdict).toEqual({ kind: "refused", lv: "9001", reason: "ambiguous-button" });
@@ -47,6 +64,17 @@ describe("evaluateDocument: eine Auswertung für alle Kontexte (K1.2)", () => {
     expect(evaluateDocument(snapshot({ "9001": rowControl("register", true, { verdict: "link" }) }), job, new Map(), context))
       .toEqual({ kind: "refused", lv: "9001", reason: "link-only" });
     expect(evaluateDocument(snapshot({ "9001": rowControl("register", true, { verdict: "link" }), "9002": rowControl("register", true, { lv: "9002" }) }), job, new Map(), context))
+      .toEqual({ kind: "target", lv: "9002", action: "register" });
+  });
+
+  test.each(contexts)("WLADD ohne Signatur wird nie Ziel und blockiert keine passende Alternativgruppe (%s)", (context) => {
+    const page = scanned({
+      tag: "input", attrs: { type: "submit", value: "eintragen" }, text: "", form: { name: "WLADD_9001" },
+    });
+    expect(evaluateDocument(page, job, new Map(), context)).toEqual({ kind: "refused", lv: "9001", reason: "unknown-signature" });
+    if (page.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+    const alternate = { lv: "9002", free: 3, button: rowControl("register", true, { lv: "9002" }) };
+    expect(evaluateDocument({ ...page, rowsByLv: { ...page.rowsByLv, "9002": alternate } }, job, new Map(), context))
       .toEqual({ kind: "target", lv: "9002", action: "register" });
   });
 

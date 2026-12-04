@@ -18,7 +18,7 @@ export type DocumentVerdict =
   /** Eine Wunschzeile zeigt eindeutig Fixplatz bzw. Warteliste; die Einstufung der Zielzeile ist beigefügt (AC-09). */
   | { readonly kind: "settled"; readonly lv: string; readonly row: "REGISTERED" | "WAITLISTED"; readonly classification: Classification }
   /** Laut abbrechen, nie klicken, nie Erfolg melden (L2, L5). */
-  | { readonly kind: "refused"; readonly lv: string; readonly reason: "ambiguous-button" | "link-only" }
+  | { readonly kind: "refused"; readonly lv: string; readonly reason: "ambiguous-button" | "link-only" | "unknown-signature" }
   | { readonly kind: "target"; readonly lv: string; readonly action: ClickAction }
   /** Nichts zu tun; `allLocked`: keine Wunschzeile hat eine aktive, erlaubte Bedienung. */
   | { readonly kind: "none"; readonly allLocked: boolean };
@@ -53,7 +53,7 @@ export function chooseTarget(
  * 1. Mehrdeutigkeit einer Wunschzeile → `refused` (deny wins, vor jedem Erfolg);
  * 2. eindeutiger Fixplatz/Warteliste einer Wunschzeile → `settled` mit Einstufung (`classify`, AC-09);
  * 3. Klickziel (nur `allowed`);
- * 4. Wunschzeile nur mit Link → `refused` (D-054: nie klicken);
+ * 4. Ohne Klickziel auf unbekannte Anmeldebedienung oder Link prüfen und mit `refused` melden;
  * 5. sonst `none`.
  * `clickedBefore`: In diesem Lauf wurde schon geklickt (auch vor einer Erholung); dann gilt die Seite als geändert.
  */
@@ -74,7 +74,7 @@ export function evaluateDocument(
     return { kind: "layout" };
   }
   const rows = snapshot.rowsByLv;
-  const unclear = job.groups.find((lv) => rows[lv]?.button?.verdict === "ambiguous");
+  const unclear = job.groups.find((lv) => rows[lv]?.ambiguous || rows[lv]?.button?.verdict === "ambiguous");
   if (unclear !== undefined) {
     return { kind: "refused", lv: unclear, reason: "ambiguous-button" };
   }
@@ -94,6 +94,10 @@ export function evaluateDocument(
   const target = chooseTarget(job, rows, tries);
   if (target) {
     return { kind: "target", ...target };
+  }
+  const unknown = job.groups.find((lv) => rows[lv]?.button?.verdict === "refused");
+  if (unknown !== undefined) {
+    return { kind: "refused", lv: unknown, reason: "unknown-signature" };
   }
   const linkOnly = job.groups.find((lv) => rows[lv]?.button?.verdict === "link");
   if (linkOnly !== undefined) {
