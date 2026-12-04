@@ -58,6 +58,8 @@ export const limits = {
   structures: 6,
   pages: 8,
   loginSteps: 12,
+  /** LB-46: verschiedene Kombinationen gesperrter Anfragen; mehr setzt `blockedTruncated`. */
+  blocked: 40,
   /** Präfixlänge im Form-Deskriptor; 13 heißt „13 oder mehr“. */
   prefixLength: 13,
   probeMinutes: 720,
@@ -104,6 +106,12 @@ export const vocabulary = {
   /** N2 (D-102): exakter Allowlist-Treffer oder erst nach NFC, trim, lower, Leerraum zusammengefasst. */
   labelMatches: ["exact", "normalized", "none"],
   actionTokenElements: ["text", "span"],
+  /** LB-46: Diagnose gesperrter Anfragen, nur Auswahlwerte (Electron meldet fetch als xhr; `fetch` bleibt reserviert). */
+  blockedResources: ["mainFrame", "subFrame", "script", "stylesheet", "image", "font", "xhr", "fetch", "other"],
+  blockedMethods: ["GET", "POST", "other"],
+  lpisPaths: ["lpis", "lpispd", "session", "favicon", "other"],
+  queryClasses: ["none", "oidc-only", "other"],
+  loginOutcomes: ["session-reached", "stuck-auth", "stuck-lpis-blocked", "window-closed"],
 } as const;
 
 const v = vocabulary;
@@ -190,14 +198,31 @@ const probeObservation = obj({
   sessionPathChanged: bool,
 });
 
+/**
+ * LB-46: eine Kombination gesperrter Anfragen. `lpisPath`/`query` nur bei hostClass lpis, `microsoftDomain` nur bei
+ * hostClass other (geprüft in `parseExport`). Nie Host, Pfad, Query oder Werte.
+ */
+const blockedRequest = obj({
+  hostClass: enumOf(v.hostClasses),
+  resource: enumOf(v.blockedResources),
+  method: enumOf(v.blockedMethods),
+  lpisPath: optional(enumOf(v.lpisPaths)),
+  query: optional(enumOf(v.queryClasses)),
+  microsoftDomain: optional(bool),
+  count: int(1, limits.count),
+});
+
 export const exportSpec = obj({
-  schemaVersion: literal(3),
+  schemaVersion: literal(4),
   pages: arr(obj({ page: enumOf(v.pages), result: enumOf(v.pageResults) }), limits.pages),
   structures: arr(structureSpec, limits.structures),
   rejectedStructures: small,
   probes: obj({ restart: optional(probeObservation), silent: optional(probeObservation), idle: optional(probeObservation) }),
   network: arr(obj({ hostClass: enumOf(v.hostClasses), allowed: bool, count: int(0, limits.count) }), v.hostClasses.length * 2),
   login: obj({ steps: count, hostClasses: arr(enumOf(v.hostClasses), limits.loginSteps), truncated: bool }),
+  blocked: arr(blockedRequest, limits.blocked),
+  blockedTruncated: bool,
+  loginOutcome: optional(enumOf(v.loginOutcomes)),
 });
 
 export type Vocabulary = typeof vocabulary;
@@ -209,12 +234,15 @@ export type SubmitStructure = RowStructure["submits"][number];
 export type HostClass = Vocabulary["hostClasses"][number];
 export type PrefixClass = Vocabulary["prefixClasses"][number];
 export type LabelClass = Vocabulary["labels"][number];
-export type ExplorationExportV3 = Infer<typeof exportSpec>;
+export type ExplorationExportV4 = Infer<typeof exportSpec>;
+/** Name aus v3 beibehalten, damit Aufrufer nicht doppelt geführt werden; gilt jetzt für v4. */
+export type ExplorationExportV3 = ExplorationExportV4;
+export type BlockedRequest = Infer<typeof blockedRequest>;
 export type ProbeObservationV3 = Infer<typeof probeObservation>;
 
 export const emptyExport: ExplorationExportV3 = {
-  schemaVersion: 3, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
-  login: { steps: 0, hostClasses: [], truncated: false },
+  schemaVersion: 4, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
+  login: { steps: 0, hostClasses: [], truncated: false }, blocked: [], blockedTruncated: false,
 };
 
 // ---------- Validator (A2) ----------
@@ -309,8 +337,21 @@ export const schemaTestAccess = { parse, obj, optional, bool } as const;
 
 /** Prüft eine Seitenstruktur und liefert eine frische Kopie nur aus Spec-Feldern. */
 export const parseStructure = (value: unknown): ParseResult<PageStructure> => parse(structureSpec, value);
+/** LB-46: Zusatzfelder gesperrter Anfragen passen zur Hostklasse; sonst ist der Eintrag ungültig. */
+function blockedConsistent(entry: BlockedRequest): boolean {
+  const lpis = entry.hostClass === "lpis";
+  const other = entry.hostClass === "other";
+  return (entry.lpisPath !== undefined) === lpis && (entry.query !== undefined) === lpis &&
+    (entry.microsoftDomain !== undefined) === other;
+}
+
 /** Prüft den ganzen Export bzw. Zwischenstand; läuft vor jedem Schreiben (A2). */
-export const parseExport = (value: unknown): ParseResult<ExplorationExportV3> => parse(exportSpec, value);
+export function parseExport(value: unknown): ParseResult<ExplorationExportV4> {
+  const result = parse(exportSpec, value);
+  if (!result.ok) return result;
+  const index = result.value.blocked.findIndex((entry) => !blockedConsistent(entry));
+  return index < 0 ? result : { ok: false, path: `$.blocked[${index}]` };
+}
 
 /** Sättigt eine Messgröße auf ihren Bereich und ihr Raster (A1, F7). */
 export function saturate(value: number, min: number, max: number, step = 1): number {

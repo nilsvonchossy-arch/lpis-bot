@@ -42,6 +42,13 @@ const sample: ExplorationExportV3 = {
   probes: { restart: { result: "direct", minutesSinceLogin: 1, durationS: 2, sessionPathChanged: true } },
   network: [{ hostClass: "lpis", allowed: true, count: 3 }, { hostClass: "other", allowed: false, count: 1 }],
   login: { steps: 2, hostClasses: ["lpis", "microsoft-login"], truncated: false },
+  blocked: [
+    { hostClass: "lpis", resource: "mainFrame", method: "GET", lpisPath: "lpispd", query: "oidc-only", count: 1 },
+    { hostClass: "other", resource: "script", method: "GET", microsoftDomain: true, count: 12 },
+    { hostClass: "microsoft-login", resource: "subFrame", method: "other", count: 2 },
+  ],
+  blockedTruncated: false,
+  loginOutcome: "stuck-lpis-blocked",
 };
 
 /** Alle Pfade zu Objekten im Beispiel (für Mutationen auf jeder Ebene). */
@@ -171,6 +178,50 @@ describe("T1 Schema-Test", () => {
   });
 });
 
+describe("LB-46: Diagnose gesperrter Anfragen", () => {
+  test("Zusatzfelder nur zur passenden Hostklasse", () => {
+    const variants: [string, (blocked: Record<string, unknown>[]) => void][] = [
+      ["lpisPath bei other", (blocked) => { blocked[1].lpisPath = "lpis"; }],
+      ["query fehlt bei lpis", (blocked) => { delete blocked[0].query; }],
+      ["lpisPath fehlt bei lpis", (blocked) => { delete blocked[0].lpisPath; }],
+      ["microsoftDomain bei lpis", (blocked) => { blocked[0].microsoftDomain = false; }],
+      ["microsoftDomain fehlt bei other", (blocked) => { delete blocked[1].microsoftDomain; }],
+      ["query bei microsoft-login", (blocked) => { blocked[2].query = "none"; }],
+      ["microsoftDomain bei microsoft-login", (blocked) => { blocked[2].microsoftDomain = true; }],
+    ];
+    for (const [name, mutate] of variants) {
+      const mutated = clone(sample) as unknown as { blocked: Record<string, unknown>[] };
+      mutate(mutated.blocked);
+      expect(parseExport(mutated).ok, name).toBe(false);
+    }
+  });
+
+  test("Gegenprobe: Hostname, URL, Pfad oder Wert in einem Diagnosefeld wird abgewiesen", () => {
+    const leaks: [number, string, unknown][] = [
+      [0, "lpisPath", "lpis.wu.ac.at"], [0, "lpisPath", "/kdcs/DEMO-INSTANZ/DEMO-SESSION/"], [0, "query", "?code=abc"],
+      [1, "hostClass", "browser.events.data.microsoft.com"], [1, "microsoftDomain", "login.live.com"],
+      [2, "resource", "https://login.microsoftonline.com/common"], [2, "method", "PUT"], [0, "count", 1_000], [0, "count", 0],
+    ];
+    for (const [index, key, value] of leaks) {
+      const mutated = clone(sample) as unknown as { blocked: Record<string, unknown>[] };
+      mutated.blocked[index][key] = value;
+      expect(parseExport(mutated).ok, `${key}=${String(value)}`).toBe(false);
+    }
+    const loginOutcome = clone(sample) as unknown as Record<string, unknown>;
+    loginOutcome.loginOutcome = "lpis.wu.ac.at";
+    expect(parseExport(loginOutcome).ok).toBe(false);
+  });
+
+  test("Grenze: höchstens limits.blocked Einträge; loginOutcome ist optional", () => {
+    const tooMany = clone(sample) as unknown as { blocked: unknown[] };
+    tooMany.blocked = Array.from({ length: limits.blocked + 1 }, () => sample.blocked[2]);
+    expect(parseExport(tooMany).ok).toBe(false);
+    const { loginOutcome: _omitted, ...withoutOutcome } = sample;
+    expect(parseExport(withoutOutcome).ok).toBe(true);
+    expect(parseExport(emptyExport).ok).toBe(true);
+  });
+});
+
 /** T2 (D-105): alle Ganzzahl-Maxima des JSON Schema; jede Zahl im Export hat damit höchstens 3 Stellen. */
 function integerMaxima(schema: unknown, path = "$"): { path: string; maximum: unknown }[] {
   if (Array.isArray(schema)) return schema.flatMap((item, index) => integerMaxima(item, `${path}[${index}]`));
@@ -223,9 +274,10 @@ describe("T2 Vokabular", () => {
     expect(new Set(Object.values(vocabulary).flat()).size).toBeLessThan(words.length);
   });
 
-  test("exportSpec hat schemaVersion 3 als Konstante", () => {
-    expect(toJsonSchema(exportSpec)).toMatchObject({ properties: { schemaVersion: { const: 3 } } });
+  test("exportSpec hat schemaVersion 4 als Konstante (LB-46)", () => {
+    expect(toJsonSchema(exportSpec)).toMatchObject({ properties: { schemaVersion: { const: 4 } } });
     expect(parseExport({ ...sample, schemaVersion: 2 }).ok).toBe(false);
+    expect(parseExport({ ...sample, schemaVersion: 3 }).ok).toBe(false);
   });
 });
 
@@ -237,7 +289,7 @@ describe("T7 statisch: der Exportpfad importiert den alten Masken- und Anonymize
       names: names.split(",").map((name) => name.trim()).filter(Boolean).filter((name) => !typeOnly && !name.startsWith("type ")),
     }));
   const allowed: Record<string, readonly string[]> = {
-    "./exploration-anonymizer.js": ["hostClass", "observeProbe", "observeAlert"],
+    "./exploration-anonymizer.js": ["hostClass", "observeProbe", "observeAlert", "blockedDiagnosis"],
     "../core/lpis/exploration-dom.js": [],
     "../core/lpis/exploration-projection.js": [],
   };

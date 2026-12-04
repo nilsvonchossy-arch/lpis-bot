@@ -1,8 +1,8 @@
 import { classify } from "../core/lpis/classify.js";
 import type { AlertObservation, ProbeObservation, ProbeResult } from "../shared/exploration.js";
-import type { HostClass } from "../shared/exploration-schema.js";
+import type { BlockedRequest, HostClass, Vocabulary } from "../shared/exploration-schema.js";
 import { isMicrosoftAssetHost, isMicrosoftLoginHost } from "../shared/navigation-allowlist.js";
-import { isKnownExplorationHost, lpisEntry } from "./exploration-policy.js";
+import { isKnownExplorationHost, isOidcOnlyQuery, lpisEntry, lpisPathClass } from "./exploration-policy.js";
 
 const email = /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(?:@|%40|&#0*64;|&#x0*40;)[\p{L}\p{N}.-]+\.[\p{L}]{2,}/giu;
 const studentId = /(?<![\p{L}\p{N}])h?\d{7,8}(?![\p{L}\p{N}])/giu;
@@ -121,6 +121,42 @@ export function hostClass(hostname: string): HostClass {
   if (isMicrosoftLoginHost(host)) return "microsoft-login";
   if (isMicrosoftAssetHost(host)) return "microsoft-asset";
   return "other";
+}
+
+/**
+ * LB-46: feste Microsoft-Domains für die Diagnose gesperrter Anfragen der Hostklasse `other` (nur Ja/Nein im Export).
+ * Gilt nur für die Diagnose, gibt nichts frei.
+ */
+const microsoftDiagnosisSuffixes = [
+  "microsoft.com", "microsoftonline.com", "live.com", "msauth.net", "msftauth.net", "msauthimages.net",
+  "msftauthimages.net", "windows.net", "office.com", "office.net", "azure.com", "msn.com",
+];
+const blockedResources: ReadonlySet<string> = new Set<Vocabulary["blockedResources"][number]>([
+  "mainFrame", "subFrame", "script", "stylesheet", "image", "font", "xhr", "fetch",
+]);
+
+/**
+ * Diagnose einer gesperrten Anfrage (LB-46): nur Auswahlwerte, nie Host, Pfad, Query oder Werte. `count` ergänzt der
+ * Aufrufer. Unbekannte Ressourcentypen und Methoden werden `other`; eine ungültige Adresse liefert nichts.
+ */
+export function blockedDiagnosis(value: string, method: string, resourceType: string): Omit<BlockedRequest, "count"> | undefined {
+  const url = URL.parse(value);
+  if (!url?.hostname) return undefined;
+  const kind = hostClass(url.hostname);
+  const base = {
+    hostClass: kind,
+    resource: blockedResources.has(resourceType) ? resourceType as BlockedRequest["resource"] : "other",
+    method: method === "GET" || method === "POST" ? method : "other",
+  } as const;
+  if (kind === "lpis") {
+    const query = !url.search ? "none" : isOidcOnlyQuery(url.search) ? "oidc-only" : "other";
+    return { ...base, lpisPath: lpisPathClass(url.href), query };
+  }
+  if (kind === "other") {
+    const host = url.hostname.toLowerCase().replace(/\.$/, "");
+    return { ...base, microsoftDomain: microsoftDiagnosisSuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)) };
+  }
+  return base;
 }
 
 export function observeAlert(alert: string): AlertObservation {

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { anonymize, anonymizeHost, anonymizeLoginUrl, observeAlert, observeProbe } from "../../src/main/exploration-anonymizer.js";
+import { anonymize, anonymizeHost, anonymizeLoginUrl, blockedDiagnosis, observeAlert, observeProbe } from "../../src/main/exploration-anonymizer.js";
 
 test("ersetzt Namen, Matrikelnummer, Mailadresse und beide Sessionsegmente", () => {
   const text = '<p>Beispiel Person (h00000001), demo@example.invalid</p><a href="/kdcs/DEMO-INSTANZ/DEMO-SESSION/DLVO?SPP=900001">';
@@ -86,4 +86,28 @@ test("Proben geben Start und Dauer relativ aus und prüfen den Wechsel nur bei z
 test("passive Alerts enthalten nur die Kategorie und die Regel-ID", () => {
   expect(observeAlert("Auf der Warteliste. DEMO-ALERT")).toEqual({ category: "WAITLISTED", ruleId: "alert-waitlist" });
   expect(observeAlert("DEMO-ALERT")).toEqual({ category: "UNCLEAR", ruleId: "alert-insufficient-evidence" });
+});
+
+test.each([
+  ["https://lpis.wu.ac.at/lpispd?state=a&code=b&session_state=c", "GET", "mainFrame",
+    { hostClass: "lpis", resource: "mainFrame", method: "GET", lpisPath: "lpispd", query: "oidc-only" }],
+  ["https://lpis.wu.ac.at/lpis?x=1", "GET", "subFrame", { hostClass: "lpis", resource: "subFrame", method: "GET", lpisPath: "lpis", query: "other" }],
+  ["https://lpis.wu.ac.at/kdcs/PRIVATE-I/PRIVATE-S/", "POST", "mainFrame",
+    { hostClass: "lpis", resource: "mainFrame", method: "POST", lpisPath: "session", query: "none" }],
+  ["https://lpis.wu.ac.at/favicon.ico?v=2", "GET", "image", { hostClass: "lpis", resource: "image", method: "GET", lpisPath: "favicon", query: "other" }],
+  ["https://lpis.wu.ac.at/kdcs/PRIVATE-I/PRIVATE-S/WLDEL?SPP=1", "GET", "ping",
+    { hostClass: "lpis", resource: "other", method: "GET", lpisPath: "other", query: "other" }],
+  ["https://browser.events.data.microsoft.com/OneCollector", "POST", "xhr", { hostClass: "other", resource: "xhr", method: "POST", microsoftDomain: true }],
+  ["https://autologon.microsoftazuread-sso.com/x", "GET", "subFrame", { hostClass: "other", resource: "subFrame", method: "GET", microsoftDomain: false }],
+  ["https://notmicrosoft.com/x", "PUT", "webSocket", { hostClass: "other", resource: "other", method: "other", microsoftDomain: false }],
+  ["https://login.microsoftonline.com/common", "GET", "font", { hostClass: "microsoft-login", resource: "font", method: "GET" }],
+] as const)("LB-46 Diagnose gesperrter Anfrage %s", (url, method, resourceType, expected) => {
+  const diagnosis = blockedDiagnosis(url, method, resourceType);
+  expect(diagnosis).toEqual(expected);
+  // Nur Auswahlwerte: kein Host-, Pfad- oder Queryteil der Adresse im Ergebnis.
+  expect(JSON.stringify(diagnosis)).not.toMatch(/wu\.ac\.at|microsoft\.com|PRIVATE|state=|SPP|OneCollector|sso/);
+});
+
+test("LB-46 Diagnose: ungültige Adresse liefert nichts", () => {
+  expect(blockedDiagnosis("not a url", "GET", "mainFrame")).toBeUndefined();
 });

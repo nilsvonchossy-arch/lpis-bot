@@ -8,8 +8,10 @@ import {
 import { structureScript, type CollectedPage } from "../core/lpis/exploration-structure.js";
 import { texts } from "../renderer/texte.js";
 import type { ExplorationCommand, ExplorationState, Probe, ProbeResult } from "../shared/exploration.js";
-import { emptyExport, limits, parseExport, saturate, type ExplorationExportV3, type HostClass } from "../shared/exploration-schema.js";
-import { hostClass, observeProbe } from "./exploration-anonymizer.js";
+import {
+  emptyExport, limits, parseExport, saturate, type BlockedRequest, type ExplorationExportV3, type HostClass,
+} from "../shared/exploration-schema.js";
+import { blockedDiagnosis, hostClass, observeProbe } from "./exploration-anonymizer.js";
 import { canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, lpisEntry } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -224,6 +226,11 @@ export function attachExploration(window: BrowserWindow): void {
   let loginSteps = 0;
   const loginClasses: HostClass[] = [];
   let loginTruncated = false;
+  // LB-46: gesperrte Anfragen je Kombination aus Auswahlwerten, und wie der letzte Login endete.
+  const blocked = new Map<string, BlockedRequest>();
+  let blockedTruncated = false;
+  let loginOutcome: ExplorationExportV3["loginOutcome"];
+  let lastMainStep: { hostClass: HostClass; allowed: boolean } | undefined;
 
   const pathDigest = (root: string) => createHash("sha256").update(new URL(root).pathname).digest("hex");
 
@@ -241,6 +248,36 @@ export function attachExploration(window: BrowserWindow): void {
     network.set(key, { hostClass: kind, allowed, count: Math.min(previous + count, limits.count) });
   }
 
+  function rememberBlocked(entry: BlockedRequest): void {
+    const { count, ...fields } = entry;
+    const key = JSON.stringify(fields);
+    const previous = blocked.get(key);
+    if (!previous && blocked.size >= limits.blocked) {
+      blockedTruncated = true;
+      return;
+    }
+    blocked.set(key, { ...entry, count: Math.min((previous?.count ?? 0) + count, limits.count) });
+  }
+
+  /** Gesperrte Anfrage: Hostklasse wie bisher zählen, dazu die Diagnose ohne Inhalte (LB-46). */
+  function recordBlocked(value: string, method: string, resourceType: string): void {
+    recordHost(value, false);
+    const diagnosis = blockedDiagnosis(value, method, resourceType);
+    if (diagnosis) rememberBlocked({ ...diagnosis, count: 1 });
+  }
+
+  /** Letzter Hauptframe-Schritt im Login-Fenster; daraus folgt `loginOutcome`. */
+  function recordMainStep(value: string, allowed: boolean): void {
+    const hostname = URL.parse(value)?.hostname;
+    if (hostname) lastMainStep = { hostClass: hostClass(hostname), allowed };
+  }
+
+  function outcomeOf(root: string | undefined): NonNullable<ExplorationExportV3["loginOutcome"]> {
+    if (root) return "session-reached";
+    if (!lastMainStep || (lastMainStep.hostClass === "lpis" && lastMainStep.allowed)) return "window-closed";
+    return lastMainStep.hostClass === "lpis" ? "stuck-lpis-blocked" : "stuck-auth";
+  }
+
   function recordHost(value: string, allowed: boolean): void {
     const hostname = URL.parse(value)?.hostname;
     if (hostname) {
@@ -248,7 +285,7 @@ export function attachExploration(window: BrowserWindow): void {
     }
   }
 
-  const { transport, isRead } = createReadTransport(browser, window, (url) => recordHost(url, false));
+  const { transport, isRead } = createReadTransport(browser, window, (url) => recordBlocked(url, "GET", "other"));
 
   browser.webRequest.onBeforeRequest((details: {
     url: string;
@@ -259,9 +296,14 @@ export function attachExploration(window: BrowserWindow): void {
     const read = isRead(details);
     const loginRequest = loginContentsId !== undefined && details.webContentsId === loginContentsId;
     const login = loginRequest && canLoadLoginRequest(details.url, details.method, details.resourceType);
-    recordHost(details.url, read || login);
+    if (read || login) {
+      recordHost(details.url, true);
+    } else {
+      recordBlocked(details.url, details.method, details.resourceType);
+    }
     if (loginRequest && (details.resourceType === "mainFrame" || details.resourceType === "subFrame")) {
       recordLoginStep(details.url);
+      if (details.resourceType === "mainFrame") recordMainStep(details.url, login);
     }
     decide({ cancel: !read && !login });
   });
@@ -274,6 +316,9 @@ export function attachExploration(window: BrowserWindow): void {
       loginSteps = checkpoint.report.login.steps;
       loginClasses.push(...checkpoint.report.login.hostClasses);
       loginTruncated = checkpoint.report.login.truncated;
+      for (const entry of checkpoint.report.blocked) rememberBlocked(entry);
+      blockedTruncated = checkpoint.report.blockedTruncated;
+      loginOutcome = checkpoint.report.loginOutcome;
     }
     loginAtMs = checkpoint.loginAtMs;
     lastPathDigest = checkpoint.lastPathDigest;
@@ -282,9 +327,11 @@ export function attachExploration(window: BrowserWindow): void {
 
   function reportForExport(): ExplorationExportV3 {
     return {
-      schemaVersion: 3, pages: report.pages, structures: report.structures, rejectedStructures: report.rejectedStructures,
+      schemaVersion: 4, pages: report.pages, structures: report.structures, rejectedStructures: report.rejectedStructures,
       probes: report.probes, network: [...network.values()],
       login: { steps: loginSteps, hostClasses: [...loginClasses], truncated: loginTruncated },
+      blocked: [...blocked.values()], blockedTruncated,
+      ...(loginOutcome ? { loginOutcome } : {}),
     };
   }
 
@@ -319,6 +366,7 @@ export function attachExploration(window: BrowserWindow): void {
       });
       const contents = view.webContents;
       loginContentsId = contents.id;
+      lastMainStep = undefined;
       login.contentView.addChildView(view);
       function resize(): void {
         const [width, height] = login.getContentSize();
@@ -328,14 +376,17 @@ export function attachExploration(window: BrowserWindow): void {
       resize();
 
       const guard = (event: GuardEvent) => {
-        if (!canNavigateLogin(event.url, event.isMainFrame === true)) {
-          recordHost(event.url, false);
+        const mainFrame = event.isMainFrame === true;
+        if (!canNavigateLogin(event.url, mainFrame)) {
+          // Methode ist bei Navigationsereignissen nicht bekannt → `other`.
+          recordBlocked(event.url, "other", mainFrame ? "mainFrame" : "subFrame");
           recordLoginStep(event.url);
+          if (mainFrame) recordMainStep(event.url, false);
           event.preventDefault();
         }
       };
       contents.setWindowOpenHandler(({ url }: { url: string }) => {
-        recordHost(url, false);
+        recordBlocked(url, "other", "other");
         recordLoginStep(url);
         return { action: "deny" };
       });
@@ -354,6 +405,7 @@ export function attachExploration(window: BrowserWindow): void {
       });
       login.on("closed", () => {
         loginContentsId = undefined;
+        loginOutcome = outcomeOf(root);
         if (!contents.isDestroyed()) {
           contents.close();
         }
