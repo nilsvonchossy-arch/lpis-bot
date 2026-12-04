@@ -67,6 +67,8 @@ export class RequestGate {
   private active = false;
   private counts = { loads: 0, submits: 0, inWindow: 0, selfNavigations: 0 };
   private busySettled = false;
+  /** Starts der Navigationen der letzten `openingWindow` Sekunden (GP4: nachträglich ins Fenster zählen). */
+  private starts: number[] = [];
   private readonly identity = Symbol("gate");
   /** Nie werfend (R4): Protokollierung unterbricht keinen Unknown-Pfad. */
   private readonly logger: Logger | undefined;
@@ -102,13 +104,26 @@ export class RequestGate {
    */
   openWindow(fireAt: number, opening?: OpeningKey): void {
     // Dieselbe Öffnung nach einer Erholung: das Budget läuft weiter, es beginnt nicht von vorn (L3 über die Erholung).
-    if (this.fireAt !== fireAt) {
+    const fresh = this.fireAt !== fireAt;
+    if (fresh) {
       this.fireAt = fireAt;
       this.counts.inWindow = 0;
     }
     if (this.brake) {
       this.opening = opening ?? openingKey(null, this.brake.jobId);
       this.brake.brake.register(this.brake.jobId, this.identity, this.opening);
+    }
+    if (fresh) {
+      // GP4 (LB-W1-GP1): Vorbereitungs-Navigationen (FINAL_SYNC, Keepalive, Erholung, Ersatz-Load nach Absturz), die schon
+      // im Öffnungsfenster gestartet sind, zählen nachträglich gegen Gate-Budget und Session-Bremse.
+      const early = this.starts.filter((at) => this.inOpeningWindow(at)).length;
+      if (early > 0) {
+        this.counts.inWindow = early;
+        for (let index = 0; index < early && this.brake && this.opening !== null; index++) {
+          this.brake.brake.admit(this.opening);
+        }
+        this.logger?.log("gate.window-counted-early", { navigations: early });
+      }
     }
   }
 
@@ -260,6 +275,7 @@ export class RequestGate {
     const now = this.clock.now();
     this.recordSelfNavigations();
     this.lastStarted = now;
+    this.starts = [...this.starts.filter((at) => at > now - engineConfig.openingWindow), now];
     this.counts[kind === "load" ? "loads" : "submits"] += 1;
     if (this.inOpeningWindow(now)) {
       this.counts.inWindow += 1;

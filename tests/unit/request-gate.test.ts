@@ -460,3 +460,51 @@ describe("RequestGate: BUSY nach dem Submit, danach busy/invalid-state beim Lese
     expect(log.loads).toHaveLength(1);
   });
 });
+
+describe("RequestGate: Vorbereitungs-Loads im Öffnungsfenster (LB-40b, GP4)", () => {
+  const key = openingKey(2000, "job-1");
+
+  test("verspäteter FINAL_SYNC-Load (schon im Fenster) zählt nachträglich gegen Gate-Budget und Session-Bremse", async () => {
+    const clock = new JumpClock(1000.3, 0);
+    const { page } = tab(clock);
+    const brake = new SessionBrake();
+    const gate = new RequestGate(page, clock, undefined, undefined, { brake, jobId: "job-1" });
+    await gate.load("u");
+    gate.openWindow(1000, key);
+    expect(gate.stats.inWindow).toBe(1);
+    expect(brake.count(key)).toBe(1);
+    // Dieselbe Öffnung erneut (nach Erholung): nicht doppelt zählen.
+    gate.openWindow(1000, key);
+    expect(gate.stats.inWindow).toBe(1);
+    expect(brake.count(key)).toBe(1);
+  });
+
+  test("Load vor dem Fenster zählt nicht", async () => {
+    const clock = new JumpClock(999, 0);
+    const { page } = tab(clock);
+    const gate = new RequestGate(page, clock);
+    await gate.load("u");
+    gate.openWindow(1000, key);
+    expect(gate.stats.inWindow).toBe(0);
+  });
+
+  test("Ersatz-Load nach Absturz und Feuer-Schleife: alle Navigationen im Fenster ≤ Budget (15), Gate-Zähler = tatsächliche Starts", async () => {
+    const clock = new JumpClock(1000.2, 0);
+    const locked: Result<PageSnapshot> = { ok: true, value: { ...(open(1) as Extract<PageSnapshot, { kind: "GROUPS" }>), rowsByLv: { "9001": { lv: "9001", free: 5, button: rowControl("register", false) } } } };
+    let first = true;
+    const starts: number[] = [];
+    const fresh = tab(clock, { load: () => locked });
+    const crashing: PageAdapter = {
+      loadAndScan: async () => { starts.push(clock.time); if (first) { first = false; return { ok: false, error: { code: "crashed" } }; } return locked; },
+      scan: async () => locked,
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+    };
+    const gate = new RequestGate(crashing, clock, undefined, () => fresh.page);
+    // FINAL_SYNC-Reload nach der Öffnung, Tab stürzt ab, Ersatz-Load über das Gate.
+    await gate.load("u");
+    await runFireLoop({ url: "u", groups: ["9001"], fireAt: 1000, waitlist: "firstChoice" }, gate, clock);
+    const all = [...starts, ...fresh.log.loads];
+    expect(inWindow(all, 1000)).toBeLessThanOrEqual(15);
+    expect(gate.stats.inWindow).toBe(inWindow(all, 1000));
+  });
+});
