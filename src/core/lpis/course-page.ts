@@ -1,3 +1,4 @@
+import { clickSignatures } from "./click-signatures.js";
 import { createElementJudge, type Candidate } from "./element-facts.js";
 import type { InspectElement, InspectNode } from "./exploration-projection.js";
 import type { ClickAction, ElementFacts, GroupRow, PageSnapshot } from "./model.js";
@@ -48,8 +49,6 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>) {
     }
     return null;
   };
-  const cell = (row: InspectElement, name: string) =>
-    find(row, (element) => element.localName === "td" && classes(element).includes(name));
 
   /** Wien-Lokalzeit „dd.mm.yyyy hh:mm“ als Unix-Sekunden (P-009). */
   function viennaToUnix(value: string): number | null {
@@ -73,43 +72,65 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>) {
    * role=button) und jedes übrige Element der Aktionszelle (passiv, nur Verbotsprüfung). Das zugeordnete Formular ist
    * `element.form` (echter DOM), sonst das umgebende Formular.
    */
-  function candidates(row: InspectElement): { interactive: Candidate[]; passive: Candidate[] } {
+  function candidates(row: InspectElement, ancestorForms: readonly InspectElement[]): { interactive: Candidate[]; passive: Candidate[] } {
     const interactive: Candidate[] = [];
     const passive: Candidate[] = [];
-    const walk = (node: InspectNode, form: InspectElement | null, inAction: boolean) => {
+    const walk = (node: InspectNode, forms: readonly InspectElement[], inAction: boolean) => {
       for (const child of node.childNodes) {
         if (!isElement(child)) {
           continue;
         }
-        const own = (child as { form?: unknown }).form;
-        const assigned = own && typeof own === "object" && "localName" in own ? own as InspectElement : form;
+        const owner = (child as { form?: InspectElement | null }).form;
+        const form = owner !== undefined ? owner : child.hasAttribute("form") ? null : forms.at(-1) ?? null;
         const tag = child.localName.toLowerCase();
         const action = inAction || (tag === "td" && classes(child).includes("action"));
         if (kit.isInteractive(child)) {
-          interactive.push({ element: child, form: assigned });
+          interactive.push({ element: child, form, ancestorForms: forms });
         } else if (action && tag !== "td") {
-          passive.push({ element: child, form: assigned });
+          passive.push({ element: child, form, ancestorForms: forms });
         }
-        walk(child, tag === "form" ? child : form, action);
+        walk(child, tag === "form" ? [...forms, child] : forms, action);
       }
     };
-    walk(row, null, false);
+    walk(row, ancestorForms, false);
     return { interactive, passive };
   }
-  const control = (row: InspectElement, lv: string) => {
-    const { interactive, passive } = candidates(row);
+  const control = (row: InspectElement, lv: string, forms: readonly InspectElement[]) => {
+    const { interactive, passive } = candidates(row, forms);
     return kit.rowControl(lv, interactive, passive);
   };
 
-  function rows(root: InspectNode): InspectElement[] {
-    const table = find(root, (element) => element.localName === "table" && classes(element).includes("b3k-data"));
-    return table ? Array.from(descendants(table)).filter((element) => element.localName === "tr") : [];
-  }
-
   function lvOf(row: InspectElement): string | null {
-    const id = cell(row, "ver_id");
+    const id = Array.from(row.childNodes).find((child) =>
+      isElement(child) && child.localName === "td" && classes(child).includes("ver_id"));
     // LV-Nummer: genau vier Ziffern, auch direkt vor Text („9001Testsemester“).
     return id ? /(?<!\d)(\d{4})(?!\d)/.exec(text(id))?.[1] ?? null : null;
+  }
+
+  /** LV-Zeilen auf der gesamten Seite zählen. Klickziele kommen aus Kurstabellen. */
+  function rows(root: InspectNode) {
+    const byLv = new Map<string, { courseRow: InspectElement | null; forms: readonly InspectElement[]; count: number }>();
+    function walk(node: InspectNode, forms: readonly InspectElement[], inCourseTable: boolean): void {
+      for (const child of node.childNodes) {
+        if (!isElement(child)) {
+          continue;
+        }
+        const lv = child.localName === "tr" ? lvOf(child) : null;
+        if (lv !== null) {
+          const entry = byLv.get(lv) ?? { courseRow: null, forms: [], count: 0 };
+          entry.count += 1;
+          if (inCourseTable && entry.courseRow === null) {
+            entry.courseRow = child;
+            entry.forms = forms;
+          }
+          byLv.set(lv, entry);
+        }
+        walk(child, child.localName === "form" ? [...forms, child] : forms,
+          child.localName === "table" ? classes(child).includes("b3k-data") : inCourseTable);
+      }
+    }
+    walk(root, [], false);
+    return byLv;
   }
 
   function scan(root: InspectNode): CourseScan {
@@ -120,14 +141,17 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>) {
     const rowsByLv: Record<string, GroupRow> = {};
     let opensAt: number | null = null;
     let openingRejected: string | null = null;
-    for (const row of rows(root)) {
-      const lv = lvOf(row);
-      if (!lv) {
+    for (const [lv, { courseRow: row, forms, count }] of rows(root)) {
+      if (!row) {
         continue;
       }
       const capacity = find(row, (element) => classes(element).some((name) => name.startsWith("capacity_entry")));
       const free = capacity ? /(\d+)\s*\/\s*\d+/.exec(text(capacity))?.[1] : undefined;
-      rowsByLv[lv] = { lv, free: free === undefined ? null : Number(free), button: control(row, lv)?.control ?? null };
+      rowsByLv[lv] = {
+        lv, free: free === undefined ? null : Number(free),
+        button: count === 1 ? control(row, lv, forms)?.control ?? null : null,
+        ...(count > 1 ? { ambiguous: "duplicate-lv" } as const : {}),
+      };
       const stamp = find(row, (element) => classes(element).includes("timestamp"));
       const opening = stamp && /^ab /.test(text(stamp)) ? viennaToUnix(text(stamp)) : null;
       // Ein „ab …“ mit Sekunden (hh:mm:ss) oder Bruchteilen wird nicht gelesen, sondern gemeldet (D-047).
@@ -168,8 +192,8 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>) {
     if (wanted !== "register" && wanted !== "waitlist") {
       return { outcome: "refused", diff: [] };
     }
-    const row = rows(root).find((candidate) => lvOf(candidate) === lv);
-    const found = row ? control(row, lv) : null;
+    const row = rows(root).get(lv);
+    const found = row?.count === 1 && row.courseRow ? control(row.courseRow, lv, row.forms) : null;
     const diff = kit.factsDiff(expected, found?.control.facts ?? null);
     if (!found || found.control.verdict !== "allowed" || found.control.action !== wanted || !found.control.enabled) {
       return { outcome: "refused", diff };
@@ -206,7 +230,7 @@ export interface ClickOutcome {
 /** Leser für Node (Tests, Fake-Adapter): derselbe Code wie in der Seite. */
 export const courseReader = () => createCourseReader(createElementJudge());
 
-const pageReader = () => `(${createCourseReader.toString()})((${createElementJudge.toString()})())`;
+const pageReader = () => `(${createCourseReader.toString()})((${createElementJudge.toString()})(${JSON.stringify(clickSignatures)}))`;
 
 /** In-Page-Skript: Token setzen bzw. lesen und das aktuelle Dokument scannen. */
 export function courseScanScript(candidateToken: string): string {

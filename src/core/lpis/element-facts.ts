@@ -1,3 +1,4 @@
+import { clickSignatures, type ClickSignature } from "./click-signatures.js";
 import type { InspectElement, InspectNode } from "./exploration-projection.js";
 import type { ButtonAction, ClickAction, ElementFacts, RowControl } from "./model.js";
 
@@ -14,16 +15,17 @@ export interface FactElement extends InspectElement {
 export interface Candidate {
   readonly element: InspectElement;
   readonly form: InspectElement | null;
+  readonly ancestorForms: readonly InspectElement[];
 }
 
 export type ElementVerdict =
   /** Verbotstoken irgendwo am Element oder seinem Formular (L2, deny wins). `strong`: eindeutig eine Abmelde- bzw. Austrage-Bedienung. */
   | { readonly kind: "forbidden"; readonly action: "unregister" | "leave-waitlist" | null; readonly strong: boolean }
-  /** Einziger Fall, in dem geklickt werden darf: Absende-Element, Beschriftung genau ein Aktionswort, nichts widerspricht. */
-  | { readonly kind: "allowed"; readonly action: ClickAction; readonly enabled: boolean }
+  | { readonly kind: "allowed"; readonly action: ClickAction; readonly enabled: boolean; readonly quelle: ClickSignature["quelle"] }
   /** Links werden nie geklickt (D-054); `action` nur zur Erkennung. */
   | { readonly kind: "link"; readonly action: ButtonAction | null }
   | { readonly kind: "ambiguous"; readonly reason: string }
+  | { readonly kind: "refused" }
   | { readonly kind: "none" };
 
 /**
@@ -32,8 +34,7 @@ export type ElementVerdict =
  * Modulkonstanten), weil die Funktion per `toString()` in die Seite übertragen wird und das Klickskript dort auf
  * frischen Fakten erneut urteilt.
  */
-export function createElementJudge() {
-  const forbiddenToken = /abmeld|austrag|wldel|lvdel/u;
+export function createElementJudge(signatures: readonly ClickSignature[] = clickSignatures) {
   const clickWords: Readonly<Record<string, ClickAction>> = { anmelden: "register", eintragen: "waitlist" };
   const signupVocabulary = /anmeld|eintrag|warteliste/u;
   const strongWords: Readonly<Record<string, "unregister" | "leave-waitlist">> = { abmelden: "unregister", austragen: "leave-waitlist" };
@@ -81,14 +82,16 @@ export function createElementJudge() {
   const formAttr = (facts: ElementFacts, name: string) => facts.form?.find(([key]) => key.toLowerCase() === name)?.[1] ?? null;
 
   /** Der einzige Erhebungspunkt: Tag, alle Attribute, Text, alle Attribute des zugeordneten Formulars. */
-  function collect(element: InspectElement, form: InspectElement | null): ElementFacts {
+  function collect({ element, form, ancestorForms }: Candidate): ElementFacts {
     const formAttributes = form ? pairs(form) : null;
+    const ancestors = ancestorForms.filter((ancestor) => ancestor !== form).map(pairs);
     return {
       tag: element.localName.toLowerCase(),
       attrs: pairs(element),
-      text: (element.textContent ?? "").replace(/\s+/gu, " ").trim(),
+      text: element.textContent ?? "",
       form: form ? formAttributes ?? [] : null,
-      ...(form && formAttributes === null ? { formUnreadable: true } : {}),
+      ...(ancestors.length > 0 ? { ancestorFormAttrs: ancestors.flatMap((attributes) => attributes ?? []) } : {}),
+      ...((form && formAttributes === null) || ancestors.includes(null) ? { formUnreadable: true } : {}),
     };
   }
 
@@ -120,10 +123,11 @@ export function createElementJudge() {
     if (facts.attrs === null || facts.formUnreadable) {
       return { kind: "ambiguous", reason: "attributes-unreadable" };
     }
+    const formAttributes = [...(facts.form ?? []), ...(facts.ancestorFormAttrs ?? [])];
     const everything = [
       facts.text,
       ...facts.attrs.flatMap(([name, value]) => [name, value]),
-      ...(facts.form ?? []).flatMap(([name, value]) => [name, value]),
+      ...formAttributes.flatMap(([name, value]) => [name, value]),
     ];
     const labelSources = [ownLabel(facts), attr(facts, "value"), attr(facts, "title"), attr(facts, "aria-label")]
       .map((value) => normalize(value)).filter(Boolean);
@@ -157,7 +161,7 @@ export function createElementJudge() {
     if (labelSources.some((value) => value !== label)) {
       return { kind: "ambiguous", reason: "label-conflict" };
     }
-    const conflicting = [...facts.attrs, ...(facts.form ?? [])].some(([, value]) => {
+    const conflicting = [...facts.attrs, ...formAttributes].some(([, value]) => {
       const other = clickWords[normalize(value)] ?? (normalize(value) === "warteliste" ? "waitlist" : undefined);
       return other !== undefined && other !== word;
     });
@@ -168,7 +172,20 @@ export function createElementJudge() {
     if (prefixAction !== undefined && prefixAction !== word) {
       return { kind: "ambiguous", reason: "prefix-conflict" };
     }
-    return { kind: "allowed", action: word, enabled: attr(facts, "disabled") === null };
+    const formName = formAttr(facts, "name");
+    const signature = signatures.find((known) =>
+      facts.tag === known.tag && attr(facts, "type") === known.type &&
+      ownLabel(facts) === known.label && formName?.startsWith(known.formPrefix) && word === known.action);
+    return signature
+      ? { kind: "allowed", action: signature.action, enabled: attr(facts, "disabled") === null, quelle: signature.quelle }
+      : { kind: "refused" };
+  }
+
+  /** Auch implizite Browser-Submits und Bild-Inputs zählen bei der Eindeutigkeit. */
+  function submits(facts: ElementFacts): boolean {
+    const type = attr(facts, "type")?.toLowerCase();
+    return (facts.tag === "button" && type !== "button" && type !== "reset") ||
+      (facts.tag === "input" && (type === "submit" || type === "image"));
   }
 
   /**
@@ -177,7 +194,7 @@ export function createElementJudge() {
    */
   function rowControl(lv: string, interactive: readonly Candidate[], passive: readonly Candidate[]): { control: RowControl; element: InspectElement } | null {
     const judged = interactive.map((candidate, index) => {
-      const facts = collect(candidate.element, candidate.form);
+      const facts = collect(candidate);
       return { facts, verdict: judge(facts), path: `${lv}/${index}/${facts.tag}`, element: candidate.element };
     });
     type Judged = (typeof judged)[number];
@@ -191,6 +208,7 @@ export function createElementJudge() {
     const forbidden = judged.filter((entry) => entry.verdict.kind === "forbidden");
     const allowed = judged.filter((entry) => entry.verdict.kind === "allowed");
     const links = judged.filter((entry) => entry.verdict.kind === "link" && entry.verdict.action !== null);
+    const refused = judged.find((entry) => entry.verdict.kind === "refused");
     const unclear = judged.find((entry) => entry.verdict.kind === "ambiguous");
     const guess = (entry: Judged): ButtonAction => {
       const kinds = forbidden.map((item) => item.verdict.kind === "forbidden" ? item.verdict.action : null).filter((action) => action !== null);
@@ -202,7 +220,7 @@ export function createElementJudge() {
     }
     const first = forbidden[0];
     if (first) {
-      if (allowed.length > 0 || links.length > 0) {
+      if (allowed.length > 0 || links.length > 0 || refused) {
         return make(first, "ambiguous", guess(first), false, "forbidden-and-signup");
       }
       const actions = new Set(forbidden.map((entry) => entry.verdict.kind === "forbidden" ? entry.verdict.action : null));
@@ -214,8 +232,11 @@ export function createElementJudge() {
       return make(first, "forbidden", action, first.facts.attrs?.every(([name]) => name.toLowerCase() !== "disabled") ?? false);
     }
     const passiveForbidden = passive.some((candidate) => {
-      const facts = collect(candidate.element, candidate.form);
-      return facts.attrs === null || forbiddenKinds([facts.text, ...facts.attrs.flatMap(([name, value]) => [name, value])]).size > 0;
+      const facts = collect(candidate);
+      return facts.attrs === null || facts.formUnreadable || forbiddenKinds([
+        facts.text,
+        ...[...facts.attrs, ...(facts.form ?? []), ...(facts.ancestorFormAttrs ?? [])].flatMap(([name, value]) => [name, value]),
+      ]).size > 0;
     });
     const anchor = allowed[0] ?? links[0];
     if (passiveForbidden) {
@@ -225,6 +246,12 @@ export function createElementJudge() {
       return make(anchor as Judged, "ambiguous", guess(anchor as Judged), false, allowed.length > 1 ? "multiple-submits" : "submit-and-link");
     }
     const single = allowed[0];
+    if (single && judged.filter((entry) => submits(entry.facts)).length !== 1) {
+      return make(single, "ambiguous", guess(single), false, "multiple-submits");
+    }
+    if (refused) {
+      return make(refused, "refused", guess(refused), false, "unknown-signature");
+    }
     if (single && single.verdict.kind === "allowed") {
       return make(single, "allowed", single.verdict.action, single.verdict.enabled);
     }
@@ -254,7 +281,7 @@ export function createElementJudge() {
     if (before.text !== after.text) {
       changed.add("#text");
     }
-    if (JSON.stringify(before.form) !== JSON.stringify(after.form)) {
+    if (JSON.stringify([before.form, before.ancestorFormAttrs]) !== JSON.stringify([after.form, after.ancestorFormAttrs])) {
       changed.add("#form");
     }
     return [...changed];

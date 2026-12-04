@@ -22,18 +22,20 @@ export interface ElementFacts {
   readonly text: string;
   /** Attribute des zugeordneten Formulars; `null`: kein Formular. */
   readonly form: readonly AttributePair[] | null;
+  readonly ancestorFormAttrs?: readonly AttributePair[];
   readonly formUnreadable?: true;
 }
 
 /**
  * Urteil einer Gruppenzeile über ihre Bedienung (deny wins, D-054):
- * - `allowed`: genau ein Absende-Element mit Beschriftung „anmelden“/„eintragen“, nichts widerspricht; nur dann Klick.
+ * - `allowed`: genau ein Absende-Element mit einer bekannten Klicksignatur.
  * - `forbidden`: eindeutige Abmelde-/Austrage-Bedienung; daraus folgt „angemeldet“/„auf der Warteliste“, nie ein Klick.
  * - `link`: Anmeldung nur über einen Link; nie geklickt.
  * - `ambiguous`: Widerspruch; nie geklickt, nie als Erfolg gewertet, laut abbrechen (L5).
+ * - `refused`: Anmeldebedienung ohne bekannte Signatur.
  */
 export interface RowControl {
-  readonly verdict: "allowed" | "forbidden" | "link" | "ambiguous";
+  readonly verdict: "allowed" | "forbidden" | "link" | "ambiguous" | "refused";
   /** Erkannte Aktion; bei `ambiguous` nur ein Hinweis (eine verbotene Aktion, falls eine Quelle sie nennt). */
   readonly action: ButtonAction;
   readonly label: string;
@@ -48,6 +50,7 @@ export interface GroupRow {
   readonly lv: string;
   readonly free: number | null;
   readonly button: RowControl | null;
+  readonly ambiguous?: "duplicate-lv";
 }
 
 export type PageSnapshot =
