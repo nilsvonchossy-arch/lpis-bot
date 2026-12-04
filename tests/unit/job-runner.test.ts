@@ -661,3 +661,23 @@ describe("LB-42b-N1: werfender Logger (R4) und echter interaktiver Login nach Fr
     expect(env.urls.some((url) => url.includes("/u3/"))).toBe(false);
   });
 });
+
+describe("LB-40b R2: ein Fristanker für Feuer-Schleife, Erholung und Gate-Fenster", () => {
+  test("Versatz 5 s: Re-Login endet 122,5 s nach der Öffnung → Erholung lädt noch (Frist Anker + 120 s), keine zweite, kürzere Frist", async () => {
+    const env = setup({
+      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      login: (index) => {
+        if (index >= 2) env.clock.time = opensAt + 122.5;
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
+      },
+    });
+    const report = await run(env, { fireOffset: 5 });
+    expect(env.events).not.toContain("job.recovery-deadline");
+    expect(env.urls.some((url) => url.includes("/s2/"))).toBe(true);
+    // Die Feuer-Schleife endet an derselben Frist (Anker + 120 s), nicht 5 s früher oder später.
+    expect(report.state.phase).toBe("NEVER_OPENED");
+    expect(env.urls.filter((url) => url.includes("/s2/")).length).toBeGreaterThan(1);
+    expect(env.clock.now()).toBeGreaterThan(opensAt + 123);
+    expect(env.clock.now()).toBeLessThan(opensAt + 126);
+  });
+});

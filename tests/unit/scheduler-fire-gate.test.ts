@@ -45,8 +45,10 @@ describe("Scheduler: FireGate je Öffnung durchgereicht (D-109, LB-40)", () => {
     await all;
     expect(captured.map(({ spec }) => spec.id)).toEqual(["job-1", "job-2", "job-3", "job-4"]);
     expect(captured.every(({ deps }) => typeof deps.fireGate?.join === "function")).toBe(true);
-    // Der bisherige Weg (waitPrecisely mit fireOffset) bleibt bis LB-40b unverändert.
-    expect(captured.map(({ deps }) => deps.fireOffset)).toEqual([0, 0.001, 0.002, 0.003]);
+    // LB-40b: keine Zeitstaffel mehr; die Reihenfolge ordnet der Wartepunkt. Stopp je Auftrag (A3).
+    expect(captured.map(({ deps }) => deps.fireOffset)).toEqual([undefined, undefined, undefined, undefined]);
+    plan.stop("job-3");
+    expect(captured.map(({ deps }) => deps.stopRequested?.())).toEqual([false, false, true, false]);
     const order: number[] = [];
     const joins = [...captured].reverse().map(({ deps }) => deps.fireGate?.join(exactInstant(1100), 1099.98).then((r) => order.push(r.rank)));
     await Promise.all(joins);

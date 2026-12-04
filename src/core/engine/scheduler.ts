@@ -2,7 +2,7 @@ import type { MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
 import { initialJobState, planPointConflicts, type JobPhase } from "./job-machine.js";
-import { FireGates, type FireGateHandle } from "./fire-gate.js";
+import { FireGates } from "./fire-gate.js";
 import { runJob, type JobClock, type JobRunnerDeps, type JobRunReport, type JobSpec, type JobTimeline } from "./job-runner.js";
 import { SessionBrake } from "./session-brake.js";
 import type { SessionManager } from "./session-manager.js";
@@ -41,16 +41,26 @@ export function sharedClock(inner: JobClock): JobClock {
 /**
  * Scheduler (04 §12, AC-10): bis zu `maxParallelJobs` Aufträge in einer Session, je Auftrag ein eigener Tab und eine
  * eigene async-Task; ein hängender Tab blockiert keinen anderen. Auslösereihenfolge bei gleicher Öffnung ist die
- * Reihenfolge von `add` (Platz i feuert i × `fireStagger` später, höchstens 9 ms). Die Ankunftsreihenfolge am Server
- * innerhalb dieser 1-ms-Staffel ist nicht garantiert (Browser und Netz können vertauschen, LB-16: job-3 kam 0,2 ms vor
- * job-2); das ist kein Fehler, nur die Auslösereihenfolge ist fest (Timeline `scheduler.fire-order`). D-049 a: eine
+ * Reihenfolge von `add`: Alle Aufträge einer Öffnung warten an einem gemeinsamen Wartepunkt (`FireGates`, D-109) und
+ * werden nach einem Spin im selben Tick in Platzreihenfolge freigegeben (keine Zeitstaffel mehr, LB-40b). Die
+ * Ankunftsreihenfolge am Server ist nicht garantiert (Browser und Netz können vertauschen, LB-16); das ist kein Fehler,
+ * nur die Auslösereihenfolge ist fest (Timeline `scheduler.fire-order`). D-049 a: eine
  * Session-Fehlerbremse für alle Tabs (`SessionBrake`). L6: Der Scheduler meldet jedem
  * JobRunner die anderen Aufträge, die denselben Planpunkt belegen; READY und „Jetzt anmelden“ sperren dann.
  */
 export class Scheduler {
   private readonly jobs: { spec: JobSpec; phase: JobPhase }[] = [];
+  private readonly stopped = new Set<string>();
 
   constructor(private readonly deps: SchedulerDeps) {}
+
+  /**
+   * Stopp durch den Nutzer: Ein Auftrag am Wartepunkt feuert nach der Freigabe nicht (A3, PR-12). Wirkt am Übergang
+   * Wartepunkt → erster Request; eine laufende Feuer-Schleife beendet er nicht.
+   */
+  stop(jobId: string): void {
+    this.stopped.add(jobId);
+  }
 
   add(spec: JobSpec): Result<void> {
     if (this.jobs.length >= engineConfig.maxParallelJobs) {
@@ -89,17 +99,17 @@ export class Scheduler {
     const each = new Map<string, Promise<JobRunReport>>();
     this.deps.logger?.log("scheduler.fire-order", {
       order: this.jobs.map(({ spec }) => spec.id).join(","),
-      staggerMs: engineConfig.fireStagger * 1000,
-      // Fest ist die Auslösereihenfolge; die Ankunft am Server darf innerhalb der Staffel vertauscht sein (kein Fehler).
+      // Feste Auslösereihenfolge über den Wartepunkt (Freigabe in Platzreihenfolge, keine Zeitstaffel); die Ankunft am
+      // Server darf vertauscht sein (kein Fehler).
       arrivalOrderGuaranteed: false,
     });
     this.jobs.forEach((job, index) => {
       const { spec } = job;
       // In einer eigenen Task gestartet, damit auch ein synchroner Fehler (z. B. in createPage) nur diesen Auftrag trifft.
       const report = Promise.resolve().then(() => {
-        // Wartepunkt nur durchgereicht; job-runner nutzt ihn ab LB-40b (bis dahin waitPrecisely mit fireOffset).
-        const deps: JobRunnerDeps & { readonly fireGate: FireGateHandle } = {
+        const deps: JobRunnerDeps = {
           fireGate: fireGates.forJob(index),
+          stopRequested: () => this.stopped.has(spec.id),
           clock: this.deps.clock,
           page: this.deps.createPage(spec.id),
           session: this.deps.session,
@@ -108,7 +118,6 @@ export class Scheduler {
           ...(this.deps.logger ? { logger: this.deps.logger } : {}),
           ...(this.deps.timeline ? { timeline: this.deps.timeline } : {}),
           conflicts: () => this.conflictsFor(spec),
-          fireOffset: index * engineConfig.fireStagger,
           onPhase: (phase) => {
             job.phase = phase;
           },

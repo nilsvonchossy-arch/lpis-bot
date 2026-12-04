@@ -5,6 +5,7 @@ import type { PageSnapshot } from "../lpis/model.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
 import { evaluateDocument } from "./evaluate-document.js";
+import type { FireGateHandle, FireRelease } from "./fire-gate.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
 import { RequestGate } from "./request-gate.js";
 import { openingKey, type SessionBrake } from "./session-brake.js";
@@ -45,8 +46,15 @@ export interface JobRunnerDeps {
   readonly timeline?: JobTimeline;
   /** Andere aktive Aufträge desselben Planpunkts (L6); der Scheduler liefert sie, Standard: keine. */
   readonly conflicts?: () => readonly string[];
-  /** Versatz auf fireAt in Sekunden (Scheduler: feste Auslösereihenfolge bei gleicher Öffnung, AC-10). */
+  /**
+   * Versatz des gesamten Fristankers in Sekunden (nur Tests). Er verschiebt Freigabe, Gate-Fenster, Feuer-Schleife und
+   * Erholung gemeinsam (R2); die Auslösereihenfolge bei gleicher Öffnung ordnet der Wartepunkt (`fireGate`, D-109).
+   */
   readonly fireOffset?: number;
+  /** Gemeinsamer Wartepunkt je Öffnung (D-109, AC-10), vom Scheduler; ohne ihn wartet der Auftrag allein präzise. */
+  readonly fireGate?: FireGateHandle;
+  /** Stopp durch den Nutzer (Scheduler.stop); direkt nach der Freigabe geprüft, dann kein Request (A3). */
+  readonly stopRequested?: () => boolean;
   /** Wird bei jedem Zustandswechsel gerufen (Scheduler: Belegung der Planpunkte für L6). */
   readonly onPhase?: (phase: JobPhase) => void;
   /** Erzeugt nach einem Tab-Absturz einen neuen Tab (AC-29); ohne diese Funktion bleibt der Fehler bestehen. */
@@ -415,31 +423,74 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
     }
 
-    // 5. FIRING: Feuer-Schleife; ausgeloggt → Erholung und weiter mit derselben Frist (S14–S16).
+    // 5. FIRING. Ein Fristanker je Auftrag und Öffnung (R2, PR-12 A2): Freigabe über den Wartepunkt genau einmal; die
+    // Freigabefrist `release.deadline` ist dann Anker für Gate-Fenster, Bremse, `nextLoadAt`, Feuer-Schleife und Erholung.
+    let anchor = fireAt + (deps.fireOffset ?? 0);
+    if (deps.fireGate && !openNow && opensAt !== null) {
+      let release: FireRelease;
+      try {
+        release = await deps.fireGate.join(opensAt, anchor);
+      } catch (error) {
+        // A4: Fehler des Wartepunkts laut, dann der bestehende Ausnahmeweg (NEEDS_ATTENTION) ohne Request.
+        logger?.log("fire.gate-error", { error: error instanceof Error ? error.message : String(error) });
+        notify("alarm", "fire.gate-error");
+        throw error;
+      }
+      // Kein Timer zwischen Freigabe und Dispatch: nur synchrone Prüfungen bis zum ersten gate.load.
+      anchor = release.deadline;
+      if (!release.shared) {
+        // A4: verspäteter Beitritt, einzeln gefeuert (laut und weiter).
+        notify("info", "fire.late-join");
+      }
+      // A3: entschärft/gestoppt zwischen Beitritt und Freigabe → kein Request (laut über job.stopped-by-user).
+      if (deps.stopRequested?.()) {
+        logger?.log("fire.stopped-before-release", { rank: release.rank });
+        step({ type: "stop" });
+        return;
+      }
+      if (state.phase !== "FIRING") {
+        logger?.log("fire.not-firing-after-release", { phase: state.phase });
+        return;
+      }
+    } else {
+      await clockService.waitPrecisely(anchor);
+    }
+    const deadline = anchor + engineConfig.giveUpAfter;
+    // A3: Session schon verloren gemeldet (anderer Auftrag sah den Logout) → nicht mit der alten Session feuern,
+    // sondern laut über die Erholung mit Mini-Vorprüfung (AC-11, D-056).
+    let lostBeforeFire = session.current.phase !== "LOGGED_IN";
+    if (lostBeforeFire) {
+      logger?.log("fire.session-lost-before-release", { phase: session.current.phase });
+    }
+    // Feuer-Schleife; ausgeloggt → Erholung und weiter mit derselben Frist (S14–S16).
     for (;;) {
-      const previous: FireReport | null = fire;
-      fire = await runFireLoop(
-        {
-          url, groups: spec.groups, fireAt: fireAt + (deps.fireOffset ?? 0), opening, waitlist: spec.waitlist, clockWarnings: sync.warnings,
-          clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
-        },
-        gate, clock, (deadline) => clockService.waitPrecisely(deadline), logger,
-      );
-      // Ohne neue Beobachtung (das Gate durfte vor der Frist nicht mehr laden) bleibt die letzte stehen: ausgeloggt.
-      if (fire.loads === 0 && previous?.result.kind === "LOGGED_OUT") {
-        fire = { ...fire, result: previous.result };
+      if (!lostBeforeFire) {
+        const previous: FireReport | null = fire;
+        const report: FireReport = await runFireLoop(
+          {
+            url, groups: spec.groups, fireAt: anchor, opening, waitlist: spec.waitlist, clockWarnings: sync.warnings,
+            clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
+          },
+          gate, clock, () => Promise.resolve(), logger,
+        );
+        // Ohne neue Beobachtung (das Gate durfte vor der Frist nicht mehr laden) bleibt die letzte stehen: ausgeloggt.
+        fire = report.loads === 0 && previous?.result.kind === "LOGGED_OUT" ? { ...report, result: previous.result } : report;
+        if (fire.result.kind !== "LOGGED_OUT" || clock.now() >= deadline) {
+          break;
+        }
       }
-      if (fire.result.kind !== "LOGGED_OUT" || clock.now() >= fireAt + engineConfig.giveUpAfter) {
-        break;
-      }
+      lostBeforeFire = false;
       // D-056: nach der Erholung nie direkt feuern, sondern über RECOVERING mit Mini-Vorprüfung.
       if (!(await recover("login"))) {
         return;
       }
-      const next = await recoveryCheck(fire.clockWarnings, fireAt + engineConfig.giveUpAfter);
+      const next = await recoveryCheck(fire?.clockWarnings ?? sync.warnings, deadline);
       if (next !== "fire") {
         return;
       }
+    }
+    if (fire === null) {
+      return;
     }
     if (fire.result.kind === "SESSION_BRAKE") {
       // D-049 a: Fehlerbremse der Session — laut anhalten, keine weiteren Aufrufe (L3, L5).

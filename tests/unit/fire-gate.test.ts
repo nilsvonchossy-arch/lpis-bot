@@ -239,7 +239,8 @@ describe("FireGate: gemeinsamer Wartepunkt je Öffnung (D-109, AC-10)", () => {
     await sim.drain();
     const [shared, single] = await done;
     expect(shared).toMatchObject({ shared: true, deadline: 1099.9, rank: 0 });
-    expect(single).toMatchObject({ shared: false, deadline: 1099.85, rank: 1 });
+    // Verspätet, aber vor der Freigabe: mit ihr gelöst (kein zweiter Spin), Frist nicht vorgezogen.
+    expect(single).toMatchObject({ shared: false, deadline: 1099.9, rank: 1 });
     expect(events.map(({ event }) => event)).toContain("fire.late-join");
     expect(stats.spins).toBe(1);
   });

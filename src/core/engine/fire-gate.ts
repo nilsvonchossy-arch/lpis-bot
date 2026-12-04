@@ -28,6 +28,8 @@ export interface FireGateDeps {
 
 interface Waiter {
   readonly rank: number;
+  /** Verspätet beigetreten (nach Annahmeschluss, vor der Freigabe): wird mit freigegeben, aber `shared: false`. */
+  readonly late: boolean;
   readonly resolve: (release: FireRelease) => void;
   readonly reject: (error: unknown) => void;
 }
@@ -42,6 +44,7 @@ class OpeningGate {
   private deadline: number;
   private readonly waiters: Waiter[] = [];
   private closed = false;
+  private released = false;
   private wake: (() => void) | null = null;
 
   private started = false;
@@ -68,16 +71,29 @@ class OpeningGate {
     if (this.closed || this.deps.clock.now() >= Math.min(this.deadline, fireAt) - clockConfig.spinLead) {
       return null;
     }
-    const release = new Promise<FireRelease>((resolve, reject) => {
-      const at = this.waiters.findIndex((waiter) => waiter.rank > rank);
-      this.waiters.splice(at < 0 ? this.waiters.length : at, 0, { rank, resolve, reject });
-    });
+    const release = this.enqueue(rank, false);
     if (fireAt < this.deadline) {
       // Kleinere Frist: Schlaf neu ansetzen (der laufende Schlaf wird über `wake` abgebrochen).
       this.deadline = fireAt;
       this.wake?.();
     }
     return release;
+  }
+
+  /**
+   * Verspäteter Beitritt, solange die Freigabe noch aussteht: Der Auftrag wird mit derselben Freigabe in Platzreihenfolge
+   * gelöst (kein zweiter Spin, er überholt keinen rechtzeitigen Teilnehmer), aber als verspätet gemeldet; er verschiebt
+   * keine Frist. Null nach der Freigabe (dann einzeln).
+   */
+  attachLate(rank: number): Promise<FireRelease> | null {
+    return this.released ? null : this.enqueue(rank, true);
+  }
+
+  private enqueue(rank: number, late: boolean): Promise<FireRelease> {
+    return new Promise<FireRelease>((resolve, reject) => {
+      const at = this.waiters.findIndex((waiter) => waiter.rank > rank);
+      this.waiters.splice(at < 0 ? this.waiters.length : at, 0, { rank, late, resolve, reject });
+    });
   }
 
   private async run(): Promise<void> {
@@ -95,19 +111,22 @@ class OpeningGate {
       }
       this.closed = true;
       if (this.waiters.length === 0) {
+        this.released = true;
         // Niemand rechtzeitig angemeldet: kein Spin ohne Teilnehmer (Beitritte danach feuern einzeln).
         return;
       }
       const order = this.waiters.map((waiter) => waiter.rank);
       this.deps.logger?.log("fire.gate-closed", { opensAt: this.opensAt, deadline: this.deadline, participants: order.length, order: order.join(",") });
       const lateness = await this.deps.waitPrecisely(this.deadline);
+      this.released = true;
       // Freigabe im selben Tick, in der Reihenfolge der Plätze.
       for (const waiter of this.waiters) {
-        waiter.resolve({ shared: true, deadline: this.deadline, lateness, rank: waiter.rank });
+        waiter.resolve({ shared: !waiter.late, deadline: this.deadline, lateness, rank: waiter.rank });
       }
       this.deps.logger?.log("fire.gate-released", { opensAt: this.opensAt, lateness, participants: order.length });
     } catch (error) {
       this.closed = true;
+      this.released = true;
       for (const waiter of this.waiters) {
         waiter.reject(error);
       }
@@ -118,8 +137,9 @@ class OpeningGate {
 /**
  * Wartepunkte je Öffnung einer Session (Scheduler). Schlüssel ist der Öffnungszeitpunkt `opensAt`, nicht der
  * gestaffelte oder gerundete Feuerzeitpunkt. Ein Auftrag tritt nach FINAL_SYNC mit seinem fireAt bei. Ist die
- * Anmeldung schon geschlossen oder der Wartepunkt schon gefeuert, feuert er einzeln mit eigenem präzisem Warten und
- * Log `fire.late-join` (laut, L5). Ein Auftrag, der nie beitritt, hält niemanden auf (AC-10).
+ * Anmeldung schon geschlossen, gilt er als verspätet (`fire.late-join`, laut, L5): Steht die Freigabe noch aus, wird er
+ * mit ihr in Platzreihenfolge gelöst (kein zweiter Spin, er feuert nie vor dem Wartepunkt); ist sie schon erfolgt, feuert er
+ * einzeln mit eigenem präzisem Warten. Ein Auftrag, der nie beitritt, hält niemanden auf (AC-10).
  */
 export class FireGates {
   private readonly gates = new Map<number, OpeningGate>();
@@ -150,7 +170,11 @@ export class FireGates {
     if (admitted) {
       return admitted;
     }
-    this.deps.logger?.log("fire.late-join", { opensAt, rank, fireAt, now: this.deps.clock.now() });
+    const attached = gate.attachLate(rank);
+    this.deps.logger?.log("fire.late-join", { opensAt, rank, fireAt, now: this.deps.clock.now(), attached: attached !== null });
+    if (attached) {
+      return attached;
+    }
     const lateness = await this.deps.waitPrecisely(fireAt);
     return { shared: false, deadline: fireAt, lateness, rank };
   }
