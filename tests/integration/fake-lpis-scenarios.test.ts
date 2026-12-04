@@ -11,6 +11,18 @@ async function submit(fake: Fake, path: string, page: string, lv: string) {
   return fake.request(path, "POST", parseForm(page, lv).toString());
 }
 
+async function loadFromQueue(fake: Fake) {
+  const path = courses(await login(fake));
+  fake.moveTo(-400);
+  const page = await fake.request(path);
+  const queued = fake.getRequests().filter(({ queuePosition }) => queuePosition != null);
+  expect(queued.map(({ relativeToOpeningMs, queuePosition }) => [relativeToOpeningMs, queuePosition]))
+    .toEqual([[-500, 1], [-500, 2], [-400, 3]]);
+  expect(queued.map(({ processingStartedAtMs }) => processingStartedAtMs))
+    .toEqual([fake.opensAtMs + 3000, fake.opensAtMs + 3000, fake.opensAtMs + 3100]);
+  return { path, page, queued };
+}
+
 const checks = {
   async S01(fake) {
     const path = courses(await login(fake));
@@ -314,6 +326,46 @@ const checks = {
     expect(decision).toEqual({ ok: false, error: { code: "invalid-state", details: "forbidden-action" } });
     expect(fake.getRequests().some(({ method }) => method === "POST")).toBe(false);
   },
+  async S28(fake) {
+    const path = courses(await login(fake));
+    fake.moveTo(-2000);
+    const page = await fake.request(path);
+    expect(page.body).toContain('value="anmelden">');
+    expect(fake.delays).toEqual([35_000]);
+    expect(fake.getRequests().filter(({ path: target }) => target === path)).toMatchObject([{
+      method: "GET", relativeToOpeningMs: -2000, queuePosition: 1, decision: "open",
+      processingStartedAtMs: fake.opensAtMs + 33_000, responseAtMs: fake.opensAtMs + 33_000,
+      completedAtMs: fake.opensAtMs + 33_000,
+    }]);
+  },
+  async S29(fake) {
+    const { path, page, queued } = await loadFromQueue(fake);
+    expect(queued).toMatchObject([
+      { foreign: true, decision: "open", placement: "seat" },
+      { foreign: true, decision: "open", rejection: "no-free-seat" },
+      { method: "GET", decision: "open", responseAtMs: fake.opensAtMs + 3100 },
+    ]);
+    expect(page.body).toContain('class="capacity_entry">0 / 1');
+    expect(parseForm(page.body, "9001").get("action")).toBe("eintragen");
+    const reply = await submit(fake, path, page.body, "9001");
+    expect(reply.body).toContain("Testeintrag auf der Warteliste");
+    expect(fake.getRequests().at(-1)).toMatchObject({ method: "POST", placement: "waitlist" });
+    expect(fake.getGentleness()).toMatchObject([{ pageLoadsFirst10s: 0, maxConcurrentRequests: 1 }]);
+  },
+  async S30(fake) {
+    const { path, page, queued } = await loadFromQueue(fake);
+    expect(queued).toMatchObject([
+      { foreign: true, decision: "locked", rejection: "locked" },
+      { foreign: true, decision: "locked", rejection: "locked" },
+      { method: "GET", decision: "locked", responseAtMs: fake.opensAtMs + 3100 },
+    ]);
+    expect(page.body).toContain('value="anmelden" disabled');
+    const reload = await fake.request(path);
+    expect(reload.body).toContain('value="anmelden">');
+    expect((await submit(fake, path, reload.body, "9001")).body).toContain("Testanmeldung erfolgreich");
+    expect(fake.getRequests().at(-1)).toMatchObject({ method: "POST", placement: "seat" });
+    expect(fake.getGentleness()).toMatchObject([{ pageLoadsFirst10s: 1, maxConcurrentRequests: 1 }]);
+  },
 } satisfies Record<string, ScenarioCheck>;
 
 test.each(Object.entries(checks))("%s Serververhalten und Sanftheit", async (id, check) => {
@@ -331,5 +383,5 @@ test.each(Object.entries(checks))("%s Serververhalten und Sanftheit", async (id,
 test("alle Szenariodateien sind durch Servertests abgedeckt", () => {
   const files = readdirSync(new URL("../../fakelpis/scenarios/", import.meta.url)).filter((file) => /^S\d\d\.json$/.test(file));
   expect(files.sort()).toEqual(Object.keys(checks).sort().map((id) => `${id}.json`));
-  expect(files).toHaveLength(27);
+  expect(files).toHaveLength(30);
 });

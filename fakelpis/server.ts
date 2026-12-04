@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
 import { createGentlenessCounter, type RequestTiming } from "./gentleness.js";
+import { createOpeningQueue } from "./opening-queue.js";
 import { courseMarkup, document, pageEnd, studyPlanPage, waitingPageStart, type CourseRow, type FormAction, type FormGrant } from "./pages.js";
-import { nextOpeningMs, remainingSeats, requestDelayMs, standardScenario, type PlanPoint, type Scenario } from "./scenario.js";
+import { nextOpeningMs, remainingSeats, requestDelayMs, standardScenario, type Group, type PlanPoint, type Scenario } from "./scenario.js";
 
 const loopback = "127.0.0.1";
 const maxFormBytes = 8192;
@@ -15,6 +16,7 @@ type Rejection =
   | "locked"
   | "forbidden-action"
   | "already-registered"
+  | "no-free-seat"
   | "waitlist-unavailable"
   | "simulated-rejection";
 
@@ -29,6 +31,12 @@ export interface RequestRecord extends RequestTiming {
   readonly jobId?: string;
   readonly tabId?: string;
   readonly keepalive?: boolean;
+  readonly foreign?: true;
+  queuePosition?: number | null;
+  processingStartedAtMs?: number;
+  decision?: "open" | "locked";
+  responseAtMs?: number;
+  placement?: Registration;
   rejection?: Rejection;
 }
 
@@ -51,6 +59,7 @@ interface FakeLpisOptions {
   readonly scenario?: Scenario;
   readonly latency?: Partial<Scenario["latency"]>;
   readonly processingMsBeforeDate?: Scenario["processingMsBeforeDate"];
+  readonly openingLoad?: Scenario["openingLoad"];
   readonly nowMs?: () => number;
   readonly sleep?: (milliseconds: number) => Promise<void>;
   readonly random?: () => number;
@@ -135,6 +144,7 @@ export function createFakeLpis({
   scenario = standardScenario,
   latency: latencyOverride,
   processingMsBeforeDate = scenario.processingMsBeforeDate,
+  openingLoad = scenario.openingLoad,
   nowMs = () => performance.timeOrigin + performance.now(),
   sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   random = Math.random,
@@ -153,9 +163,17 @@ export function createFakeLpis({
   const gentleness = createGentlenessCounter();
   const requests: RequestRecord[] = [];
   const registrations = new Map<string, Registration>();
+  const foreignSeats = new Map<string, number>();
   const rejectedClicks = new Map<string, number>();
   const advertisedOpening = opensAtMs + (scenario.advertisedOpeningShiftSec ?? 0) * 1000;
   const closesAtMs = scenario.closesAfterSec === undefined ? undefined : opensAtMs + scenario.closesAfterSec * 1000;
+  const foreign = openingLoad?.foreign;
+  const foreignGroup = scenario.planPoints.find(({ sppId }) => sppId === foreign?.sppId)
+    ?.groups.find(({ lv }) => lv === foreign?.lv);
+  if (foreign && !foreignGroup) {
+    throw new RangeError("Unknown Fake-LPIS group for openingLoad.foreign");
+  }
+  const openingQueue = openingLoad && createOpeningQueue(openingLoad, opensAtMs, serverNowMs, sleep, random, addForeign);
   let disconnectsLeft = scenario.faults.disconnectFirstLoads ?? 0;
   let session: Session | undefined;
 
@@ -165,6 +183,51 @@ export function createFakeLpis({
         registrations.set(registrationKey(point.sppId, group.lv), "seat");
       }
     }
+  }
+
+  const isOpenAt = (atMs: number) => atMs >= opensAtMs && (closesAtMs === undefined || atMs < closesAtMs);
+  const decisionAt = (entry: RequestRecord) => openingLoad?.decideAt === "processing"
+    ? entry.processingStartedAtMs ?? entry.arrivedAtMs : entry.arrivedAtMs;
+  const processingRelative = (entry: RequestRecord) => (entry.processingStartedAtMs ?? entry.arrivedAtMs) - opensAtMs;
+
+  function freeSeats(sppId: string, group: Group, relative: number, hasSeat = false): number {
+    const key = registrationKey(sppId, group.lv);
+    return Math.max(0, remainingSeats(group, relative, hasSeat) - (foreignSeats.get(key) ?? 0));
+  }
+
+  function addForeign(arrivedAtMs: number, queuePosition: number): (processingAtMs: number) => void {
+    if (!foreign || !foreignGroup) {
+      throw new Error("Missing Fake-LPIS foreign request target");
+    }
+    const key = registrationKey(foreign.sppId, foreign.lv);
+    const entry: RequestRecord = {
+      method: "POST",
+      path: `/simulation/DLVO?${new URLSearchParams({ SPP: foreign.sppId, LV: foreign.lv })}`,
+      sessionId: null,
+      foreign: true,
+      forwardMs: 0,
+      processingMs: 0,
+      arrivedAtMs,
+      relativeToOpeningMs: arrivedAtMs - opensAtMs,
+      queuePosition,
+      inFlightAtArrival: null,
+      completedAtMs: null,
+    };
+    requests.push(entry);
+    return (processingAtMs) => {
+      entry.processingStartedAtMs = processingAtMs;
+      entry.responseAtMs = processingAtMs;
+      entry.completedAtMs = processingAtMs;
+      entry.decision = isOpenAt(decisionAt(entry)) ? "open" : "locked";
+      if (entry.decision === "locked") {
+        entry.rejection = "locked";
+      } else if (freeSeats(foreign.sppId, foreignGroup, processingRelative(entry), registrations.get(key) === "seat") === 0) {
+        entry.rejection = "no-free-seat";
+      } else {
+        foreignSeats.set(key, (foreignSeats.get(key) ?? 0) + 1);
+        entry.placement = "seat";
+      }
+    };
   }
 
   function signIn(atMs: number): Reply {
@@ -181,16 +244,18 @@ export function createFakeLpis({
     return planPoint.groups.map((group) => registrations.get(registrationKey(planPoint.sppId, group.lv)));
   }
 
-  function showCourses(active: Session, planPoint: PlanPoint, relative: number, alert?: string, confirmationLv?: string): string {
+  function showCourses(
+    active: Session, planPoint: PlanPoint, relative: number, alert?: string, confirmationLv?: string, visibleAt = relative,
+  ): string {
     const forms = new Map<string, FormGrant>();
     const states = groupRegistrations(planPoint);
     const hasSeat = states.includes("seat");
     const hasWaitlist = states.includes("waitlist");
-    const allFull = planPoint.groups.every((group) => remainingSeats(group, relative, false) === 0);
-    const open = relative >= 0 && (closesAtMs === undefined || relative < closesAtMs - opensAtMs);
+    const allFull = planPoint.groups.every((group) => freeSeats(planPoint.sppId, group, relative) === 0);
+    const open = isOpenAt(opensAtMs + visibleAt);
     const rows: CourseRow[] = planPoint.groups.map((group, index) => {
       const state = states[index];
-      const free = remainingSeats(group, relative, state === "seat");
+      const free = freeSeats(planPoint.sppId, group, relative, state === "seat");
       const action = hasSeat && !state ? undefined : chooseAction(state, free, group.waitlist && (!hasWaitlist || allFull), open);
       const form = action ? newForm(action, open) : undefined;
       const actionLink = !!group.actionLink && confirmationLv !== group.lv;
@@ -204,7 +269,7 @@ export function createFakeLpis({
       };
     });
     active.forms.set(planPoint.sppId, forms);
-    return courseMarkup(planPoint, rows, advertisedOpening, relative >= 0, scenario.faults.dialogOnRegister, alert, closesAtMs);
+    return courseMarkup(planPoint, rows, advertisedOpening, visibleAt >= 0, scenario.faults.dialogOnRegister, alert, closesAtMs);
   }
 
   function reject(entry: RequestRecord, reason: Rejection, status = 400): Reply {
@@ -244,10 +309,13 @@ export function createFakeLpis({
     if (grant.action !== action || fields.get(grant.fieldName) !== grant.fieldValue) {
       return reject(entry, "invalid-form");
     }
-    if (!grant.enabled || entry.relativeToOpeningMs < 0 || (closesAtMs !== undefined && entry.arrivedAtMs >= closesAtMs)) {
+    const openAtMs = decisionAt(entry);
+    if (!grant.enabled || !isOpenAt(openAtMs)) {
       return reject(entry, "locked", 409);
     }
 
+    const relative = processingRelative(entry);
+    const visibleAt = openAtMs - opensAtMs;
     const key = registrationKey(planPoint.sppId, lv);
     const states = groupRegistrations(planPoint);
     if (states.includes("seat")) {
@@ -257,13 +325,13 @@ export function createFakeLpis({
     if (rejected < (scenario.faults.rejectFirstClicks[lv] ?? 0)) {
       rejectedClicks.set(key, rejected + 1);
       entry.rejection = "simulated-rejection";
-      return { status: 503, body: document(showCourses(active, planPoint, entry.relativeToOpeningMs, "Testanmeldung vorübergehend abgelehnt.", lv)) };
+      return { status: 503, body: document(showCourses(active, planPoint, relative, "Testanmeldung vorübergehend abgelehnt.", lv, visibleAt)) };
     }
 
-    const free = remainingSeats(group, entry.relativeToOpeningMs, false);
+    const free = freeSeats(planPoint.sppId, group, relative);
     const placement = action === "anmelden" && free > 0 ? "seat" : "waitlist";
     if (placement === "waitlist" && (!group.waitlist || (states.includes("waitlist") &&
-      planPoint.groups.some((candidate) => remainingSeats(candidate, entry.relativeToOpeningMs, false) > 0)))) {
+      planPoint.groups.some((candidate) => freeSeats(planPoint.sppId, candidate, relative) > 0)))) {
       return reject(entry, "waitlist-unavailable", 409);
     }
     if (placement === "seat") {
@@ -275,8 +343,11 @@ export function createFakeLpis({
       }
     }
     registrations.set(key, placement);
+    if (entry.processingStartedAtMs !== undefined) {
+      entry.placement = placement;
+    }
     const alert = placement === "seat" ? "Testanmeldung erfolgreich." : "Testeintrag auf der Warteliste.";
-    return { status: 200, body: document(showCourses(active, planPoint, entry.relativeToOpeningMs, alert)) };
+    return { status: 200, body: document(showCourses(active, planPoint, relative, alert, undefined, visibleAt)) };
   }
 
   async function route(
@@ -314,7 +385,7 @@ export function createFakeLpis({
       request.resume();
       return redirect("/login/keycloak");
     }
-    active.lastUsedAtMs = entry.arrivedAtMs;
+    active.lastUsedAtMs = Math.max(active.lastUsedAtMs, entry.arrivedAtMs);
     if (read && url.pathname === sessionPath(active.id)) {
       return { status: 200, body: studyPlanPage(scenario.planPoints, `studium_${active.id}`) };
     }
@@ -336,7 +407,8 @@ export function createFakeLpis({
       return { status: 200 };
     }
     if (entry.method === "GET") {
-      const relative = entry.relativeToOpeningMs;
+      const relative = processingRelative(entry);
+      const visibleAt = decisionAt(entry) - opensAtMs;
       if (disconnectsLeft > 0) {
         disconnectsLeft--;
         active.forms.delete(planPoint.sppId);
@@ -351,12 +423,15 @@ export function createFakeLpis({
         if (scenario.faults.queueInResponse) {
           return { status: 200, queue: {
             readyAtMs: opensAtMs + scenario.faults.busyPageSec * 1000,
-            render: (atMs) => active === session ? showCourses(active, planPoint, atMs - opensAtMs) : "<p>Testsitzung gewechselt.</p>",
+            render: (atMs) => active === session
+              ? showCourses(active, planPoint, atMs - opensAtMs, undefined, undefined,
+                entry.processingStartedAtMs === undefined ? atMs - opensAtMs : visibleAt)
+              : "<p>Testsitzung gewechselt.</p>",
           } };
         }
         return { status: 200, body: document("<p>Bitte warten …</p>") };
       }
-      return { status: 200, body: document(showCourses(active, planPoint, relative, undefined, url.searchParams.get("LV") ?? undefined)) };
+      return { status: 200, body: document(showCourses(active, planPoint, relative, undefined, url.searchParams.get("LV") ?? undefined, visibleAt)) };
     }
     return { status: 405 };
   }
@@ -399,6 +474,7 @@ export function createFakeLpis({
       ...(tabId && { tabId }),
       ...(keepalive && { keepalive }),
     };
+    openingQueue?.advance(arrivedAtMs);
     requests.push(entry);
     const point = url.searchParams.get("SPP");
     const trackedJob = jobId ?? point ?? tabId;
@@ -414,7 +490,21 @@ export function createFakeLpis({
     response.once("finish", complete);
     response.once("close", complete);
 
-    const reply = await route(request, url, sessionId, entry);
+    const course = sessionId && url.pathname === `${sessionPath(sessionId)}DLVO` &&
+      (entry.method === "GET" || entry.method === "POST");
+    const reply = openingQueue && course
+      ? await openingQueue.process(arrivedAtMs, (position) => { entry.queuePosition = position; }, async (processingAtMs) => {
+        if (response.destroyed) {
+          return undefined;
+        }
+        entry.processingStartedAtMs = processingAtMs;
+        entry.decision = isOpenAt(decisionAt(entry)) ? "open" : "locked";
+        return route(request, url, sessionId, entry);
+      })
+      : await route(request, url, sessionId, entry);
+    if (!reply) {
+      return;
+    }
     if (processingMs > 0) {
       await sleep(processingMs);
       if (response.destroyed) {
@@ -422,6 +512,9 @@ export function createFakeLpis({
       }
     }
     const responseAtMs = serverNowMs();
+    if (entry.processingStartedAtMs !== undefined) {
+      entry.responseAtMs = responseAtMs;
+    }
     if (returnMs > 0) {
       await sleep(returnMs);
     }
@@ -459,7 +552,10 @@ export function createFakeLpis({
   return {
     handleRequest,
     opensAtMs,
-    getRequests: () => requests.map((entry) => ({ ...entry })),
+    getRequests: () => {
+      openingQueue?.advance(serverNowMs());
+      return requests.map((entry) => ({ ...entry }));
+    },
     getGentleness: gentleness.report,
   };
 }

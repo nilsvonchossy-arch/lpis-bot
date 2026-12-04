@@ -32,7 +32,7 @@ Ein lokaler Server mit `node:http` (ohne Fremdpakete), der die für die Engine r
 | Öffnung | zur vollen Minute der **Server-Uhr**; Server-Uhr gegenüber Testuhr verschiebbar; `Date`-Header passend |
 | Platzvergabe | Nachfragekurve je Gruppe (z. B. „30 % der Plätze in 2 s weg, voll nach 5 s"), Warteliste mit Position, Regel „Fixplatz storniert Wartelisten im Planpunkt", „mehrere Wartelisten nur wenn alle voll" |
 | Antworten | Alert-Texte aus den echten Fixtures (Erfolg, Warteliste, bereits angemeldet, Fehler) |
-| Last | Latenzmodell: normal 50–150 ms, zur Öffnung 1–8 s mit Streuung; optional Warteseite („Bitte warten …") für x s |
+| Last | Latenzmodell: normal 50–150 ms, zur Öffnung 1–8 s mit Streuung. Optional Warteseite („Bitte warten …") oder FIFO-Schlange mit simulierter Server-Wartezeit bis 40 s |
 | Störungen | Klick wird erst beim n-ten Mal angenommen; Seite ohne Tabelle; JS-Dialog beim Anmelden; Verbindungsabbruch |
 | Zähler | protokolliert jede Anfrage (Zeit, Pfad, Session) → Prüfung der Sanftheit und Treffgenauigkeit |
 
@@ -55,6 +55,14 @@ Ein lokaler Server mit `node:http` (ohne Fremdpakete), der die für die Engine r
   "faults": { "rejectFirstClicks": { "1567": 1 }, "dialogOnRegister": false, "busyPageSec": 0 }
 }
 ```
+
+Das optionale `openingLoad` enthält `fromMs` und `toMs` relativ zur Öffnung sowie `waitMs: [min, max]` in Millisekunden. Kurs-GETs und POSTs im Fenster warten auf dem Server zusätzlich zur RTT. FIFO verhindert Überholen. `decideAt: "processing"` (H-A) prüft den Öffnungszustand bei der Verarbeitung. `decideAt: "arrival"` (H-B) prüft ihn bei Ankunft. Synthetische Hand-Nutzer teilen die Schlange und belegen verfügbare Fixplätze. Der Rohrecord enthält Ankunft, Verarbeitungsbeginn, Rang, Entscheidung und Antwortzeit. Die Sanftheitsprüfung bleibt je Auftrag.
+
+| Fake-LPIS-Szenario | Geprüftes Serververhalten |
+|---|---|
+| S28 · Ladezeit 35 s | Der einzelne Reload bei T−2 s erhält unter H-A nach 35 s die offene Seite. |
+| S29 · Schlange H-A | Vor T0 eingereihte Requests werden nach T0 offen verarbeitet. Ältere Fremd-Requests erhalten verfügbare Plätze zuerst. |
+| S30 · Schlange H-B | Dieselbe vorzeitige Ankunft liefert nach der Wartezeit die gesperrte Seite. Ein späterer Reload sieht die Öffnung. |
 
 ## 3. Szenario-Matrix (Integration, Pflicht für v1.0)
 
