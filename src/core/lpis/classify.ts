@@ -77,17 +77,21 @@ export function classify(
 ): Classification {
   const { alert, button, status, pageChanged, waitlistPositionTitle, waitlistPositionText } = observation;
   const message = (alert ?? "").trim().replace(/\s+/gu, " ");
+  const activeSignup = button?.enabled && (button.action === "register" || button.action === "waitlist");
+  const waitlistedStatus = matches((status ?? "").trim(), patterns.waitlistStatus);
+  if (activeSignup) {
+    // C2: widersprüchliches Ergebnis laut und anhalten. Nur die unveränderte Zeile ohne Meldung oder Status erlaubt den Retry.
+    return { kind: !message && !pageChanged && !waitlistedStatus ? "NOT_REGISTERED_RETRY" : "UNCLEAR", alert };
+  }
   const failed = matches(message, patterns.failureAlert);
   const alreadyRegisteredAlert = !failed && matches(message, patterns.alreadyRegisteredAlert);
   const hasSeat = button?.action === "unregister";
-  const activeSignup = button?.enabled && (button.action === "register" || button.action === "waitlist");
-  const waitingRow = button?.action === "leave-waitlist" || matches((status ?? "").trim(), patterns.waitlistStatus);
+  const waitingRow = button?.action === "leave-waitlist" || waitlistedStatus;
 
-  if (alreadyRegisteredAlert && activeSignup) {
-    return { kind: "UNCLEAR", alert };
-  }
-  if (waitingRow || (!failed && matches(message, patterns.waitlistAlert))) {
+  // C3: bei Fehlermeldung mit bloßem Button laut und anhalten. Bestätigt die Zeile den Eintrag, laut und weiter.
+  if (waitlistedStatus || (!failed && (waitingRow || matches(message, patterns.waitlistAlert)))) {
     if (hasSeat) {
+      // Abmeldebutton und Wartelistensignal widersprechen sich: laut und anhalten.
       return { kind: "UNCLEAR", alert };
     }
     // Fehlende oder unsichere Positionsangabe: laut und weiter, bestätigter Eintrag mit position: null.
@@ -96,9 +100,6 @@ export function classify(
   }
   if (!failed && hasSeat) {
     return { kind: alreadyRegisteredAlert || !pageChanged ? "ALREADY_REGISTERED" : "REGISTERED", alert };
-  }
-  if (!message && !pageChanged && activeSignup) {
-    return { kind: "NOT_REGISTERED_RETRY", alert };
   }
   return { kind: "UNCLEAR", alert };
 }
