@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import { RequestGate } from "../../src/core/engine/request-gate.js";
+import { SessionBrake } from "../../src/core/engine/session-brake.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import type { Logger, PageAdapter, Result } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
@@ -159,6 +160,35 @@ describe("RequestGate: Warteseite ohne neues Laden (L3.2, S12)", () => {
 });
 
 describe("RequestGate: abgestürzter Tab (AC-29)", () => {
+  test("B5: ein Crash am Fensterlimit erlaubt den Ersatz-Load erst nach dem Fenster", async () => {
+    const clock = new JumpClock(1000, 0);
+    const original = tab(clock, {
+      duration: 0,
+      load: (index) => index === acLoadLimit - 1 ? { ok: false, error: { code: "crashed" } } : { ok: true, value: open(index) },
+    });
+    const fresh = tab(clock);
+    const brake = new SessionBrake();
+    const gate = new RequestGate(original.page, clock, undefined, () => fresh.page, { brake, jobId: "job" });
+    gate.openWindow(1000);
+    for (let n = 0; n < acLoadLimit; n++) expect((await gate.load("u")).ok).toBe(true);
+    expect(inWindow([...original.log.loads, ...fresh.log.loads], 1000)).toBe(acLoadLimit);
+    expect(fresh.log.loads[0]).toBeGreaterThanOrEqual(1000 + acWindow);
+    expect(gate.stats.inWindow).toBe(brake.count(1000));
+  });
+
+  test("B5: die Session-Bremse verweigert auch den Ersatz-Load", async () => {
+    const clock = new JumpClock(1000, 0);
+    const original = tab(clock, { load: () => ({ ok: false, error: { code: "crashed" } }) });
+    const fresh = tab(clock);
+    const brake = new SessionBrake();
+    const gate = new RequestGate(original.page, clock, undefined, () => fresh.page, { brake, jobId: "job" });
+    gate.openWindow(1000);
+    for (let n = 1; n < acLoadLimit; n++) expect(brake.admit(1000)).toBe(true);
+    expect(await gate.load("u")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(fresh.log.loads).toHaveLength(0);
+    expect(gate.stats.loads).toBe(1);
+  });
+
   test("Laden: neuer Tab, erneutes Laden zählt als Navigation; Absenden: nie blind wiederholt", async () => {
     const clock = new JumpClock(1000, 0);
     const crashed = tab(clock, { load: () => ({ ok: false, error: { code: "crashed" } }), click: () => ({ ok: false, error: { code: "crashed" } }) });

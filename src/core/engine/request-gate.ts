@@ -106,19 +106,25 @@ export class RequestGate {
   /** Lädt die Seite frisch, frühestens zu `nextAt()`; eine Warteseite wird ohne neues Laden abgewartet. */
   async load(url: string, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
-      await this.clock.sleepUntil(this.nextAt());
-      const braked = this.braked();
-      if (braked) {
-        return braked;
-      }
-      this.started("load");
-      let result = await this.page.loadAndScan(url);
+      let result = await this.loadOnce(url, busyUntil);
       if (this.crashed(result)) {
-        this.started("load");
-        result = await this.page.loadAndScan(url);
+        result = await this.loadOnce(url, busyUntil);
       }
       return this.settleBusy(result, busyUntil);
     });
+  }
+
+  private async loadOnce(url: string, deadline: number): Promise<Result<PageSnapshot>> {
+    await this.clock.sleepUntil(Math.min(this.nextAt(), deadline));
+    if (this.clock.now() >= deadline) {
+      return { ok: false, error: { code: "timeout" } };
+    }
+    const braked = this.braked();
+    if (braked) {
+      return braked;
+    }
+    this.started("load");
+    return this.page.loadAndScan(url);
   }
 
   /** Echter Klick über den Adapter (dort `checkClick` und frisches Urteil); zählt ins Budget (L3.1). */
