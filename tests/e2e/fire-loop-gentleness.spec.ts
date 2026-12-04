@@ -4,6 +4,7 @@ import { startFakeLpis } from "../../fakelpis/server.js";
 import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapter.js";
 import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
+import type { PageAdapter } from "../../src/core/ports.js";
 
 /**
  * B3/B4 (PR-02) gegen den Server-Zähler des Fake-LPIS: echte Feuer-Schleife, echter Adapter, echter Loopback.
@@ -54,4 +55,49 @@ test("B4/S12: Warteseite 20 s → genau ein Kurs-GET bis Sekunde 20, danach ange
   expect(beforeTwenty).toHaveLength(1);
   expect(report.result.kind).toBe("REGISTERED");
   expect(gentleness.every((entry) => entry.passed)).toBe(true);
+});
+
+test("D-043: Dauer-Navigation (jeder Klick trifft ein neues Dokument) → Server zählt ≤ 15 in 10 s, 0 POST, nie parallel", async () => {
+  const fake = await startFakeLpis({ scenario: { ...loadScenario("S01"), opensInSec: 3, openingAlignment: "exact" } });
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ extraHTTPHeaders: { "x-fake-job": "job-s", "x-fake-tab": "tab-s" } });
+    const page = await context.newPage();
+    await page.goto(`${fake.baseUrl}/lpis`, { waitUntil: "domcontentloaded" });
+    const course = `${page.url()}DLVO?SPP=900001`;
+    // Eigenständige Navigation am Adapter vorbei: Playwright beantwortet sie lokal, der Fake-LPIS sieht sie nie.
+    let html = "";
+    await page.route("**/zz-stale-*", (route) => route.fulfill({ status: 200, contentType: "text/html", body: html }));
+    const real = new PlaywrightPageAdapter(page);
+    let navigations = 0;
+    const adapter: PageAdapter = {
+      loadAndScan: (url) => real.loadAndScan(url),
+      scan: () => real.scan(),
+      async clickAndWait(target) {
+        html = await page.content();
+        navigations += 1;
+        await page.goto(`${page.url().replace(/DLVO.*$/, "")}zz-stale-${navigations}`, { waitUntil: "domcontentloaded" });
+        return real.clickAndWait(target);
+      },
+    };
+    const clock = new EngineClock({ timeOrigin: performance.timeOrigin, now: () => performance.now() });
+    const report = await runFireLoop({ url: course, groups: ["9001", "9002"], fireAt: fake.opensAtMs / 1000 + 0.02, waitlist: "firstChoice" }, adapter, clock);
+    const requests = fake.getRequests();
+    const gentleness = fake.getGentleness();
+    const firstTen = requests.filter((entry) => entry.method === "GET" && entry.path.includes("DLVO") &&
+      entry.relativeToOpeningMs >= 0 && entry.relativeToOpeningMs < 10_000);
+    const courseGets = requests.filter((entry) => entry.method === "GET" && entry.path.includes("DLVO") && entry.relativeToOpeningMs >= 0);
+    console.log(JSON.stringify({ result: report.result, loads: report.loads, clicks: report.clicks, navigations, firstTen: firstTen.length,
+      courseGets: courseGets.length, lastMs: Math.max(...courseGets.map((entry) => entry.relativeToOpeningMs)), gentleness }));
+    expect(report).toMatchObject({ result: { kind: "GAVE_UP" }, clicks: 0 });
+    expect(navigations).toBe(report.loads);
+    expect(firstTen.length).toBeLessThanOrEqual(15);
+    expect(requests.filter((entry) => entry.method === "POST")).toHaveLength(0);
+    expect(requests.some((entry) => entry.path.includes("zz-stale"))).toBe(false);
+    expect(gentleness.every((entry) => entry.passed && entry.maxConcurrentRequests <= 1)).toBe(true);
+    expect(Math.max(...courseGets.map((entry) => entry.relativeToOpeningMs))).toBeLessThan(120_000);
+  } finally {
+    await browser.close();
+    await fake.close();
+  }
 });

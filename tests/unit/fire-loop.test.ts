@@ -118,6 +118,46 @@ describe("Feuer-Schleife", () => {
     expect(log.maxActive).toBe(1);
   });
 
+  /** Prüft L3 nach AC-08 an den Startzeiten der Seitenaufrufe (Sollwerte fest, nicht aus der Konfiguration). */
+  function expectGentle(loadTimes: readonly number[], fireAt: number) {
+    expect(loadTimes.filter((time) => time >= fireAt && time < fireAt + 10).length).toBeLessThanOrEqual(acLoadLimit);
+    for (let i = 1; i < loadTimes.length; i++) {
+      const since = (loadTimes[i - 1] ?? 0) - fireAt;
+      const gap = (loadTimes[i] ?? 0) - (loadTimes[i - 1] ?? 0);
+      expect(gap).toBeGreaterThanOrEqual(0.15 - 1e-9);
+      if (since >= 2) expect(gap).toBeGreaterThanOrEqual(0.5 - 1e-9);
+      if (since >= 10) expect(gap).toBeGreaterThanOrEqual(2 - 1e-9);
+    }
+  }
+
+  // D-043 Auflage: Reloads nach stale-snapshot zählen in dieselben Grenzen und bilden keine Umgehungsschleife.
+  test.each([0, 0.03, 0.2])("D-043: Dauer-Navigation (jeder Klick stale), Ladezeit %s s → ≤ 15 in 10 s, Backoff, 0 Klicks, Ende mit 120 s", async (loadTime) => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
+      () => ({ ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }), { loadTime });
+    const report = await runFireLoop(job, page, clock);
+    expect(report.result).toEqual({ kind: "GAVE_UP" });
+    expect(report.clicks).toBe(0);
+    expect(log.clicks.length).toBe(log.loadTimes.length);
+    expectGentle(log.loadTimes, job.fireAt);
+    expect(Math.max(...log.loadTimes)).toBeLessThan(job.fireAt + 120);
+    expect(clock.time).toBeLessThan(job.fireAt + 120 + 2 + loadTime * 2 + 1e-9);
+    expect(log.maxActive).toBe(1);
+  });
+
+  test("D-043: abwechselnd stale und gesperrte Gruppe → dieselben Grenzen, 0 Klicks", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = adapter(clock,
+      (i) => ({ ok: true, value: i % 2 === 0 ? open(i + 1) : groups(i + 1, { "9001": ["register", false, 5], "9002": ["register", false, 5] }) }),
+      () => ({ ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }));
+    const report = await runFireLoop(job, page, clock);
+    // Jeder zweite Scan zeigt alles gesperrt: nach GIVE_UP_IF_LOCKED (30 s) endet der Lauf mit NEVER_OPENED.
+    expect(report.result).toEqual({ kind: "NEVER_OPENED" });
+    expect(clock.time).toBeGreaterThan(job.fireAt + 30);
+    expect(report.clicks).toBe(0);
+    expectGentle(log.loadTimes, job.fireAt);
+  });
+
   test("B3: nextLoadAt hält das Budget auch bei Aufrufen ohne Ladezeit", () => {
     let now = job.fireAt;
     let inWindow = 0;
