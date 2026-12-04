@@ -14,7 +14,8 @@ import { appendFileSync } from "node:fs";
 import type { Logger } from "../../src/core/ports.js";
 
 /**
- * AC-10 (LB-40b, D-109, PR-12 A1): S18 mit 10 Aufträgen derselben Öffnung im echten Chromium, je Auftrag ein Tab. Gemessen
+ * AC-10 (LB-40b, D-109, PR-12 A1, D-130): S18 mit N Aufträgen derselben Öffnung im echten Chromium, je Auftrag ein Tab.
+ * N = 5 ist die Vertragsabnahme (D-130), N = 10 das Ziel (D-110), wählbar über S18_JOBS. Gemessen
  * wird am Auslösepunkt der Engine: Zeitpunkt, zu dem das RequestGate nach der Freigabe des Wartepunkts den ersten
  * Kurs-Load an den Adapter übergibt (performance.now, gleiche Uhr wie die Engine). Die Server-Ankunft zählt nur noch für
  * Anzahl und „nie vor der Öffnung“ (Testkorrektur 2b). Nur mit ENGINE_PROBE=1.
@@ -24,7 +25,8 @@ test.setTimeout(6 * 60 * 1000);
 
 /** AC-10, fester Sollwert (nie aus der Konfiguration). */
 const acFireSpreadMs = 10;
-const jobCount = 10;
+/** D-130: 5 = Abnahme (Standard), 10 = Ziel. */
+const jobCount = Number(process.env.S18_JOBS ?? 5);
 const out = process.env.S18_OUT;
 
 function scenarioFor(count: number) {
@@ -36,7 +38,7 @@ function scenarioFor(count: number) {
   return { ...base, planPoints, app: { ...base.app, jobPlanPoints: planPoints.map((point) => point.sppId) } } as typeof base;
 }
 
-test("S18: 10 Tabs derselben Öffnung → Dispatch-Staffel am Auslösepunkt ≤ 10 ms, kein Makrotask zwischen Freigabe und Dispatch, alle REGISTERED", async () => {
+test(`S18: ${jobCount} Tabs derselben Öffnung → Dispatch-Staffel am Auslösepunkt ≤ 10 ms, kein Makrotask zwischen Freigabe und Dispatch, alle REGISTERED`, async () => {
   const latency = { normalMs: [20, 20], atOpeningMs: [20, 20], spikeSec: 0 };
   const scenario = scenarioFor(jobCount);
   const fake = await startFakeLpis({ scenario: { ...scenario, latency } });
