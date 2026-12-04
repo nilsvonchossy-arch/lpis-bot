@@ -540,7 +540,31 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     expect(env.codes()).toContain("job.outcome.GAVE_UP");
     expect(env.codes()).toContain("job.attention.login");
     expect(env.events).toContain("job.recovery-deadline");
+    expect(env.codes()).toContain("job.recovery-deadline");
     expect(env.urls.length).toBe(loginDone);
     expect(env.urls.some((url) => url.includes("/s2/"))).toBe(false);
+  });
+
+  test("K1 (PR-17): Klick, Antwort LOGGED_OUT, Re-Login 200 s → UNCLEAR mit Alarm statt „kein Platz“, 0 Navigationen nach dem Login", async () => {
+    let loginDone = -1;
+    let clicks = 0;
+    const env = setup({
+      load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }),
+      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT" } }; },
+      login: (index) => {
+        if (index >= 2) env.clock.advance(200);
+        loginDone = env.urls.length;
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
+      },
+    });
+    const report = await run(env);
+    expect(clicks).toBe(1);
+    expect(report.phases).toEqual(expect.arrayContaining(["NEEDS_ATTENTION", "RECOVERING"]));
+    expect(report.state).toMatchObject({ phase: "UNCLEAR", clicksByGroup: { "9001": 1 } });
+    expect(env.codes()).toEqual(expect.arrayContaining(["job.click-outcome-unknown", "job.outcome.UNCLEAR"]));
+    expect(env.codes()).not.toContain("job.outcome.GAVE_UP");
+    expect(env.codes()).not.toContain("job.recovery-deadline");
+    expect(env.events).toContain("job.recovery-deadline");
+    expect(env.urls.length).toBe(loginDone);
   });
 });

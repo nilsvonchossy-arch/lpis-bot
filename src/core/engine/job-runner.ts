@@ -195,15 +195,24 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * Gruppe zählen weiter (`clicksByGroup`). Ergebnis: weiter feuern, fertig oder gescheitert (laut).
    * GP5 (LB-42): Die absolute Feuerfrist gilt auch hier. Sie wird vor jedem Versuch geprüft (also nach jeder
    * Session-Erholung, die z. B. auf einen interaktiven Login warten kann) und bis ins Gate gereicht. Ist sie abgelaufen,
-   * endet der Auftrag laut mit GAVE_UP, ohne weitere Kursnavigation (L3, L5, AC-08).
+   * endet der Auftrag laut, ohne weitere Kursnavigation (L3, L5, AC-08): ohne bisherigen Klick GAVE_UP mit eigenem Hinweis
+   * `job.recovery-deadline` (K2, D-120); nach einem Klick UNCLEAR mit Alarm (K1, PR-17), weil der Klick durchgegangen
+   * sein kann und ohne Nachsehen kein sicheres „kein Platz“ gilt.
    */
   const recoveryCheck = async (clockWarnings: FireReport["clockWarnings"], deadline: number): Promise<"fire" | "done" | "failed"> => {
     const expired = (): boolean => {
       if (clock.now() < deadline) {
         return false;
       }
-      logger?.log("job.recovery-deadline", { over: clock.now() - deadline });
-      finish("GAVE_UP", null, null, clockWarnings);
+      const clicked = Object.values(state.clicksByGroup).some((count) => count > 0);
+      logger?.log("job.recovery-deadline", { over: clock.now() - deadline, clicked });
+      if (clicked) {
+        notify("alarm", "job.click-outcome-unknown");
+        finish("UNCLEAR", null, null, clockWarnings);
+      } else {
+        notify("alarm", "job.recovery-deadline");
+        finish("GAVE_UP", null, null, clockWarnings);
+      }
       return true;
     };
     for (let attempt = 0; attempt < 2; attempt++) {

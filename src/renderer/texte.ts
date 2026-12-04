@@ -45,6 +45,7 @@ export const texts = {
     "job.click-refused": "Platzhirsch konnte den Anmeldebutton nicht sicher prüfen. Bitte selbst in LPIS nachsehen.",
     "job.synthetic-signature-live": "Für diese Aktion fehlt eine in LPIS bestätigte Schaltfläche. Der automatische Klick ist gesperrt. Bitte führe die Aktion selbst in LPIS aus.",
     "job.click-synthetic-signature": "Platzhirsch kennt diesen Anmeldebutton bisher nur aus dem Testsystem. Bitte melde dich selbst in LPIS an.",
+    "job.recovery-deadline": "Das Anmeldefenster ist abgelaufen, während die LPIS-Anmeldung erneuert wurde. Es ist kein Klick erfolgt.",
     "job.click-outcome-unknown": "Beim Klick auf den Anmeldebutton kam keine sichere Antwort (Absturz oder Verbindungsfehler). Bitte prüfe in LPIS, ob die Anmeldung geklappt hat.",
     "session.expired": "Die LPIS-Anmeldung ist abgelaufen.",
     "session.login-failed": "Die automatische LPIS-Anmeldung ist fehlgeschlagen. Bitte im Login-Fenster anmelden.",
