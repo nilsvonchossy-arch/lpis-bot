@@ -12,8 +12,8 @@ type HostLabelMask = (label: string) => string;
 
 const reportConfig = {
   publicHostSuffix: ".wu.ac.at",
-  // Häufige Mehrteil-Suffixe im Erkundungsumfeld. Bei unklaren Länder-Suffixen kürzer ausgeben.
-  multiPartSuffixes: new Set(["ac.at", "co.at", "or.at", "gv.at", "co.uk", "ac.uk", "org.uk", "com.au", "net.au", "co.nz", "co.jp", "com.br", "co.in", "co.za"]),
+  // Häufige Registry-Ebenen unter Länder-Endungen. Unbekannte Muster behalten nur die letzten zwei Labels.
+  countryRegistryLabels: new Set(["ac", "co", "com", "edu", "go", "gov", "gv", "mil", "ne", "net", "or", "org"]),
   privateSuffixes: new Set(["github.io", "azurewebsites.net", "sharepoint.com", "onmicrosoft.com", "vercel.app", "netlify.app", "pages.dev"]),
   loginPathParts: new Set(["lpis", "lpispd", "common", "organizations", "consumers", "oauth2", "v2.0", "authorize", "login", "saml2", "wsfed", "GetCredentialType"]),
   loginQueryKeys: new Set([
@@ -63,7 +63,8 @@ export function anonymizeHost(value: string, mask?: HostLabelMask): string {
   if (reportConfig.privateSuffixes.has(suffix)) {
     return applyMask(suffix);
   }
-  const domain = labels.slice(reportConfig.multiPartSuffixes.has(suffix) ? -3 : -2).join(".");
+  const countryRegistry = tld.length === 2 && reportConfig.countryRegistryLabels.has(labels[labels.length - 2]);
+  const domain = labels.slice(countryRegistry ? -3 : -2).join(".");
   return tenant.test(domain) || studentHost.test(domain) || domain.endsWith(".wu.ac.at")
     ? "HOST-MASKIERT" : applyMask(domain);
 }
