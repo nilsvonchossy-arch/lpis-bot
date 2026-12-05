@@ -100,7 +100,7 @@ function installFake(options: FakeOptions): void {
       if (type === "alarm.acknowledge" || type === "alarm.test") return { ok: true, value: {} };
       if (type === "job.delete" && options.deleteReply !== undefined) return options.deleteReply;
       if (type === "job.arm" && options.confirmSynthetic && !(payload as { confirmSynthetic?: true }).confirmSynthetic) {
-        return { ok: false, error: { code: "confirm-required", reason: "synthetic-signature" } };
+        return { ok: false, error: { code: "confirm-required", reason: "synthetic-signature", token: "demo-token-1" } };
       }
       if (type === "job.create" && payload.draft) {
         return { ok: true, value: { ...state?.jobs[0], id: "neu-1", sppId: payload.draft.sppId, groups: payload.draft.groups, phase: "READY" } };
@@ -311,7 +311,7 @@ test("GP24 G2: Bestätigt der Host (App), fragt die Oberfläche nicht selbst; �
   await page.context().close();
 });
 
-test("GP32 F5: Scharfschalten im Live-Modus → Rückfrage zur synthetischen Signatur; Abbrechen schaltet nicht, Bestätigen schickt confirmSynthetic", async () => {
+test("GP32 F5: Scharfschalten im Live-Modus → Rückfrage zur synthetischen Signatur; Abbrechen schaltet nicht, Bestätigen schickt das Token des Hosts", async () => {
   const { page } = await openApp({ snapshot, mode: "ok", confirmSynthetic: true });
   const ready = card(page, "Demo-Kurs F · bereit");
   await ready.getByRole("button", { name: "Scharf schalten" }).click();
@@ -325,7 +325,7 @@ test("GP32 F5: Scharfschalten im Live-Modus → Rückfrage zur synthetischen Sig
   expect((await calls(page)).filter((call) => call.type === "job.arm")).toEqual([{ type: "job.arm", payload: { id: "demo-ready" } }]);
   await ready.getByRole("button", { name: "Scharf schalten" }).click();
   await page.getByRole("button", { name: "Verstanden, scharf schalten" }).click();
-  expect(await calls(page)).toContainEqual({ type: "job.arm", payload: { id: "demo-ready", confirmSynthetic: true } });
+  expect(await calls(page)).toContainEqual({ type: "job.arm", payload: { id: "demo-ready", confirmSynthetic: "demo-token-1" } });
   // Danach dauerhafter Hinweis auf der Karte (vom Host), kein Vollbild-Alarm.
   await emit(page, { type: "job.changed", job: { ...jobById("demo-ready"), phase: "ARMED", hints: ["synthetic-signature"] } });
   await expect(ready.getByText("Für diese Aktion fehlt eine in LPIS bestätigte Schaltfläche.", { exact: false })).toBeVisible();

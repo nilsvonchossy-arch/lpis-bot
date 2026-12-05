@@ -838,13 +838,13 @@ export function App({
       () => setMessage(t.errors.unavailable),
     );
   }, []);
-  const [confirmArm, setConfirmArm] = useState<string | null>(null);
+  const [confirmArm, setConfirmArm] = useState<{ readonly id: string; readonly token: string } | null>(null);
   const arm = useCallback((id: string) => {
     bridge.invoke("job.arm", { id }).then((reply) => {
       if (!reply.ok && reply.error.code === "confirm-required") {
         // Der Host hat nichts geplant; erst nach der Bestätigung (D-191).
         setMessage(null);
-        setConfirmArm(id);
+        setConfirmArm({ id, token: reply.error.token });
         return;
       }
       setMessage(reply.ok ? null : t.errors[reply.error.code]);
@@ -897,11 +897,11 @@ export function App({
       </div>
       {confirmArm !== null && !alarmJob && (
         <SyntheticConfirm
-          title={snapshot.jobs.find((job) => job.id === confirmArm)?.title ?? ""}
+          title={snapshot.jobs.find((job) => job.id === confirmArm.id)?.title ?? ""}
           confirm={() => {
-            const id = confirmArm;
+            const { id, token } = confirmArm;
             setConfirmArm(null);
-            run(() => bridge.invoke("job.arm", { id, confirmSynthetic: true }));
+            run(() => bridge.invoke("job.arm", { id, confirmSynthetic: token }));
           }}
           cancel={() => setConfirmArm(null)}
         />

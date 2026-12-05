@@ -107,7 +107,7 @@ const commands = {
   "job.create": shape({ draft: jobDraft }),
   "job.update": shape({ id, draft: jobDraft }),
   "job.delete": byId,
-  "job.arm": shape({ id }, { confirmSynthetic: (value: unknown): value is true => value === true }),
+  "job.arm": shape({ id }, { confirmSynthetic: id }),
   "job.disarm": byId,
   "job.stop": byId,
   "job.runNow": byId,

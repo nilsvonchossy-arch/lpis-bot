@@ -133,6 +133,12 @@ export class EngineHost {
   private readonly revisions = new Map<string, number>();
   /** GP32 F5 (D-191): Hinweis „synthetische Signatur“ in dieser Sitzung einmal bestätigt. */
   private syntheticConfirmed = false;
+  /**
+   * GP33 F5: vom Host angeforderte Rückfragen, je Auftrag ein Einmal-Token für genau die Fassung der Anforderung. Nur
+   * mit diesem Token gilt `confirmSynthetic`; ein Aufruf ohne vorherige Anforderung, mit fremdem Token oder nach einer
+   * Änderung des Auftrags wird abgelehnt (neue Rückfrage).
+   */
+  private readonly syntheticRequests = new Map<string, { readonly token: string; readonly revision: number }>();
   private readonly logger: Logger | undefined;
   private sessionView: SessionView = { phase: "UNKNOWN", since: null };
   private clockView: ClockView = { measuredAt: null, warnings: [], visible: [], alarm: false, serverOffset: null };
@@ -270,7 +276,7 @@ export class EngineHost {
       case "job.delete":
         return this.remove(payload.id as string);
       case "job.arm":
-        return this.arm(payload.id as string, (payload as AppCommands["job.arm"]["payload"]).confirmSynthetic === true);
+        return this.arm(payload.id as string, (payload as AppCommands["job.arm"]["payload"]).confirmSynthetic ?? null);
       case "job.disarm":
       case "job.stop":
         return this.disarm(payload.id as string, type === "job.stop");
@@ -429,7 +435,7 @@ export class EngineHost {
     return actions.some((action) => liveSignatureWarning(mode, action, clickSignatures) !== null);
   }
 
-  private arm(id: string, confirmSynthetic = false): Result<JobView, Failure["error"]> {
+  private arm(id: string, confirmSynthetic: string | null = null): Result<JobView, Failure["error"]> {
     const job = this.idle(id);
     if ("ok" in job) return job;
     if (job.phase !== "DRAFT" && job.phase !== "READY" && job.phase !== "NEEDS_ATTENTION") {
@@ -449,7 +455,15 @@ export class EngineHost {
     if (refused) return refused;
     // GP32 F5: erst nach der Bestätigung planen (einmal je Sitzung, danach dauerhafter Hinweis auf der Karte).
     if (this.syntheticSignature(job) && !this.syntheticConfirmed) {
-      if (!confirmSynthetic) return fail({ code: "confirm-required", reason: "synthetic-signature" });
+      const requested = this.syntheticRequests.get(id);
+      this.syntheticRequests.delete(id);
+      const revision = this.revisions.get(id) ?? 0;
+      if (confirmSynthetic === null || !requested || requested.token !== confirmSynthetic || requested.revision !== revision) {
+        if (confirmSynthetic !== null) this.logger?.log("host.synthetic-confirm-rejected", { job: id });
+        const token = randomUUID();
+        this.syntheticRequests.set(id, { token, revision });
+        return fail({ code: "confirm-required", reason: "synthetic-signature", token });
+      }
       this.syntheticConfirmed = true;
       this.logger?.log("host.synthetic-confirmed", { job: id });
     }
@@ -494,6 +508,8 @@ export class EngineHost {
     if ("ok" in job) return job;
     const refused = this.admissible(job, null);
     if (refused) return refused;
+    // GP33 F3: jeder Lauf ist eine neue Fassung (Löschen nach dem Dialog nur bei unveränderter Fassung).
+    this.touch(id);
     Object.assign(job, { phase: "PREFLIGHT", immediate: true, attention: null, outcome: null, reasonNotice: null });
     const run: Run = { key: `now:${id}`, opensAt: null, jobIds: [id], scheduler: null, wake: 0 };
     this.runs.set(run.key, run);
@@ -645,6 +661,7 @@ export class EngineHost {
     try {
       const job = this.jobs.get(jobId);
       if (!job || phase === "DRAFT" || phase === "READY" || phase === job.phase) return;
+      this.touch(jobId);
       job.phase = phase;
       void this.persist();
       this.changed(job, false);
@@ -665,6 +682,7 @@ export class EngineHost {
   private finishJob(id: string, state: JobState): void {
     const job = this.jobs.get(id);
     if (!job) return;
+    this.touch(id);
     job.phase = state.phase;
     job.immediate = state.immediate;
     job.attention = this.attentionOf(state.attention);
@@ -747,6 +765,7 @@ export class EngineHost {
     const job = this.jobs.get(notice.jobId);
     const finished = toAppEvent(notice).find((event) => event.type === "job.finished");
     if (!job || finished?.type !== "job.finished") return;
+    this.touch(job.id);
     const { outcome, lv, alert } = finished.result;
     const position = finished.result.position ?? null;
     // PR-44 M2: „Kein Platz“ nur, wenn keine Meldung dieses Laufs einen anderen Grund nennt.
@@ -794,6 +813,7 @@ export class EngineHost {
         const phase = run.scheduler?.phaseOf(id);
         // DRAFT/READY im Lauf = Prüfung der ersten Seite; die Karte bleibt „scharf“.
         if (job && phase && phase !== "DRAFT" && phase !== "READY" && phase !== job.phase) {
+          this.touch(id);
           job.phase = phase;
           moved = true;
         }

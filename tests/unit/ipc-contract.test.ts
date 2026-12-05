@@ -197,10 +197,10 @@ test("UI-3-ANSCHLUSS-N1 GP32 F4: opensAt in Entwurf und Karte nur im darstellbar
   expect(validateReply("job.arm", { ...card, opensAt: planLimits.maxInstantSec + 1 })).toBe(false);
 });
 
-test("UI-3-ANSCHLUSS-N1 GP32 F5: job.arm nimmt nur confirmSynthetic: true zusätzlich; Hinweis synthetic-signature ist Teil der Karte", async () => {
+test("UI-3-ANSCHLUSS-N1 GP32 F5: job.arm nimmt nur ein Token als confirmSynthetic zusätzlich; Hinweis synthetic-signature ist Teil der Karte", async () => {
   expect(validateCommand({ type: "job.arm", payload: { id: "job-1" } }).ok).toBe(true);
-  expect(validateCommand({ type: "job.arm", payload: { id: "job-1", confirmSynthetic: true } }).ok).toBe(true);
-  for (const confirmSynthetic of [false, "true", 1, null]) {
+  expect(validateCommand({ type: "job.arm", payload: { id: "job-1", confirmSynthetic: "0b9e6f1c-1d2e-4f3a-9b8c-7d6e5f4a3b2c" } }).ok).toBe(true);
+  for (const confirmSynthetic of [false, true, "", "/kdcs/1/2", 1, null]) {
     expect(validateCommand({ type: "job.arm", payload: { id: "job-1", confirmSynthetic } })).toEqual({ ok: false, error: "invalid-payload" });
   }
   const bridge = createDemoBridge();

@@ -150,8 +150,11 @@ export interface AppCommands {
   "job.create": { readonly payload: { readonly draft: JobDraft }; readonly reply: JobView };
   "job.update": { readonly payload: { readonly id: string; readonly draft: JobDraft }; readonly reply: JobView };
   "job.delete": { readonly payload: { readonly id: string }; readonly reply: { readonly id: string } };
-  /** GP32 F5: `confirmSynthetic` nur nach dem Bestätigungsdialog zur synthetischen Signatur (D-191). */
-  "job.arm": { readonly payload: { readonly id: string; readonly confirmSynthetic?: true }; readonly reply: JobView };
+  /**
+   * GP32/GP33 F5: `confirmSynthetic` nur nach dem Bestätigungsdialog zur synthetischen Signatur (D-191), mit dem
+   * Einmal-Token aus der Rückfrage des Hosts (`confirm-required`).
+   */
+  "job.arm": { readonly payload: { readonly id: string; readonly confirmSynthetic?: string }; readonly reply: JobView };
   "job.disarm": { readonly payload: { readonly id: string }; readonly reply: JobView };
   /** Stoppt einen laufenden Auftrag (auch während FIRING); Folgezustand bestimmt die Engine. */
   "job.stop": { readonly payload: { readonly id: string }; readonly reply: JobView };
@@ -244,7 +247,7 @@ export type AppCommandError =
    * GP32 F5 (D-191): Vor dem ersten Scharfschalten im Live-Modus muss der Nutzer bestätigen, dass nur eine synthetische
    * Klicksignatur bekannt ist. Der Host plant den Auftrag erst danach (`job.arm` mit `confirmSynthetic: true`).
    */
-  | { readonly code: "confirm-required"; readonly reason: "synthetic-signature" }
+  | { readonly code: "confirm-required"; readonly reason: "synthetic-signature"; readonly token: string }
 
 export type AppReply<C extends AppCommandType> = Result<AppCommands[C]["reply"], AppCommandError>;
 

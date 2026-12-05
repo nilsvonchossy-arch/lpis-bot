@@ -73,9 +73,15 @@ function setup(stored: readonly StoredJob[] | null = null, start = opening - 360
     ...mode,
   });
   if (autoConfirm) {
+    // Wie die Oberfläche: Rückfrage des Hosts mit dessen Einmal-Token bestätigen (GP33 F5).
     const invoke = host.invoke.bind(host);
-    host.invoke = ((type: string, payload: Record<string, unknown>) =>
-      invoke(type as never, (type === "job.arm" && !("confirmSynthetic" in payload) ? { ...payload, confirmSynthetic: true } : payload) as never)) as typeof host.invoke;
+    host.invoke = (async (type: string, payload: Record<string, unknown>) => {
+      const reply = await invoke(type as never, payload as never) as { ok: boolean; error?: { code: string; token?: string } };
+      if (type === "job.arm" && !reply.ok && reply.error?.code === "confirm-required" && !("confirmSynthetic" in payload)) {
+        return invoke(type as never, { ...payload, confirmSynthetic: reply.error.token } as never);
+      }
+      return reply;
+    }) as typeof host.invoke;
   }
   const notices = (code: string) => events.filter((event) => event.type === "notify" && event.notice.code === code);
   const phaseOf = (id: string) => host.snapshot().jobs.find((job) => job.id === id)?.phase;
@@ -647,11 +653,14 @@ describe("GP32 (UI-3-ANSCHLUSS-N1): F3 bestätigte Fassung, F4 darstellbare Zeit
     const second = await created(host, "900002");
     await tick();
     const before = writes.length;
-    expect(await host.invoke("job.arm", { id: first })).toEqual({ ok: false, error: { code: "confirm-required", reason: "synthetic-signature" } });
+    const asked = await host.invoke("job.arm", { id: first });
+    expect(asked).toMatchObject({ ok: false, error: { code: "confirm-required", reason: "synthetic-signature" } });
+    const token = !asked.ok && asked.error.code === "confirm-required" ? asked.error.token : "";
+    expect(token).toMatch(/^[\da-f-]{36}$/);
     expect(host.snapshot().jobs.find((job) => job.id === first)?.phase).toBe("DRAFT");
     await tick();
     expect(writes).toHaveLength(before);
-    const armed = await host.invoke("job.arm", { id: first, confirmSynthetic: true });
+    const armed = await host.invoke("job.arm", { id: first, confirmSynthetic: token });
     expect(armed.ok && armed.value.phase).toBe("ARMED");
     expect(armed.ok && armed.value.hints).toContain("synthetic-signature");
     // Einmal je Sitzung: der nächste Auftrag ohne erneute Rückfrage, Hinweis trotzdem dauerhaft.
@@ -701,5 +710,58 @@ describe("GP32 (UI-3-ANSCHLUSS-N1): F3 bestätigte Fassung, F4 darstellbare Zeit
     expect(levels).toContainEqual(["job.synthetic-signature-live", "info"]);
     expect(levels).not.toContainEqual(["job.synthetic-signature-live", "alarm"]);
     expect(levels).toContainEqual(["job.click-synthetic-signature", "alarm"]);
+  });
+});
+
+describe("GP33 (UI-3-ANSCHLUSS-N2): F3 jeder Lauf ist eine neue Fassung, F5 Bestätigung nur mit Einmal-Token", () => {
+  test("F3: Jetzt anmelden läuft und endet während des Löschdialogs → stale, Auftrag samt Ergebnis bleibt", async () => {
+    let release: (value: boolean) => void = () => undefined;
+    const { host } = setup(null, opening - 3600, {
+      confirmDelete: (() => new Promise<boolean>((resolve) => { release = resolve; })) as never,
+    } as never);
+    await host.start();
+    const id = await created(host, "900001");
+    const pending = host.invoke("job.delete", { id });
+    await tick();
+    expect((await host.invoke("job.runNow", { id })).ok).toBe(true);
+    await tick();
+    const run = runs[0];
+    if (!run) throw new Error("kein Lauf");
+    run.finish({ phase: "GAVE_UP" });
+    await tick();
+    await tick();
+    release(true);
+    expect(await pending).toEqual({ ok: false, error: { code: "stale" } });
+    expect(host.snapshot().jobs.map((job) => job.id)).toEqual([id]);
+  });
+
+  test("F5: confirmSynthetic ohne vorherige Rückfrage, mit fremdem Token oder nach Änderung → nicht scharf, neue Rückfrage", async () => {
+    const { host, logs } = setup(null, opening - 3600, {}, false);
+    await host.start();
+    const id = await created(host, "900001");
+    const other = await created(host, "900002");
+    const direct = await host.invoke("job.arm", { id, confirmSynthetic: "selbst-erklaert" });
+    expect(direct).toMatchObject({ ok: false, error: { code: "confirm-required" } });
+    expect(logs).toContainEqual({ event: "host.synthetic-confirm-rejected", fields: { job: id } });
+    // Token eines anderen Auftrags gilt nicht.
+    const forOther = await host.invoke("job.arm", { id: other });
+    const otherToken = !forOther.ok && forOther.error.code === "confirm-required" ? forOther.error.token : "";
+    const asked = await host.invoke("job.arm", { id });
+    const token = !asked.ok && asked.error.code === "confirm-required" ? asked.error.token : "";
+    expect(token).not.toBe(otherToken);
+    expect(await host.invoke("job.arm", { id, confirmSynthetic: otherToken })).toMatchObject({ ok: false, error: { code: "confirm-required" } });
+    // Das alte Token ist verbraucht (Einmal-Token), auch das eigene.
+    expect(await host.invoke("job.arm", { id, confirmSynthetic: token })).toMatchObject({ ok: false, error: { code: "confirm-required" } });
+    // Nach einer Änderung gilt das Token der alten Fassung nicht.
+    const again = await host.invoke("job.arm", { id });
+    const stale = !again.ok && again.error.code === "confirm-required" ? again.error.token : "";
+    expect((await host.invoke("job.update", { id, draft: { ...draft("900001"), groups: ["9002"] } })).ok).toBe(true);
+    expect(await host.invoke("job.arm", { id, confirmSynthetic: stale })).toMatchObject({ ok: false, error: { code: "confirm-required" } });
+    expect(host.snapshot().jobs.every((job) => job.phase !== "ARMED")).toBe(true);
+    // Mit dem frischen Token der aktuellen Fassung: scharf.
+    const fresh = await host.invoke("job.arm", { id });
+    const good = !fresh.ok && fresh.error.code === "confirm-required" ? fresh.error.token : "";
+    const armed = await host.invoke("job.arm", { id, confirmSynthetic: good });
+    expect(armed.ok && armed.value.phase).toBe("ARMED");
   });
 });
