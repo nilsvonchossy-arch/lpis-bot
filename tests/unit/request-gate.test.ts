@@ -6,7 +6,9 @@ import type { Logger, PageAdapter, PortError, Result } from "../../src/core/port
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { rowControl } from "../gemeinsam/row-control.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
-import { boundGate, course } from "../gemeinsam/gate.js";
+import { alwaysCurrent, boundGate, course } from "../gemeinsam/gate.js";
+import { OpeningBinding, OpeningRegister } from "../../src/core/engine/opening-binding.js";
+import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { OPEN, until } from "../gemeinsam/frist.js";
 
 /** AC-08 / L3, feste Sollwerte (nie aus der Konfiguration, L3.3). */
@@ -968,4 +970,28 @@ test("LB-40c-A-N8 F5: Budget-Backoff endet an der Frist ohne weiteren Adapterauf
   expect(clock.time).toBe(1001.9);
   expect(attempts).toBe(13);
   expect(log.loads).toHaveLength(12);
+});
+
+describe("LB-34-T1 (PR-57c H2, Mutation P6): Prüffunktion für Belege wirft → fail-closed", () => {
+  test("evidenceUsable wirft → kein LOGGED_OUT, sondern session-suspect, laut protokolliert (Pfad maskiert); nutzbar bleibt Beleg", async () => {
+    const loggedOut: PageSnapshot = { kind: "LOGGED_OUT", evidence: "login-document" };
+    const run = async (evidenceUsable: () => boolean) => {
+      const clock = new JumpClock(1000, 0);
+      const { page } = tab(clock, { load: () => ({ ok: true, value: loggedOut }) });
+      const events: { event: string; data?: unknown }[] = [];
+      const logger: Logger = { log: (event, data) => void events.push({ event, data }) };
+      const register = new OpeningRegister(clock, logger);
+      const binding = new OpeningBinding(register, openingKey(1000, "job"), 1000);
+      binding.fix(1000);
+      const gate = new RequestGate(page, clock, binding, { session: alwaysCurrent, logger, evidenceUsable });
+      return { result: await gate.load(course(), "fire", OPEN), events };
+    };
+    const thrown = await run(() => { throw new Error("Prüfung kaputt MARK-P6 /kdcs/x/y/"); });
+    expect(thrown.result).toEqual({ ok: true, value: { kind: "UNEXPECTED_PAGE", pageClass: "session-suspect" } });
+    expect(thrown.events.map((entry) => entry.event)).toEqual(expect.arrayContaining(["gate.evidence-check-failed", "gate.evidence-deferred"]));
+    // Pfade im Ausnahmetext erreichen das Log nur maskiert (D7, GP46 R4-Rest).
+    expect(JSON.stringify(thrown.events)).not.toContain("/kdcs/x/y/");
+    // Gegenstück: nutzbar → der Beleg bleibt LOGGED_OUT (der Test prüft also die Fehlerbehandlung, nicht eine Dauersperre).
+    expect((await run(() => true)).result).toEqual({ ok: true, value: loggedOut });
+  });
 });
