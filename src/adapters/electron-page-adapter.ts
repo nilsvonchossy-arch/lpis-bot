@@ -140,10 +140,14 @@ export interface SubmitPermitter {
   revokeSubmit(webContentsId: number): void;
 }
 
-/** Klick-Erlaubnis für den Adapter: Netzfilter und Feuerfrist der Bindung (monotone ms, vom Host aus dem Runner). */
+/** Klick-Erlaubnis für den Adapter: Netzfilter und Feuerfrist der Bindung (Engine-Uhr in ms, vom Host aus dem Runner). */
 export interface SubmitPermission {
   readonly permitter: SubmitPermitter;
-  /** Feuerfrist der Bindung in monotonen Millisekunden (gleiche Basis wie der Netzfilter, z. B. `performance.now`). */
+  /**
+   * Feuerfrist der Bindung auf der monotonen Engine-Uhr (`Clock.now`, Sekunden) in Millisekunden, also
+   * Feuerfrist × 1000 (PR-32 C-1, P-009). Nicht `performance.now` und nicht `Date.now`; der Netzfilter rechnet auf
+   * derselben Engine-Uhr.
+   */
   readonly untilMonoMs: () => number;
 }
 
@@ -165,6 +169,8 @@ type CallKind = "load" | "scan" | "click";
 export class ElectronPageAdapter implements PageAdapter {
   private busy = false;
   private didCrash = false;
+  /** Wie oft `crashed` gemeldet wurde; ab dem zweiten Mal hat niemand den Adapter ersetzt (PR-32 B-G3). */
+  private crashReports = 0;
   private nextId = 1;
   private current: PageSnapshot | null = null;
   private currentToken: string | null = null;
@@ -353,9 +359,16 @@ export class ElectronPageAdapter implements PageAdapter {
 
   private watchContents(contents: ElectronTab): void {
     contents.on("render-process-gone", (_event, details) => {
-      if (contents === this.contents) {
+      if (contents === this.contents && !this.didCrash) {
         this.didCrash = true;
         this.logger?.log("adapter.render-process-gone", { reason: details?.reason ?? "" });
+        // PR-32 B-G2: Der Adapter lädt auf diesem Tab nie wieder (Ersatz nur über das Gate, `onCrash`). Deshalb
+        // schließt er das abgestürzte versteckte Fenster selbst, sonst bliebe je Absturz eines offen. Schließen ist
+        // keine Navigation (L1/L3 unberührt).
+        this.disposeTab();
+        void Promise.resolve()
+          .then(() => this.tabs.close(contents))
+          .catch((error: unknown) => this.logger?.log("adapter.tab-close-failed", { error: describeFailure(error) }));
       }
     });
   }
@@ -458,7 +471,7 @@ export class ElectronPageAdapter implements PageAdapter {
     this.busy = true;
     try {
       if (this.didCrash) {
-        return { ok: false, error: { code: "crashed" } };
+        return this.crashed();
       }
       const op = new Operation(this.budgetMs, this.options.timers);
       this.lastOperation = op;
@@ -474,13 +487,29 @@ export class ElectronPageAdapter implements PageAdapter {
     }
   }
 
+  /**
+   * PR-32 B-G3: Nach einem Absturz bleibt der Adapter `crashed`; ersetzt wird er über das Gate (`onCrash` →
+   * `recreatePage`). Wird er trotzdem erneut aufgerufen, fehlt dieser Ersatz: laut melden (einmal), Ergebnis mit
+   * `details: "not-replaced"`, statt still dauerhaft `crashed`.
+   */
+  private crashed(): Result<PageSnapshot> {
+    this.crashReports += 1;
+    if (this.crashReports === 1) {
+      return { ok: false, error: { code: "crashed" } };
+    }
+    if (this.crashReports === 2) {
+      this.logger?.log("adapter.crashed-not-replaced", { reports: this.crashReports });
+    }
+    return { ok: false, error: { code: "crashed", details: "not-replaced" } };
+  }
+
   /** Einstufung nach Phase (OR-40d §1.2), identisch zum Playwright-Adapter; Diagnose erst nach dem Ergebnis. */
   private failure(op: Operation, error: unknown, kind: CallKind): Result<PageSnapshot> {
     const cause = this.didCrash ? "crashed" : error instanceof OperationAborted ? error.cause : op.aborted?.cause ?? "exception";
     const phase = op.phase;
     let result: Result<PageSnapshot>;
     if (cause === "crashed") {
-      result = { ok: false, error: { code: "crashed" } };
+      result = this.crashed();
     } else if (kind === "click") {
       result = phase === "before-admit"
         ? { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }
@@ -496,7 +525,7 @@ export class ElectronPageAdapter implements PageAdapter {
         : verdict.kind === "unclear-start"
           ? { ok: false, error: unclearStart }
           : verdict.kind === "crashed"
-            ? { ok: false, error: { code: "crashed" } }
+            ? this.crashed()
             : { ok: false, error: { code: verdict.kind, details: verdict.details } };
     }
     if (phase !== "before-admit" && cause !== "document-changed") {

@@ -208,3 +208,46 @@ describe("UI-3-H1-N1/N2: Klick-Erlaubnis (OR-POST §2, D-197, D-198)", () => {
     expect(permitter.posts).toBe(1);
   });
 });
+
+describe("UI-3-H1-N3: Absturz und Austausch über onCrash (PR-32 B-G2, B-G3)", () => {
+  test("B-G2: render-process-gone → abgestürztes verstecktes Fenster wird geschlossen, CDP abgemeldet, kein Ersatzfenster, kein Load", async () => {
+    const tabs = electronFakeTabs();
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, undefined, "fake");
+    expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+    const entry = tabs.entries[0]!;
+    entry.crash("oom");
+    entry.crash("oom");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(entry.closed).toBe(1);
+    expect(entry.contents.isDestroyed()).toBe(true);
+    expect(entry.dbg.listenerCount).toBe(0);
+    expect(await adapter.loadAndScan(url, fixtureAdmission)).toEqual({ ok: false, error: { code: "crashed" } });
+    expect(tabs.entries).toHaveLength(1);
+    expect(entry.fake.calls.filter((call) => call === "Page.navigate")).toHaveLength(1);
+  });
+
+  test("B-G2: Absturz mitten im Laden → crashed, Fenster geschlossen, kein Ersatz im selben Adapter", async () => {
+    const tabs = electronFakeTabs();
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, undefined, "fake");
+    tabs.entries[0]!.fake.behave["Page.navigate"] = () => { tabs.entries[0]!.crash(); throw new Error("Target crashed"); };
+    expect(await adapter.loadAndScan(url, fixtureAdmission)).toEqual({ ok: false, error: { code: "crashed" } });
+    await Promise.resolve();
+    expect(tabs.entries[0]!.closed).toBe(1);
+    expect(tabs.entries).toHaveLength(1);
+  });
+
+  test("B-G3: ohne Ersatz (kein onCrash) erneut aufgerufen → laut adapter.crashed-not-replaced (einmal), details not-replaced, kein Load", async () => {
+    const tabs = electronFakeTabs();
+    const events: string[] = [];
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, { log: (event) => events.push(event) }, "fake");
+    expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+    tabs.entries[0]!.crash();
+    expect(await adapter.loadAndScan(url, fixtureAdmission)).toEqual({ ok: false, error: { code: "crashed" } });
+    expect(events).not.toContain("adapter.crashed-not-replaced");
+    expect(await adapter.loadAndScan(url, fixtureAdmission)).toEqual({ ok: false, error: { code: "crashed", details: "not-replaced" } });
+    expect(await adapter.scan()).toEqual({ ok: false, error: { code: "crashed", details: "not-replaced" } });
+    expect(events.filter((event) => event === "adapter.crashed-not-replaced")).toHaveLength(1);
+    expect(tabs.entries[0]!.fake.calls.filter((call) => call === "Page.navigate")).toHaveLength(1);
+  });
+});
