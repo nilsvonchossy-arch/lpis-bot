@@ -257,3 +257,27 @@ describe("PR-28 A1: Transport-Zeitgrenzen aus der zentralen Konfiguration", () =
     expect(() => createElectronTimeTransport(clock, http, { httpTimeoutMs: 3_000, ntpTimeoutMs: 3_000 })).not.toThrow();
   });
 });
+
+describe("LB-INT10 (LB-CLK1, D-207): Restbudget des Aufrufers", () => {
+  test("Restbudget kleiner als die eigene Zeitgrenze → Abbruch nach dem Restbudget", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const sample = h.transport.measureHttpDate(clockProbeFor(course), { budgetMs: 50, reason: "final-sync" });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await sample).toEqual({ ok: false, error: { code: "timeout", details: "http-date" } });
+    expect(h.head.abort).toHaveBeenCalledTimes(1);
+    const ntp = h.transport.measureNtp("127.0.0.1", { budgetMs: 60, reason: "final-sync" });
+    await vi.advanceTimersByTimeAsync(60);
+    expect(await ntp).toEqual({ ok: false, error: { code: "timeout", details: "ntp" } });
+  });
+
+  test("ohne Restbudget → keine Anfrage, laut timeout", async () => {
+    const h = harness();
+    expect(await h.transport.measureHttpDate(clockProbeFor(course), { budgetMs: 0, reason: "measure" }))
+      .toEqual({ ok: false, error: { code: "timeout", details: "http-date-deadline" } });
+    expect(await h.transport.measureNtp("127.0.0.1", { budgetMs: 0, reason: "measure" }))
+      .toEqual({ ok: false, error: { code: "timeout", details: "ntp-deadline" } });
+    expect(h.request).not.toHaveBeenCalled();
+    expect(h.openSocket).not.toHaveBeenCalled();
+  });
+});

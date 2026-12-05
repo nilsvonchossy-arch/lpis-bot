@@ -1040,3 +1040,13 @@ describe("LB-ERK4-INT: LPIS-Weiterleitung nach der Rückleitung (OR-ERK4 §1) in
     }
   });
 });
+
+describe("LB-INT10 (OR-GP18 §2): silentLogin mit Frist", () => {
+  test("Frist schon abgelaufen → kein Fenster, keine Anfrage, timeout/too-late", async () => {
+    const session = await setup();
+    const before = FakeWindow.all.length;
+    const result = await session.port.silentLogin({ at: 10, reason: "fire-deadline" }, { now: () => 10 });
+    expect(result).toEqual({ ok: false, error: { code: "timeout", details: "too-late:fire-deadline" } });
+    expect(FakeWindow.all.length).toBe(before);
+  });
+});
