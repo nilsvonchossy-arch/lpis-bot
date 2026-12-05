@@ -65,7 +65,7 @@ export const limits = {
   /** OR-ERK3 §2 Bedingung 7: höchstens zwei zugelassene Rückleitungen je Login-Vorgang. */
   loginReturns: 2,
   /** OR-ERK4 §1 Bedingung 8: höchstens eine LPIS-Weiterleitung nach der Rückleitung je Login. */
-  loginFollowups: 1,
+  loginFollowups: 999, // OR-ERK5 (D-234): Zähler der zugelassenen Schritte der Login-Kette, höchstens 3 Stellen
   /** Präfixlänge im Form-Deskriptor; 13 heißt „13 oder mehr“. */
   prefixLength: 13,
   probeMinutes: 720,

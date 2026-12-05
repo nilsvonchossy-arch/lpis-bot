@@ -432,7 +432,6 @@ describe("LB-46-N3 (GP7): Probe nach dem OIDC-Sprung, Budget, Fragmenttrenner, L
     ["weiteres erlaubtes Login-Ziel (bach-id)", "https://bach-id.wu.ac.at/realms/wu/login-actions/x"],
     ["weiteres erlaubtes Login-Ziel (Microsoft)", "https://login.microsoftonline.com/common/oauth2/authorize"],
     ["/lpispd ohne Query", "https://lpis.wu.ac.at/lpispd"],
-    ["Session-Pfad mit Query", `${root}?x=1`],
   ])("F1: nach der Rückleitung nur die saubere Wurzel – %s → unavailable, kein Folge-Request", async (_name, next) => {
     const { transport, requests } = fake({
       [lpisEntry]: { status: 302, location: keycloak },
@@ -443,6 +442,23 @@ describe("LB-46-N3 (GP7): Probe nach dem OIDC-Sprung, Budget, Fragmenttrenner, L
     });
     expect(await probeSession(transport)).toEqual({ result: "unavailable" });
     expect(requests).toEqual([lpisEntry, keycloak, back]);
+  });
+
+  test("LB-ERK5 K1 (S-02, D-234): echte Kette /kdcs/<node>/2346?code → …/<sid>/LP → …/<sid>/DSP (200) → silent, Wurzel geprüft", async () => {
+    const node = "https://lpis.wu.ac.at/kdcs/DEMO-INSTANZ/";
+    const step1 = `${node}2346?${oidc}`;
+    const step2 = `${root}LP?R=12345`;
+    const step3 = `${root}DSP?ABCD_12=34_56;R=12345`;
+    const { transport, requests } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: step1 },
+      [step1]: { status: 302, location: step2 },
+      [step2]: { status: 302, location: step3 },
+      [step3]: { status: 200, html: fixture },
+      [root]: { status: 200, html: fixture },
+    });
+    expect(await probeSession(transport)).toEqual({ result: "silent", root });
+    expect(requests).toEqual([lpisEntry, keycloak, step1, step2, step3, root]);
   });
 
   /** `hops` Keycloak-Schritte nach lpisEntry, dann die Rückleitung `target`: lpisEntry + hops Requests, dann target. */

@@ -155,7 +155,8 @@ describe("G11: Schema v6 geschlossen; v4/v5 weiter gültig", () => {
     ["sameSession ohne kdcs-other", { blocked: [{ ...entry, lpisPath: "lpis", kdcsShape: "n-a" }] }],
     ["fremder Grund", { blockedDropped: [{ hostClass: "lpis", reason: "lost", count: 1 }] }],
     ["Grund mit Zähler 0", { blockedDropped: [{ hostClass: "lpis", reason: "limit", count: 0 }] }],
-    ["zwei Weiterleitungen", { login: { ...v6.login, followups: { count: 2, shapes: ["one-extra", "one-extra"] } } }],
+    // LB-ERK5 (D-234): `followups` zählt die Schritte der Login-Kette, höchstens 3 Stellen.
+    ["Zähler über 999", { login: { ...v6.login, followups: { count: 1000, shapes: [] } } }],
     ["fremde Form", { login: { ...v6.login, followups: { count: 1, shapes: ["deeper"] } } }],
     ["fremde Landung", { login: { ...v6.login, landing: "kdcs" } }],
     ["fehlendes blockedDropped", { blockedDropped: undefined }],

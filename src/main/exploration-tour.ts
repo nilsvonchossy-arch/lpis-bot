@@ -3,7 +3,8 @@ import type { ExplorationPage, ProbeResult } from "../shared/exploration.js";
 import { limits, parseStructure, type ExplorationExportV3, type PageStructure } from "../shared/exploration-schema.js";
 import { observeAlert } from "./exploration-anonymizer.js";
 import {
-  canNavigateLogin, getSessionRoot, isOidcErrorReturn, isOidcReturn, lpisEntry, loginLandingRoot, readOnlyUrl,
+  canNavigateLogin, getSessionRoot, isLpisLoginChain, isOidcErrorReturn, isOidcReturn, lpisEntry, loginChainRoot, loginLandingRoot, loginReturnQuery,
+  readOnlyUrl,
 } from "./exploration-policy.js";
 
 export interface ReadRequest {
@@ -15,6 +16,8 @@ export interface ReadRequest {
    * dann trotz strenger Lese-Schranke zu, liest aber nur Status und Location, nie den Inhalt (Grenze 6).
    */
   readonly oidcReturn?: true;
+  /** OR-ERK5 (S-02): nur die Probe, nur für einen Schritt der Login-Kette (`isLpisLoginChain`) nach der Rückleitung. */
+  readonly loginChain?: true;
 }
 
 export interface ReadResponse {
@@ -166,12 +169,30 @@ export async function probeSession(transport: ReadTransport): Promise<SessionPro
     if (!canNavigateLogin(url)) {
       // Gezählt hat eine verweigerte Location schon der Transport (nur Auswahlwerte, nie die Adresse).
       if (from !== keycloakHost) return { result: "unavailable" };
-      if (isOidcErrorReturn(url)) return { result: "manual-required" };
-      if (!isOidcReturn(url)) return { result: "unavailable" };
+      // OR-ERK5 (D-234, S-02): Die echte Rückleitung `/kdcs/<node>/2346?code…` ist ein Schritt der Login-Kette.
+      const chainReturn = !isOidcReturn(url) && isLpisLoginChain(url);
+      if (isOidcErrorReturn(url) || (chainReturn && loginReturnQuery(new URL(url).search) === "oidc-error")) {
+        return { result: "manual-required" };
+      }
+      if (!isOidcReturn(url) && !chainReturn) return { result: "unavailable" };
       budget--;
-      const back = await transport.request({ url, method: "GET", redirect: "manual", oidcReturn: true });
-      const target = locationOf(back, url);
-      const landing = target !== undefined ? getSessionRoot(target) : back.status === 200 ? loginLandingRoot(url) : undefined;
+      const mark: Pick<ReadRequest, "oidcReturn" | "loginChain"> = chainReturn ? { loginChain: true } : { oidcReturn: true };
+      const back = await transport.request({ url, method: "GET", redirect: "manual", ...mark });
+      let target = locationOf(back, url);
+      let landing = target !== undefined ? getSessionRoot(target) : back.status === 200 ? loginLandingRoot(url) : undefined;
+      // OR-ERK5 (D-234, S-02): dieselbe Login-Kette wie im Login-Fenster (`/kdcs/<node>/<sid>/LP?…` → `…/DSP?…`), nur GET
+      // über die Location der Antworten; Landung bei 200 mit Wurzel `/kdcs/<node>/<sid>/`. Budget wie bisher.
+      while (!landing && target !== undefined && budget > 1 && isLpisLoginChain(target)) {
+        budget--;
+        const step = await transport.request({ url: target, method: "GET", redirect: "manual", loginChain: true });
+        const next = locationOf(step, target);
+        if (next === undefined) {
+          landing = step.status === 200 ? loginChainRoot(target) : undefined;
+          break;
+        }
+        landing = getSessionRoot(next);
+        target = next;
+      }
       return landing && budget > 0 ? inspectRoot(transport, landing, true) : { result: "unavailable" };
     }
     const root = getSessionRoot(url);

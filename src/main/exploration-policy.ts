@@ -145,6 +145,66 @@ export function isLpisReturnPath(value: string): ReturnShape | undefined {
   return shape === "session" || shape === "session-no-slash" || shape === "one-extra" ? shape : undefined;
 }
 
+/**
+ * OR-ERK5 (D-234, Entscheidung Nils): Verbotsmuster der Login-Kette als Sicherung (P-002 L2), Schreibweise egal, nach
+ * Dekodierung in Pfad und Query. Ohne `del` allein (träfe harmlose Schlüssel).
+ */
+const loginChainForbidden = /wldel|lvdel|abmeld|austrag|logout/i;
+const loginChainPath = /^\/kdcs\/[A-Za-z0-9_-]{1,64}\//i;
+
+/**
+ * OR-ERK5 (D-234, P-004, einzige Stelle): Schritt der LPIS-Login-Kette (`/kdcs/<node>/2346?code…` → `/kdcs/<node>/<sid>/LP?R=…`
+ * → `/kdcs/<node>/<sid>/DSP?…;R=…`). Host genau `lpis.wu.ac.at`, https, kein Port, kein Benutzerteil, kein Fragment;
+ * Pfad `/kdcs/<node>/…` (`<node>` = `[A-Za-z0-9_-]{1,64}`, Präfix in beliebiger Schreibweise), danach beliebiger Pfad und
+ * beliebige Query (auch `;`); kein Verbotsmuster in Pfad oder Query (nicht dekodierbar → gesperrt). Ob der Login läuft,
+ * der Hauptrahmen des Login-Fensters gemeint ist und die Methode GET ist, prüfen `canNavigateLoginChain` bzw.
+ * `canLoadLoginChain`. Engine, Kurs-Tabs und Lese-Transport nutzen diese Regel nie (dort `getSessionRoot`, streng).
+ */
+export function isLpisLoginChain(value: string): boolean {
+  if (hasRawDotSegment(value)) return false;
+  const url = httpsUrl(value);
+  if (url?.origin !== lpisOrigin || hasFragment(url) || !loginChainPath.test(url.pathname)) return false;
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return false;
+  }
+  if (loginChainForbidden.test(path) || loginChainForbidden.test(url.pathname)) return false;
+  return queryParameters(url.search).every(({ key, value: raw }) => {
+    const decodedKey = decodeQueryPart(key);
+    const decodedValue = decodeQueryPart(raw);
+    return decodedKey !== undefined && decodedValue !== undefined &&
+      !loginChainForbidden.test(decodedKey) && !loginChainForbidden.test(decodedValue);
+  });
+}
+
+/** OR-ERK5 Navigations-Guard: nur solange der Login läuft und nur im Hauptrahmen des Login-Fensters (Methode unbekannt). */
+export function canNavigateLoginChain(value: string, mainFrame: boolean, loginRunning: boolean): boolean {
+  return loginRunning && mainFrame && isLpisLoginChain(value);
+}
+
+/** OR-ERK5 Netzfilter: zusätzlich nur GET-Hauptrahmen; ein POST bleibt gesperrt (gezählt mit `method POST`). */
+export function canLoadLoginChain(value: string, method: string, resourceType: string, loginRunning: boolean): boolean {
+  return loginRunning && method === "GET" && resourceType === "mainFrame" && isLpisLoginChain(value);
+}
+
+/**
+ * OR-ERK5 Landung: Status 200 auf `/kdcs/<node>/<sid>/…` mit mindestens drei Segmenten nach `/kdcs/` → Wurzel
+ * `https://lpis.wu.ac.at/kdcs/<node>/<sid>/` ohne Query (Präfix in der Schreibweise der Adresse). Schritte 1 und 2
+ * der Kette landen nie (302; `/kdcs/<node>/2346` hat nur zwei Segmente). Den frischen Load der Wurzel prüft der
+ * Rundgang streng (`getSessionRoot`); scheitert er, endet er laut (`session-root-failed`).
+ */
+export function loginChainRoot(value: string): string | undefined {
+  if (!isLpisLoginChain(value)) return undefined;
+  const url = new URL(value);
+  // Eine geladene OIDC-Fehlerantwort ist nie eine Landung (OR-ERK3 Bedingung 9 bleibt: laut `oidc-error`).
+  if (loginReturnQuery(url.search) === "oidc-error") return undefined;
+  const segments = url.pathname.slice("/kdcs/".length).split("/").filter((segment) => segment !== "");
+  if (segments.length < 3) return undefined;
+  return `${url.origin}${url.pathname.slice(0, "/kdcs/".length)}${segments[0]}/${segments[1]}/`;
+}
+
 /** OR-ERK4 §1: Form einer zugelassenen LPIS-Weiterleitung nach der Rückleitung. */
 export type PostReturnShape = "one-extra" | "one-extra-slash";
 const postReturnKey = /^[A-Za-z0-9_]{1,32}$/;
@@ -312,7 +372,8 @@ function oidcReturnKind(url: URL): "success" | "error" | undefined {
 export function isLoginOidcError(value: string): boolean {
   const url = httpsUrl(value);
   if (!url || loginReturnQuery(url.search) !== "oidc-error") return false;
-  return isKdcsPath(url) ? isLpisReturnPath(value) !== undefined : oidcReturnKind(url) === "error";
+  // OR-ERK5: auf `/kdcs/` jede Form der Login-Kette (die Fehlerantwort kann auf jedem Kettenschritt ankommen).
+  return isKdcsPath(url) ? isLpisReturnPath(value) !== undefined || isLpisLoginChain(value) : oidcReturnKind(url) === "error";
 }
 
 /** OR-ERK2 Grenze 4: Rückleitung mit `state`/`session_state`/`code`/`iss` (ohne Fehlerschlüssel). */
