@@ -138,7 +138,7 @@ test("echter Einstieg mit window.platzhirsch: Übersicht ohne Entwurfskennzeiche
   const { page, problems } = await openApp({ snapshot, mode: "ok" });
   await expect(page.getByRole("heading", { name: "Aufträge" })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Hauptnavigation" })).toBeVisible();
-  await expect(page.getByText("Entwurf · Demo-Daten")).toHaveCount(0);
+  await expect(page.getByText("Demo-Daten", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/Studienplan: 4 Planpunkte/)).toBeVisible();
   expect((await calls(page)).map((call) => call.type)).toEqual(["app.snapshot"]);
   // Die CSP aus index.html gilt (meta), und die App kommt ohne Lockerung aus.
@@ -205,6 +205,19 @@ test("Studienplan-Import und neuer Auftrag (AC-05): Plan laden, Reihenfolge per 
     type: "job.create", payload: { draft: { sppId: "900101", groups: ["9102", "9101", "9103"], waitlist: "firstChoice", opensAt: null } },
   });
   await expect(page.getByRole("heading", { name: "Aufträge" })).toBeFocused();
+  await page.context().close();
+});
+
+test("Löschen fragt zuerst; „Behalten“ bricht ab, „Ja, löschen“ ruft job.delete", async () => {
+  const { page } = await openApp({ snapshot, mode: "ok" });
+  const draft = card(page, "Demo-Kurs E · Entwurf");
+  await draft.getByRole("button", { name: "Löschen" }).click();
+  expect((await calls(page)).map((call) => call.type)).not.toContain("job.delete");
+  await expect(draft.getByRole("button", { name: "Behalten" })).toBeFocused();
+  await draft.getByRole("button", { name: "Behalten" }).click();
+  await draft.getByRole("button", { name: "Löschen" }).click();
+  await draft.getByRole("button", { name: "Ja, löschen" }).click();
+  expect(await calls(page)).toContainEqual({ type: "job.delete", payload: { id: "demo-draft" } });
   await page.context().close();
 });
 

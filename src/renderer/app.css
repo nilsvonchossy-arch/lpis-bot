@@ -354,8 +354,8 @@ p {
 }
 
 .card {
-  display: grid;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
   padding: var(--space-4) var(--space-5);
@@ -835,11 +835,21 @@ html.platzhirsch-app body {
 
 .history-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: 9rem minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-2) 0;
   border-top: 1px solid var(--line);
+}
+
+.history-row > .badge {
+  justify-self: start;
+}
+
+.history-body,
+.protocol-body {
+  display: grid;
+  min-width: 0;
 }
 
 .history-title {
@@ -855,7 +865,7 @@ html.platzhirsch-app body {
 
 .protocol-row {
   display: grid;
-  grid-template-columns: 6rem 5.5rem minmax(0, 12rem) minmax(0, 1fr);
+  grid-template-columns: 5.5rem minmax(0, 1fr);
   gap: var(--space-3);
   padding: var(--space-2) 0;
   border-top: 1px solid var(--line);
@@ -885,17 +895,46 @@ html.platzhirsch-app body {
     padding-inline: var(--space-5);
   }
 
-  .history-row {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .protocol-row {
-    grid-template-columns: 5.5rem minmax(0, 1fr);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .tab {
     transition: none;
   }
+}
+
+/* Karten: Knöpfe unten bündig; Hauptknöpfe in einer Zeile, leise Knöpfe (Details, Bearbeiten, Löschen) darunter. */
+.card > .card-actions {
+  display: grid;
+  gap: var(--space-1);
+  margin-top: auto;
+  padding-top: var(--space-2);
+}
+
+.card-actions-main,
+.card-actions-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.card-actions-more {
+  gap: var(--space-1);
+  margin-inline-start: calc(-1 * var(--space-2));
+}
+
+/* Leise Knöpfe ohne Rahmen: schmaler Innenabstand, Tippfläche bleibt 40 px hoch. */
+.card-actions-more .button.quiet {
+  padding-inline: var(--space-2);
+}
+
+.card > .card-actions.confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-small);
+  background: var(--danger-soft);
 }

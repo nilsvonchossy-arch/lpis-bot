@@ -201,6 +201,8 @@ const actionLabels: Readonly<Record<CardAction, string>> = {
 function JobCard({ job, actions, onAlarm }: { readonly job: JobView; readonly actions: Actions; readonly onAlarm: (id: string) => void }) {
   const look = phaseLook[job.phase];
   const view = cardView(job);
+  // Löschen in zwei Schritten: erst fragen, dann ausführen (keine Daten ohne Rückfrage weg).
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const invoke = actions.bridge.invoke.bind(actions.bridge);
   const perform: Readonly<Record<CardAction, () => void>> = {
     runNow: () => actions.run(() => invoke("job.runNow", { id: job.id })),
@@ -211,7 +213,7 @@ function JobCard({ job, actions, onAlarm }: { readonly job: JobView; readonly ac
     result: () => actions.go({ name: "result", id: job.id }),
     details: () => onAlarm(job.id),
     edit: () => actions.go({ name: "edit", id: job.id }),
-    remove: () => actions.run(() => invoke("job.delete", { id: job.id })),
+    remove: () => setConfirmRemove(true),
   };
   const kind = (action: CardAction) => action === view.primary ? "primary" : action === "stop" ? "danger"
     : action === "details" || action === "edit" || action === "remove" ? "quiet" : "";
@@ -243,11 +245,28 @@ function JobCard({ job, actions, onAlarm }: { readonly job: JobView; readonly ac
         </p>
       )}
       {view.hints.map((hint) => <p key={hint} className="hint"><span aria-hidden="true">⚠ </span>{t.jobs.hints[hint]}</p>)}
-      <div className="card-actions">
-        {view.actions.map((action) => (
-          <button key={action} type="button" className={`button ${kind(action)}`} onClick={perform[action]}>{actionLabels[action]}</button>
-        ))}
-      </div>
+      {confirmRemove ? (
+        <div className="card-actions confirm" role="group" aria-label={t.jobs.removeConfirm.label}>
+          <span>{t.jobs.removeConfirm.question}</span>
+          <button type="button" className="button danger" onClick={() => actions.run(() => invoke("job.delete", { id: job.id }))}>{t.jobs.removeConfirm.yes}</button>
+          <button type="button" className="button" autoFocus onClick={() => setConfirmRemove(false)}>{t.jobs.removeConfirm.no}</button>
+        </div>
+      ) : (
+        <div className="card-actions">
+          {view.actions.some((action) => kind(action) !== "quiet") && (
+            <div className="card-actions-main">
+              {view.actions.filter((action) => kind(action) !== "quiet").map((action) => (
+                <button key={action} type="button" className={`button ${kind(action)}`} onClick={perform[action]}>{actionLabels[action]}</button>
+              ))}
+            </div>
+          )}
+          <div className="card-actions-more">
+            {view.actions.filter((action) => kind(action) === "quiet").map((action) => (
+              <button key={action} type="button" className="button quiet" onClick={perform[action]}>{actionLabels[action]}</button>
+            ))}
+          </div>
+        </div>
+      )}
     </article>
   );
 }
@@ -471,7 +490,8 @@ function Result({ job, actions, timelines }: {
       {!finished && <p className="muted">{t.result.notFinished}</p>}
       {job.outcome?.lv && <p>{t.jobs.lv(job.outcome.lv)}{job.outcome.position && <> · <strong className="position">{t.jobs.position(job.outcome.position.position, job.outcome.position.total)}</strong></>}</p>}
       {(() => {
-        const notice = cardView(job).notice;
+        // Bei „unklar“ sagt der Kasten unten dasselbe mit der Handlung; eine Aussage genügt (E-033).
+        const notice = job.phase === "UNCLEAR" ? null : cardView(job).notice;
         return notice && <p className={`notice tone-text-${notice.tone}`}>{noticeText(notice.code)}</p>;
       })()}
       {job.outcome?.alert && <LpisText alert={job.outcome.alert} />}
@@ -506,10 +526,12 @@ function History({ snapshot, protocol, actions }: {
             {done.map((job) => (
               <li key={job.id} className="history-row">
                 <StateBadge phase={job.phase} />
-                <span className="history-title">{job.title}</span>
-                <span className="muted history-meta">
-                  {job.opensAt !== null && formatDateTime(job.opensAt)}
-                  {job.outcome?.position && <> · {t.jobs.position(job.outcome.position.position, job.outcome.position.total)}</>}
+                <span className="history-body">
+                  <span className="history-title">{job.title}</span>
+                  <span className="muted history-meta">
+                    {job.opensAt !== null && formatDateTime(job.opensAt)}
+                    {job.outcome?.position && <> · {t.jobs.position(job.outcome.position.position, job.outcome.position.total)}</>}
+                  </span>
                 </span>
                 <button type="button" className="button quiet" onClick={() => actions.go({ name: "result", id: job.id })}>{t.jobs.actions.result}</button>
               </li>
@@ -525,11 +547,16 @@ function History({ snapshot, protocol, actions }: {
             {protocol.map((entry, index) => (
               <li key={`${entry.at}-${index}`} className={`protocol-row level-${entry.level}`}>
                 <span className="timeline-time">{formatTimeSeconds(entry.at)}</span>
-                <span className={`protocol-level tone-text-${entry.level === "alarm" ? "danger" : "neutral"}`}>
-                  {entry.level === "alarm" && <span aria-hidden="true">! </span>}{t.history.levels[entry.level]}
+                <span className="protocol-body">
+                  <span className="protocol-head">
+                    <span className={`protocol-level tone-text-${entry.level === "alarm" ? "danger" : "neutral"}`}>
+                      {entry.level === "alarm" && <span aria-hidden="true">! </span>}{t.history.levels[entry.level]}
+                    </span>
+                    <span className="muted"> · </span>
+                    <span className="protocol-job">{title(entry.jobId)}</span>
+                  </span>
+                  <span className="protocol-text">{noticeText(entry.code)}</span>
                 </span>
-                <span className="protocol-job">{title(entry.jobId)}</span>
-                <span className="protocol-text">{noticeText(entry.code)}</span>
               </li>
             ))}
           </ol>
@@ -653,7 +680,7 @@ export interface AppProps {
   readonly frozen?: boolean;
   /** Vorgabe aus der Adresse (Fotos); sonst gilt die gemerkte Wahl. */
   readonly theme?: ThemeChoice | null;
-  /** Klickdummy: Kennzeichen „Entwurf · Demo-Daten“. */
+  /** Klickdummy: Kennzeichen „Demo-Daten“. */
   readonly draft?: boolean;
   /** Zeitstrahlen je Auftrag; `null`, solange der Host keine liefert. */
   readonly timelines?: Readonly<Record<string, readonly TimelineStep[]>> | null;

@@ -131,8 +131,8 @@ export function appendProtocol(entries: readonly ProtocolEntry[], event: AppEven
 /** Auftrag, für den ein Alarm-Ereignis den Alarm öffnen soll (AC-09/AC-16), sonst `null`. */
 export function alarmTarget(snapshot: AppSnapshot, event: AppEvent): string | null {
   if (event.type !== "notify" || event.notice.level !== "alarm") return null;
-  const id = event.notice.jobId;
-  return id !== undefined && snapshot.jobs.some((job) => job.id === id) ? id : null;
+  const id = event.notice.jobId ?? null;
+  return id !== null && snapshot.jobs.some((job) => job.id === id) ? id : null;
 }
 
 /** Planpunkte, für die es schon einen Auftrag gibt (ein Auftrag je Planpunkt, AC-05); `except` = gerade bearbeitet. */

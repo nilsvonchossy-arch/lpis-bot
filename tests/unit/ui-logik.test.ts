@@ -76,12 +76,12 @@ describe("Zustand aus Ereignissen", () => {
     expect(applyEvent(snapshot, { type: "session.changed", session: { phase: "LOGGED_OUT", since: null } }).session.phase).toBe("LOGGED_OUT");
     const clock = applyEvent(snapshot, { type: "clock.changed", clock: { measuredAt: 1, warnings: [], visible: [], alarm: true }, serverOffset: 0.5 }).clock;
     expect(clock).toMatchObject({ alarm: true, serverOffset: 0.5 });
-    expect(applyEvent(snapshot, { type: "notify", notice: { source: "job", level: "info", code: "x" } })).toBe(snapshot);
+    expect(applyEvent(snapshot, { type: "notify", notice: { source: "job", jobId: null, level: "info", code: "x" } })).toBe(snapshot);
   });
 
   test("Alarm öffnet nur für bekannte Aufträge und nur bei Alarm-Meldungen", async () => {
     const snapshot = await demoSnapshot();
-    const notify = (level: "info" | "alarm", jobId?: string) => ({ type: "notify" as const, notice: { source: "job" as const, level, code: "c", ...(jobId ? { jobId } : {}) } });
+    const notify = (level: "info" | "alarm", jobId: string | null = null) => ({ type: "notify" as const, notice: { source: "job" as const, jobId, level, code: "c" } });
     expect(alarmTarget(snapshot, notify("alarm", "demo-attention"))).toBe("demo-attention");
     expect(alarmTarget(snapshot, notify("info", "demo-attention"))).toBeNull();
     expect(alarmTarget(snapshot, notify("alarm", "fremd"))).toBeNull();
@@ -92,7 +92,7 @@ describe("Zustand aus Ereignissen", () => {
     let entries = appendProtocol([], { type: "job.removed", id: "x" }, 1);
     expect(entries).toEqual([]);
     for (let index = 0; index < protocolLimit + 5; index++) {
-      entries = appendProtocol(entries, { type: "notify", notice: { source: "session", level: "info", code: `c${index}` } }, index);
+      entries = appendProtocol(entries, { type: "notify", notice: { source: "session", jobId: null, level: "info", code: `c${index}` } }, index);
     }
     expect(entries).toHaveLength(protocolLimit);
     expect(entries[0]).toEqual({ at: protocolLimit + 4, jobId: null, level: "info", code: `c${protocolLimit + 4}` });

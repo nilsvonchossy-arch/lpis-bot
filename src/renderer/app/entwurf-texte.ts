@@ -7,7 +7,7 @@
  */
 export const entwurfTexte = {
   brand: "Platzhirsch",
-  draftBadge: "Entwurf · Demo-Daten",
+  draftBadge: "Demo-Daten",
   theme: { label: "Darstellung", system: "System", light: "Hell", dark: "Dunkel" },
   nav: {
     label: "Hauptnavigation", overview: "Übersicht", history: "Verlauf", settings: "Einstellungen",
@@ -70,6 +70,12 @@ export const entwurfTexte = {
     hints: {
       "too-close": "Weniger als 60 Sekunden bis zur Öffnung. Das ist knapp, lieber mehrere Minuten vorher starten.",
       "opening-full": "Diese Öffnung hat schon 5 scharfe Aufträge. Dieser Auftrag kann nicht scharf werden.",
+    },
+    removeConfirm: {
+      label: "Löschen bestätigen",
+      question: "Auftrag wirklich löschen?",
+      yes: "Ja, löschen",
+      no: "Behalten",
     },
     actions: {
       edit: "Bearbeiten",
