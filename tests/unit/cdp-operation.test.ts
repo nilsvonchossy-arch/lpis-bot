@@ -155,6 +155,12 @@ const faults: readonly [string, (fake: FakeCdp, index: number) => void, Result<P
       fake.behave["Page.navigate"] = (params, self) => { const result = self.standard("Page.navigate", params); setTimeout(() => self.emit("Inspector.detached", {}), 10); return result; };
     }
   }, io("closed"), true],
+  ["fremdes Dokument übernimmt vor dem eigenen Ladeereignis", (fake, i) => {
+    if (i === 0) {
+      fake.autoLoad = false;
+      fake.behave["Page.navigate"] = (params, self) => { const result = self.standard("Page.navigate", params); setTimeout(() => { self.commit(url); self.loaded(); }, 10); return result; };
+    }
+  }, io("document-changed"), false],
   ["Absturz nach dem Absenden", (fake, i) => {
     if (i === 0) fake.behave["Page.navigate"] = (_params, self) => { self.emit("Inspector.targetCrashed", {}); return hang(); };
   }, { ok: false, error: { code: "crashed" } }, true],

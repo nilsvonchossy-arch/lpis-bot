@@ -356,6 +356,13 @@ export class CdpTab {
     }
     const document = { frameId: response.frameId, loaderId: response.loaderId };
     op.phase = "answered";
+    // Ab der Antwort: Übernimmt ein anderes Dokument den Hauptframe, bevor das eigene geladen ist, ist das eigene verloren
+    // (Selbst-Navigation, Chromium meldet dann kein DOMContentLoaded mehr; Vertragstest „Dokumentwechsel“).
+    this.hook(op, (event) => {
+      if (event.kind === "switched" && event.loaderId !== null && event.loaderId !== document.loaderId && !this.loaded.has(document.loaderId)) {
+        op.abort("document-changed", "loader-before-load");
+      }
+    });
     await op.race(loadedNow(document.loaderId));
     op.phase = "loaded";
     return { kind: "loaded", document };
