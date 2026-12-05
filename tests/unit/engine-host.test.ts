@@ -33,7 +33,7 @@ const draft = (sppId: string, opensAt: number | null = opening) => ({ sppId, gro
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 function setup(stored: readonly StoredJob[] | null = null, start = opening - 3600,
-  mode: { env?: Record<string, string>; lpisBaseUrl?: string; createScheduler?: never; openLogin?: never; loadPlan?: never } = {}) {
+  mode: { env?: Record<string, string>; lpisBaseUrl?: string; createScheduler?: never; openLogin?: never; loadPlan?: never; alarms?: never } = {}) {
   const clock = new FakeClock(start);
   const events: AppEvent[] = [];
   const logs: { event: string; fields: unknown }[] = [];
@@ -247,6 +247,28 @@ describe("Engine-Ereignisse", () => {
     expect(events).toContainEqual({ type: "job.finished", result: { jobId: id, outcome: "WAITLISTED", lv: "9001", alert: "Demo-Text", position: { position: 3, total: 14 }, clockWarnings: [] } });
     expect(history).toMatchObject([{ jobId: id, outcome: "WAITLISTED", position: { position: 3, total: 14 }, alert: "Demo-Text" }]);
     expect(host.snapshot().jobs[0]?.outcome).toEqual({ outcome: "WAITLISTED", lv: "9001", position: { position: 3, total: 14 }, alert: "Demo-Text" });
+  });
+
+  test("PR-44 M2: GAVE_UP trägt den Grund (Platzantwort nur ohne erklärende Meldung), gespeichert; neuer Lauf verwirft den alten Grund", async () => {
+    const { host, clock, writes } = setup();
+    const id = await created(host, "900001");
+    await host.invoke("job.arm", { id });
+    clock.advanceTo(startAt);
+    await tick();
+    await tick();
+    const run = runs[0];
+    if (!run) throw new Error("kein Lauf");
+    const gaveUp: EngineNotice = { kind: "job-finished", jobId: id, outcome: "GAVE_UP", lv: null, alert: null, clockWarnings: [] };
+    run.deps.sink?.report({ kind: "notify", source: "job", jobId: id, level: "alarm", code: "job.recovery-deadline" });
+    run.deps.sink?.report({ kind: "notify", source: "job", jobId: id, level: "result", code: "job.outcome.GAVE_UP" });
+    run.deps.sink?.report(gaveUp);
+    expect(host.snapshot().jobs[0]?.outcome).toMatchObject({ outcome: "GAVE_UP", endReason: "recovery-deadline" });
+    await host.persist();
+    expect(writes.at(-1)?.jobs[0]?.outcome).toMatchObject({ endReason: "recovery-deadline" });
+    // Nur Info-Meldungen (Feuer-Schleife bis zur Frist): echte Platzantwort.
+    run.deps.sink?.report({ kind: "notify", source: "job", jobId: id, level: "info", code: "job.network-warning" });
+    run.deps.sink?.report(gaveUp);
+    expect(host.snapshot().jobs[0]?.outcome).toMatchObject({ endReason: "no-place" });
   });
 
   test("unbekanntes Ergebnis wird UNCLEAR mit Alarm (L5, AC-09); ein werfender Empfänger stört die Engine nicht", async () => {
@@ -479,5 +501,20 @@ describe("Aufwachen aus dem Standby (D-177)", () => {
     await tick();
     await tick();
     expect(runs.map(({ spec }) => spec.id)).toEqual([id]);
+  });
+});
+
+describe("UI-5b: Alarm-Befehle der Oberfläche", () => {
+  test("alarm.acknowledge und alarm.test gehen an den Alarm-Treiber; ohne Treiber `unavailable`", async () => {
+    const calls: unknown[] = [];
+    const alarms = { acknowledge: (jobId: string | null) => calls.push(["ack", jobId]), test: () => calls.push(["test"]) };
+    const { host } = setup(null, opening - 3600, { alarms: alarms as never });
+    await expect(host.invoke("alarm.acknowledge", { jobId: "job-1" })).resolves.toEqual({ ok: true, value: {} });
+    await expect(host.invoke("alarm.acknowledge", { jobId: null })).resolves.toEqual({ ok: true, value: {} });
+    await expect(host.invoke("alarm.test", {})).resolves.toEqual({ ok: true, value: {} });
+    expect(calls).toEqual([["ack", "job-1"], ["ack", null], ["test"]]);
+    const bare = setup();
+    await expect(bare.host.invoke("alarm.test", {})).resolves.toEqual({ ok: false, error: { code: "unavailable" } });
+    await expect(bare.host.invoke("alarm.acknowledge", { jobId: null })).resolves.toEqual({ ok: false, error: { code: "unavailable" } });
   });
 });

@@ -16,6 +16,7 @@ import type { AttentionReason, JobOutcome, JobPhase } from "../core/engine/job-m
 import { sessionBaseOf } from "../core/lpis/session-path.js";
 import type { Logger, Result } from "../core/ports.js";
 import { guards } from "../shared/ipc-contract.js";
+import type { EndReason } from "../shared/app-bridge.js";
 
 export const storeFiles = { jobs: "auftraege.json", settings: "einstellungen.json", history: "verlauf.jsonl" } as const;
 
@@ -42,6 +43,8 @@ export interface StoredJob {
     readonly lv: string | null;
     readonly position: { readonly position: number; readonly total: number } | null;
     readonly alert: string | null;
+    /** PR-44 M2: geschlossener Grund eines GAVE_UP (fehlt in älteren Dateien). */
+    readonly endReason?: EndReason | null;
   } | null;
 }
 
@@ -69,13 +72,16 @@ export interface HistoryEntry {
   readonly alert: string | null;
 }
 
-const { shape, list, nullable, oneOf, id, lv, shortText, boolean, duration, phase, outcome, attentionReason, position } = guards;
+const { shape, list, nullable, oneOf, id, lv, shortText, boolean, duration, phase, outcome, attentionReason, position, endReason } = guards;
 
 const storedJob = shape({
   id, sppId: id, title: shortText, groups: list(lv), waitlist: oneOf("firstChoice", "none"), opensAt: nullable(duration),
   opensAtSource: nullable(oneOf("page", "manual")), armedAt: nullable(duration), phase, immediate: boolean,
   attention: nullable(shape({ reason: attentionReason, details: nullable(id) })),
-  outcome: nullable(shape({ outcome, lv: nullable(lv), position: nullable(position), alert: nullable(shortText) })),
+  outcome: nullable(shape(
+    { outcome, lv: nullable(lv), position: nullable(position), alert: nullable(shortText) },
+    { endReason: nullable(endReason) },
+  )),
 });
 export const isJobsFile = shape({ jobs: list(storedJob) });
 export const isSettings = shape({

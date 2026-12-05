@@ -43,6 +43,8 @@ function stressed(job: JobView, index: number): JobView {
 export interface ZusatzOptions {
   readonly scenario?: DemoScenario;
   readonly stress?: boolean;
+  /** Start ohne geladenen Studienplan (Studienplan-Import im Foto). */
+  readonly noPlan?: boolean;
 }
 
 /** Legt die Zusätze über die Demo-Bridge; Befehle gehen unverändert an sie durch. */
@@ -51,6 +53,9 @@ export function createEntwurfBridge(options: ZusatzOptions = {}): AppBridge {
   const extra = options.scenario === "leer" ? [] : [networkJob];
   const adjust = (snapshot: AppSnapshot): AppSnapshot => {
     const jobs = [...snapshot.jobs, ...extra];
+    if (options.noPlan) {
+      return { ...snapshot, jobs, plan: null };
+    }
     if (!options.stress) {
       return { ...snapshot, jobs };
     }
