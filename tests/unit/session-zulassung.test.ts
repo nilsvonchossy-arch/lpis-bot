@@ -153,7 +153,9 @@ describe("LB-34-AUDIT-N3 (OR-SESSION §4): Lease, Grund, transaktionale Erneueru
     const recovering = manager.ensure("job-a", far(1200), clock, evidence(epoch));
     await flush();
     expect(control.calls).toHaveLength(2);
-    expect(control.calls[1]!.signal).toBeUndefined();
+    // D-274: auch der Login nach Beleg läuft mit Lease (Signal bis zum Host); AC-11 unverändert sofort.
+    expect(control.calls[1]!.signal).toBeInstanceOf(AbortSignal);
+    expect(control.calls[1]!.signal!.aborted).toBe(false);
     control.calls[1]!.finish(ok(2, clock.now()));
     expect(await recovering).toEqual({ ok: true, value: base(2) });
   });
@@ -556,7 +558,9 @@ async function scenario(seed: number, documents = false) {
       const origin = bases.get(current);
       // (b): keine Epoche aus einer abgebrochenen oder abgelaufenen Lease; planmäßig nie über einen fremden Fensterbeginn.
       if (origin?.planned === true) {
-        if (origin.aborted || origin.end === null || origin.end > origin.notAfter) violations.push(`(b) Pfad aus Lease ${origin.id} übernommen (abgebrochen ${origin.aborted}, Ende ${origin.end}, Frist ${origin.notAfter})`);
+        // Frist-Teil nur planmäßig: Der Login nach Beleg darf nach der Port-Frist übernommen werden (D4, AC-11), seine
+        // Lease endet erst an der fremden Grenze (D-274); Abbruch und Fensterbeginn gelten für beide.
+        if (origin.aborted || origin.end === null || (origin.reason === "planned" && origin.end > origin.notAfter)) violations.push(`(b) Pfad aus Lease ${origin.id} übernommen (abgebrochen ${origin.aborted}, Ende ${origin.end}, Frist ${origin.notAfter})`);
         for (const window of windows) {
           if (window.job !== origin.owner && window.enter > origin.start && window.enter < now) violations.push(`(b) Lease ${origin.id} nach Fensterbeginn ${window.job} übernommen`);
         }
@@ -566,7 +570,7 @@ async function scenario(seed: number, documents = false) {
   }
 
   for (const call of calls) {
-    // (a): kein planmäßiges Login-Intervall schneidet ein fremdes Schutzfenster.
+    // (a): kein Login-Intervall mit Lease (planmäßig und, seit D-274, nach Beleg) schneidet ein fremdes Schutzfenster.
     if (call.planned) {
       const end = call.end ?? Number.POSITIVE_INFINITY;
       for (const window of windows) {
@@ -585,7 +589,8 @@ async function scenario(seed: number, documents = false) {
       violations.push(`(B8) Aufruf ${call.id} logout-observed ohne positives Dokument der Epoche ${call.evidenceEpoch}`);
     }
     if (call.reason === "initial" && call.everLoggedIn) violations.push(`(c) Aufruf ${call.id} initial nach früherer Session`);
-    if ((call.reason === "planned") !== call.planned) violations.push(`(c) Aufruf ${call.id}: Grund ${call.reason}, Lease ${call.planned}`);
+    // D-274 (GP48 F1): jeder Maschinen-Login außer `initial` läuft mit Lease, auch der nach Beleg; `user-visible` ohne.
+    if ((call.reason === "planned" || call.reason === "logout-observed") !== call.planned) violations.push(`(c) Aufruf ${call.id}: Grund ${call.reason}, Lease ${call.planned}`);
   }
   return { violations, calls };
 }
@@ -623,4 +628,59 @@ describe("B8 (OR-SESSION-C): S8 mit eingeordneten Antworten inkl. Pfadabweichung
     expect(failures.slice(0, 20)).toEqual([]);
     expect(observed).toBeGreaterThan(50);
   }, 120_000);
+});
+
+describe("LB-34-AUDIT-N13 (D-274, GP48 F1): jeder Maschinen-Login nach Beleg nur mit Lease", () => {
+  const microtasks = async (count: number) => { for (let n = 0; n < count; n++) await Promise.resolve(); };
+
+  test("GP48-Ablauf: B nimmt den Beleg an, danach betritt A sein Fenster vor dem Port-Start → kein Login im Fenster", async () => {
+    const { manager, clock, control, events } = await loggedInManager();
+    const epoch = manager.epoch;
+    const recovering = manager.ensure("job-b", far(1200), clock, evidence(epoch));
+    // Beleg angenommen (Epoche entwertet, Login eingeplant), Port noch nicht gestartet.
+    expect(manager.current.phase).toBe("LOGGING_IN");
+    expect(control.calls).toHaveLength(1);
+    manager.enterProtection("job-a", clock.now());
+    await flush();
+    expect(control.calls).toHaveLength(1);
+    expect(await settled(recovering)).toMatchObject({ ok: false });
+    expect(events.map((entry) => entry.event)).toEqual(expect.arrayContaining(["session.scheduled-renewal-aborted"]));
+  });
+
+  test("Fenster ohne enterProtection (nur als Sperre eingetragen, Uhr springt hinein) zwischen Annahme und Start → kein Port-Start", async () => {
+    const { manager, clock, control, events } = await loggedInManager();
+    const recovering = manager.ensure("job-b", far(1200), clock, evidence(manager.epoch));
+    // Eine aktive Sperre, die keine Lease abbricht (Beginn hinter dem Lease-Ende wäre angekündigt; hier: Uhr springt hinein).
+    manager.protectRenewalFrom(clock.now() + 1e6, "job-a");
+    clock.set(clock.now() + 1e6);
+    await flush();
+    expect(control.calls).toHaveLength(1);
+    expect(await settled(recovering)).toMatchObject({ ok: false });
+    // Die Ankündigung bricht die Lease (Ende an der fremden Grenze) schon synchron ab; die Prüfung direkt vor dem Port
+    // ist die zweite Sicherung.
+    expect(events.some((entry) => entry.event === "session.scheduled-renewal-aborted" || entry.event === "session.login-cancelled")).toBe(true);
+  });
+
+  test("Eigenschaft: Fenstereintritt an zufälliger Mikrotask-/await-Lage zwischen Annahme und Start (bzw. kurz danach) → kein Port-Start nach dem Eintritt; ein schon gestarteter Login wird abgebrochen und nie übernommen", async () => {
+    const failures: string[] = [];
+    for (let delay = 0; delay <= 12; delay++) {
+      const { manager, clock, control } = await loggedInManager();
+      const epoch = manager.epoch;
+      const recovering = manager.ensure("job-b", far(1200), clock, evidence(epoch));
+      await microtasks(delay);
+      const startedBefore = control.calls.length - 1;
+      manager.enterProtection("job-a", clock.now());
+      await flush();
+      const started = control.calls.length - 1;
+      if (started > startedBefore) failures.push(`Lage ${delay}: Port nach dem Fenstereintritt gestartet`);
+      if (startedBefore === 1) {
+        if (control.calls[1]!.signal?.aborted !== true) failures.push(`Lage ${delay}: gestarteter Login nicht abgebrochen`);
+        control.calls[1]!.finish(ok(2, clock.now()));
+        await flush();
+      }
+      await settled(recovering);
+      if (manager.current.baseUrl === base(2)) failures.push(`Lage ${delay}: Ergebnis aus dem Fenster übernommen`);
+    }
+    expect(failures).toEqual([]);
+  });
 });

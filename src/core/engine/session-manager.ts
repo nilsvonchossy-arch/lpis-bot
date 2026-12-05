@@ -200,11 +200,15 @@ export class SessionManager {
    * §3.2: Lease [now, now + loginMaxDuration] nur, wenn sie ganz frei ist: kein fremdes Fenster aktiv und keines beginnt
    * vor ihrem Ende; auch die eigene Frist `deadline` muss sie fassen. Sonst `null` (verschieben, nichts entwerten, Log).
    */
-  private takeLease(jobId: string, kind: string, deadline: Deadline, now: number): Lease | null {
-    if (this.lease !== null) return null;
-    const end = now + engineConfig.loginMaxDuration;
-    const boundary = Math.min(deadline.at, this.foreignBoundary(jobId));
-    if (!(boundary >= end)) {
+  private takeLease(jobId: string, kind: string, deadline: Deadline | null, now: number): Lease | null {
+    // D-274: Ein abgebrochener Vorgänger (z. B. durch die Abmeldung beendete planmäßige Erneuerung) blockiert nur einen
+    // planmäßigen Start; der Login nach Beleg nimmt eine neue Lease (dessen Abwicklung prüft `this.lease === lease`).
+    if (this.lease !== null && (deadline !== null || this.lease.aborted === null)) return null;
+    const boundary = Math.min(deadline?.at ?? Number.POSITIVE_INFINITY, this.foreignBoundary(jobId));
+    // Start nur mit loginMaxDuration Platz vor der Grenze. Planmäßig endet die Lease danach hart; nach Beleg (ohne eigene
+    // Frist, D-274) endet sie an der frühesten fremden Grenze, damit die AC-11-Erholung ihre Port-Frist behält.
+    const end = deadline === null ? boundary : now + engineConfig.loginMaxDuration;
+    if (!(boundary >= now + engineConfig.loginMaxDuration)) {
       this.logger?.log("session.scheduled-renewal-deferred", { job: jobId, kind, deadline: boundary, budget: boundary - now });
       return null;
     }
@@ -238,6 +242,11 @@ export class SessionManager {
     });
     return Promise.resolve()
       .then((): Promise<Result<SessionStatus>> => {
+        // D-274: letzte Prüfung synchron unmittelbar vor dem Port-Aufruf (kein await dazwischen): Ist inzwischen ein
+        // fremdes Fenster aktiv, endet die Lease hier, auch wenn es ohne enterProtection eingetragen wurde.
+        if (lease !== null && lease.aborted === null && this.foreignBoundary(lease.owner) <= clock.now()) {
+          this.abortLease(lease, "protection-active", undefined);
+        }
         if (lease !== null && lease.aborted !== null) {
           // Eine Schutzgrenze zwischen Zulassung und Port-Start bricht vor dem Start ab (kein Fenster, keine Anfrage, L3).
           this.logger?.log("session.login-cancelled", { job: lease.owner, cause: lease.aborted });
@@ -428,8 +437,12 @@ export class SessionManager {
         this.logger?.log("session.rebase-without-session", { job: jobId, phase: this.state.phase });
         return Promise.resolve({ ok: false, error: { code: "unavailable", details: "no-session" } });
       }
-      if (reason === "planned") {
-        const lease = this.takeLease(jobId, "login", notAfter, clock.now());
+      // D-274 (GP48 F1): Jeder Maschinen-Login nimmt eine Lease, auch der nach Beleg. Für `logout-observed` zählt nur die
+      // früheste fremde Grenze (nicht die eigene, oft kurze Frist: AC-11); `enterProtection` bricht sie synchron ab, bis
+      // zum Host als AbortSignal. `initial` bleibt ohne Lease: Es gibt noch keine Session, die ein Fenster schützen könnte.
+      // `user-visible` unverändert (OR-SESSION-F).
+      if (reason === "planned" || reason === "logout-observed") {
+        const lease = this.takeLease(jobId, reason === "planned" ? "login" : "evidence-login", reason === "planned" ? notAfter : null, clock.now());
         if (lease === null) {
           return Promise.resolve({ ok: false, error: { code: "unavailable", details: "login-deferred" } });
         }
@@ -600,7 +613,8 @@ export class SessionManager {
     }
     const participants = [...this.waiters.values()].flat().sort((left, right) => right.notAfter.at - left.notAfter.at);
     const active = participants.find(({ notAfter, clock }) => !expired(notAfter, clock.now()));
-    const allowed = why !== null && (why.reason !== "planned" || (lease !== null && active !== undefined && this.leaseValid(lease, active.clock.now())));
+    const leased = why !== null && (why.reason === "planned" || why.reason === "logout-observed");
+    const allowed = why !== null && (!leased || (lease !== null && active !== undefined && this.leaseValid(lease, active.clock.now())));
     const limit = active === undefined ? null
       : lease === null ? active.notAfter : earlier(active.notAfter, deadlineAt(lease.end, "session-renewal"));
     if (!allowed || active === undefined || limit === null || expired(limit, active.clock.now())) {
