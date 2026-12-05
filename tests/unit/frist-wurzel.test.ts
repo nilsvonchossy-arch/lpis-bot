@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { parseSync } from "vite";
-import type { MeasuredSync } from "../../src/core/clock/clock-service.js";
+import type { ClockService, MeasuredSync } from "../../src/core/clock/clock-service.js";
 import type { JobClock } from "../../src/core/engine/job-runner.js";
 import type { RequestGate } from "../../src/core/engine/request-gate.js";
 import { sharedClock } from "../../src/core/engine/scheduler.js";
@@ -50,9 +50,15 @@ export function typePflichtD1(session: SessionManager, page: PageAdapter, jobClo
   void session.ensure("job-1", frist, clock);
   // @ts-expect-error Uhrmessung (Aufruferseite) ohne Frist
   void jobClock.measure();
+  // @ts-expect-error PR-43 A1: Uhrmessung mit Zahl statt Frist-Wert (keine Zahl-Überladung mehr)
   void jobClock.measure(frist.at);
+  void jobClock.measure(frist);
   // @ts-expect-error Beitritt im Scheduler ohne Frist
   void sharedClock(jobClock, clock).measure();
+  // @ts-expect-error PR-43 A1: Beitritt im Scheduler mit Zahl statt Frist-Wert
+  void sharedClock(jobClock, clock).measure(frist.at);
+  // @ts-expect-error PR-43 A1: Scheduler-Beitritt ohne Uhr (die Uhr ist Pflicht, sonst keine Annahmeprüfung)
+  void sharedClock(jobClock);
   // @ts-expect-error aktuelle Uhrmessung ohne Frist
   void jobClock.current();
   void jobClock.current(frist);
@@ -70,6 +76,24 @@ export function typePflichtD1(session: SessionManager, page: PageAdapter, jobClo
   // @ts-expect-error Gate-Lesen ohne Frist
   void gate.observe();
   void gate.load(course(), "prep", frist);
+}
+
+/**
+ * PR-43 A1: Auch der Uhrdienst selbst hat keine Zahl-Überladung und keine stille unendliche Frist mehr. Belegt durch
+ * `tsc --noEmit`; die Funktion läuft nie.
+ */
+export function typePflichtA1(service: ClockService, signal: AbortSignal): void {
+  const frist = deadlineAt(1, "measure");
+  // @ts-expect-error Uhrdienst-Messung ohne Frist
+  void service.measure();
+  // @ts-expect-error Uhrdienst-Messung mit Zahl statt Frist-Wert
+  void service.measure(1);
+  void service.measure(frist, signal);
+  // @ts-expect-error aktuelle Messung ohne Frist (früher Standardwert „unendlich“)
+  void service.current();
+  // @ts-expect-error aktuelle Messung nur mit Stopp-Signal (frühere Überladung)
+  void service.current(signal);
+  void service.current(frist, signal);
 }
 
 /** Pflichtzahl der Argumente blockierender Aufrufe im Kern (Fristargument eingeschlossen). */
@@ -207,11 +231,11 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe("D6 (I1a): Beitritt im Scheduler mit eigener Frist, Annahme gegen clock.now()", () => {
   test("Beitritt mit späterer Frist, laufende Messung überzieht beide Fristen → eigene Frist greift beim Annehmen (last, truncated)", async () => {
     const h = sharedHarness();
-    void h.shared.measure(Infinity);
+    void h.shared.measure(deadlineAt(Infinity, "measure"));
     h.pending[0]!(sync(7.5, 100));
     await flush();
-    void h.shared.measure(110);
-    const joiner = h.shared.measure(120);
+    void h.shared.measure(deadlineAt(110, "measure"));
+    const joiner = h.shared.measure(deadlineAt(120, "measure"));
     h.time.now = 135;
     h.pending[1]!(sync(9.9, 135));
     expect(await joiner).toMatchObject({ offset: 7.5, truncated: true, fallback: "last" });
@@ -220,11 +244,11 @@ describe("D6 (I1a): Beitritt im Scheduler mit eigener Frist, Annahme gegen clock
 
   test("Fake-Uhr springt über die frühere eigene Frist, Wecker feuert nicht rechtzeitig → Ergebnis trotzdem verworfen", async () => {
     const h = sharedHarness();
-    void h.shared.measure(Infinity);
+    void h.shared.measure(deadlineAt(Infinity, "measure"));
     h.pending[0]!(sync(7.5, 100));
     await flush();
-    void h.shared.measure(200);
-    const joiner = h.shared.measure(112);
+    void h.shared.measure(deadlineAt(200, "measure"));
+    const joiner = h.shared.measure(deadlineAt(112, "measure"));
     expect(h.sleepers.map(({ at }) => at)).toEqual([112]);
     h.time.now = 115;
     h.pending[1]!(sync(9.9, 115));
@@ -233,11 +257,11 @@ describe("D6 (I1a): Beitritt im Scheduler mit eigener Frist, Annahme gegen clock
 
   test("rechtzeitig angenommen bleibt angenommen (keine Verschlechterung)", async () => {
     const h = sharedHarness();
-    void h.shared.measure(Infinity);
+    void h.shared.measure(deadlineAt(Infinity, "measure"));
     h.pending[0]!(sync(7.5, 100));
     await flush();
-    void h.shared.measure(130);
-    const joiner = h.shared.measure(120);
+    void h.shared.measure(deadlineAt(130, "measure"));
+    const joiner = h.shared.measure(deadlineAt(120, "measure"));
     h.time.now = 118;
     h.pending[1]!(sync(9.9, 118));
     expect(await joiner).toMatchObject({ offset: 9.9 });

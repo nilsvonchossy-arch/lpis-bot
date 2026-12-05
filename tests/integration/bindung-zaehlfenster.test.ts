@@ -11,12 +11,14 @@ import { Scheduler } from "../../src/core/engine/scheduler.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ButtonAction, PageSnapshot } from "../../src/core/lpis/model.js";
 import { exactInstant, pageOpening } from "../../src/core/lpis/opening.js";
-import type { EngineNotice, Logger, PageAdapter, Result, SessionPort, TimeTransport } from "../../src/core/ports.js";
+import { deadlineAt, type EngineNotice, type Logger, type PageAdapter, type Result, type SessionPort, type TimeTransport } from "../../src/core/ports.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
 import { boundGate } from "../gemeinsam/gate.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { rowControl } from "../gemeinsam/row-control.js";
 import { OPEN_LIMIT, OPEN, ANY_TIME } from "../gemeinsam/frist.js";
+/** PR-43 A1: Messung ohne Grenze nur ausdrücklich (vorher implizit über den Standardwert). */
+const openDeadline = deadlineAt(Number.POSITIVE_INFINITY, "measure");
 
 /**
  * LB-51 (OR-N3 §3): Bindung und Zählfenster im echten Ablauf (Scheduler + JobRunner + RequestGate). Die Tests benutzen
@@ -119,10 +121,10 @@ describe("LB-51 Z1 (F1): später erster Anker, vorgezogener Adapterstart", () =>
           measuring();
           await aNavigated;
         }
-        measured ??= env.clockService.measure();
+        measured ??= env.clockService.measure(openDeadline);
         return measured;
       },
-      current: () => env.clockService.current(),
+      current: () => env.clockService.current(openDeadline),
       fireAt: (opening, sync, url) => env.clockService.fireAt(opening, sync, url),
       waitPrecisely: (deadline) => env.clockService.waitPrecisely(deadline),
     };
@@ -172,10 +174,10 @@ function cachedClock(env: ReturnType<typeof environment>, before?: () => Promise
     measure: async () => {
       await before?.();
       // `shift`: Uhrsprung der Messung gegenüber der Bindungsschätzung (Offset größer → Öffnung früher auf der Engine-Uhr).
-      measured ??= env.clockService.measure().then((sync) => ({ ...sync, offset: sync.offset + shift }));
+      measured ??= env.clockService.measure(openDeadline).then((sync) => ({ ...sync, offset: sync.offset + shift }));
       return measured;
     },
-    current: () => env.clockService.current(),
+    current: () => env.clockService.current(openDeadline),
     fireAt: (opening, sync, url) => env.clockService.fireAt(opening, sync, url),
     waitPrecisely: (deadline) => env.clockService.waitPrecisely(deadline),
   };

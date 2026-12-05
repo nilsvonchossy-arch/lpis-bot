@@ -7,7 +7,7 @@ import { runFireLoop, type FireReport } from "../../src/core/engine/fire-loop.js
 import { courseUrl, outcomeOf, runJob, type JobClock, type JobSpec } from "../../src/core/engine/job-runner.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ButtonAction, ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
-import type { Deadline, EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, TimeTransport } from "../../src/core/ports.js";
+import { deadlineAt, type Deadline, type EngineNotice, type PageAdapter, type Result, type SessionPort, type SessionStatus, type TimeTransport } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
 import { rowControl } from "../gemeinsam/row-control.js";
@@ -16,6 +16,8 @@ import type { Classification } from "../../src/core/lpis/classify.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
 import { boundGate, course } from "../gemeinsam/gate.js";
 import { OPEN, ANY_TIME } from "../gemeinsam/frist.js";
+/** PR-43 A1: Messung ohne Grenze nur ausdrücklich (vorher implizit über den Standardwert). */
+const openDeadline = deadlineAt(Number.POSITIVE_INFINITY, "measure");
 
 const site = "https://lpis.fake.test";
 const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
@@ -1075,8 +1077,8 @@ describe("LB-40c-A-N3 (GP17 F3-Rest, PR-28 G4/G5): Feuerfrist vor jedem Login-Ei
   function lateWake(env: ReturnType<typeof setup>, during: () => Promise<void>) {
     const inner = env.clockService;
     return {
-      measure: (deadline?: number) => inner.measure(deadline),
-      current: () => inner.current(),
+      measure: (deadline: Deadline) => inner.measure(deadline),
+      current: () => inner.current(openDeadline),
       fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
       waitPrecisely: async (deadline: number) => {
         const late = await inner.waitPrecisely(deadline);
@@ -1172,11 +1174,11 @@ describe("PR-35 G-2/G-3 (LB-40c-A-N4-G): Messfrist ab FINAL_SYNC, Rückfallart i
     const calls: { deadline: number; now: number }[] = [];
     const inner = env.clockService;
     const clockService = {
-      measure: (deadline?: number) => {
-        if (deadline !== undefined && Number.isFinite(deadline)) calls.push({ deadline, now: env.clock.time });
+      measure: (deadline: Deadline) => {
+        if (Number.isFinite(deadline.at)) calls.push({ deadline: deadline.at, now: env.clock.time });
         return inner.measure(deadline);
       },
-      current: () => inner.current(),
+      current: () => inner.current(openDeadline),
       fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
       waitPrecisely: (deadline: number) => inner.waitPrecisely(deadline),
     };
@@ -1198,12 +1200,12 @@ describe("PR-35 G-2/G-3 (LB-40c-A-N4-G): Messfrist ab FINAL_SYNC, Rückfallart i
     let attempt = 0;
     const clockService = {
       measure: async () => {
-        const measured = await inner.measure();
+        const measured = await inner.measure(openDeadline);
         // G7 betrifft FINAL_SYNC. Die erste Messung im Zustand ARMED ist in diesem Fall vollständig.
         attempt += 1;
         return attempt === 2 ? { ...measured, truncated: true as const, fallback: "last" as const } : measured;
       },
-      current: () => inner.current(),
+      current: () => inner.current(openDeadline),
       fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
       waitPrecisely: (deadline: number) => inner.waitPrecisely(deadline),
     };
@@ -1300,11 +1302,11 @@ describe("LB-40c-A-N5 (OR-GP18 §5): Frist als Wert im Runner", () => {
     const calls: { deadline: number; now: number }[] = [];
     const inner = env.clockService;
     const clockService = {
-      measure: (deadline: number) => {
-        calls.push({ deadline, now: env.clock.time });
+      measure: (deadline: Deadline) => {
+        calls.push({ deadline: deadline.at, now: env.clock.time });
         return inner.measure(deadline);
       },
-      current: () => inner.current(),
+      current: () => inner.current(openDeadline),
       fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
       waitPrecisely: (deadline: number) => inner.waitPrecisely(deadline),
     };

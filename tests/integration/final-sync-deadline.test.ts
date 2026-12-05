@@ -52,8 +52,8 @@ function exhaustingClock(h: Harness, exhaust: boolean): JobClock {
     measure: async (deadline, signal) => {
       const measured = await h.clockService.measure(deadline, signal);
       // Nur die befristete FINAL_SYNC-Messung (Restbudget ≤ 12 s); seit LB-40c-A-N5 hat auch die erste Messung eine Frist (Z.start).
-      if (exhaust && Number.isFinite(deadline) && deadline - h.clock.time <= engineConfig.finalSyncMeasureBudgetMs / 1000 + 0.5) {
-        h.clock.time = Math.max(h.clock.time, deadline);
+      if (exhaust && Number.isFinite(deadline.at) && deadline.at - h.clock.time <= engineConfig.finalSyncMeasureBudgetMs / 1000 + 0.5) {
+        h.clock.time = Math.max(h.clock.time, deadline.at);
       }
       return measured;
     },

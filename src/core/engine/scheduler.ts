@@ -127,7 +127,7 @@ export function sharedClock(inner: JobClock, clock: Pick<Clock, "now" | "sleepUn
     }
   };
   return {
-    measure: (seconds, signal) => withDeadline(deadlineAt(seconds, "measure"), (stop) => inner.measure(seconds, stop), signal),
+    measure: (deadline, signal) => withDeadline(deadline, (stop) => inner.measure(deadline, stop), signal),
     current: (deadline, signal) => withDeadline(deadline, (stop) => inner.current(deadline, stop), signal),
     fireAt: (opensAt, sync, fireUrl) => inner.fireAt(opensAt, sync, fireUrl),
     waitPrecisely: (deadline) => inner.waitPrecisely(deadline),

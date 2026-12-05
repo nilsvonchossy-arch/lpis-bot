@@ -11,7 +11,6 @@ import { originMatches, type ClockProbe } from "./clock-probe.js";
 
 /** Kürzere Messfenster werden für die Auswertung reserviert, statt noch eine Stichprobe zu beginnen. */
 const minimumSampleBudgetMs = 50;
-const openMeasurement = deadlineAt(Number.POSITIVE_INFINITY, "measure");
 
 /** Der Transport beendet die Stichprobe spätestens nach dem kleineren seiner Zeitgrenze und `limit.budgetMs`. */
 export interface ClockTransport {
@@ -71,18 +70,17 @@ export class ClockService {
     return this.last;
   }
 
-  /** Letzte Messung, wenn sie jünger als `maxSyncAge` ist, sonst eine neue. */
-  current(deadline: Deadline, signal?: AbortSignal): Promise<MeasuredSync>;
-  current(signal?: AbortSignal): Promise<MeasuredSync>;
-  async current(deadlineOrSignal: Deadline | AbortSignal = openMeasurement, signal?: AbortSignal): Promise<MeasuredSync> {
-    const hasDeadline = "at" in deadlineOrSignal;
-    const deadline = hasDeadline ? deadlineOrSignal : openMeasurement;
+  /**
+   * Letzte Messung, wenn sie jünger als `maxSyncAge` ist, sonst eine neue. PR-43 A1: Frist ist Pflicht (kein Aufruf ohne
+   * Frist, keine stille unendliche Frist); wer wirklich ohne Grenze messen will, schreibt `deadlineAt(Infinity, …)`.
+   */
+  async current(deadline: Deadline, signal?: AbortSignal): Promise<MeasuredSync> {
     const last = this.last;
     const now = this.clock.now();
     if (last && !expired(deadline, now) && now - last.measuredAt < clockConfig.maxSyncAge) {
       return last;
     }
-    return this.measure(deadline, hasDeadline ? signal : deadlineOrSignal);
+    return this.measure(deadline, signal);
   }
 
   /**
@@ -90,11 +88,7 @@ export class ClockService {
    * auch wenn der Transport eine gültige Antwort liefert. Bei Fristablauf laut mit bisherigen Werten weiter.
    * Wenn alle Aufträge gestoppt sind, endet die laufende Stichprobe normal. Es wird nichts gespeichert oder gemeldet.
    */
-  measure(deadline: Deadline, signal?: AbortSignal): Promise<MeasuredSync>;
-  /** Übergang für die Aufrufer auf c1800f1. Neue Aufrufe übergeben einen Deadline-Wert. */
-  measure(deadline?: number, signal?: AbortSignal): Promise<MeasuredSync>;
-  async measure(deadlineOrSeconds: Deadline | number = openMeasurement, signal?: AbortSignal): Promise<MeasuredSync> {
-    const deadline = typeof deadlineOrSeconds === "number" ? deadlineAt(deadlineOrSeconds, "measure") : deadlineOrSeconds;
+  async measure(deadline: Deadline, signal?: AbortSignal): Promise<MeasuredSync> {
     let truncated = false;
     let lastSampleAt: number | undefined;
     const httpSamples: HttpDateSample[] = [];

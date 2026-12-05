@@ -2,8 +2,10 @@ import { describe, expect, test } from "vitest";
 import { loadScenario, type MatrixScenario } from "../../fakelpis/scenario.js";
 import { engineConfig } from "../../src/core/config.js";
 import { runJob, type JobClock, type JobSpec } from "../../src/core/engine/job-runner.js";
-import type { Logger, PageAdapter } from "../../src/core/ports.js";
+import { deadlineAt, type Logger, type PageAdapter } from "../../src/core/ports.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
+/** PR-43 A1: Messung ohne Grenze nur ausdrücklich (vorher implizit über den Standardwert). */
+const openDeadline = deadlineAt(Number.POSITIVE_INFINITY, "measure");
 
 /**
  * D-128 (T2, ersetzt LB-40b GP4): Kehrt die FINAL_SYNC-Uhrmessung erst nach dem Anker zurück (LB-INT3 §3), startet der
@@ -21,7 +23,7 @@ function setup(id: string, delay: number) {
   // (LB-INT3 §3). Die Verzögerung folgt dem Standardwert (OR-FS: 75 s statt 45 s, Testpflege LB-40c-A-N4-FS).
   const clockService: JobClock = {
     measure: async () => {
-      const sync = await h.clockService.measure();
+      const sync = await h.clockService.measure(openDeadline);
       measures += 1;
       if (measures === 2) {
         h.clock.advance(delay);
@@ -29,7 +31,7 @@ function setup(id: string, delay: number) {
       }
       return sync;
     },
-    current: () => h.clockService.current(),
+    current: () => h.clockService.current(openDeadline),
     fireAt: (opensAt, sync, url) => h.clockService.fireAt(opensAt, sync, url),
     waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
   };

@@ -4,7 +4,7 @@ import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { FakeClock } from "../gemeinsam/fake-clock.js";
 import { sharedClock } from "../../src/core/engine/scheduler.js";
 import type { JobClock } from "../../src/core/engine/job-runner.js";
-import { deadlineAt } from "../../src/core/ports.js";
+import { deadlineAt, type Deadline } from "../../src/core/ports.js";
 
 /**
  * GP17 I1a (LB-40c-A-N3): Die Frist wird beim wartenden Aufrufer selbst durchgesetzt, auch wenn die geteilte Messung
@@ -28,14 +28,14 @@ function harness(pendingCurrent = false) {
   const calls: (number | undefined)[] = [];
   const signals: (AbortSignal | undefined)[] = [];
   const pending: ((value: MeasuredSync) => void)[] = [];
-  const measure = (deadline?: number, signal?: AbortSignal) => {
-    calls.push(deadline);
+  const measure = (deadline: Deadline, signal?: AbortSignal) => {
+    calls.push(deadline.at);
     signals.push(signal);
     return new Promise<MeasuredSync>((resolve) => { pending.push(resolve); });
   };
   const inner: JobClock = {
     measure,
-    current: (deadline, signal) => pendingCurrent ? measure(deadline?.at, signal) : Promise.resolve(sync(0, time.now)),
+    current: (deadline, signal) => pendingCurrent ? measure(deadline, signal) : Promise.resolve(sync(0, time.now)),
     fireAt: () => 0,
     waitPrecisely: async () => 0,
   };
@@ -59,13 +59,13 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe("sharedClock (GP17 I1a)", () => {
   test("laufende unbefristete Messung, zweiter Aufrufer mit Frist → endet an seiner Frist mit der letzten Messung (truncated, last)", async () => {
     const h = harness();
-    const earlier = h.shared.measure(Infinity);
+    const earlier = h.shared.measure(deadlineAt(Infinity, "measure"));
     h.pending[0]!(sync(7.5, 100));
     await earlier;
     // Auftrag A (ARMED) startet eine unbefristete Messung; Auftrag B (FINAL_SYNC) tritt mit Frist 112 bei.
-    const a = h.shared.measure(Infinity);
+    const a = h.shared.measure(deadlineAt(Infinity, "measure"));
     let settled: MeasuredSync | null = null;
-    void h.shared.measure(112).then((result) => { settled = result; });
+    void h.shared.measure(deadlineAt(112, "measure")).then((result) => { settled = result; });
     await flush();
     expect(settled).toBeNull();
     h.advance(112);
@@ -81,11 +81,11 @@ describe("sharedClock (GP17 I1a)", () => {
 
   test("Ergebnis vor der eigenen Frist → gemeinsames Ergebnis, nicht abgeschnitten", async () => {
     const h = harness();
-    const earlier = h.shared.measure(Infinity);
+    const earlier = h.shared.measure(deadlineAt(Infinity, "measure"));
     h.pending[0]!(sync(1, 100));
     await earlier;
-    void h.shared.measure(Infinity);
-    const b = h.shared.measure(112);
+    void h.shared.measure(deadlineAt(Infinity, "measure"));
+    const b = h.shared.measure(deadlineAt(112, "measure"));
     h.pending[1]!(sync(2, 105));
     expect(await b).toMatchObject({ offset: 2 });
     expect((await b).truncated).toBeUndefined();
@@ -93,8 +93,8 @@ describe("sharedClock (GP17 I1a)", () => {
 
   test("laufende Messung endet vor beiden Fristen → beide bekommen dasselbe Ergebnis", async () => {
     const h = harness();
-    const first = h.shared.measure(110);
-    const second = h.shared.measure(112);
+    const first = h.shared.measure(deadlineAt(110, "measure"));
+    const second = h.shared.measure(deadlineAt(112, "measure"));
     h.pending[0]!(sync(3, 109));
     expect(await second).toBe(await first);
     expect(h.calls).toEqual([110]);
@@ -104,7 +104,7 @@ describe("sharedClock (GP17 I1a)", () => {
     const h = harness(true);
     const owner = h.shared.current(deadlineAt(130, "measure"));
     let settled: MeasuredSync | null = null;
-    void h.shared.measure(112).then((result) => { settled = result; });
+    void h.shared.measure(deadlineAt(112, "measure")).then((result) => { settled = result; });
     await flush();
     expect(settled).toBeNull();
     h.advance(112);
@@ -121,8 +121,8 @@ describe("sharedClock (GP17 I1a)", () => {
 
   test("LB-CLK1-N1 F3: erste Antwort bei Fristablauf verworfen, auch wenn der Wecker noch nicht gefeuert hat", async () => {
     const h = harness();
-    const first = h.shared.measure(Infinity);
-    const joined = h.shared.measure(112);
+    const first = h.shared.measure(deadlineAt(Infinity, "measure"));
+    const joined = h.shared.measure(deadlineAt(112, "measure"));
     h.time.now = 112;
     const measured = sync(4, 112);
     h.pending[0]!(measured);
@@ -133,9 +133,9 @@ describe("sharedClock (GP17 I1a)", () => {
 
   test.each([110, 115])("LB-CLK1-N1 F3: auch gleiche oder spätere Beitrittsfrist %s begrenzt den Beitritt", async (deadline) => {
     const h = harness();
-    const owner = h.shared.measure(110);
+    const owner = h.shared.measure(deadlineAt(110, "measure"));
     let settled: MeasuredSync | null = null;
-    void h.shared.measure(deadline).then((value) => { settled = value; });
+    void h.shared.measure(deadlineAt(deadline, "measure")).then((value) => { settled = value; });
     h.advance(deadline);
     await flush();
     expect(settled).toMatchObject({ truncated: true, fallback: "no-fallback" });
@@ -146,7 +146,7 @@ describe("sharedClock (GP17 I1a)", () => {
   test("LB-CLK1-N1 F3: abgelaufene Frist startet keine eigene Messung", async () => {
     const h = harness();
     let settled: MeasuredSync | null = null;
-    void h.shared.measure(100).then((value) => { settled = value; });
+    void h.shared.measure(deadlineAt(100, "measure")).then((value) => { settled = value; });
     await flush();
     expect(h.calls).toEqual([]);
     expect(settled).toMatchObject({ truncated: true, fallback: "no-fallback" });
@@ -154,8 +154,8 @@ describe("sharedClock (GP17 I1a)", () => {
 
   test("LB-CLK1-N1 F3: rechtzeitiger Beitritt ohne frühere Messung beendet seinen Wecker", async () => {
     const h = harness();
-    const first = h.shared.measure(Infinity);
-    const joined = h.shared.measure(112);
+    const first = h.shared.measure(deadlineAt(Infinity, "measure"));
+    const joined = h.shared.measure(deadlineAt(112, "measure"));
     expect([...h.sleepers].map(({ at }) => at)).toEqual([112]);
     h.time.now = 110;
     h.pending[0]!(sync(2, 110));
@@ -165,14 +165,14 @@ describe("sharedClock (GP17 I1a)", () => {
 
   test("LB-CLK1-N1 F3: verspätete Erst-Messung wird kein Rückfallwert für einen späteren Beitritt", async () => {
     const h = harness();
-    const earlier = h.shared.measure(110);
+    const earlier = h.shared.measure(deadlineAt(110, "measure"));
     h.advance(111);
     h.pending[0]!(sync(9, 111));
     await earlier;
 
-    const owner = h.shared.measure(140);
+    const owner = h.shared.measure(deadlineAt(140, "measure"));
     let joined: MeasuredSync | null = null;
-    void h.shared.measure(120).then((value) => { joined = value; });
+    void h.shared.measure(deadlineAt(120, "measure")).then((value) => { joined = value; });
     h.advance(120);
     await flush();
     expect(joined).toMatchObject({ offset: 0, truncated: true, fallback: "no-fallback" });
@@ -184,8 +184,8 @@ describe("sharedClock (GP17 I1a)", () => {
   test("LB-CLK1-N1 F3: abgelaufener Teilnehmer hält die Messung nach Stopp des letzten Auftrags nicht offen", async () => {
     const h = harness();
     const stop = new AbortController();
-    const owner = h.shared.measure(Infinity, stop.signal);
-    void h.shared.measure(112);
+    const owner = h.shared.measure(deadlineAt(Infinity, "measure"), stop.signal);
+    void h.shared.measure(deadlineAt(112, "measure"));
     h.advance(112);
     await flush();
     expect(h.signals[0]!.aborted).toBe(false);
@@ -201,8 +201,8 @@ describe("sharedClock: Stopp (LB-40c-A-N4, OR-HOST §3)", () => {
     const h = harness();
     const a = new AbortController();
     const b = new AbortController();
-    void h.shared.measure(Infinity, a.signal);
-    void h.shared.measure(Infinity, b.signal);
+    void h.shared.measure(deadlineAt(Infinity, "measure"), a.signal);
+    void h.shared.measure(deadlineAt(Infinity, "measure"), b.signal);
     expect(h.calls).toHaveLength(1);
     a.abort();
     expect(h.signals[0]!.aborted).toBe(false);
@@ -214,27 +214,27 @@ describe("sharedClock: Stopp (LB-40c-A-N4, OR-HOST §3)", () => {
   test("ein Teilnehmer ohne Signal hält die Messung am Leben", () => {
     const h = harness();
     const a = new AbortController();
-    void h.shared.measure(Infinity, a.signal);
-    void h.shared.measure(Infinity);
+    void h.shared.measure(deadlineAt(Infinity, "measure"), a.signal);
+    void h.shared.measure(deadlineAt(Infinity, "measure"));
     a.abort();
     expect(h.signals[0]!.aborted).toBe(false);
   });
 
   test("schon gestoppter Teilnehmer allein → Messung sofort abgebrochen; Ergebnis wird nicht zur letzten Messung", async () => {
     const h = harness();
-    const first = h.shared.measure(Infinity);
+    const first = h.shared.measure(deadlineAt(Infinity, "measure"));
     h.pending[0]!(sync(1, 100));
     await first;
     const stopped = new AbortController();
     stopped.abort();
-    const result = h.shared.measure(Infinity, stopped.signal);
+    const result = h.shared.measure(deadlineAt(Infinity, "measure"), stopped.signal);
     expect(h.signals[1]!.aborted).toBe(true);
     h.pending[1]!(sync(9, 101));
     expect((await result).offset).toBe(9);
     // Ein späterer beitretender Aufrufer mit Frist fällt auf die letzte *vollständige* Messung zurück (Offset 1).
-    void h.shared.measure(Infinity);
+    void h.shared.measure(deadlineAt(Infinity, "measure"));
     let settled: MeasuredSync | null = null;
-    void h.shared.measure(112).then((value) => { settled = value; });
+    void h.shared.measure(deadlineAt(112, "measure")).then((value) => { settled = value; });
     h.advance(112);
     await flush();
     expect(settled).toMatchObject({ offset: 1, fallback: "last" });
@@ -256,9 +256,9 @@ test("LB-CLK1: ein Beitritt mit späterer Frist endet schon am Restbudget der la
     },
   }, clockProbeFor("https://lpis.fake.test/kdcs/a/b/"));
   const shared = sharedClock(service, clock);
-  const first = shared.measure(102);
+  const first = shared.measure(deadlineAt(102, "measure"));
   let joined: MeasuredSync | undefined;
-  void shared.measure(104).then((value) => { joined = value; });
+  void shared.measure(deadlineAt(104, "measure")).then((value) => { joined = value; });
   await flush();
 
   expect(started).toEqual([100]);

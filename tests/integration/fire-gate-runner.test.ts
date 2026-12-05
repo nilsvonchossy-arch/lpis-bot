@@ -4,11 +4,13 @@ import type { FireGateHandle } from "../../src/core/engine/fire-gate.js";
 import { runJob, type JobClock, type JobSpec } from "../../src/core/engine/job-runner.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
 import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
-import type { Logger, PageAdapter } from "../../src/core/ports.js";
+import { deadlineAt, type Logger, type PageAdapter } from "../../src/core/ports.js";
 import { exactInstant } from "../../src/core/lpis/opening.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
 import { OPEN_LIMIT, OPEN, ANY_TIME } from "../gemeinsam/frist.js";
+/** PR-43 A1: Messung ohne Grenze nur ausdrücklich (vorher implizit über den Standardwert). */
+const openDeadline = deadlineAt(Number.POSITIVE_INFINITY, "measure");
 
 /** LB-40b: FireGate im echten Ablauf (Scheduler + JobRunner + Fake-LPIS), PR-12 A3, A4, Prüfliste 7. */
 const latency = { normalMs: [20, 20], atOpeningMs: [20, 20], spikeSec: 0 };
@@ -103,8 +105,8 @@ describe("FireGate im JobRunner (LB-40b)", () => {
   test("A4: Fehler des Wartepunkts → Alarm fire.gate-error, NEEDS_ATTENTION, kein Request ab der Öffnung", async () => {
     const h = engineHarness(s18());
     const clockService: JobClock = {
-      measure: () => h.clockService.measure(),
-      current: () => h.clockService.current(),
+      measure: () => h.clockService.measure(openDeadline),
+      current: () => h.clockService.current(openDeadline),
       fireAt: (opensAt, sync, url) => h.clockService.fireAt(opensAt, sync, url),
       waitPrecisely: async () => { throw new Error("Spin gestört"); },
     };
@@ -169,8 +171,8 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
     const h = engineHarness(s01());
     let stop = false;
     const clockService: JobClock = {
-      measure: () => h.clockService.measure(),
-      current: () => h.clockService.current(),
+      measure: () => h.clockService.measure(openDeadline),
+      current: () => h.clockService.current(openDeadline),
       fireAt: (opensAt, sync, url) => h.clockService.fireAt(opensAt, sync, url),
       waitPrecisely: async (deadline) => { stop = true; return h.clockService.waitPrecisely(deadline); },
     };
@@ -196,8 +198,8 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
       },
     };
     const clockService: JobClock = {
-      measure: () => h.clockService.measure(),
-      current: () => h.clockService.current(),
+      measure: () => h.clockService.measure(openDeadline),
+      current: () => h.clockService.current(openDeadline),
       // Auftrag 5 schätzt seine Feuerzeit 300 ms später (abweichende Uhrschätzung).
       fireAt: (at, sync, url) => h.clockService.fireAt(at, sync, url) + (url.includes("SPP=900005") ? 0.3 : 0),
       waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
@@ -333,8 +335,8 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
     process.on("unhandledRejection", onUnhandled);
     try {
       const clockService: JobClock = {
-        measure: () => h.clockService.measure(),
-        current: () => h.clockService.current(),
+        measure: () => h.clockService.measure(openDeadline),
+        current: () => h.clockService.current(openDeadline),
         fireAt: (opensAt, sync, url) => h.clockService.fireAt(opensAt, sync, url),
         waitPrecisely: async () => { throw new Error("Spin gestört"); },
       };

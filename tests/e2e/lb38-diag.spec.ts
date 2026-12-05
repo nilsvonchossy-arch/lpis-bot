@@ -8,7 +8,7 @@ import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { sessionBaseOf } from "../../src/core/lpis/session-path.js";
-import type { PageAdapter, SessionPort, TimeTransport } from "../../src/core/ports.js";
+import { deadlineAt, type PageAdapter, type SessionPort, type TimeTransport } from "../../src/core/ports.js";
 
 /**
  * LB-16: Scheduler mit fünf Aufträgen derselben Öffnung (S18) im echten Browser, je Auftrag ein Tab, gegen den
@@ -20,6 +20,8 @@ test.setTimeout(4 * 60 * 1000);
 import { appendFileSync } from "node:fs";
 import { monitorEventLoopDelay, PerformanceObserver } from "node:perf_hooks";
 import type { JobClock } from "../../src/core/engine/job-runner.js";
+/** PR-43 A1: Messung ohne Grenze nur ausdrücklich (vorher implizit über den Standardwert). */
+const openDeadline = deadlineAt(Number.POSITIVE_INFINITY, "measure");
 
 /** LB-38 Diagnose (nicht für den Gesamtlauf): S18 wie scheduler.spec.ts, zusätzlich Zeitstempel je Auftrag. */
 const out = process.env.LB38_OUT ?? "lb38-diag.jsonl";
@@ -59,8 +61,8 @@ test("LB-38 S18-Diagnose", async () => {
     const ev: Record<string, unknown>[] = [];
     const inner = new ClockService(clock, transport, clockProbeFor(`${fake.baseUrl}/`));
     const traced: JobClock = {
-      measure: async () => { const s = wall(); const r = await inner.measure(); ev.push({ e: "measure", s, d: wall() - s }); return r; },
-      current: async () => { const s = wall(); const r = await inner.current(); ev.push({ e: "current", s, d: wall() - s }); return r; },
+      measure: async () => { const s = wall(); const r = await inner.measure(openDeadline); ev.push({ e: "measure", s, d: wall() - s }); return r; },
+      current: async () => { const s = wall(); const r = await inner.current(openDeadline); ev.push({ e: "current", s, d: wall() - s }); return r; },
       fireAt: (o, sync, u) => { const r = inner.fireAt(o, sync, u); ev.push({ e: "fireAt", at: wall(), fireAt: r }); return r; },
       waitPrecisely: async (deadline) => {
         const s = wall();

@@ -41,11 +41,8 @@ export interface JobTimeline {
 export type JobClock = Pick<ClockService, "fireAt" | "waitPrecisely"> & {
   /** Frist auch bei Wiederverwendung einer Messung, falls zuerst auf eine laufende Messung gewartet wird. */
   current(deadline: Deadline, signal?: AbortSignal): Promise<MeasuredSync>;
-  /**
-   * OR-GP18 §2.2 (LB-40c-A-N5): Messung mit Pflichtfrist (Engine-Uhr, Sekunden; `Infinity` ausdrücklich „ohne“). Die
-   * Aufruferseite übergibt die Frist; `ClockService` nimmt sie heute als Zahl (Umstellung auf `Deadline`: LB-CLK1).
-   */
-  measure(deadline: number, signal?: AbortSignal): Promise<MeasuredSync>;
+  /** OR-GP18 §2.2, PR-43 A1: Messung mit Pflichtfrist als `Deadline` (Engine-Uhr), keine Zahl, keine Überladung. */
+  measure(deadline: Deadline, signal?: AbortSignal): Promise<MeasuredSync>;
   /** Letzte Messung ohne neue (LB-51: erste Schätzung der Öffnung auf der Engine-Uhr); fehlt sie, gilt Offset 0. */
   readonly latest?: MeasuredSync | null;
 };
@@ -206,7 +203,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   /** Uhr und Uhrdienst des Laufs mit Stopp-Wirkung; das Gate behält die rohe Uhr (Abwarten nach einem Klick bleibt). */
   const clock: Clock = { now: () => deps.clock.now(), sleepUntil: (deadline, signal) => untilStopped(() => deps.clock.sleepUntil(deadline, signal)) };
   const clockService: JobClock = {
-    measure: (deadline: number) => untilStopped(() => deps.clockService.measure(deadline, stopSignal)),
+    measure: (deadline) => untilStopped(() => deps.clockService.measure(deadline, stopSignal)),
     current: (deadline) => untilStopped(() => deps.clockService.current(deadline, stopSignal)),
     fireAt: (opensAt, sync, fireUrl) => deps.clockService.fireAt(opensAt, sync, fireUrl),
     waitPrecisely: (deadline) => untilStopped(() => deps.clockService.waitPrecisely(deadline)),
@@ -806,7 +803,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       warnSignatures();
       // 2. Zeitplan auf der Engine-Uhr (P-009): LPIS-Zeit − Offset.
       // OR-GP18 §2.2: auch die erste Messung mit Frist (spätestens Z.start; kein Vorbereitungsschritt startet danach).
-      sync = await clockService.measure(earlier(deadlineAt(binding.window()?.start ?? Number.POSITIVE_INFINITY, "measure"), notAfter()).at);
+      sync = await clockService.measure(earlier(deadlineAt(binding.window()?.start ?? Number.POSITIVE_INFINITY, "measure"), notAfter()));
       reportTruncatedSync(sync);
       const engineAt = (lpis: number) => lpis - sync.offset;
       // Bessere Schätzung der Öffnung: Z wird nur erweitert, nie verkleinert (OR-N3 §1.2).
@@ -886,7 +883,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         }
       }
       // PR-26 I1: Gesamtfrist für die Messung, damit Reload und Feuern rechtzeitig bleiben (D-051: LPIS unter Last).
-      const measured = await clockService.measure(measureDeadline.at);
+      const measured = await clockService.measure(measureDeadline);
       reportTruncatedSync(measured);
       sync = measured;
       // D-128/OR-N3 §1.2: Der Anker der Öffnung steht ab hier fest (der erste Auftrag legt ihn fest, alle weiteren

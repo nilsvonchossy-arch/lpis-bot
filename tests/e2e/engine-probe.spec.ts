@@ -7,10 +7,12 @@ import { clockProbeFor, probeUrl } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
-import type { TimeTransport } from "../../src/core/ports.js";
+import { deadlineAt, type TimeTransport } from "../../src/core/ports.js";
 import { exactInstant } from "../../src/core/lpis/opening.js";
 import { fixtureAdmission } from "../gemeinsam/admission.js";
 import { boundGate } from "../gemeinsam/gate.js";
+/** PR-43 A1: Messung ohne Grenze nur ausdrücklich (vorher implizit über den Standardwert). */
+const openDeadline = deadlineAt(Number.POSITIVE_INFINITY, "measure");
 
 /**
  * Engine-Probe T0-3 / AC-06 (LB-03b, LB-03c). Nur mit ENGINE_PROBE=1. Echter Loopback zum Fake-LPIS, Server und
@@ -136,7 +138,7 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
             },
           };
           const service = new ClockService(clock, transport, clockProbeFor(course), ["zeitserver.fake"]);
-          const sync = await service.measure();
+          const sync = await service.measure(openDeadline);
           const fireAt = service.fireAt(exactInstant(fake.opensAtMs / 1000), sync, course);
           const before = fake.getRequests().length;
           let spinLate: number | null = null;
