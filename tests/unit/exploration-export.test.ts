@@ -2043,6 +2043,24 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     expect(exported.login.reads).toMatchObject({ transport: readDecisions.length, refused: { window: 0 } });
   });
 
+  test("LB-ERK6-N2 F4 im Ablauf: Fensteranfrage mit gefälschtem Einmal-Wert wird vor dem Senden abgebrochen (source window, refused.window)", async () => {
+    const { readNonceHeader } = await loadModule();
+    let cancelled: boolean | undefined;
+    let forwarded: Record<string, string> | undefined;
+    const { exported } = await loginChain((control) => {
+      chain(control);
+      control.contents.emit("did-navigate", {}, step3, 200);
+      electron.onBeforeSendHeaders.mock.lastCall![0](
+        { id: 9001, url: root, method: "GET", resourceType: "other", webContentsId: 21, requestHeaders: { [readNonceHeader]: "geraten", Accept: "*/*" } },
+        (result) => { cancelled = result.cancel === true; forwarded = result.requestHeaders; },
+      );
+    });
+    expect(cancelled).toBe(true);
+    expect(forwarded).toBeUndefined();
+    expect(exported.blocked).toContainEqual(expect.objectContaining({ resource: "other", source: "window" }));
+    expect(exported.login.reads?.refused.window).toBe(1);
+  });
+
   test("LB-ERK6-N1 F4: abgewiesener eigener Lesezugriff im Ablauf → source read und refused.contents; Fensteranfrage gleicher Adresse bleibt source filter", async () => {
     LoginWindow.deferClose = true;
     let windowDecision: boolean | undefined;
