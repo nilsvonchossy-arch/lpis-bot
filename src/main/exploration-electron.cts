@@ -16,7 +16,7 @@ import { blockedDiagnosisV6, hostClass, observeProbe, type BlockedContext } from
 import {
   canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginOidcError, isLpisReturnPath, isOidcErrorReturn, isOidcReturn,
   isReadableLpisUrl, lpisEntry, canLoadLoginChain, canNavigateLoginChain, isLpisChainTarget, isLpisLoginChain, loginChainRoot,
-  resolveLoginLocation,
+  resolveLoginLocation, isLpisSessionRead,
 } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -207,6 +207,8 @@ export type RefusedRedirect = Omit<BlockedRequest, "count">;
 
 export function createReadTransport(
   browser: Session, window: Pick<BrowserWindow, "webContents">, refused: (blocked: RefusedRedirect) => void,
+  /** LB-ERK6 (D-241): bestätigte Wurzel des laufenden Rundgangs; nur dann gelten Lese-GETs unter ihr. */
+  sessionRoot: () => string | undefined = () => undefined,
 ) {
   let pendingRead: string | undefined;
   let pendingOidc = false;
@@ -247,11 +249,22 @@ export function createReadTransport(
       return result;
     },
   };
+  /**
+   * Diagnose (`source read`, nie die Adresse): Die Adresse ist die gerade ausstehende Anfrage des Transports, auch wenn
+   * Chromium sie einem Fenster zuordnet. Erscheint `read` im Bericht, scheiterte der eigene Lesezugriff an Methode,
+   * Fensterzuordnung oder Schranke, nicht an einer fremden Anfrage.
+   */
+  const isPendingRead = (details: RequestDetails) => pendingRead === details.url;
+  const isOwnRead = (details: RequestDetails) => isPendingRead(details) && details.webContentsId === undefined;
+  /** LB-ERK6: ungekennzeichneter Lese-GET unter genau der bestätigten Wurzel (`isLpisSessionRead`, eine Stelle). */
+  const isSessionRead = (details: RequestDetails) => isOwnRead(details) && !pendingOidc && !pendingChain &&
+    isLpisSessionRead(details.url, sessionRoot(), "transport", details.method, "other");
   const isRead = (details: RequestDetails) =>
-    pendingRead === details.url && details.method === "GET" && details.webContentsId === undefined &&
+    isOwnRead(details) && details.method === "GET" &&
     // OR-ERK2 Grenze 7: gekennzeichnet nur genau die Rückleitung; ungekennzeichnet nie eine LPIS-Adresse mit OIDC-Query.
-    (pendingOidc ? isOidcReturn(details.url) : pendingChain ? isLpisLoginChain(details.url) : canReadHost(details.url));
-  return { transport, isRead };
+    (pendingOidc ? isOidcReturn(details.url) : pendingChain ? isLpisLoginChain(details.url)
+      : canReadHost(details.url) || isSessionRead(details));
+  return { transport, isRead, isSessionRead, isPendingRead };
 }
 
 export function attachExploration(window: BrowserWindow): void {
@@ -311,6 +324,12 @@ export function attachExploration(window: BrowserWindow): void {
    * Session“ war falsch); die Diagnose bleibt dort `n-a`.
    */
   let loginLanded = false;
+  /**
+   * LB-ERK6 (D-241): bestätigte Wurzel ab der Landung bis Rundgang-Ende bzw. Fensterschluss. Nur solange gelten Lese-GETs
+   * des Transports unter ihr und Unterressourcen des Fensters; `reads` zählt sie (ohne Pfad oder Query).
+   */
+  let tourRoot: string | undefined;
+  let loginReads = 0;
   const loginRunning = () => loginContentsId !== undefined && !loginStopped && !loginLanded;
   /**
    * Diagnose `after` des Guards (LB-ERK3-N1): Hostklasse der letzten Adresse der laufenden Hauptnavigation (Start über
@@ -391,10 +410,10 @@ export function attachExploration(window: BrowserWindow): void {
     }
   }
 
-  const { transport, isRead } = createReadTransport(browser, window, (diagnosis) => {
+  const { transport, isRead, isSessionRead, isPendingRead } = createReadTransport(browser, window, (diagnosis) => {
     rememberHost(diagnosis.hostClass, false);
     rememberBlocked({ ...diagnosis, count: 1 });
-  });
+  }, () => tourRoot);
 
   // Bei sichtbaren Login-Weiterleitungen sieht der Guard erst die normalisierte Zieladresse (D-236 G1).
   browser.webRequest.onHeadersReceived((details, decide) => {
@@ -433,7 +452,11 @@ export function attachExploration(window: BrowserWindow): void {
     // OR-ERK5 (D-234): ein Schritt der LPIS-Login-Kette, nur GET-Hauptrahmen des Login-Fensters, solange der Login läuft.
     // Ein POST bleibt gesperrt und wird mit `method POST`, `source filter` gezählt.
     const viaChain = chainTarget && loginRequest && canLoadLoginChain(details.url, details.method, details.resourceType, loginRunning());
-    const login = base || viaChain;
+    // LB-ERK6 (D-241): Unterressourcen des gelandeten Login-/Rundgang-Fensters (stylesheet, image, font), nur mit Wurzel.
+    const windowRead = loginRequest && loginLanded && !mainFrame &&
+      isLpisSessionRead(details.url, tourRoot, "window", details.method, details.resourceType);
+    const login = base || viaChain || windowRead;
+    if ((read && isSessionRead(details)) || windowRead) loginReads = Math.min(loginReads + 1, limits.loginFollowups);
     if (viaChain) {
       // `followups` zählt die Kettenschritte bis auf die saubere Wurzel, ohne Formen oder Adressen. Eine Rückleitung
       // in der bisherigen OIDC-Form zählt zusätzlich unter `returns` (nur Diagnose, keine Freigabe).
@@ -448,7 +471,10 @@ export function attachExploration(window: BrowserWindow): void {
     if (read || login) {
       recordHost(details.url, true);
     } else {
-      recordBlocked(details.url, details.method, details.resourceType, { source: "filter", after: loginRequest ? previousMain : "none" });
+      // `source read`: die eigene ausstehende Anfrage des Lese-Transports wurde abgewiesen (Runde 6, Diagnose).
+      recordBlocked(details.url, details.method, details.resourceType, {
+        source: isPendingRead(details) ? "read" : "filter", after: loginRequest ? previousMain : "none",
+      });
     }
     if (loginRequest && mainFrame) {
       recordLoginStep(details.url, login);
@@ -474,6 +500,7 @@ export function attachExploration(window: BrowserWindow): void {
       for (const { hostClass: kind, reason, count } of checkpoint.report.blockedDropped) rememberDropped(kind, reason, count);
       loginFollowups = { count: checkpoint.report.login.followups.count, shapes: [...checkpoint.report.login.followups.shapes] };
       loginLanding = checkpoint.report.login.landing;
+      loginReads = checkpoint.report.login.reads ?? 0;
     }
     loginAtMs = checkpoint.loginAtMs;
     lastPathDigest = checkpoint.lastPathDigest;
@@ -490,14 +517,20 @@ export function attachExploration(window: BrowserWindow): void {
         returns: { count: loginReturns.count, shapes: [...loginReturns.shapes] },
         followups: { count: loginFollowups.count, shapes: [...loginFollowups.shapes] },
         landing: loginLanding,
+        reads: loginReads,
       },
       blocked: [...blocked.values()], blockedTruncated, blockedDropped: [...blockedDropped.values()],
     };
   }
 
   async function collectTour(root: string): Promise<void> {
-    const tour = await runReadOnlyTour(root, transport);
-    report = { ...report, ...tour, probes: {} };
+    try {
+      const tour = await runReadOnlyTour(root, transport);
+      report = { ...report, ...tour, probes: {} };
+    } finally {
+      // LB-ERK6: Rundgang-Ende → keine Lese-GETs mehr unter der Wurzel (Proben bleiben bei der strengen Schranke).
+      tourRoot = undefined;
+    }
   }
 
   function recordProbe(probe: Probe, result: ProbeResult, start: number, root?: string): void {
@@ -526,6 +559,8 @@ export function attachExploration(window: BrowserWindow): void {
       loginFollowups = { count: 0, shapes: [] };
       loginLanding = "none";
       loginLanded = false;
+      tourRoot = undefined;
+      loginReads = 0;
       const login = new BrowserWindow({
         parent: window, modal: true, width: 900, height: 720, title: marked(texts.exploration.loginTitle),
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
@@ -632,6 +667,7 @@ export function attachExploration(window: BrowserWindow): void {
         root = status === 200 ? loginChainRoot(url) : undefined;
         if (root) {
           loginLanded = true;
+          tourRoot = getSessionRoot(root);
           // Der Rundgang prüft die Wurzel vor einem neuen GET.
           landedViaReturn = getSessionRoot(url.split("?")[0] ?? "") === undefined;
           loginLanding = landedViaReturn ? "post-return" : "session";
@@ -651,6 +687,7 @@ export function attachExploration(window: BrowserWindow): void {
         loginOutcome = loginStopped ? "blocked-redirect" : root ? "session" : oidcError ? "oidc-error" : halt ?? "closed-by-user";
         if (loginStopped) {
           root = undefined;
+          tourRoot = undefined;
           loginLanding = "none";
         }
         if (!contents.isDestroyed()) {

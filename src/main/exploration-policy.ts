@@ -178,8 +178,14 @@ export function resolveLoginLocation(value: string, base?: string): URL | undefi
  */
 export function isLpisLoginChain(value: string): boolean {
   const url = resolveLoginLocation(value);
-  if (url?.origin !== lpisOrigin || hasFragment(url) || !loginChainPath.test(url.pathname) ||
+  if (url?.origin !== lpisOrigin || !loginChainPath.test(url.pathname) ||
     url.pathname.slice("/kdcs/".length).includes("//")) return false;
+  return isCleanLpisUrl(url);
+}
+
+/** Gemeinsame Prüfung (P-004): kein Fragment, keine kodierten Trenner/Steuerzeichen, kein Verbotsmuster in Pfad und Query. */
+function isCleanLpisUrl(url: URL): boolean {
+  if (hasFragment(url)) return false;
   let path: string;
   try {
     path = decodeURIComponent(url.pathname);
@@ -214,6 +220,31 @@ export function canLoadLoginChain(value: string, method: string, resourceType: s
  */
 /** Reserviertes zweites Segment unter `/kdcs/<node>/`: fester Rückleitungsendpunkt der OIDC-Rückleitung, nie eine Session. */
 const loginReturnEndpoint = "2346";
+
+/**
+ * LB-ERK6 (D-241, Entscheidung Nils: „Lese-GETs innerhalb der bestätigten Sitzung für den Rundgang zulassen“; P-004,
+ * einzige Stelle für Filter und Lese-Transport). Gilt nur mit einer bestätigten Wurzel (`root` streng nach
+ * `getSessionRoot`, gesetzt erst nach der Landung) und nur für GET.
+ * - `transport` (eigener Lese-Transport, `resource other`): Pfad unter genau dieser Wurzel (gleicher `<node>` und `<sid>`,
+ *   Präfix `/kdcs/` in beliebiger Schreibweise), Rohform/Host/Port/Fragment/Verbotsmuster wie `isLpisLoginChain`.
+ * - `window` (Unterressourcen des Rundgang-/Login-Fensters): nur `stylesheet`, `image`, `font` auf dem LPIS-Ursprung,
+ *   beliebiger Pfad ohne Verbotsmuster in Pfad und Query. `script`, `xhr`/`fetch`, Rahmen bleiben gesperrt.
+ * Engine und Kurs-Tabs nutzen diese Regel nie.
+ */
+export function isLpisSessionRead(
+  value: string, root: string | undefined, via: "transport" | "window", method: string, resourceType: string,
+): boolean {
+  const confirmed = root === undefined ? undefined : getSessionRoot(root);
+  if (method !== "GET" || confirmed === undefined) return false;
+  const url = resolveLoginLocation(value);
+  if (url?.origin !== lpisOrigin || !isCleanLpisUrl(url)) return false;
+  if (via === "window") return sessionReadSubresources.has(resourceType);
+  if (!isLpisLoginChain(value)) return false;
+  const [node, session] = new URL(confirmed).pathname.slice("/kdcs/".length).split("/");
+  return url.pathname.slice("/kdcs/".length).startsWith(`${node}/${session}/`);
+}
+
+const sessionReadSubresources: ReadonlySet<string> = new Set(["stylesheet", "image", "font"]);
 
 export function loginChainRoot(value: string): string | undefined {
   if (!isLpisLoginChain(value)) return undefined;

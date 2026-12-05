@@ -127,7 +127,8 @@ export const vocabulary = {
    * des vorigen Hauptschritts; Form zugelassener Rückleitungen; zwei neue Login-Ergebnisse.
    */
   blockedMethodsV5: ["GET", "POST", "other", "unknown"],
-  blockedSources: ["guard", "filter", "window-open"],
+  // LB-ERK6: `read` = die eigene ausstehende Anfrage des Lese-Transports wurde vom Filter abgewiesen.
+  blockedSources: ["guard", "filter", "window-open", "read"],
   kdcsShapes: ["session-no-slash", "one-extra", "deeper", "bad-chars", "forbidden-token", "n-a"],
   afterClasses: ["lpis", "wu-entry", "wu-auth", "wu-other", "microsoft-login", "microsoft-asset", "other", "none"],
   returnShapes: ["session", "session-no-slash", "one-extra"],
@@ -342,6 +343,8 @@ export const exportSpec = obj({
     /** OR-ERK4 §1/§2: zugelassene LPIS-Weiterleitungen nach der Rückleitung (höchstens eine) und ihre Form. */
     followups: obj({ count: int(0, limits.loginFollowups), shapes: arr(enumOf(v.followupShapes), limits.loginFollowups) }),
     landing: enumOf(v.landings),
+    /** LB-ERK6 (D-241): zugelassene Lese-GETs in der bestätigten Sitzung (Transport und Fenster-Unterressourcen), ohne Pfad. */
+    reads: optional(int(0, limits.loginFollowups)),
   }),
   blocked: arr(blockedRequestV6, limits.blocked),
   blockedTruncated: bool,
@@ -378,6 +381,7 @@ export const emptyExport: ExplorationExportV3 = {
   schemaVersion: 6, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
   login: {
     steps: 0, trail: [], truncated: false, returns: { count: 0, shapes: [] }, followups: { count: 0, shapes: [] }, landing: "none",
+    reads: 0,
   },
   blocked: [], blockedTruncated: false, blockedDropped: [],
 };

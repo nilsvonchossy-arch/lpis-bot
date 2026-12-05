@@ -59,7 +59,10 @@ class LoginWindow extends EventEmitter {
   getContentSize() { return [900, 720]; }
   isDestroyed() { return false; }
   setTitle(title: string) { electron.titles.push(title); }
-  close() { this.emit("closed"); }
+  /** LB-ERK6: wie Electron kann `closed` nach `close()` später kommen (Unterressourcen der gelandeten Seite dazwischen). */
+  static deferClose = false;
+  close() { if (!LoginWindow.deferClose) this.emit("closed"); }
+  finishClose() { this.emit("closed"); }
 }
 
 class LoginContents extends EventEmitter {
@@ -622,11 +625,26 @@ async function loginChain(finish: (control: ChainControl) => void, timers?: Time
   const mainFrame = {};
   const webContents = { mainFrame, executeJavaScriptInIsolatedWorld: isolatedWorld({ PLAN: planNodes, COURSE: courseNodes }) };
   const read: string[] = [];
+  const readDecisions: [string, boolean][] = [];
   requests({ [root]: "PLAN", [`${root}DLVO?SPP=900001`]: "COURSE" }, () => undefined);
   const request = electron.request.getMockImplementation()!;
   electron.request.mockImplementation((options) => {
     read.push(options.url);
-    return request(options);
+    // LB-ERK6: wie Chromium läuft auch der Lese-Transport durch den Netzfilter (resource other, ohne Fenster).
+    let allowed = false;
+    electron.onBeforeRequest.mock.lastCall![0]({ url: options.url, method: "GET", resourceType: "other", webContentsId: readWebContentsId },
+      ({ cancel }) => { allowed = !cancel; });
+    readDecisions.push([options.url, allowed]);
+    if (allowed) return request(options);
+    const refused = new EventEmitter();
+    return Object.assign(refused, {
+      setHeader() {},
+      abort() {},
+      end() {
+        refused.emit("error", new Error("net::ERR_BLOCKED_BY_CLIENT"));
+        refused.emit("close");
+      },
+    });
   });
   const attach = await loadExploration(undefined, timers);
   attach({ webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0]);
@@ -642,11 +660,14 @@ async function loginChain(finish: (control: ChainControl) => void, timers?: Time
     const titles = JSON.stringify(electron.titles).replaceAll(/🔒 [a-z.]+/g, "🔒 HOST");
     const surfaces = [json, checkpoint, JSON.stringify(states), titles,
       JSON.stringify(electron.showMessageBox.mock.calls.map(([, options]) => options)), JSON.stringify(electron.console.mock.calls)];
-    return { states, json, exported: JSON.parse(json) as ExplorationExportV3, decisions, prevented, read, surfaces };
+    return { states, json, exported: JSON.parse(json) as ExplorationExportV3, decisions, prevented, read, readDecisions, surfaces };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 }
+
+/** LB-ERK6: Fensterzuordnung, die Chromium dem Lese-Transport gibt (Standard: keine, wie bisher angenommen). */
+let readWebContentsId: number | undefined;
 
 /** T6: Markerwerte von code/state und andere Adressteile dürfen nirgends auftauchen. */
 const privateMarkers = [
@@ -847,7 +868,7 @@ describe("LB-46-N2/OR-ERK2: Lese-Transport und Probe mit Keycloak-Rückleitung",
   const keycloak = "https://bach-id.wu.ac.at/realms/wu/protocol/openid-connect/auth?prompt=none&state=MARKER-STATE";
 
   /** Netz wie Chromium: jede net.request läuft durch isRead; Antworten je URL; protokolliert gelesene Bodys. */
-  function network(routes: Record<string, { status: number; location?: string; html?: string }>, gate: () => ReturnType<typeof CreateReadTransport>) {
+  function network(routes: Record<string, { status: number; location?: string; html?: string }>, gate: () => Pick<ReturnType<typeof CreateReadTransport>, "isRead">) {
     const seen: [string, boolean][] = [];
     const bodies: string[] = [];
     electron.request.mockImplementation(({ url }) => {
@@ -1674,5 +1695,150 @@ describe("LB-ERK5-N1: K3/K5/K6 am kombinierten Guard und Netzfilter", () => {
     expect(exported.login.landing).toBe("post-return");
     expect(read[0]).toBe(root);
     expect(read.every((url) => !url.includes("2346") && !url.includes("MARKER"))).toBe(true);
+  });
+});
+
+describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigten Sitzung für den Rundgang", () => {
+  const node = "https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/";
+  const step1 = `${node}2346?state=MARKER-STATE&session_state=MARKER-SESSION-STATE&code=MARKER-CODE`;
+  const step2 = `${root}LP?R=MARKERVALUE`;
+  const step3 = `${root}DSP?ABCD_12=MARKERVALUE;R=MARKERVALUE`;
+  const css = "https://lpis.wu.ac.at/css/PRIVATE-STYLE.css";
+  const image = "https://lpis.wu.ac.at/img/PRIVATE-LOGO.gif";
+  const font = "https://lpis.wu.ac.at/fonts/PRIVATE.woff2";
+  /** Kette bis vor die Landung (Guard + Filter je Schritt). */
+  function chain(control: ChainControl): void {
+    for (const url of [step1, step2, step3]) {
+      expect(control.navigate(url)).toBe(true);
+      expect(control.send(url, "GET", "mainFrame")).toBe(true);
+    }
+  }
+
+  test("Rundgang mit bestätigter Wurzel lädt; Unterressourcen des gelandeten Fensters zugelassen und gezählt (reads); keine Marker", async () => {
+    LoginWindow.deferClose = true;
+    let windowReads: boolean[] = [];
+    try {
+      const { exported, readDecisions, surfaces } = await loginChain((control) => {
+        chain(control);
+        control.contents.emit("did-navigate", {}, step3, 200);
+        windowReads = [
+          control.send(css, "GET", "stylesheet"), control.send(image, "GET", "image"), control.send(font, "GET", "font"),
+          // bleibt gesperrt: Skript, XHR/Fetch, Rahmen, Hauptrahmen außerhalb, POST
+          control.send(`https://lpis.wu.ac.at/js/PRIVATE.js`, "GET", "script"),
+          control.send(`${root}DLVO?SPP=1`, "GET", "xhr"), control.send(`${root}DLVO?SPP=1`, "GET", "fetch"),
+          control.send(`${root}x`, "GET", "subFrame"), control.send(css, "POST", "stylesheet"),
+        ];
+        LoginWindow.last!.finishClose();
+      });
+      expect(windowReads).toEqual([true, true, true, false, false, false, false, false]);
+      expect(readDecisions.length).toBeGreaterThan(0);
+      expect(readDecisions.every(([, allowed]) => allowed)).toBe(true);
+      expect(exported.login).toMatchObject({ outcome: "session", landing: "post-return" });
+      expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
+      // drei Fenster-Unterressourcen + jeder Lese-GET des Rundgangs unter der Wurzel
+      expect(exported.login.reads).toBe(3 + readDecisions.length);
+      expectNoMarkers(surfaces);
+      for (const surface of surfaces) expect(surface).not.toMatch(/MARKER|PRIVATE|\.css|\.gif|woff/);
+    } finally {
+      LoginWindow.deferClose = false;
+    }
+  });
+
+  test("vor der Landung: Unterressourcen des Login-Fensters gesperrt (auch nach 200 am festen Endpunkt)", async () => {
+    let early: boolean[] = [];
+    const { exported } = await loginChain((control) => {
+      expect(control.navigate(step1)).toBe(true);
+      expect(control.send(step1, "GET", "mainFrame")).toBe(true);
+      control.contents.emit("did-navigate", {}, step1, 200);
+      early = [control.send(css, "GET", "stylesheet"), control.send(image, "GET", "image")];
+      control.close();
+    });
+    expect(early).toEqual([false, false]);
+    expect(exported.blocked).toContainEqual(expect.objectContaining({ resource: "stylesheet", source: "filter", lpisPath: "other" }));
+    expect(exported.login.reads).toBe(0);
+  });
+
+  test("Kurs-Tab bzw. anderes Fenster und Verbotsmuster bleiben gesperrt, auch nach der Landung; nach Fensterschluss vorbei", async () => {
+    LoginWindow.deferClose = true;
+    let results: boolean[] = [];
+    try {
+      await loginChain((control) => {
+        chain(control);
+        control.contents.emit("did-navigate", {}, step3, 200);
+        results = [
+          control.send(css, "GET", "stylesheet", 99),
+          control.send("https://lpis.wu.ac.at/css/abmelden.css", "GET", "stylesheet"),
+          control.send(`${image}?x=%57LDEL`, "GET", "image"),
+          control.send("https://lpis.wu.ac.at:8443/css/a.css", "GET", "stylesheet"),
+          control.send("https://evil.example/css/a.css", "GET", "stylesheet"),
+          control.send(`${css}#x`, "GET", "stylesheet"),
+        ];
+        LoginWindow.last!.finishClose();
+        results.push(control.send(css, "GET", "stylesheet"));
+      });
+    } finally {
+      LoginWindow.deferClose = false;
+    }
+    expect(results).toEqual([false, false, false, false, false, false, false]);
+  });
+
+  test("Diagnose: ordnet Chromium den eigenen Lesezugriff einem Fenster zu, bleibt er gesperrt und erscheint als source read", async () => {
+    readWebContentsId = 5;
+    try {
+      const { exported, readDecisions } = await loginChain((control) => {
+        chain(control);
+        control.contents.emit("did-navigate", {}, step3, 200);
+      });
+      expect(readDecisions[0]).toEqual([root, false]);
+      expect(exported.login.outcome).toBe("session-root-failed");
+      expect(exported.blocked).toContainEqual(expect.objectContaining({
+        hostClass: "lpis", resource: "other", method: "GET", source: "read", lpisPath: "session", after: "none",
+      }));
+    } finally {
+      readWebContentsId = undefined;
+    }
+  });
+
+  test("Transport: unter genau der bestätigten Wurzel lesbar, sonst nicht; ohne Wurzel nur die strenge Schranke", async () => {
+    const { createReadTransport } = await loadModule();
+    let gate: ReturnType<typeof CreateReadTransport> | undefined;
+    let confirmed: string | undefined = root;
+    electron.request.mockImplementation(({ url }) => {
+      const request = new EventEmitter();
+      return Object.assign(request, {
+        setHeader() {},
+        abort() { request.emit("close"); },
+        end() {
+          if (gate!.isRead({ url, method: "GET" })) {
+            const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: { "content-type": "text/html" } });
+            request.emit("response", response);
+            response.emit("data", Buffer.from("SEITE"));
+            response.emit("end");
+          } else {
+            request.emit("error", new Error("net::ERR_BLOCKED_BY_CLIENT"));
+          }
+          request.emit("close");
+        },
+      });
+    });
+    const browser = { getUserAgent: () => "" } as unknown as Parameters<typeof CreateReadTransport>[0];
+    gate = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], vi.fn(), () => confirmed);
+    const read = (url: string) => gate!.transport.request({ url, method: "GET", redirect: "manual" }).then(() => true, () => false);
+    const inside = `${root}DSP?ABCD_12=1;R=2`;
+    expect(await read(inside)).toBe(true);
+    expect(await read(`${root}LP?R=1`)).toBe(true);
+    expect(await read("https://lpis.wu.ac.at/KDCS/PRIVATE-INSTANCE/PRIVATE-SESSION/DSP?R=1")).toBe(true);
+    for (const url of [
+      "https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/OTHER-SESSION/DSP?R=1",
+      "https://lpis.wu.ac.at/kdcs/OTHER-INSTANCE/PRIVATE-SESSION/DSP?R=1",
+      "https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION-X/DSP?R=1",
+      `${root}DSP?x=WLDEL`, `${root}abmelden?R=1`, `${root}a%2fb?R=1`, `${root}DSP?R=1#x`,
+      "https://lpis.wu.ac.at:8443/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/DSP?R=1",
+      "https://evil.example/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/DSP?R=1",
+    ]) expect(await read(url), url).toBe(false);
+    confirmed = undefined;
+    expect(await read(inside)).toBe(false);
+    // Die strenge Schranke (Wurzel ohne Query) gilt unverändert auch ohne bestätigte Wurzel.
+    expect(await read(root)).toBe(true);
   });
 });
