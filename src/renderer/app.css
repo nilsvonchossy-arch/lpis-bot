@@ -938,3 +938,30 @@ html.platzhirsch-app body {
   border-radius: var(--radius-small);
   background: var(--danger-soft);
 }
+
+/* UI-5b · Strom- und Netzhinweise (AC-14): über allen Screens, Symbol + Text, Bernstein = „wartet auf dich“. */
+.power-notices {
+  list-style: none;
+  margin: var(--space-4) auto 0;
+  padding: 0 var(--space-6);
+  max-width: 1200px;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.power-notice {
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid currentColor;
+}
+
+.power-warning {
+  background: var(--attention-soft);
+  color: var(--attention);
+  font-weight: 600;
+}
+
+.power-ok {
+  background: var(--success-soft);
+  color: var(--success);
+}

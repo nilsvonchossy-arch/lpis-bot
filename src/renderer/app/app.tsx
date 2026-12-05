@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JobPhase, ValidationProblem } from "../../core/engine/job-machine.js";
-import type { AppBridge, AppCommandError, AppSnapshot, JobDraft, JobView, PlanPoint } from "../../shared/app-bridge.js";
+import type { AppBridge, AppCommandError, AppSnapshot, JobDraft, JobView, PlanPoint, PowerCode } from "../../shared/app-bridge.js";
 import { texts } from "../texte.js";
 import type { TimelineStep } from "./demo-zusatz.js";
 import { entwurfTexte as t } from "./entwurf-texte.js";
@@ -14,10 +14,11 @@ import {
   formatCountdown, formatDateTime, formatOffset, formatRelative, formatTime, formatTimeSeconds, noticeText, phaseLook, spokenCountdown,
 } from "./format.js";
 import {
-  alarmPhases, alarmTarget, appendProtocol, applyEvent, attentionCode, cardView, historyJobs, moveItem, nextOpening,
+  alarmPhases, alarmTarget, appendProtocol, applyEvent, applyPower, attentionCode, cardView, historyJobs, moveItem, nextOpening,
   terminalPhases, usedPlanPoints, viennaToUnix, type CardAction, type ProtocolEntry,
 } from "./logik.js";
 import { dryRunDefaults, type DryRunPort, type DryRunSummary } from "./trockenlauf.js";
+import { createSoundPlayer, type SoundPlayer } from "./ton.js";
 
 export type Screen =
   | { readonly name: "overview" }
@@ -626,8 +627,45 @@ function DryRun({ port, demo }: { readonly port: DryRunPort | null; readonly dem
   );
 }
 
-function Settings({ theme, setTheme, dryRun, demo }: {
+/** Testalarm (AC-16 Unterkriterium): Der Host spielt Benachrichtigung, Fenster nach vorn und Ton einmal ab. */
+function TestAlarm({ bridge }: { readonly bridge: AppBridge }) {
+  const [state, setState] = useState<"idle" | "sent" | "failed">("idle");
+  const start = () => {
+    bridge.invoke("alarm.test", {}).then((reply) => setState(reply.ok ? "sent" : "failed"), () => setState("failed"));
+  };
+  return (
+    <section className="panel" aria-labelledby="test-alarm-title">
+      <h2 id="test-alarm-title">{t.settings.testAlarm.title}</h2>
+      <p>{t.settings.testAlarm.text}</p>
+      <div className="editor-actions">
+        <button type="button" className="button" onClick={start}>{t.settings.testAlarm.start}</button>
+      </div>
+      {/* Der Statusbereich steht immer im DOM (Bildschirmleser), ist aber ohne Inhalt leer und ohne Abstand. */}
+      <div role="status">
+        {state === "sent" && <p className="muted">{t.settings.testAlarm.sent}</p>}
+        {state === "failed" && <p className="tone-text-danger"><span aria-hidden="true">! </span>{t.settings.testAlarm.failed}</p>}
+      </div>
+    </section>
+  );
+}
+
+/** Strom- und Netzhinweise (AC-14) über allen Screens; Symbol und Text, nie nur Farbe. */
+function PowerNotices({ codes }: { readonly codes: readonly PowerCode[] }) {
+  if (codes.length === 0) return null;
+  return (
+    <ul className="power-notices" aria-label={t.powerLabel} role="status">
+      {codes.map((code) => (
+        <li key={code} className={`power-notice ${code === "network-back" ? "power-ok" : "power-warning"}`}>
+          <span aria-hidden="true">{code === "network-back" ? "✓ " : "⚠ "}</span>{t.power[code]}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Settings({ theme, setTheme, dryRun, demo, bridge }: {
   readonly theme: ThemeChoice; readonly setTheme: (choice: ThemeChoice) => void; readonly dryRun: DryRunPort | null; readonly demo: boolean;
+  readonly bridge: AppBridge;
 }) {
   return (
     <>
@@ -645,6 +683,7 @@ function Settings({ theme, setTheme, dryRun, demo }: {
           </div>
         </fieldset>
       </section>
+      <TestAlarm bridge={bridge} />
       <DryRun port={dryRun} demo={demo} />
     </>
   );
@@ -688,11 +727,13 @@ export interface AppProps {
   readonly dryRun?: DryRunPort | null;
   /** Wird gerufen, wenn der Startzustand nicht geladen werden kann (z. B. Host nicht angeschlossen). */
   readonly onUnavailable?: () => void;
+  /** Ton der Alarm-Politik (Standard: WebAudio); Tests geben eine Nachbildung. */
+  readonly sound?: SoundPlayer;
 }
 
 export function App({
   bridge, clock, initialScreen = { name: "overview" }, initialAlarm = null, frozen = false, theme: initialTheme = null,
-  draft = false, timelines = null, dryRun = null, onUnavailable,
+  draft = false, timelines = null, dryRun = null, onUnavailable, sound,
 }: AppProps) {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [screen, setScreen] = useState<Screen>(initialScreen);
@@ -700,6 +741,8 @@ export function App({
   const [message, setMessage] = useState<string | null>(null);
   const [protocol, setProtocol] = useState<readonly ProtocolEntry[]>([]);
   const [planLoading, setPlanLoading] = useState(false);
+  const [power, setPower] = useState<readonly PowerCode[]>([]);
+  const player = useMemo(() => sound ?? createSoundPlayer(), [sound]);
   const [theme, setTheme] = useTheme(initialTheme);
   const now = useNow(clock, frozen);
   const firstScreen = useRef(true);
@@ -709,6 +752,15 @@ export function App({
   useEffect(() => {
     let alive = true;
     const stop = bridge.subscribe((event) => {
+      if (event.type === "alarm.sound") {
+        if (event.sound === null) player.stop();
+        else player.play(event.sound);
+        return;
+      }
+      if (event.type === "power.changed") {
+        setPower((current) => applyPower(current, event));
+        return;
+      }
       setProtocol((current) => appendProtocol(current, event, clock()));
       const current = snapshotRef.current;
       const target = current && alarmTarget(current, event);
@@ -725,8 +777,16 @@ export function App({
     return () => {
       alive = false;
       stop();
+      player.stop();
     };
-  }, [bridge, clock, onUnavailable]);
+  }, [bridge, clock, onUnavailable, player]);
+
+  // „Verbindung wieder da“ ist ein einmaliger Hinweis und verschwindet nach kurzer Zeit.
+  useEffect(() => {
+    if (!power.includes("network-back")) return;
+    const timer = window.setTimeout(() => setPower((current) => applyPower(current, { type: "power.changed", kind: "clear", code: "network-back" })), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [power]);
 
   // Nach einem Screenwechsel den Fokus auf die Überschrift legen (Tastatur und Bildschirmleser).
   useEffect(() => {
@@ -775,6 +835,7 @@ export function App({
       <div className="app" inert={alarmJob ? true : undefined}>
         <StatusBar snapshot={snapshot} actions={actions} draft={draft} />
         <Navigation screen={screen} go={go} needy={needy} />
+        <PowerNotices codes={power} />
         <main className="content">
           <p className="message" role="status">{message}</p>
           {screen.name === "overview" && <Overview snapshot={snapshot} now={now} actions={actions} onAlarm={setAlarm} />}
@@ -784,10 +845,14 @@ export function App({
             : <Editor key={screen.id ?? "new"} snapshot={snapshot} id={screen.id} actions={actions} />)}
           {screen.name === "result" && <Result job={snapshot.jobs.find((job) => job.id === screen.id)} actions={actions} timelines={timelines} />}
           {screen.name === "history" && <History snapshot={snapshot} protocol={protocol} actions={actions} />}
-          {screen.name === "settings" && <Settings theme={theme} setTheme={setTheme} dryRun={dryRun} demo={draft} />}
+          {screen.name === "settings" && <Settings theme={theme} setTheme={setTheme} dryRun={dryRun} demo={draft} bridge={bridge} />}
         </main>
       </div>
-      {alarmJob && <Alarm job={alarmJob} actions={actions} close={() => setAlarm(null)} />}
+      {alarmJob && <Alarm job={alarmJob} actions={actions} close={() => {
+        // Jede Handlung im Alarm bestätigt ihn (AC-16): Der Host stoppt den Wiederholungston, wenn keiner mehr offen ist.
+        void bridge.invoke("alarm.acknowledge", { jobId: alarmJob.id }).catch(() => undefined);
+        setAlarm(null);
+      }} />}
     </>
   );
 }

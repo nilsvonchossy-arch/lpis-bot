@@ -92,6 +92,7 @@ function installFake(options: FakeOptions): void {
       if (options.mode === "reject") throw new Error("No handler registered for 'platzhirsch:invoke'");
       if (type === "app.snapshot") return { ok: true, value: state };
       if (type === "plan.load") return { ok: true, value: options.plan };
+      if (type === "alarm.acknowledge" || type === "alarm.test") return { ok: true, value: {} };
       if (type === "job.create" && payload.draft) {
         return { ok: true, value: { ...state?.jobs[0], id: "neu-1", sppId: payload.draft.sppId, groups: payload.draft.groups, phase: "READY" } };
       }
@@ -105,6 +106,30 @@ function installFake(options: FakeOptions): void {
   };
 }
 
+/** UI-5b: Nachbildung von `AudioContext`; gespielte Frequenzen und Stopps in `window.__audio`. */
+function installFakeAudio(): void {
+  const audio = { started: [] as number[], stopped: 0 };
+  (window as unknown as { __audio: unknown }).__audio = audio;
+  class FakeAudioContext {
+    currentTime = 0;
+    state = "running";
+    destination = {};
+    resume() { return Promise.resolve(); }
+    createOscillator() {
+      const oscillator = {
+        type: "", frequency: { value: 0 }, onended: null, connect: () => undefined,
+        start: () => audio.started.push(oscillator.frequency.value),
+        stop: (at?: number) => { if (at === undefined) audio.stopped++; },
+      };
+      return oscillator;
+    }
+    createGain() {
+      return { gain: { value: 0, setValueAtTime: () => undefined, linearRampToValueAtTime: () => undefined }, connect: () => undefined };
+    }
+  }
+  (window as unknown as { AudioContext: unknown }).AudioContext = FakeAudioContext;
+}
+
 interface Opened {
   readonly page: Page;
   readonly problems: string[];
@@ -113,6 +138,7 @@ interface Opened {
 async function openApp(options: FakeOptions, viewport = { width: 1280, height: 800 }): Promise<Opened> {
   const context = await browser.newContext({ viewport, locale: "de-AT", timezoneId: "Europe/Vienna" });
   await context.addInitScript(installFake, options);
+  await context.addInitScript(installFakeAudio);
   const page = await context.newPage();
   const problems: string[] = [];
   page.on("console", (message) => {
@@ -125,6 +151,7 @@ async function openApp(options: FakeOptions, viewport = { width: 1280, height: 8
   return { page, problems };
 }
 
+const audio = (page: Page) => page.evaluate(() => (window as unknown as { __audio: { started: number[]; stopped: number } }).__audio);
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { __fake: { calls: { type: string; payload: unknown }[] } }).__fake.calls);
 const emit = (page: Page, event: unknown) => page.evaluate((value) => (window as unknown as { __fake: { emit: (event: unknown) => void } }).__fake.emit(value), event);
 const card = (page: Page, title: string) => page.locator("article.card").filter({ has: page.getByRole("heading", { name: title }) });
@@ -168,14 +195,14 @@ test("Scharf schalten geht über job.arm; ein job.changed-Ereignis aktualisiert 
   await page.context().close();
 });
 
-test("Alarm-Ereignis öffnet den Alarm (AC-09/AC-16): Fokus auf „Verstanden“, Rest nicht bedienbar, Eintrag im Verlauf", async () => {
+test("Alarm-Ereignis öffnet den Alarm (AC-09/AC-16): Fokus auf „Bestätigen“, Rest nicht bedienbar, Eintrag im Verlauf", async () => {
   const { page } = await openApp({ snapshot, mode: "ok" });
   await emit(page, { type: "notify", notice: { source: "job", jobId: "demo-attention", level: "alarm", code: "job.attention.login" } });
   const dialog = page.getByRole("alertdialog", { name: "Platzhirsch braucht dich" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Verstanden" })).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Bestätigen" })).toBeFocused();
   await expect(page.locator(".app")).toHaveAttribute("inert", "");
-  await dialog.getByRole("button", { name: "Verstanden" }).click();
+  await dialog.getByRole("button", { name: "Bestätigen" }).click();
   await expect(dialog).toHaveCount(0);
   await page.getByRole("button", { name: "Verlauf" }).click();
   await expect(page.getByRole("heading", { name: "Abgeschlossene Aufträge" })).toBeFocused();
@@ -183,6 +210,47 @@ test("Alarm-Ereignis öffnet den Alarm (AC-09/AC-16): Fokus auf „Verstanden“
   await expect(row).toContainText("Alarm");
   await expect(row).toContainText("Demo-Kurs S · braucht dich");
   await expect(row).toContainText("Die LPIS-Anmeldung ist abgelaufen.");
+  await page.context().close();
+});
+
+test("UI-5b: Alarmton aus dem Host spielt; „Bestätigen“ ruft alarm.acknowledge für genau diesen Auftrag; Stopp beendet den Ton", async () => {
+  const { page } = await openApp({ snapshot, mode: "ok" });
+  await emit(page, { type: "notify", notice: { source: "job", jobId: "demo-attention", level: "alarm", code: "job.attention.login" } });
+  await emit(page, { type: "alarm.sound", sound: "alarm" });
+  expect((await audio(page)).started.length).toBeGreaterThan(0);
+  const dialog = page.getByRole("alertdialog", { name: "Platzhirsch braucht dich" });
+  expect((await calls(page)).map((call) => call.type)).not.toContain("alarm.acknowledge");
+  await dialog.getByRole("button", { name: "Bestätigen" }).click();
+  expect(await calls(page)).toContainEqual({ type: "alarm.acknowledge", payload: { jobId: "demo-attention" } });
+  // Der Host antwortet mit dem Stopp, wenn kein Alarm mehr offen ist.
+  await emit(page, { type: "alarm.sound", sound: null });
+  expect((await audio(page)).stopped).toBeGreaterThan(0);
+  // Alarm- und Strom-Ereignisse sind keine Protokolleinträge.
+  await page.getByRole("button", { name: "Verlauf" }).click();
+  await expect(page.locator(".protocol-row")).toHaveCount(1);
+  await page.context().close();
+});
+
+test("UI-5b: Testalarm in den Einstellungen ruft alarm.test und sagt, was geprüft wird (AC-16)", async () => {
+  const { page } = await openApp({ snapshot, mode: "ok" });
+  await page.getByRole("button", { name: "Einstellungen" }).click();
+  await page.getByRole("button", { name: "Alarm testen" }).click();
+  expect(await calls(page)).toContainEqual({ type: "alarm.test", payload: {} });
+  await expect(page.getByText(/Testalarm gesendet/)).toBeVisible();
+  await page.context().close();
+});
+
+test("UI-5b: Strom- und Netzhinweise (AC-14) mit Symbol und Text; „wieder da“ ersetzt „keine Verbindung“", async () => {
+  const { page } = await openApp({ snapshot, mode: "ok" });
+  const notices = page.getByRole("status", { name: "Hinweise zu Strom und Netz" });
+  await emit(page, { type: "power.changed", kind: "show", code: "battery-unknown" });
+  await emit(page, { type: "power.changed", kind: "show", code: "network-lost" });
+  await expect(notices.locator("li")).toHaveText([/^⚠ Der Rechner läuft auf Akku/, /^⚠ Keine Internetverbindung/]);
+  await emit(page, { type: "power.changed", kind: "clear", code: "network-lost" });
+  await emit(page, { type: "power.changed", kind: "show", code: "network-back" });
+  await expect(notices.locator("li")).toHaveText([/^⚠ Der Rechner läuft auf Akku/, /^✓ Die Internetverbindung ist wieder da/]);
+  await emit(page, { type: "power.changed", kind: "clear", code: "battery-unknown" });
+  await expect(notices.locator("li")).toHaveCount(1);
   await page.context().close();
 });
 
