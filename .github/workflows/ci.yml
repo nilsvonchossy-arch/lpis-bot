@@ -69,20 +69,39 @@ jobs:
       - run: npm run test:electron
         env:
           PLATZHIRSCH_TESTNETZ: sperren
-      # UI-3-H6-V (Offene Pflichtpunkte 2) und UI-3-H1: Electron-Specs unter tests/e2e-electron mit eigener Konfiguration.
-      # Bis UI-3-ANSCHLUSS sind alle Fälle fixme und laufen als skipped (Host in main.cts nicht angeschlossen, D-191).
-      # ENGINE_PROBE (h6-engine-probe) bleibt hier aus; lange Messläufe sind ein eigener Schritt nach dem Anschluss.
+      # Fotos des Rauchtests (Startfenster hell/dunkel) direkt nach dem Rauchtest hochladen. Sie entstehen immer, deshalb
+      # error. Die Electron-Specs schreiben seit UI-3-ANSCHLUSS in tests/e2e-electron/test-results (eigener outputDir);
+      # vorher leerte ihr Lauf test-results/ und die PNGs fehlten (CI 47541565086).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Platzhirsch-Rauchtest-${{ matrix.os }}
+          path: test-results/**/*.png
+          if-no-files-found: error
+      # UI-3-H6-V und UI-3-H1: Electron-Specs unter tests/e2e-electron mit eigener Konfiguration. Seit UI-3-ANSCHLUSS
+      # (D-244) ist der Host in main.cts angeschlossen (hostWired = true): Adapter-Vertrag, H6-Z1 und H6-S18 laufen echt,
+      # ein fehlender Testhaken wirft laut (D-204). H6-Z1 braucht nur ELECTRON_H6_E2E (Fake-LPIS auf 127.0.0.1 startet die
+      # Spec selbst). Dauer: S18 mit 20 Läufen je ~1,5–2 min. ENGINE_PROBE (h6-engine-probe) bleibt hier aus: nur
+      # informativ, AC-06 hat seinen Nachweis in tests/e2e/engine-probe.spec.ts; Messlauf bei Nils (nils-probe).
       - name: Electron-Specs (H6, Adapter-Vertrag)
         run: npx playwright test -c tests/e2e-electron/playwright.config.ts
         env:
           PLATZHIRSCH_TESTNETZ: sperren
           ELECTRON_H6_E2E: "1"
           ELECTRON_ADAPTER_E2E: "1"
+          H6_MESSORT: ci
+      # Messexport S18 (nur Zahlen und Phasen, P-003): entsteht in jedem vollständigen S18-Lauf, deshalb error.
       - uses: actions/upload-artifact@v4
         with:
-          name: Platzhirsch-Rauchtest-${{ matrix.os }}
-          path: test-results/**/*.png
+          name: Platzhirsch-H6-S18-${{ matrix.os }}
+          path: evidence-entwurf/h6-s18-electron.json
           if-no-files-found: error
+      # Spuren der Electron-Specs: Playwright legt hier nur bei Fehlern Dateien an; im grünen Lauf leer, deshalb warn.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Platzhirsch-Electron-Specs-${{ matrix.os }}
+          path: tests/e2e-electron/test-results/
+          if-no-files-found: warn
       # Weg B (E-024, D-126): App-Bündel für den Start mit dem offiziellen Electron-Binary, nur aus dem Windows-Lauf.
       # dist/** + minimale package.json + SHA256SUMS.txt; das Skript bricht bei node_modules oder .node-Dateien ab.
       - name: App-Bündel zusammenstellen
