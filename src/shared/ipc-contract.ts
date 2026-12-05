@@ -98,14 +98,16 @@ const waitlist = oneOf("firstChoice", "none");
 const sessionPhase = oneOf("UNKNOWN", "LOGGED_IN", "LOGGED_OUT", "LOGGING_IN", "INTERACTIVE_REQUIRED");
 const position = shape({ position: count, total: count });
 
-const jobDraft = shape({ sppId: id, groups: selected(lv), waitlist, opensAt: nullable(duration) });
+/** GP24 G1 / GP32 F4: Zeitpunkt (Unix-Sekunden) im darstellbaren Datumsbereich, sonst wirft die Datumsausgabe. */
+const instant = (value: unknown): value is number => duration(value) && value <= planLimits.maxInstantSec;
+const jobDraft = shape({ sppId: id, groups: selected(lv), waitlist, opensAt: nullable(instant) });
 
 const commands = {
   "app.snapshot": empty,
   "job.create": shape({ draft: jobDraft }),
   "job.update": shape({ id, draft: jobDraft }),
   "job.delete": byId,
-  "job.arm": byId,
+  "job.arm": shape({ id }, { confirmSynthetic: (value: unknown): value is true => value === true }),
   "job.disarm": byId,
   "job.stop": byId,
   "job.runNow": byId,
@@ -121,7 +123,7 @@ const jobView = shape({
   title: shortText,
   groups: list(lv),
   waitlist,
-  opensAt: nullable(duration),
+  opensAt: nullable(instant),
   opensAtSource: nullable(oneOf("page", "manual")),
   phase,
   immediate: boolean,
@@ -133,7 +135,7 @@ const jobView = shape({
     { endReason: nullable(oneOf(...endReasons)) },
   )),
   lastNotice: nullable(shape({ level, code: id })),
-  hints: list(oneOf("too-close", "opening-full")),
+  hints: list(oneOf("too-close", "opening-full", "synthetic-signature")),
 });
 const sessionView = shape({ phase: sessionPhase, since: nullable(duration) });
 const clockPayload = shape({
@@ -151,8 +153,6 @@ function bounded<T>(validate: Guard<T>, max: number): Guard<readonly T[]> {
   const array = list(validate);
   return (value): value is readonly T[] => Array.isArray(value) && value.length <= max && array(value);
 }
-/** GP24 G1: Zeitpunkt (Unix-Sekunden) im darstellbaren Datumsbereich, sonst wirft die Datumsausgabe. */
-const instant = (value: unknown): value is number => duration(value) && value <= planLimits.maxInstantSec;
 const planView = shape({
   fetchedAt: instant,
   planPoints: bounded(shape({
@@ -288,7 +288,7 @@ export function validateReply<C extends AppCommandType>(type: C, value: unknown)
 
 /** Gemeinsame Bausteine für den Store (OR-SHELL §4: Prüfung beim Lesen über diese Guards). */
 export const guards = {
-  record, shape, oneOf, list, nullable, text, shortText, boolean, finite, duration, count, id, lv,
+  record, shape, oneOf, list, nullable, text, shortText, boolean, finite, duration, count, id, lv, instant,
   phase, outcome, attentionReason, position, jobDraft, endReason: oneOf(...endReasons),
 } as const;
 

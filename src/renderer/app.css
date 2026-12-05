@@ -690,6 +690,23 @@ p {
   animation: rise-in var(--duration) var(--ease-out);
 }
 
+/* D-191 / GP32 F5: Rückfrage, kein Alarm; Warnfarbe statt Gefahr, Zustand auch über Symbol und Text. */
+.confirm-dialog {
+  border-color: var(--attention);
+}
+
+.confirm-symbol {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--attention-soft);
+  color: var(--attention);
+  font-size: var(--step-2);
+  font-weight: 700;
+}
+
 .alarm-symbol {
   display: grid;
   place-items: center;

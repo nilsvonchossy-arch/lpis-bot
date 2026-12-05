@@ -79,6 +79,8 @@ interface FakeOptions {
   /** UI-3-ANSCHLUSS (GP24 G2): wie der Preload der App (`hostConfirmsDelete: true`); `deleteReply` = Antwort des Hosts. */
   readonly hostConfirmsDelete?: true;
   readonly deleteReply?: unknown;
+  /** GP32 F5: Der Host verlangt vor dem ersten Scharfschalten die Bestätigung (Live-Modus, synthetische Signatur). */
+  readonly confirmSynthetic?: true;
 }
 
 /** Nachbildung des Preloads: `window.platzhirsch` mit `invoke`/`subscribe`; Aufrufe in `window.__fake.calls`. */
@@ -97,6 +99,9 @@ function installFake(options: FakeOptions): void {
       if (type === "plan.load") return { ok: true, value: options.plan };
       if (type === "alarm.acknowledge" || type === "alarm.test") return { ok: true, value: {} };
       if (type === "job.delete" && options.deleteReply !== undefined) return options.deleteReply;
+      if (type === "job.arm" && options.confirmSynthetic && !(payload as { confirmSynthetic?: true }).confirmSynthetic) {
+        return { ok: false, error: { code: "confirm-required", reason: "synthetic-signature" } };
+      }
       if (type === "job.create" && payload.draft) {
         return { ok: true, value: { ...state?.jobs[0], id: "neu-1", sppId: payload.draft.sppId, groups: payload.draft.groups, phase: "READY" } };
       }
@@ -303,6 +308,28 @@ test("GP24 G2: Bestätigt der Host (App), fragt die Oberfläche nicht selbst; �
   await expect(draft.getByRole("button", { name: "Ja, löschen" })).toHaveCount(0);
   await expect(page.getByText("Nichts geändert: Der Auftrag bleibt.")).toBeVisible();
   await expect(draft).toBeVisible();
+  await page.context().close();
+});
+
+test("GP32 F5: Scharfschalten im Live-Modus → Rückfrage zur synthetischen Signatur; Abbrechen schaltet nicht, Bestätigen schickt confirmSynthetic", async () => {
+  const { page } = await openApp({ snapshot, mode: "ok", confirmSynthetic: true });
+  const ready = card(page, "Demo-Kurs F · bereit");
+  await ready.getByRole("button", { name: "Scharf schalten" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Anmeldebutton noch nicht in LPIS bestätigt" });
+  await expect(dialog).toBeVisible();
+  // Sicherer Standard: Fokus auf „Abbrechen“; der Rest der App ist nicht bedienbar.
+  await expect(dialog.getByRole("button", { name: "Abbrechen" })).toBeFocused();
+  await expect(page.locator(".app")).toHaveAttribute("inert", "");
+  await dialog.getByRole("button", { name: "Abbrechen" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await calls(page)).filter((call) => call.type === "job.arm")).toEqual([{ type: "job.arm", payload: { id: "demo-ready" } }]);
+  await ready.getByRole("button", { name: "Scharf schalten" }).click();
+  await page.getByRole("button", { name: "Verstanden, scharf schalten" }).click();
+  expect(await calls(page)).toContainEqual({ type: "job.arm", payload: { id: "demo-ready", confirmSynthetic: true } });
+  // Danach dauerhafter Hinweis auf der Karte (vom Host), kein Vollbild-Alarm.
+  await emit(page, { type: "job.changed", job: { ...jobById("demo-ready"), phase: "ARMED", hints: ["synthetic-signature"] } });
+  await expect(ready.getByText("Für diese Aktion fehlt eine in LPIS bestätigte Schaltfläche.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await page.context().close();
 });
 

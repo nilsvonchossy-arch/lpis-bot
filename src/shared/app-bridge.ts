@@ -47,7 +47,12 @@ export type JobHint =
   /** Öffnung weniger als `tooCloseSeconds` entfernt (H6). */
   | "too-close"
   /** Für die Öffnung sind schon `maxJobsPerOpening` Aufträge scharf (D-172); dieser kann nicht scharf werden. */
-  | "opening-full";
+  | "opening-full"
+  /**
+   * D-191 / GP32 F5: scharf im Live-Modus, aber für die Zielaktion gibt es nur eine synthetische Klicksignatur (keine
+   * erkundete). Der Klick wird in LPIS gesperrt bleiben (Live-Riegel); dauerhafter Hinweis statt Vollbild-Alarm.
+   */
+  | "synthetic-signature";
 
 export interface JobView {
   readonly id: string;
@@ -145,7 +150,8 @@ export interface AppCommands {
   "job.create": { readonly payload: { readonly draft: JobDraft }; readonly reply: JobView };
   "job.update": { readonly payload: { readonly id: string; readonly draft: JobDraft }; readonly reply: JobView };
   "job.delete": { readonly payload: { readonly id: string }; readonly reply: { readonly id: string } };
-  "job.arm": { readonly payload: { readonly id: string }; readonly reply: JobView };
+  /** GP32 F5: `confirmSynthetic` nur nach dem Bestätigungsdialog zur synthetischen Signatur (D-191). */
+  "job.arm": { readonly payload: { readonly id: string; readonly confirmSynthetic?: true }; readonly reply: JobView };
   "job.disarm": { readonly payload: { readonly id: string }; readonly reply: JobView };
   /** Stoppt einen laufenden Auftrag (auch während FIRING); Folgezustand bestimmt die Engine. */
   "job.stop": { readonly payload: { readonly id: string }; readonly reply: JobView };
@@ -231,7 +237,14 @@ export type AppCommandError =
   /** Host oder LPIS nicht erreichbar (z. B. Studienplan ohne Session). */
   | { readonly code: "unavailable" }
   /** GP24 G2: Der Hauptprozess hat nachgefragt, der Nutzer hat „Behalten“ gewählt (nichts geändert). */
-  | { readonly code: "cancelled" };
+  | { readonly code: "cancelled" }
+  /** GP32 F3: Der Auftrag wurde während der Rückfrage geändert; die bestätigte Fassung ist nicht mehr aktuell. */
+  | { readonly code: "stale" }
+  /**
+   * GP32 F5 (D-191): Vor dem ersten Scharfschalten im Live-Modus muss der Nutzer bestätigen, dass nur eine synthetische
+   * Klicksignatur bekannt ist. Der Host plant den Auftrag erst danach (`job.arm` mit `confirmSynthetic: true`).
+   */
+  | { readonly code: "confirm-required"; readonly reason: "synthetic-signature" }
 
 export type AppReply<C extends AppCommandType> = Result<AppCommands[C]["reply"], AppCommandError>;
 

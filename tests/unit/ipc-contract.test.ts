@@ -179,3 +179,35 @@ test("UI-3-ANSCHLUSS GP24 G1: Studienplan begrenzt (Planpunkte, Gruppen, darstel
   expect(validateReply("plan.load", plan(planLimits.planPoints + 1))).toBe(false);
   expect(validateEvent({ type: "plan.updated", plan: plan(1, planLimits.groupsPerPoint + 1) }).ok).toBe(false);
 });
+
+test("UI-3-ANSCHLUSS-N1 GP32 F4: opensAt in Entwurf und Karte nur im darstellbaren Bereich", async () => {
+  const { planLimits } = await import("../../src/shared/app-bridge.js");
+  const ok = { ...draft, opensAt: planLimits.maxInstantSec };
+  expect(validateCommand({ type: "job.create", payload: { draft: ok } }).ok).toBe(true);
+  for (const opensAt of [planLimits.maxInstantSec + 1, Number.MAX_VALUE, 1e15]) {
+    expect(validateCommand({ type: "job.create", payload: { draft: { ...draft, opensAt } } })).toEqual({ ok: false, error: "invalid-payload" });
+    expect(validateCommand({ type: "job.update", payload: { id: "job-1", draft: { ...draft, opensAt } } })).toEqual({ ok: false, error: "invalid-payload" });
+  }
+  const bridge = createDemoBridge();
+  const snapshot = await bridge.invoke("app.snapshot", {});
+  if (!snapshot.ok) throw new Error("kein Snapshot");
+  const card = snapshot.value.jobs.find((job) => job.opensAt !== null);
+  if (!card) throw new Error("keine Karte mit Öffnung");
+  expect(validateReply("job.arm", card)).toBe(true);
+  expect(validateReply("job.arm", { ...card, opensAt: planLimits.maxInstantSec + 1 })).toBe(false);
+});
+
+test("UI-3-ANSCHLUSS-N1 GP32 F5: job.arm nimmt nur confirmSynthetic: true zusätzlich; Hinweis synthetic-signature ist Teil der Karte", async () => {
+  expect(validateCommand({ type: "job.arm", payload: { id: "job-1" } }).ok).toBe(true);
+  expect(validateCommand({ type: "job.arm", payload: { id: "job-1", confirmSynthetic: true } }).ok).toBe(true);
+  for (const confirmSynthetic of [false, "true", 1, null]) {
+    expect(validateCommand({ type: "job.arm", payload: { id: "job-1", confirmSynthetic } })).toEqual({ ok: false, error: "invalid-payload" });
+  }
+  const bridge = createDemoBridge();
+  const snapshot = await bridge.invoke("app.snapshot", {});
+  if (!snapshot.ok) throw new Error("kein Snapshot");
+  const card = snapshot.value.jobs[0];
+  if (!card) throw new Error("keine Karte");
+  expect(validateReply("job.arm", { ...card, hints: ["synthetic-signature"] })).toBe(true);
+  expect(validateReply("job.arm", { ...card, hints: ["unbekannt"] })).toBe(false);
+});

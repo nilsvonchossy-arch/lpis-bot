@@ -224,7 +224,18 @@ export const texts = {
       lpisSays: "LPIS sagt:",
       lv: (lv: string) => `Gruppe ${lv}`,
       // Eine Quelle: Hinweise und Wartelistenposition aus `jobList` (LB-40c-A-N4-TEXTE).
-      hints: { "too-close": jobList.tooClose, "opening-full": jobList.openingFull },
+      hints: {
+        "too-close": jobList.tooClose, "opening-full": jobList.openingFull,
+        // D-191 / GP32 F5: dauerhaft auf der Karte statt Vollbild-Alarm; derselbe Wortlaut wie die Meldung des Kerns.
+        "synthetic-signature": notify["job.synthetic-signature-live"],
+      },
+      // D-191 / GP32 F5: einmal vor dem ersten Scharfschalten im Live-Modus.
+      syntheticConfirm: {
+        title: "Anmeldebutton noch nicht in LPIS bestätigt",
+        body: "Platzhirsch kennt den Anmeldebutton bisher nur aus dem Testsystem. Der automatische Klick bleibt deshalb gesperrt. Platzhirsch wartet trotzdem auf die Öffnung, lädt die Seite und alarmiert dich, damit du dich selbst in LPIS anmeldest.",
+        confirm: "Verstanden, scharf schalten",
+        cancel: "Abbrechen",
+      },
       position: jobList.waitlistPosition,
       removeConfirm: {
         label: "Löschen bestätigen",
@@ -408,6 +419,10 @@ export const texts = {
       unavailable: "LPIS ist gerade nicht erreichbar. Bitte die Anmeldung prüfen.",
       // GP24 G2: Rückfrage des Hauptprozesses mit „Behalten“ beantwortet.
       cancelled: "Nichts geändert: Der Auftrag bleibt.",
+      // GP32 F3: Während der Rückfrage geändert; gelöscht wird nur die bestätigte Fassung.
+      stale: "Nicht gelöscht: Der Auftrag wurde inzwischen geändert. Bitte prüfe ihn und lösche ihn bei Bedarf erneut.",
+      // GP32 F5: erscheint nur, wenn die Rückfrage nicht angezeigt werden konnte; der Auftrag ist nicht scharf.
+      "confirm-required": "Noch nicht scharf: Bitte zuerst den Hinweis zum Anmeldebutton bestätigen.",
       // Eine Quelle: Ablehnungen des Hosts aus `jobList.errors` (OR-HOST §4).
       ...jobList.errors,
     },

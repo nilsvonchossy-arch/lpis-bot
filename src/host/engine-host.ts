@@ -27,6 +27,7 @@ import {
 import { safeLogger } from "../core/engine/safe-logger.js";
 import { Scheduler } from "../core/engine/scheduler.js";
 import { SessionManager } from "../core/engine/session-manager.js";
+import { clickSignatures, liveSignatureWarning } from "../core/lpis/click-signatures.js";
 import { exactInstant } from "../core/lpis/opening.js";
 import type { Clock, EngineEventSink, EngineNotice, Logger, PageAdapter, Result, SessionPort } from "../core/ports.js";
 import {
@@ -35,7 +36,7 @@ import {
   type SessionView,
 } from "../shared/app-bridge.js";
 import type { AppStore, StoredJob } from "../main/store-app.js";
-import { isPlanView } from "../shared/ipc-contract.js";
+import { guards, isPlanView } from "../shared/ipc-contract.js";
 import { resolveClickMode } from "./click-mode.js";
 import { closedDetails, errorKind } from "./details.js";
 
@@ -128,6 +129,10 @@ export class EngineHost {
   private readonly jobs = new Map<string, HostJob>();
   private readonly runs = new Map<string, Run>();
   private readonly lastSent = new Map<string, string>();
+  /** GP32 F3: Fassung je Auftrag; jede Änderung zählt hoch. Löschen gilt nur für die bestätigte Fassung. */
+  private readonly revisions = new Map<string, number>();
+  /** GP32 F5 (D-191): Hinweis „synthetische Signatur“ in dieser Sitzung einmal bestätigt. */
+  private syntheticConfirmed = false;
   private readonly logger: Logger | undefined;
   private sessionView: SessionView = { phase: "UNKNOWN", since: null };
   private clockView: ClockView = { measuredAt: null, warnings: [], visible: [], alarm: false, serverOffset: null };
@@ -192,7 +197,14 @@ export class EngineHost {
     // Mit ε Vorlauf: eine Öffnung, deren Zählfenster schon begonnen hat, gilt als verstrichen (kein Feuern nach Neustart).
     const now = this.lpisNow() + engineConfig.openingUncertainty;
     for (const stored of read.value?.jobs ?? []) {
-      const job: HostJob = { ...stored, lastNotice: null };
+      // GP32 F4: Altbestand mit undarstellbarem Zeitpunkt → ohne Öffnung zurück in den Entwurf, laut (nie scharf).
+      const representable = stored.opensAt === null || guards.instant(stored.opensAt);
+      const job: HostJob = representable ? { ...stored, lastNotice: null }
+        : { ...stored, opensAt: null, opensAtSource: null, armedAt: null, phase: isTerminal(stored.phase) ? stored.phase : "DRAFT", lastNotice: null };
+      if (!representable) {
+        this.logger?.log("host.opens-at-unrepresentable", { job: stored.id });
+        this.notifyJob(job, "alarm", "job.guard-failed");
+      }
       this.jobs.set(job.id, job);
       const restored = restoreJob(this.jobState(job), now);
       job.phase = restored.state.phase;
@@ -258,7 +270,7 @@ export class EngineHost {
       case "job.delete":
         return this.remove(payload.id as string);
       case "job.arm":
-        return this.arm(payload.id as string);
+        return this.arm(payload.id as string, (payload as AppCommands["job.arm"]["payload"]).confirmSynthetic === true);
       case "job.disarm":
       case "job.stop":
         return this.disarm(payload.id as string, type === "job.stop");
@@ -309,6 +321,7 @@ export class EngineHost {
   }
 
   private create(draft: JobDraft): Result<JobView, Failure["error"]> {
+    if (!this.representable(draft)) return fail({ code: "invalid-payload" });
     const id = this.deps.newId?.() ?? `job-${randomUUID()}`;
     const job: HostJob = {
       id, ...this.fromDraft(draft), armedAt: null, phase: "DRAFT", immediate: false, attention: null, outcome: null,
@@ -347,9 +360,20 @@ export class EngineHost {
     return job;
   }
 
+  /** GP32 F4: Auch ohne IPC-Prüfung (direkter Aufruf) nur darstellbare Zeitpunkte übernehmen. */
+  private representable(draft: JobDraft): boolean {
+    return draft.opensAt === null || guards.instant(draft.opensAt);
+  }
+
+  private touch(id: string): void {
+    this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1);
+  }
+
   private update(id: string, draft: JobDraft): Result<JobView, Failure["error"]> {
+    if (!this.representable(draft)) return fail({ code: "invalid-payload" });
     const job = this.idle(id);
     if ("ok" in job) return job;
+    this.touch(id);
     Object.assign(job, this.fromDraft(draft), { phase: "DRAFT", immediate: false, attention: null, outcome: null, lastNotice: null });
     this.persist();
     return { ok: true, value: this.changed(job) };
@@ -358,11 +382,18 @@ export class EngineHost {
   private async remove(id: string): Promise<Result<{ id: string }, Failure["error"]>> {
     const asked = this.idle(id);
     if ("ok" in asked) return asked;
+    const confirmed = this.revisions.get(id) ?? 0;
     if (this.deps.confirmDelete && !(await this.deps.confirmDelete(asked.title))) return fail({ code: "cancelled" });
     // Während der Rückfrage kann der Auftrag gelöscht oder scharf geschaltet worden sein: erneut prüfen.
     const job = this.idle(id);
     if ("ok" in job) return job;
+    // GP32 F3: bearbeitet (oder scharf und wieder entschärft) → nicht die bestätigte Fassung; nichts löschen.
+    if ((this.revisions.get(id) ?? 0) !== confirmed) {
+      this.logger?.log("host.delete-stale", { job: id });
+      return fail({ code: "stale" });
+    }
     this.jobs.delete(id);
+    this.revisions.delete(id);
     this.lastSent.delete(id);
     this.persist();
     this.emit({ type: "job.removed", id });
@@ -388,7 +419,17 @@ export class EngineHost {
     return null;
   }
 
-  private arm(id: string): Result<JobView, Failure["error"]> {
+  /**
+   * D-191: Im Live-Modus ohne erkundete Klicksignatur für eine Zielaktion des Auftrags (gleiche Regel wie der Kern beim
+   * Scharfschalten, `liveSignatureWarning`). Der Klick bleibt im Kern gesperrt; hier geht es nur um Hinweis und Rückfrage.
+   */
+  private syntheticSignature(job: HostJob): boolean {
+    const actions = job.waitlist === "none" ? (["register"] as const) : (["register", "waitlist"] as const);
+    const mode = this.clickMode();
+    return actions.some((action) => liveSignatureWarning(mode, action, clickSignatures) !== null);
+  }
+
+  private arm(id: string, confirmSynthetic = false): Result<JobView, Failure["error"]> {
     const job = this.idle(id);
     if ("ok" in job) return job;
     if (job.phase !== "DRAFT" && job.phase !== "READY" && job.phase !== "NEEDS_ATTENTION") {
@@ -406,6 +447,13 @@ export class EngineHost {
     }
     const refused = this.admissible(job, job.opensAt);
     if (refused) return refused;
+    // GP32 F5: erst nach der Bestätigung planen (einmal je Sitzung, danach dauerhafter Hinweis auf der Karte).
+    if (this.syntheticSignature(job) && !this.syntheticConfirmed) {
+      if (!confirmSynthetic) return fail({ code: "confirm-required", reason: "synthetic-signature" });
+      this.syntheticConfirmed = true;
+      this.logger?.log("host.synthetic-confirmed", { job: id });
+    }
+    this.touch(id);
     Object.assign(job, { phase: "ARMED", armedAt: this.lpisNow(), immediate: false, attention: null, outcome: null, reasonNotice: null });
     this.schedule(job, job.opensAt);
     this.persist();
@@ -672,6 +720,11 @@ export class EngineHost {
           measuredAt: notice.measuredAt, warnings: notice.warnings, visible: notice.visible, alarm: notice.alarm, serverOffset: offset,
         };
       }
+      // D-191: Die Warnung des Kerns beim Scharfschalten ist kein Vollbild-Alarm; die Karte zeigt sie dauerhaft
+      // (Hinweis „synthetic-signature“). Alarm bleibt nur, wenn der Live-Riegel einen Klick wirklich verhindert.
+      if (notice.kind === "notify" && notice.code === "job.synthetic-signature-live" && notice.level === "alarm") {
+        notice = { ...notice, level: "info" };
+      }
       for (const event of toAppEvent(notice, offset)) {
         this.emit(event);
       }
@@ -761,6 +814,7 @@ export class EngineHost {
       [...this.jobs.values()].filter((other) => this.isActive(other) && !other.immediate && other.opensAt === job.opensAt).length >= engineConfig.maxJobsPerOpening) {
       hints.push("opening-full");
     }
+    if (this.isActive(job) && !isTerminal(job.phase) && this.syntheticSignature(job)) hints.push("synthetic-signature");
     return {
       id: job.id, sppId: job.sppId, title: job.title, groups: job.groups, waitlist: job.waitlist, opensAt: job.opensAt,
       opensAtSource: job.opensAtSource, phase: job.phase, immediate: job.immediate, attention: job.attention,

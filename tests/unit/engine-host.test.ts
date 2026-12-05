@@ -33,7 +33,12 @@ const draft = (sppId: string, opensAt: number | null = opening) => ({ sppId, gro
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 function setup(stored: readonly StoredJob[] | null = null, start = opening - 3600,
-  mode: { env?: Record<string, string>; lpisBaseUrl?: string; createScheduler?: never; openLogin?: never; loadPlan?: never; alarms?: never } = {}) {
+  mode: { env?: Record<string, string>; lpisBaseUrl?: string; createScheduler?: never; openLogin?: never; loadPlan?: never; alarms?: never } = {},
+  /**
+   * GP32 F5: Im Live-Modus verlangt der Host vor dem ersten Scharfschalten die Bestätigung zur synthetischen Signatur.
+   * Tests, deren Gegenstand das nicht ist, schicken sie mit (wie die Oberfläche nach dem Dialog); die F5-Tests nicht.
+   */
+  autoConfirm = true) {
   const clock = new FakeClock(start);
   const events: AppEvent[] = [];
   const logs: { event: string; fields: unknown }[] = [];
@@ -67,6 +72,11 @@ function setup(stored: readonly StoredJob[] | null = null, start = opening - 360
     onActiveChange: (value) => active.push(value),
     ...mode,
   });
+  if (autoConfirm) {
+    const invoke = host.invoke.bind(host);
+    host.invoke = ((type: string, payload: Record<string, unknown>) =>
+      invoke(type as never, (type === "job.arm" && !("confirmSynthetic" in payload) ? { ...payload, confirmSynthetic: true } : payload) as never)) as typeof host.invoke;
+  }
   const notices = (code: string) => events.filter((event) => event.type === "notify" && event.notice.code === code);
   const phaseOf = (id: string) => host.snapshot().jobs.find((job) => job.id === id)?.phase;
   return { clock, host, events, logs, writes, history, active, notices, phaseOf };
@@ -582,5 +592,114 @@ describe("UI-3-ANSCHLUSS: GP24 G1 (Plan im Host begrenzt), G2 (Löschen bestäti
     }
     const ok = setup(null, opening - 3600, { loadPlan: (async () => ({ ok: true, value: plan(planLimits.planPoints) })) as never });
     expect((await ok.host.invoke("plan.load", {})).ok).toBe(true);
+  });
+});
+
+describe("GP32 (UI-3-ANSCHLUSS-N1): F3 bestätigte Fassung, F4 darstellbare Zeitpunkte, F5 synthetische Signatur", () => {
+  test("F3: während der Rückfrage bearbeitet → stale, nichts gelöscht, die neue Fassung bleibt", async () => {
+    let release: (value: boolean) => void = () => undefined;
+    const { host, logs } = setup(null, opening - 3600, {
+      confirmDelete: (() => new Promise<boolean>((resolve) => { release = resolve; })) as never,
+    } as never);
+    await host.start();
+    const id = await created(host, "900001");
+    const pending = host.invoke("job.delete", { id });
+    await tick();
+    expect((await host.invoke("job.update", { id, draft: { ...draft("900001"), groups: ["9002"] } })).ok).toBe(true);
+    release(true);
+    expect(await pending).toEqual({ ok: false, error: { code: "stale" } });
+    expect(host.snapshot().jobs.map((job) => [job.id, job.groups])).toEqual([[id, ["9002"]]]);
+    expect(logs).toContainEqual({ event: "host.delete-stale", fields: { job: id } });
+    // Unverändert bestätigt → gelöscht.
+    const again = host.invoke("job.delete", { id });
+    await tick();
+    release(true);
+    expect(await again).toEqual({ ok: true, value: { id } });
+  });
+
+  test("F4: undarstellbarer Zeitpunkt beim Anlegen/Ändern → invalid-payload (auch ohne IPC-Prüfung)", async () => {
+    const { planLimits } = await import("../../src/shared/app-bridge.js");
+    const { host } = setup();
+    const tooLate = planLimits.maxInstantSec + 1;
+    expect(await host.invoke("job.create", { draft: draft("900001", tooLate) })).toEqual({ ok: false, error: { code: "invalid-payload" } });
+    const id = await created(host, "900001");
+    expect(await host.invoke("job.update", { id, draft: draft("900001", tooLate) })).toEqual({ ok: false, error: { code: "invalid-payload" } });
+    expect(host.snapshot().jobs[0]?.opensAt).toBe(opening);
+  });
+
+  test("F4: Altbestand mit undarstellbarem Zeitpunkt → Entwurf ohne Öffnung, laut, nie scharf", async () => {
+    const stored: StoredJob = {
+      id: "job-alt", sppId: "900001", title: "Demo-Planpunkt", groups: ["9001"], waitlist: "firstChoice", opensAt: 1e15,
+      opensAtSource: "manual", armedAt: opening - 7200, phase: "ARMED", immediate: false, attention: null, outcome: null,
+    };
+    const { host, logs, notices } = setup([stored]);
+    await host.start();
+    expect(host.snapshot().jobs[0]).toMatchObject({ id: "job-alt", opensAt: null, phase: "DRAFT" });
+    expect(logs).toContainEqual({ event: "host.opens-at-unrepresentable", fields: { job: "job-alt" } });
+    expect(notices("job.guard-failed")).toHaveLength(1);
+    expect(runs).toHaveLength(0);
+  });
+
+  test("F5: Live-Modus → erstes Scharfschalten verlangt die Bestätigung, vorher nichts geplant; danach Hinweis auf der Karte, einmal je Sitzung", async () => {
+    const { host, clock, writes } = setup(null, opening - 3600, {}, false);
+    await host.start();
+    const first = await created(host, "900001");
+    const second = await created(host, "900002");
+    await tick();
+    const before = writes.length;
+    expect(await host.invoke("job.arm", { id: first })).toEqual({ ok: false, error: { code: "confirm-required", reason: "synthetic-signature" } });
+    expect(host.snapshot().jobs.find((job) => job.id === first)?.phase).toBe("DRAFT");
+    await tick();
+    expect(writes).toHaveLength(before);
+    const armed = await host.invoke("job.arm", { id: first, confirmSynthetic: true });
+    expect(armed.ok && armed.value.phase).toBe("ARMED");
+    expect(armed.ok && armed.value.hints).toContain("synthetic-signature");
+    // Einmal je Sitzung: der nächste Auftrag ohne erneute Rückfrage, Hinweis trotzdem dauerhaft.
+    const next = await host.invoke("job.arm", { id: second });
+    expect(next.ok && next.value.hints).toContain("synthetic-signature");
+    // Entwürfe tragen den Hinweis nicht (er gilt für scharfe Aufträge).
+    expect((await host.invoke("job.disarm", { id: second })).ok).toBe(true);
+    expect(host.snapshot().jobs.find((job) => job.id === second)?.hints).not.toContain("synthetic-signature");
+    clock.advanceTo(startAt);
+    await tick();
+    await tick();
+    expect(runs.map((run) => run.spec.id)).toEqual([first]);
+  });
+
+  test("F5: ohne Bestätigung plant der Host nichts, auch nicht zum Startpunkt", async () => {
+    const { host, clock } = setup(null, opening - 3600, {}, false);
+    await host.start();
+    const id = await created(host, "900001");
+    expect((await host.invoke("job.arm", { id })).ok).toBe(false);
+    clock.advanceTo(startAt);
+    await tick();
+    await tick();
+    expect(runs).toHaveLength(0);
+    expect(host.snapshot().jobs[0]?.phase).toBe("DRAFT");
+  });
+
+  test("F5: Testmodus (fake) → keine Rückfrage, kein Hinweis", async () => {
+    const { host } = setup(null, opening - 3600, { env: { PLATZHIRSCH_TESTNETZ: "sperren" }, lpisBaseUrl: "http://127.0.0.1:4173/" }, false);
+    const id = await created(host, "900001");
+    const armed = await host.invoke("job.arm", { id });
+    expect(armed.ok && armed.value.phase).toBe("ARMED");
+    expect(armed.ok && armed.value.hints).not.toContain("synthetic-signature");
+  });
+
+  test("F5: Warnung des Kerns beim Scharfschalten erreicht die Oberfläche als Hinweis (info), nicht als Vollbild-Alarm; ein verhinderter Klick bleibt Alarm", async () => {
+    const { host, clock, events } = setup();
+    const id = await created(host, "900001");
+    await host.invoke("job.arm", { id });
+    clock.advanceTo(startAt);
+    await tick();
+    await tick();
+    const run = runs[0];
+    if (!run) throw new Error("kein Lauf");
+    run.deps.sink?.report({ kind: "notify", source: "job", jobId: id, level: "alarm", code: "job.synthetic-signature-live" });
+    run.deps.sink?.report({ kind: "notify", source: "job", jobId: id, level: "alarm", code: "job.click-synthetic-signature" });
+    const levels = events.flatMap((event) => (event.type === "notify" ? [[event.notice.code, event.notice.level]] : []));
+    expect(levels).toContainEqual(["job.synthetic-signature-live", "info"]);
+    expect(levels).not.toContainEqual(["job.synthetic-signature-live", "alarm"]);
+    expect(levels).toContainEqual(["job.click-synthetic-signature", "alarm"]);
   });
 });

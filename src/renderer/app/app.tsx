@@ -110,6 +110,8 @@ type Reply = { ok: boolean; error?: AppCommandError };
 
 interface Actions {
   readonly run: (action: () => Promise<Reply>) => void;
+  /** Scharf schalten; im Live-Modus ohne erkundete Signatur zuerst die Rückfrage (D-191, GP32 F5). */
+  readonly arm: (id: string) => void;
   readonly bridge: AppBridge;
   readonly go: (screen: Screen) => void;
   readonly loadPlan: () => void;
@@ -218,7 +220,7 @@ function JobCard({ job, actions, onAlarm }: { readonly job: JobView; readonly ac
   const invoke = actions.bridge.invoke.bind(actions.bridge);
   const perform: Readonly<Record<CardAction, () => void>> = {
     runNow: () => actions.run(() => invoke("job.runNow", { id: job.id })),
-    arm: () => actions.run(() => invoke("job.arm", { id: job.id })),
+    arm: () => actions.arm(job.id),
     openLogin: () => actions.run(() => invoke("session.openLogin", {})),
     disarm: () => actions.run(() => invoke("job.disarm", { id: job.id })),
     stop: () => actions.run(() => invoke("job.stop", { id: job.id })),
@@ -374,7 +376,7 @@ function Editor({ snapshot, id, actions }: { readonly snapshot: AppSnapshot; rea
       return;
     }
     if (arm) {
-      actions.run(() => actions.bridge.invoke("job.arm", { id: reply.value.id }));
+      actions.arm(reply.value.id);
     }
     actions.go({ name: "overview" });
   };
@@ -703,6 +705,25 @@ function Settings({ theme, setTheme, dryRun, demo, bridge }: {
   );
 }
 
+/** D-191 / GP32 F5: Rückfrage vor dem ersten Scharfschalten im Live-Modus. „Abbrechen“ hat den Fokus (sicherer Standard). */
+function SyntheticConfirm({ title, confirm, cancel }: { readonly title: string; readonly confirm: () => void; readonly cancel: () => void }) {
+  const c = t.jobs.syntheticConfirm;
+  return (
+    <div className="alarm-layer" onKeyDown={(event) => { if (event.key === "Escape") cancel(); }}>
+      <section className="alarm confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+        <p className="confirm-symbol" aria-hidden="true">⚠</p>
+        <h2 id="confirm-title">{c.title}</h2>
+        {title && <p className="alarm-job">{title}</p>}
+        <p id="confirm-text">{c.body}</p>
+        <div className="editor-actions">
+          <button type="button" className="button primary" onClick={confirm}>{c.confirm}</button>
+          <button type="button" className="button" onClick={cancel} autoFocus>{c.cancel}</button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function Alarm({ job, actions, close }: { readonly job: JobView; readonly actions: Actions; readonly close: () => void }) {
   const code = job.lastNotice?.code ?? (job.attention ? attentionCode(job.attention.reason) : null);
   return (
@@ -817,6 +838,18 @@ export function App({
       () => setMessage(t.errors.unavailable),
     );
   }, []);
+  const [confirmArm, setConfirmArm] = useState<string | null>(null);
+  const arm = useCallback((id: string) => {
+    bridge.invoke("job.arm", { id }).then((reply) => {
+      if (!reply.ok && reply.error.code === "confirm-required") {
+        // Der Host hat nichts geplant; erst nach der Bestätigung (D-191).
+        setMessage(null);
+        setConfirmArm(id);
+        return;
+      }
+      setMessage(reply.ok ? null : t.errors[reply.error.code]);
+    }, () => setMessage(t.errors.unavailable));
+  }, [bridge]);
   const go = useCallback((next: Screen) => {
     setScreen(next);
     window.scrollTo({ top: 0 });
@@ -836,7 +869,7 @@ export function App({
       setMessage(t.errors.unavailable);
     });
   }, [bridge]);
-  const actions = useMemo<Actions>(() => ({ run, bridge, go, loadPlan, planLoading }), [run, bridge, go, loadPlan, planLoading]);
+  const actions = useMemo<Actions>(() => ({ run, arm, bridge, go, loadPlan, planLoading }), [run, arm, bridge, go, loadPlan, planLoading]);
 
   if (!snapshot) {
     return null;
@@ -846,7 +879,7 @@ export function App({
   // Der Alarm liegt neben dem `inert`-Bereich, damit nur er bedienbar bleibt.
   return (
     <>
-      <div className="app" inert={alarmJob ? true : undefined}>
+      <div className="app" inert={alarmJob || confirmArm !== null ? true : undefined}>
         <StatusBar snapshot={snapshot} actions={actions} draft={draft} />
         <Navigation screen={screen} go={go} needy={needy} />
         <PowerNotices codes={power} />
@@ -862,6 +895,17 @@ export function App({
           {screen.name === "settings" && <Settings theme={theme} setTheme={setTheme} dryRun={dryRun} demo={draft} bridge={bridge} />}
         </main>
       </div>
+      {confirmArm !== null && !alarmJob && (
+        <SyntheticConfirm
+          title={snapshot.jobs.find((job) => job.id === confirmArm)?.title ?? ""}
+          confirm={() => {
+            const id = confirmArm;
+            setConfirmArm(null);
+            run(() => bridge.invoke("job.arm", { id, confirmSynthetic: true }));
+          }}
+          cancel={() => setConfirmArm(null)}
+        />
+      )}
       {alarmJob && <Alarm job={alarmJob} actions={actions} close={() => {
         // Jede Handlung im Alarm bestätigt ihn (AC-16): Der Host stoppt den Wiederholungston, wenn keiner mehr offen ist.
         void bridge.invoke("alarm.acknowledge", { jobId: alarmJob.id }).catch(() => undefined);
