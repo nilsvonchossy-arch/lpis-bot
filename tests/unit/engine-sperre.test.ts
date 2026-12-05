@@ -20,6 +20,9 @@ const forbiddenPaths = [
   "src/core/engine/request-gate",
   "src/core/engine/session-brake",
   "src/adapters/playwright-page-adapter",
+  // UI-3-H1 (D-191 c): Electron-Adapter und Vorgangsmodell erst über src/host, nie vom Electron-Einstieg/Erkundungspfad.
+  "src/adapters/electron-page-adapter",
+  "src/adapters/cdp-operation",
 ];
 const sourceExtensions = [".ts", ".cts", ".mts", ".tsx"];
 
@@ -133,6 +136,14 @@ describe("Sperrtest: Engine aus dem Electron-Einstieg nicht erreichbar (D-069)",
     expect(result.unresolved).toEqual([]);
     expect(result.violations).toEqual([
       { module: "src/core/engine/fire-loop.ts", reason: "Pfad src/core/engine/fire-loop", chain: ["src/main/entry.ts", "src/main/helper.ts", "src/core/engine/fire-loop.ts"] },
+    ]);
+  });
+
+  test("Gegenprobe (UI-3-H1): Einstieg erreicht den Electron-Adapter → gefunden", () => {
+    const root = join(repo, "tests/fixtures/engine-sperre");
+    const result = walk(root, [join(root, "src/main/electron-entry.ts")]);
+    expect(result.violations.map(({ module, reason }) => ({ module, reason }))).toEqual([
+      { module: "src/adapters/electron-page-adapter.ts", reason: "Pfad src/adapters/electron-page-adapter" },
     ]);
   });
 
