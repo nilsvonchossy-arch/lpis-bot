@@ -121,6 +121,7 @@ interface ExplorationModule {
   readonly canReadHost: typeof CanReadHost;
   readonly createReadTransport: typeof CreateReadTransport;
   readonly readNonceHeader: string;
+  readonly maxProvisional: number;
   /** Gebündelter Code des Hauptprozessmoduls (für den Bundle-Test T7). */
   readonly code: string;
 }
@@ -1775,7 +1776,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
       expect(exported.login).toMatchObject({ outcome: "session", landing: "post-return" });
       expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
       // LB-ERK6-N1 F4: getrennt: drei Fenster-Unterressourcen, jeder Lese-GET des Rundgangs unter der Wurzel
-      expect(exported.login.reads).toEqual({ transport: readDecisions.length, transportContents: 0, window: 3, refused: { contents: 0, noContents: 0, unseen: 0, window: 0 } });
+      expect(exported.login.reads).toEqual({ transport: readDecisions.length, transportContents: 0, window: 3, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } });
       expectNoMarkers(surfaces);
       for (const surface of surfaces) expect(surface).not.toMatch(/MARKER|PRIVATE|\.css|\.gif|woff/);
     } finally {
@@ -1794,7 +1795,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     });
     expect(early).toEqual([false, false]);
     expect(exported.blocked).toContainEqual(expect.objectContaining({ resource: "stylesheet", source: "filter", lpisPath: "other" }));
-    expect(exported.login.reads).toEqual({ transport: 0, transportContents: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0 } });
+    expect(exported.login.reads).toEqual({ transport: 0, transportContents: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } });
   });
 
   test("Kurs-Tab bzw. anderes Fenster und Verbotsmuster bleiben gesperrt, auch nach der Landung; nach Fensterschluss vorbei", async () => {
@@ -1854,7 +1855,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
       expect(readDecisions.every(([, allowed]) => allowed)).toBe(true);
       expect(exported.login.outcome).toBe("session");
       expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
-      expect(exported.login.reads).toEqual({ transport: readDecisions.length, transportContents: readDecisions.length, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0 } });
+      expect(exported.login.reads).toEqual({ transport: readDecisions.length, transportContents: readDecisions.length, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } });
     } finally {
       readWebContentsId = undefined;
     }
@@ -1941,7 +1942,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     expect(await read(foreignSession)).toBe(false);
     expect(await read(forbidden)).toBe(false);
     expect(await read(root)).toBe(true);
-    expect(gate.readStats()).toEqual({ transport: 1, transportContents: 0, window: 0, refusedContents: 0, refusedNoContents: 2, unseen: 0 });
+    expect(gate.readStats()).toEqual({ transport: 1, transportContents: 0, window: 0, refusedContents: 0, refusedNoContents: 2, unseen: 0, overflow: 0 });
     // Ohne Wurzel (Proben) gilt wieder die strenge Schranke; die fremde Session ohne Query besteht sie wie bisher.
     confirmed = undefined;
     expect(await read(foreignSession)).toBe(true);
@@ -2019,7 +2020,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     // Der Filter sieht die eigene Anfrage nicht (andere Adresse) → `unseen`.
     script = (g, url) => g.isRead({ id: 3, url: `${url}x`, method: "GET", resourceType: "other" }, currentHeaders);
     expect(await read(root)).toBe(false);
-    expect(gate.readStats()).toEqual({ transport: 0, transportContents: 0, window: 0, refusedContents: 1, refusedNoContents: 1, unseen: 1 });
+    expect(gate.readStats()).toEqual({ transport: 0, transportContents: 0, window: 0, refusedContents: 1, refusedNoContents: 1, unseen: 1, overflow: 0 });
     // Fremde Anfragen ohne Einmal-Wert: Kopfzeilen bleiben, nichts wird abgebrochen.
     expect(gate.confirm({ id: 9, url: `${root}x.css`, method: "GET", resourceType: "stylesheet", requestHeaders: { Accept: "text/css" } }))
       .toEqual({ verdict: "pass", requestHeaders: { Accept: "text/css" } });
@@ -2097,5 +2098,28 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
       LoginWindow.deferClose = false;
     }
     expect([before, after]).toEqual([true, false]);
+  });
+
+  test("LB-ERK6-N3 GP29 F4-Rest: Überlauf mit offener Fensteranfrage → sie bleibt gesperrt; die neue wird sofort abgebrochen (overflow)", async () => {
+    const { maxProvisional } = await loadModule();
+    const verdicts: string[] = [];
+    let oldest: { id: number; url: string; method: string; resourceType: string; webContentsId: number } | undefined;
+    const gate = await transportWith((g, url) => {
+      // `maxProvisional` gleichlautende Fensteranfragen bleiben offen (noch kein onBeforeSendHeaders).
+      for (let id = 1; id <= maxProvisional; id++) {
+        const details = { id, url, method: "GET", resourceType: "other", webContentsId: 21 };
+        oldest ??= details;
+        verdicts.push(g.classify(details));
+      }
+      // Bestand voll: die nächste wird sofort abgebrochen, statt den ältesten Eintrag zu verdrängen.
+      verdicts.push(g.classify({ id: maxProvisional + 1, url, method: "GET", resourceType: "other", webContentsId: 21 }));
+      return false;
+    }, () => root);
+    await gate.transport.request({ url: `${root}DSP?R=1`, method: "GET", redirect: "manual" }).catch(() => undefined);
+    expect(verdicts.filter((verdict) => verdict === "provisional")).toHaveLength(maxProvisional);
+    expect(verdicts.at(-1)).toBe("overflow");
+    // Die älteste offene Fensteranfrage sendet erst jetzt: weiterhin gesperrt (nicht `pass`).
+    expect(gate.confirm({ ...oldest!, requestHeaders: {} }).verdict).toBe("window");
+    expect(gate.readStats().overflow).toBe(1);
   });
 });

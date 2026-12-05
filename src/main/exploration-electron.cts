@@ -128,6 +128,9 @@ function locationHeaderValues(headers: Record<string, string[]> | undefined): st
  */
 export const readNonceHeader = "x-platzhirsch-lesen";
 
+/** LB-ERK6-N3: höchstens so viele gleichzeitig offene vorläufige Anfragen; darüber wird die neue abgebrochen. */
+export const maxProvisional = 256;
+
 function get(browser: Session, url: string, readBody = true, nonce?: string): Promise<ReadResponse> {
   const request = net.request({
     url, session: browser, credentials: "include", method: "GET", redirect: "manual", cache: "no-store",
@@ -209,6 +212,8 @@ export interface ReadStats {
   transportContents: number;
   /** Anfragen mit gleicher Adresse ohne gültigen Einmal-Wert (Fenster oder Fälschung), vor dem Senden abgebrochen */
   window: number;
+  /** LB-ERK6-N3: wegen vollem Bestand vorläufiger Einträge sofort abgebrochen (fail-closed) */
+  overflow: number;
   /** abgewiesene eigene Lesezugriffe, getrennt nach Fensterzuordnung durch Chromium (`webContentsId` gesetzt ja/nein) */
   refusedContents: number;
   refusedNoContents: number;
@@ -241,11 +246,13 @@ export function createReadTransport(
    * Senden abgebrochen. Unabhängig von `webContentsId`.
    */
   let pending: { readonly url: string; readonly nonce: string; used: boolean; seen: boolean } | undefined;
-  /** vorläufig durchgelassene Anfragen (Chromium-Request-ID, sonst Adresse) */
+  /** vorläufig durchgelassene Anfragen (Chromium-Request-ID, sonst Adresse); höchstens `maxProvisional` */
   const provisional = new Set<number | string>();
   let pendingOidc = false;
   let pendingChain = false;
-  const stats: ReadStats = { transport: 0, transportContents: 0, window: 0, refusedContents: 0, refusedNoContents: 0, unseen: 0 };
+  const stats: ReadStats = {
+    transport: 0, transportContents: 0, window: 0, refusedContents: 0, refusedNoContents: 0, unseen: 0, overflow: 0,
+  };
   const transport: ReadTransport = {
     async request({ url, oidcReturn, loginChain }) {
       const own = { url, nonce: randomUUID(), used: false, seen: false };
@@ -295,7 +302,7 @@ export function createReadTransport(
    * sofort gesperrt) oder `provisional` (vorläufig; die Zuordnung folgt in `confirm`). Mit bestätigter Wurzel
    * (Rundgang) entscheidet nur `isLpisSessionRead` (F1); gekennzeichnete Proben-Schritte wie bisher.
    */
-  const classify = (details: RequestDetails & { readonly id?: number }): "foreign" | "provisional" | "refused" => {
+  const classify = (details: RequestDetails & { readonly id?: number }): "foreign" | "provisional" | "refused" | "overflow" => {
     const resourceType = details.resourceType ?? "other";
     if (!pending || pending.used || pending.url !== details.url || details.method !== "GET" || resourceType !== "other") {
       return "foreign";
@@ -312,9 +319,13 @@ export function createReadTransport(
       else stats.refusedContents += 1;
       return "refused";
     }
+    // LB-ERK6-N3 (GP29 F4-Rest): Obergrenze schließt sicher. Ein offener vorläufiger Eintrag wird nie verdrängt (seine
+    // Sendesperre bliebe sonst weg); bei vollem Bestand wird stattdessen die neue Anfrage sofort abgebrochen und gezählt.
+    if (provisional.size >= maxProvisional) {
+      stats.overflow += 1;
+      return "overflow";
+    }
     provisional.add(keyOf(details));
-    // Obergrenze gegen Wachstum durch Anfragen, die nie senden (älteste zuerst; die sind längst beendet).
-    if (provisional.size > 256) provisional.delete(provisional.values().next().value!);
     return "provisional";
   };
   /**
@@ -630,10 +641,10 @@ export function attachExploration(window: BrowserWindow): void {
   function currentReads(): ReadsExport {
     if (restoredReads) return restoredReads;
     const cap = (value: number) => Math.min(value, limits.loginFollowups);
-    const { transport: read, transportContents, window: foreign, refusedContents, refusedNoContents, unseen } = readStats();
+    const { transport: read, transportContents, window: foreign, refusedContents, refusedNoContents, unseen, overflow } = readStats();
     return {
       transport: cap(read), transportContents: cap(transportContents), window: windowReads,
-      refused: { contents: cap(refusedContents), noContents: cap(refusedNoContents), unseen: cap(unseen), window: cap(foreign) },
+      refused: { contents: cap(refusedContents), noContents: cap(refusedNoContents), unseen: cap(unseen), window: cap(foreign), overflow: cap(overflow) },
     };
   }
 

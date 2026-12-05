@@ -355,6 +355,8 @@ export const exportSpec = obj({
         contents: int(0, limits.loginFollowups), noContents: int(0, limits.loginFollowups), unseen: int(0, limits.loginFollowups),
         /** LB-ERK6-N2: gleichlautend ohne gültigen Einmal-Wert (Fenster oder Fälschung) */
         window: int(0, limits.loginFollowups),
+        /** LB-ERK6-N3: bei vollem Bestand vorläufiger Einträge sofort abgebrochen (fail-closed) */
+        overflow: int(0, limits.loginFollowups),
       }),
     })),
   }),
@@ -395,7 +397,7 @@ export const emptyExport: ExplorationExportV3 = {
   schemaVersion: 6, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
   login: {
     steps: 0, trail: [], truncated: false, returns: { count: 0, shapes: [] }, followups: { count: 0, shapes: [] }, landing: "none",
-    reads: { transport: 0, transportContents: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0 } },
+    reads: { transport: 0, transportContents: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } },
   },
   blocked: [], blockedTruncated: false, blockedDropped: [],
 };
