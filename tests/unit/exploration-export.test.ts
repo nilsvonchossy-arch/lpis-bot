@@ -36,7 +36,7 @@ const electron = {
 
 class LoginWindow extends EventEmitter {
   static last: LoginWindow | undefined;
-  constructor() {
+  constructor(readonly options: { title?: string } = {}) {
     super();
     LoginWindow.last = this;
   }
@@ -113,11 +113,14 @@ async function bundle(path: string): Promise<string> {
 
 interface Timers { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout }
 
-async function loadModule(clock: Pick<Performance, "now" | "timeOrigin"> = performance, timers: Timers = { setTimeout, clearTimeout }): Promise<ExplorationModule> {
+async function loadModule(
+  clock: Pick<Performance, "now" | "timeOrigin"> = performance, timers: Timers = { setTimeout, clearTimeout }, globals: Record<string, unknown> = {},
+): Promise<ExplorationModule> {
   const code = await bundle("../../src/main/exploration-electron.cts");
   const exports: Partial<ExplorationModule> = {};
   const require = createRequire(import.meta.url);
   new Script(code).runInNewContext({
+    ...globals,
     URL,
     Error,
     performance: clock,
@@ -745,4 +748,39 @@ test("T7: die Spur hält die ersten 4 und die letzten 12 Hauptschritte", async (
 test("T6 statisch: das Hauptprozessmodul schreibt nichts ins Log", async () => {
   const { code } = await loadModule();
   expect(code).not.toMatch(/\bconsole\./);
+});
+
+test("F5 (LB-45b): aktiver Testnetzriegel steht sichtbar im Titel von Haupt- und Login-Fenster; Gegenprobe ohne Riegel", async () => {
+  const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
+  try {
+    electron.getPath.mockReturnValue(directory);
+    electron.openLogin.mockImplementation(() => LoginWindow.last?.close());
+    for (const active of [true, false]) {
+      const { attachExploration } = await loadModule(undefined, undefined, active ? { __platzhirschTestnetz: { blocked: [], sessions: 0 } } : {});
+      const titles: string[] = [];
+      let pageTitleBlocked = false;
+      const mainFrame = {};
+      const webContents = { mainFrame, executeJavaScriptInIsolatedWorld: isolatedWorld({}) };
+      const window = {
+        webContents, once() {}, setTitle: (title: string) => titles.push(title),
+        on(event: string, handler: (event: { preventDefault(): void }) => void) {
+          if (event === "page-title-updated") handler({ preventDefault: () => { pageTitleBlocked = true; } });
+        },
+      };
+      attachExploration(window as unknown as Parameters<typeof AttachExploration>[0]);
+      await electron.handle.mock.lastCall![1]({ sender: webContents, senderFrame: mainFrame }, { action: "login" });
+      const loginTitle = LoginWindow.last?.options.title;
+      if (active) {
+        expect(titles).toEqual([`${texts.title} · ${texts.exploration.testNetworkActive}`]);
+        expect(pageTitleBlocked).toBe(true);
+        expect(loginTitle).toBe(`${texts.exploration.loginTitle} · ${texts.exploration.testNetworkActive}`);
+      } else {
+        expect(titles).toEqual([]);
+        expect(pageTitleBlocked).toBe(false);
+        expect(loginTitle).toBe(texts.exploration.loginTitle);
+      }
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

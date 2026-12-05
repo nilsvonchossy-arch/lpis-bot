@@ -211,6 +211,16 @@ export function attachExploration(window: BrowserWindow): void {
   browser.setPermissionRequestHandler((_contents: unknown, _permission: unknown, respond: (allow: boolean) => void) => respond(false));
   browser.on("will-download", (event: { preventDefault(): void }) => event.preventDefault());
 
+  // F5 (LB-45b): Ein aktiver Testnetzriegel sperrt jede Verbindung zu LPIS. Er wird im nativen Fenstertitel von
+  // Haupt- und Login-Fenster sichtbar angezeigt, damit ein vererbter Schalter nicht unbemerkt bleibt.
+  const testNetwork = globalThis.__platzhirschTestnetz !== undefined;
+  const marked = (title: string) => testNetwork ? `${title} · ${texts.exploration.testNetworkActive}` : title;
+  if (testNetwork) {
+    // Sonst ersetzt Electron den Fenstertitel beim Laden durch den Seitentitel (`document.title` bleibt unverändert).
+    window.on("page-title-updated", (event: { preventDefault(): void }) => event.preventDefault());
+    window.setTitle(marked(texts.title));
+  }
+
   const reportPath = join(app.getPath("userData"), "erkundung-zwischenstand.json");
   const loaded = loadCheckpoint(reportPath);
   let report: ExplorationExportV3 = emptyExport;
@@ -364,7 +374,7 @@ export function attachExploration(window: BrowserWindow): void {
   function openLogin(): Promise<string | undefined> {
     return new Promise((resolve) => {
       const login = new BrowserWindow({
-        parent: window, modal: true, width: 900, height: 720, title: texts.exploration.loginTitle,
+        parent: window, modal: true, width: 900, height: 720, title: marked(texts.exploration.loginTitle),
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
       });
       login.removeMenu();
@@ -388,7 +398,7 @@ export function attachExploration(window: BrowserWindow): void {
       const warn = (kind: "blocked-redirect" | "idle-timeout") => {
         if (halt === "blocked-redirect" || halt === kind || login.isDestroyed()) return;
         halt = kind;
-        login.setTitle(`${texts.exploration.loginTitle} · ${texts.exploration.loginHalted}`);
+        login.setTitle(marked(`${texts.exploration.loginTitle} · ${texts.exploration.loginHalted}`));
         void dialog.showMessageBox(login, {
           type: "warning", title: texts.exploration.loginHalted,
           message: kind === "blocked-redirect" ? texts.exploration.loginBlocked : texts.exploration.loginIdle,
@@ -433,7 +443,7 @@ export function attachExploration(window: BrowserWindow): void {
       contents.on("did-navigate", (_event: unknown, url: string, status: number) => {
         const host = URL.parse(url)?.hostname;
         if (host && canNavigateLogin(url, true) && !halt) {
-          login.setTitle(`${texts.exploration.loginTitle} · 🔒 ${host}`);
+          login.setTitle(marked(`${texts.exploration.loginTitle} · 🔒 ${host}`));
         }
         // OR-ERK1 §2: auch die Landung mit reiner OIDC-Query schließt; der Rundgang startet mit der sauberen Wurzel.
         root = status === 200 ? loginLandingRoot(url) : undefined;
@@ -453,7 +463,7 @@ export function attachExploration(window: BrowserWindow): void {
       });
       void contents.loadURL(lpisEntry).catch(() => {
         if (!login.isDestroyed()) {
-          login.setTitle(texts.exploration.loginFailed);
+          login.setTitle(marked(texts.exploration.loginFailed));
         }
       });
     });

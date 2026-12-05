@@ -62,6 +62,8 @@ export const texts = {
     loginBlocked: "Die Weiterleitung wurde blockiert. Schließe dieses Fenster und wähle danach „Bericht speichern“. Der Bericht zeigt, wo der Login hing.",
     loginIdle: "Hier geht es seit einigen Minuten nicht weiter. Musst du nichts mehr eingeben, schließe dieses Fenster und wähle danach „Bericht speichern“.",
     loginHintOk: "Verstanden",
+    // F5 (LB-45b): Testnetzriegel aktiv (PLATZHIRSCH_TESTNETZ=sperren), im Fenstertitel.
+    testNetworkActive: "TESTNETZ AKTIV – keine Verbindung zu LPIS möglich",
     names: "Sichtbare Namen zur Anonymisierung (optional, ein Name je Zeile)",
     login: "Login öffnen und Rundgang starten",
     restart: "Neustart prüfen",
