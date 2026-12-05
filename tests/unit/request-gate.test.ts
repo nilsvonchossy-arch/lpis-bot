@@ -712,3 +712,99 @@ describe("LB-51: Randfälle der Zulassung", () => {
     expect(gate.stats).toMatchObject({ loads: 0, inWindow: 0 });
   });
 });
+
+describe("LB-51-N2 (GP10): Historie, Vertragsbruch und Logger", () => {
+  test("H1: Starts 990/991, Schätzung 1000 (ε 3), danach refine auf 989,5 → Z links erweitert, Gate und Bremse zählen beide Starts", async () => {
+    const clock = new JumpClock(990, 0);
+    const brake = new SessionBrake();
+    const key = openingKey(1000, "job-1");
+    const { page, log } = tab(clock, { duration: 0 });
+    const { gate, binding } = boundGate(page, clock, { fireAt: 1000, anchor: false, key, brake: { brake, jobId: "job-1" } });
+    expect((await gate.load(course(), "prep")).ok).toBe(true); // Initial-GET
+    clock.time = 991;
+    expect((await gate.load(course(), "prep")).ok).toBe(true); // Login-Rücksprung
+    expect(log.loads).toEqual([990, 991]);
+    binding.refine(989.5);
+    const window = binding.window() ?? { start: 0, end: 0 };
+    expect(window.start).toBe(986.5);
+    expect(binding.fix(989.5).start).toBe(989.5);
+    expect(gate.stats.inWindow).toBe(2);
+    expect(brake.count(key, window)).toBe(2);
+    expect(brake.count(key, { start: 989.5, end: 999.5 })).toBe(2);
+  });
+
+  test("F4: abgelehnte GET-Promise (nicht gefragt) → laut gebucht, Ausnahme bleibt", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    const events: string[] = [];
+    const page: PageAdapter = {
+      loadAndScan: async () => { throw new Error("goto abgebrochen"); },
+      scan: async () => ({ ok: true, value: open(2) }),
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+    };
+    const { gate } = boundGate(page, clock, { fireAt: 1000, logger: { log: (event) => events.push(event) } });
+    await expect(gate.load(course(), "fire")).rejects.toThrow("goto abgebrochen");
+    expect(gate.stats).toMatchObject({ loads: 1, inWindow: 1 });
+    expect(events).toContain("gate.admission-missing");
+  });
+
+  test("F4: abgelehnte GET-Promise nach Zulassung ohne start() → gebucht", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    const page: PageAdapter = {
+      loadAndScan: async (_url, admit) => { admit(); throw new Error("weg"); },
+      scan: async () => ({ ok: true, value: open(2) }),
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+    };
+    const { gate } = boundGate(page, clock, { fireAt: 1000 });
+    await expect(gate.load(course(), "fire")).rejects.toThrow("weg");
+    expect(gate.starts).toEqual([1000.5]);
+    expect(gate.stats.loads).toBe(1);
+  });
+
+  test.each([
+    ["io", { code: "io", details: "net::ERR_ABORTED" }],
+    ["timeout", { code: "timeout", details: "Timeout 60000ms exceeded" }],
+  ] as const)("F4: Verweigerung ignoriert, GET endet mit %s → Vertragsbruch (Ausnahme), gebucht, laut", async (_name, error) => {
+    const clock = new JumpClock(1000.5, 0);
+    const events: string[] = [];
+    const page: PageAdapter = {
+      loadAndScan: async (_url, admit) => { admit(); return { ok: false, error }; },
+      scan: async () => ({ ok: true, value: open(2) }),
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+    };
+    const { gate } = boundGate(page, clock, { fireAt: 1000, logger: { log: (event) => events.push(event) } });
+    // Frist 1000,2 liegt vor jetzt: Die Zulassung lehnt ab (late-start), der Adapter navigiert trotzdem.
+    await expect(gate.load(course(), "fire", 1000.2)).rejects.toThrow(/Port-Vertrag/);
+    expect(gate.stats.loads).toBe(1);
+    expect(events).toContain("gate.admission-missing");
+  });
+
+  test("Logger-Randfall: ein blockierender und reentranter Logger läuft erst nach dem Adapterstart (Frist, Fensterkante, Epoche unberührt)", async () => {
+    const clock = new JumpClock(1009.99, 0);
+    const order: string[] = [];
+    let epoch = 0;
+    const page: PageAdapter = {
+      loadAndScan: async (_url, admit) => {
+        const admitted = admit();
+        if (!admitted.ok) return { ok: false, error: admitted.error };
+        admitted.value.start();
+        order.push(`navigate@${clock.time.toFixed(2)} epoch=${epoch}`);
+        return { ok: true, value: open(1) };
+      },
+      scan: async () => ({ ok: true, value: open(2) }),
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+    };
+    const logger: Logger = {
+      log: (event) => {
+        if (event !== "gate.navigate") return;
+        clock.advance(5); // blockiert 5 s
+        epoch += 1; // reentrant: entwertet die Session
+        order.push("log");
+      },
+    };
+    const { gate } = boundGate(page, clock, { fireAt: 1000, logger, session: { isCurrent: (value) => value === epoch } });
+    expect((await gate.load(course("u", 0), "fire")).ok).toBe(true);
+    expect(order).toEqual(["navigate@1009.99 epoch=0", "log"]);
+    // Start (Zulassung) vor der Fensterkante A + 10 s, nicht um die Logger-Blockade verschoben.
+    expect(gate.lastStartedAt).toBeLessThan(1010);
+  });
+});

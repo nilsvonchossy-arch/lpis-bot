@@ -185,7 +185,15 @@ export class RequestGate {
       await this.clock.sleepUntil(Number.isFinite(until) ? Math.min(this.nextAt(), until) : this.nextAt());
       // D-128: Zulassung und Buchung am Navigationsaufruf im Adapter (nach Tab-Bereitstellung), nie vorher.
       const admission = this.admission("load", target.epoch, deadline, purpose);
-      const result = await this.page.loadAndScan(target.url, admission.admit);
+      let result: Result<PageSnapshot>;
+      try {
+        result = await this.page.loadAndScan(target.url, admission.admit);
+      } catch (error) {
+        // F4 (GP10): Auch eine abgelehnte Promise wird nach dem Drei-Zustandsvertrag abgerechnet (möglicherweise
+        // gestartet → gebucht und laut); die Ausnahme bleibt.
+        admission.settle({ ok: false, error: { code: "io", details: "adapter-exception" } }, true);
+        throw error;
+      }
       admission.settle(result);
       this.recordSelfNavigations();
       if (!result.ok && result.error.code === "invalid-state" && result.error.details === "budget") {
@@ -200,18 +208,6 @@ export class RequestGate {
   /** Eigene Starts im Fenster [start, end). */
   private startsIn(window: { readonly start: number; readonly end: number } | null): number {
     return window === null ? 0 : this.history.filter(({ at }) => at >= window.start && at < window.end).length;
-  }
-
-  /** Historie kürzen: alles vor Z.start − 1 s zählt nirgends mehr (Z wird nie verkleinert). */
-  private trim(): void {
-    const window = this.binding.window();
-    if (window === null) {
-      return;
-    }
-    const keepFrom = window.start - 1;
-    while (this.history.length > 0 && (this.history[0]?.at ?? keepFrom) < keepFrom) {
-      this.history.shift();
-    }
   }
 
   /** Meldet die Historie bei der Bremse an, sobald der Schlüssel der Bindung feststeht. */
@@ -239,7 +235,7 @@ export class RequestGate {
    */
   private admission(kind: "load" | "submit", epoch: number, deadline: number, purpose: NavigationPurpose): {
     readonly admit: NavigationAdmission;
-    readonly settle: (result: Result<PageSnapshot>) => void;
+    readonly settle: (result: Result<PageSnapshot>, thrown?: boolean) => void;
     readonly refusal: () => PortError | null;
   } {
     let outcome: AdmissionState = { state: "not-asked" };
@@ -256,7 +252,14 @@ export class RequestGate {
       }
       this.lastStarted = entry.at;
       this.counts[kind === "load" ? "loads" : "submits"] += 1;
-      this.logger?.log("gate.navigate", { kind, purpose, inWindow: this.startsIn(this.binding.window()) });
+      // GP10: kein Logger im synchronen Abschnitt zwischen Zulassung und Adapterstart; `announce` nach dem Adapter.
+    };
+    let announced = false;
+    const announce = () => {
+      if (booked && !announced && entry !== null) {
+        announced = true;
+        this.logger?.log("gate.navigate", { kind, purpose, at: entry.at, inWindow: this.startsIn(this.binding.window()) });
+      }
     };
     const release = () => {
       if (entry !== null && !booked) {
@@ -295,7 +298,6 @@ export class RequestGate {
       if (braking && braking.brake.isTripped(braking.key)) {
         return refuse(this.brakeRefusal(braking.brake, braking.key, null));
       }
-      this.trim();
       const window = this.binding.window();
       if (window !== null && now >= window.start && now < window.end) {
         const anchor = this.binding.anchor();
@@ -323,18 +325,28 @@ export class RequestGate {
       throw new Error(`Port-Vertrag verletzt: ${kind} ${reason} (D-128, OR-N3 §1.6)`);
     };
     let settled = false;
-    const settle = (result: Result<PageSnapshot>) => {
+    /** `thrown`: Der Adapter hat mit einer Ausnahme geendet (die Ausnahme reicht der Aufrufer weiter). */
+    const settle = (result: Result<PageSnapshot>, thrown = false) => {
       // Genau einmal je Zulassung (auch wenn der Klickpfad nach einer Ausnahme erneut abrechnet).
       if (settled) {
         return;
       }
       settled = true;
+      try {
+        settleOnce(result, thrown);
+      } finally {
+        announce();
+      }
+    };
+    const settleOnce = (result: Result<PageSnapshot>, thrown: boolean) => {
+      const possiblyStarted = !result.ok && (result.error.code === "io" || result.error.code === "timeout") &&
+        result.error.details !== "not-started";
       switch (outcome.state) {
         case "not-asked": {
           if (possibleNavigation(result)) {
             violation("ohne Zulassung");
           }
-          if (!result.ok && (result.error.code === "io" || result.error.code === "timeout") && result.error.details !== "not-started") {
+          if (possiblyStarted) {
             // Möglicherweise gestartet (Fehler nach einem Request ohne Zulassung): gebucht und laut, nie stillschweigend.
             book(this.clock.now());
             this.logger?.log("gate.admission-missing", { kind, reason: "possibly-started", code: result.error.code });
@@ -343,7 +355,16 @@ export class RequestGate {
         }
         case "refused": {
           const refusal = outcome.error;
-          if (possibleNavigation(result) && (result.ok || !sameError(result.error, refusal))) {
+          if (!result.ok && sameError(result.error, refusal)) {
+            return;
+          }
+          // F4 (GP10): Seite, möglicher Klick oder io/timeout nach ignorierter Ablehnung → Vertragsbruch, gebucht, laut.
+          if (possibleNavigation(result) || possiblyStarted) {
+            if (thrown) {
+              book(this.clock.now());
+              this.logger?.log("gate.admission-missing", { kind, reason: "exception-after-refusal" });
+              return;
+            }
             violation("trotz Ablehnung");
           }
           return;
@@ -383,7 +404,7 @@ export class RequestGate {
         admission.settle(result);
       } catch (error) {
         try {
-          admission.settle({ ok: false, error: { code: "io" } });
+          admission.settle({ ok: false, error: { code: "io" } }, true);
         } catch {
           // Vertragsfehler schon gebucht; der Ausgang bleibt unklar.
         }
