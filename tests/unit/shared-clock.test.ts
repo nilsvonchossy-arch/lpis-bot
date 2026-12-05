@@ -1,0 +1,100 @@
+import { describe, expect, test } from "vitest";
+import type { MeasuredSync } from "../../src/core/clock/clock-service.js";
+import { sharedClock } from "../../src/core/engine/scheduler.js";
+import type { JobClock } from "../../src/core/engine/job-runner.js";
+
+/**
+ * GP17 I1a (LB-40c-A-N3): Die Frist wird beim wartenden Aufrufer selbst durchgesetzt, auch wenn die geteilte Messung
+ * unbefristet von einem anderen Auftrag gestartet wurde. Die Messung bleibt gemeinsam (keine parallelen Stichproben).
+ */
+function sync(offset: number, measuredAt: number): MeasuredSync {
+  return { offset, uncertainty: 0.01, trip: 0.02, source: "web", warnings: [], measuredAt, tripOrigin: "https://lpis.fake.test" } as unknown as MeasuredSync;
+}
+
+function harness() {
+  const time = { now: 100 };
+  const sleepers: { at: number; wake: () => void }[] = [];
+  const clock = {
+    now: () => time.now,
+    sleepUntil: (at: number) => new Promise<void>((resolve) => { sleepers.push({ at, wake: resolve }); }),
+  };
+  const calls: (number | undefined)[] = [];
+  const pending: ((value: MeasuredSync) => void)[] = [];
+  const inner: JobClock = {
+    measure: (deadline?: number) => {
+      calls.push(deadline);
+      return new Promise((resolve) => { pending.push(resolve); });
+    },
+    current: () => Promise.resolve(sync(0, time.now)),
+    fireAt: () => 0,
+    waitPrecisely: async () => 0,
+  };
+  const events: [string, Record<string, unknown>][] = [];
+  const shared = sharedClock(inner, clock, { log: (event, data) => events.push([event, data ?? {}]) });
+  /** Uhr vorstellen und fällige Schläfer wecken. */
+  const advance = (to: number) => {
+    time.now = to;
+    for (const sleeper of sleepers.filter((entry) => entry.at <= to)) sleeper.wake();
+  };
+  return { shared, calls, pending, advance, events };
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("sharedClock (GP17 I1a)", () => {
+  test("laufende unbefristete Messung, zweiter Aufrufer mit Frist → endet an seiner Frist mit der letzten Messung (truncated, last)", async () => {
+    const h = harness();
+    const earlier = h.shared.measure();
+    h.pending[0]!(sync(7.5, 100));
+    await earlier;
+    // Auftrag A (ARMED) startet eine unbefristete Messung; Auftrag B (FINAL_SYNC) tritt mit Frist 112 bei.
+    const a = h.shared.measure();
+    let settled: MeasuredSync | null = null;
+    void h.shared.measure(112).then((result) => { settled = result; });
+    await flush();
+    expect(settled).toBeNull();
+    h.advance(112);
+    await flush();
+    expect(settled).toMatchObject({ offset: 7.5, truncated: true, fallback: "last" });
+    expect(h.events.map(([event]) => event)).toContain("clock.shared-deadline");
+    // A bekommt weiter das Ergebnis der gemeinsamen Messung; keine zweite Messung gestartet.
+    h.pending[1]!(sync(7.6, 113));
+    expect((await a).offset).toBe(7.6);
+    expect(h.calls).toEqual([undefined, undefined]);
+  });
+
+  test("Ergebnis vor der eigenen Frist → gemeinsames Ergebnis, nicht abgeschnitten", async () => {
+    const h = harness();
+    const earlier = h.shared.measure();
+    h.pending[0]!(sync(1, 100));
+    await earlier;
+    void h.shared.measure();
+    const b = h.shared.measure(112);
+    h.pending[1]!(sync(2, 105));
+    expect(await b).toMatchObject({ offset: 2 });
+    expect((await b).truncated).toBeUndefined();
+  });
+
+  test("laufende Messung mit früherer Frist → Beitretender wartet auf sie (keine eigene Frist nötig)", async () => {
+    const h = harness();
+    const first = h.shared.measure(110);
+    const second = h.shared.measure(112);
+    h.pending[0]!(sync(3, 109));
+    expect(await second).toBe(await first);
+    expect(h.calls).toEqual([110]);
+  });
+
+  test("noch keine abgeschlossene Messung → wartet weiter auf die gemeinsame (nichts zum Rückfallen), laut protokolliert", async () => {
+    const h = harness();
+    void h.shared.measure();
+    let settled: MeasuredSync | null = null;
+    void h.shared.measure(112).then((result) => { settled = result; });
+    h.advance(120);
+    await flush();
+    expect(settled).toBeNull();
+    expect(h.events.map(([event]) => event)).toContain("clock.shared-no-fallback");
+    h.pending[0]!(sync(4, 121));
+    await flush();
+    expect(settled).toMatchObject({ offset: 4 });
+  });
+});

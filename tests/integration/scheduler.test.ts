@@ -208,6 +208,33 @@ describe("LB-40c-A A8 (E-031, D-172): höchstens 5 Aufträge je Öffnung", () =>
     expect(engineConfig.maxJobsPerOpening).toBe(5);
   });
 
+  test("PR-28 G3: stop() eines noch nicht laufenden Auftrags gibt seinen Platz frei; ein neuer Auftrag derselben Öffnung wird angenommen", () => {
+    const h = engineHarness(s18());
+    const plan = scheduler(h);
+    const first = exactInstant(h.fake.opensAtMs / 1000);
+    const specs = jobsFor(5).map((spec, index) => ({ ...spec, id: `job-${index + 1}`, opensAt: first }));
+    for (const spec of specs) expect(plan.add(spec).ok).toBe(true);
+    const sixth = { ...jobsFor(1)[0]!, id: "job-6", opensAt: first };
+    expect(plan.add(sixth).ok).toBe(false);
+    plan.stop("job-3");
+    expect(plan.add({ ...sixth, id: "job-7" }).ok).toBe(true);
+  });
+
+  test("PR-28 G3: beendete Aufträge geben ihre Plätze am Ende des Laufs frei (auch eine laufende Öffnung bleibt bis dahin voll)", async () => {
+    const h = engineHarness(s18());
+    const plan = scheduler(h);
+    const first = exactInstant(h.fake.opensAtMs / 1000);
+    for (const spec of jobsFor(5).map((spec, index) => ({ ...spec, id: `job-${index + 1}`, opensAt: first }))) expect(plan.add(spec).ok).toBe(true);
+    const running = plan.run();
+    // Während des Laufs: ein gestoppter, laufender Auftrag hält seinen Platz (kein sechster Schuss derselben Öffnung).
+    plan.stop("job-5");
+    expect(plan.add({ ...jobsFor(1)[0]!, id: "job-6", opensAt: first }).ok).toBe(false);
+    const results = await running.all;
+    // Bekannte Öffnung zählt beim Scharfschalten nicht doppelt: die vier nicht gestoppten feuern.
+    expect([...results].filter(([, report]) => report.state.phase === "REGISTERED").map(([id]) => id)).toEqual(["job-1", "job-2", "job-3", "job-4"]);
+    expect(plan.add({ ...jobsFor(1)[0]!, id: "job-7", opensAt: first }).ok).toBe(true);
+  });
+
   test("Öffnung erst aus der Seite: der 6. Auftrag derselben Öffnung wird beim Scharfschalten laut abgelehnt, die 5 anderen feuern", async () => {
     const base = s18();
     const extra = { ...base.planPoints[0]!, sppId: "900006", name: "Synthetischer Planpunkt 6", groups: [{ ...base.planPoints[0]!.groups[0]!, lv: "9006" }] };

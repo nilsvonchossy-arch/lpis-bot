@@ -218,3 +218,102 @@ describe("Warnungen nach außen (B8, D-023 Auflage b)", () => {
     expect(data.at(-1)).toEqual({ error: "kaputt" });
   });
 });
+
+describe("LB-40c-A-N3 (GP17 I1b, PR-28 G1/G7): Frist der Messung", () => {
+  /** Uhr, die beim Schlafen ab `overshootFrom` um `overshoot` Sekunden zu spät aufwacht. */
+  class LateClock extends JumpClock {
+    overshootFrom = Number.POSITIVE_INFINITY;
+    overshoot = 0;
+    override async sleepUntil(deadline: number): Promise<void> {
+      await super.sleepUntil(deadline);
+      if (this.time >= this.overshootFrom) this.time += this.overshoot;
+    }
+  }
+
+  test("I1b: verspätetes Aufwachen nach der Frist → keine weitere Stichprobe, truncated mit bisherigen Stichproben", async () => {
+    const clock = new LateClock(1000, 0);
+    const http = transport(clock, { offset: 0.3, rtt: 0.02 });
+    const service = new ClockService(clock, http, probe, []);
+    const deadline = clock.time + 0.5;
+    clock.overshootFrom = clock.time + 0.1;
+    clock.overshoot = 5;
+    const measured = await service.measure(deadline);
+    expect(http.sentAt.every((at) => at < deadline)).toBe(true);
+    expect(measured.truncated).toBe(true);
+    expect(measured.fallback).toBe("samples");
+  });
+
+  test("G1: Frist in der Kantensuche → keine Kanten-Stichprobe nach der Frist", async () => {
+    const clock = new JumpClock(1000.37, 0);
+    const http = transport(clock, { offset: 0.3, rtt: 0.02 });
+    const service = new ClockService(clock, http, probe, []);
+    // HTTP-Grundschleife (12 × 0,06 s) passt hinein, die Kantensuche (Sprung zur nächsten Sekundenkante) nicht.
+    const deadline = clock.time + 0.85;
+    const measured = await service.measure(deadline);
+    expect(http.http).toBeGreaterThanOrEqual(clockConfig.httpSamples);
+    expect(http.sentAt.every((at) => at < deadline)).toBe(true);
+    // Vor dem Schlafen geprüft: kein Schlaf bis hinter die Frist.
+    expect(clock.sleeps.every((at) => at < deadline)).toBe(true);
+    expect(measured.truncated).toBe(true);
+  });
+
+  test("I1b: verspätetes Aufwachen in der Kantensuche → keine Kanten-Stichprobe nach der Frist", async () => {
+    const clock = new LateClock(1000.37, 0);
+    const http = transport(clock, { offset: 0.3, rtt: 0.02 });
+    const service = new ClockService(clock, http, probe, []);
+    const deadline = clock.time + 3;
+    // Grundschleife pünktlich, ab der Kantensuche wacht die Engine 5 s zu spät auf.
+    clock.overshootFrom = clock.time + clockConfig.httpSamples * clockConfig.httpSpacing + 0.05;
+    clock.overshoot = 5;
+    const measured = await service.measure(deadline);
+    expect(http.http).toBeGreaterThanOrEqual(clockConfig.httpSamples);
+    expect(http.sentAt.every((at) => at < deadline)).toBe(true);
+    expect(measured.truncated).toBe(true);
+  });
+
+  test.each([
+    ["mit NTP-Server", ["ntp.fake.test"]],
+    ["ohne NTP-Server (nur die Schlussprüfung)", []],
+  ] as const)("G1: letzte HTTP-Stichprobe endet nach der Frist (%s) → kein NTP-Versuch, truncated", async (_name, servers) => {
+    // Probelauf: wie viele HTTP-Stichproben macht eine vollständige Messung von diesem Startpunkt aus?
+    const dryClock = new JumpClock(1000.37, 0);
+    const dry = transport(dryClock, { offset: 0.3, rtt: 0.02 });
+    await new ClockService(dryClock, dry, probe, []).measure();
+    const total = dry.http;
+    const clock = new JumpClock(1000.37, 0);
+    const http = transport(clock, { offset: 0.3, rtt: 0.02 });
+    let ntpCalls = 0;
+    const slowLast: TimeTransport = {
+      measureHttpDate: async (target) => {
+        const result = await http.measureHttpDate(target);
+        // Die letzte Stichprobe hängt bis zur Zeitgrenze des Transports und endet nach der Frist.
+        if (http.http === total) clock.advance(30);
+        return result;
+      },
+      measureNtp: async () => {
+        ntpCalls += 1;
+        return { ok: true, value: { offset: 0.3, rtt: 0.02 } };
+      },
+    };
+    const service = new ClockService(clock, slowLast, probe, [...servers]);
+    const deadline = clock.time + 20;
+    const measured = await service.measure(deadline);
+    expect(http.http).toBe(total);
+    expect(clock.time).toBeGreaterThan(deadline);
+    expect(ntpCalls).toBe(0);
+    expect(measured.truncated).toBe(true);
+  });
+
+  test("G1/G7: ohne HTTP-Stichprobe → Rückfall auf die letzte Messung (Offset ≠ 0 bleibt), fallback „last“", async () => {
+    const clock = new JumpClock(1000.37, 0);
+    const state = { offset: 7.3, rtt: 0.02, failHttp: false };
+    const service = new ClockService(clock, transport(clock, state), probe, []);
+    const first = await service.measure();
+    expect(first.offset).toBeGreaterThan(7);
+    state.failHttp = true;
+    const measured = await service.measure(clock.time - 0.1);
+    expect(measured.truncated).toBe(true);
+    expect(measured.fallback).toBe("last");
+    expect(measured.offset).toBeCloseTo(first.offset, 6);
+  });
+});

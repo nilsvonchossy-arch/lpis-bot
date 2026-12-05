@@ -680,6 +680,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (!step({ type: "finalSyncDue" })) {
         return;
       }
+      // GP17 I1b: Die Messfrist beginnt mit FINAL_SYNC, also vor einer möglichen Session-Erneuerung.
+      const measureDeadline = clock.now() + engineConfig.finalSyncMeasureBudgetMs / 1000;
       // D-048: kostenlose Prüfung ohne Request. Ist die Session älter als TTL − Marge (gemessen ab dem Login, also
       // auch für absolute Abläufe sicher), erneuern wir sie jetzt, damit die Erholung nicht erst in FIRING nötig wird.
       const current = session.current;
@@ -693,9 +695,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         }
       }
       // PR-26 I1: Gesamtfrist für die Messung, damit Reload und Feuern rechtzeitig bleiben (D-051: LPIS unter Last).
-      const measured = await clockService.measure(clock.now() + engineConfig.finalSyncMeasureBudgetMs / 1000);
+      const measured = await clockService.measure(measureDeadline);
       if (measured.truncated) {
-        logger?.log("job.clock-measure-truncated", { budgetMs: engineConfig.finalSyncMeasureBudgetMs, fallback: measured.tripOrigin === null ? "none" : "samples" });
+        // PR-28 G7: Rückfallart aus der Messung selbst (letzte Messung bzw. bisherige Stichproben).
+        logger?.log("job.clock-measure-truncated", { budgetMs: engineConfig.finalSyncMeasureBudgetMs, fallback: measured.fallback ?? "samples" });
         notify("info", "job.clock-measure-truncated");
       }
       sync = measured;
@@ -716,6 +719,14 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         return;
       }
       if (last === "logged-out") {
+        // GP17 F3-Rest: Liefert der FINAL_SYNC-Reload LOGGED_OUT erst nach der Feuerfrist (langsame Navigation, BUSY),
+        // gibt es keinen Login-Einstieg mehr: laut abschließen wie in der Feuerphase (K1/K2).
+        if (clock.now() >= anchor.fireDeadline) {
+          if (step({ type: "fireDue" })) {
+            deadlinePassed(sync.warnings, anchor.fireDeadline);
+          }
+          return;
+        }
         if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" }) || !step({ type: "finalSyncDue" })) {
           return;
         }

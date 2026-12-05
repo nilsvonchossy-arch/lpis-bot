@@ -1,3 +1,8 @@
+import { engineConfig } from "../core/config.js";
+
+/** PR-28 G8 (P-004): Grenze je Öffnung aus der zentralen Konfiguration, nicht als feste Zahl im Text. */
+const perOpening = engineConfig.maxJobsPerOpening;
+
 export const texts = {
   title: "Platzhirsch",
   clock: {
@@ -31,7 +36,7 @@ export const texts = {
     "job.started-too-late": "Der Auftrag wurde zu kurz vor der Öffnung gestartet und lädt nicht mehr. Ab der Öffnung kannst du ‚Jetzt anmelden‘ wählen.",
     "job.unclear-start": "Platzhirsch kann nicht sicher sagen, ob eine Seite geladen wurde. Der Auftrag ist angehalten; bitte in LPIS nachsehen.",
     "job.clock-measure-truncated": "Die Uhrmessung vor der Öffnung dauerte zu lange. Platzhirsch rechnet mit den bisherigen Messwerten weiter und löst rechtzeitig aus; die Auslösung kann etwas ungenauer sein.",
-    "job.opening-full": "Für diese Öffnung laufen schon 5 Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.",
+    "job.opening-full": `Für diese Öffnung laufen schon ${perOpening} Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.`,
     "opening.window-widened": "Die Uhrmessung hat sich verschoben. Platzhirsch zählt die Seitenaufrufe um die Öffnung vorsichtshalber über ein längeres Fenster.",
     "opening.anchor-estimated": "Die Öffnungszeit ist nur geschätzt, weil keine frische Uhrmessung vorlag. Der Auftrag läuft weiter.",
     "job.attention.load-brake": "Platzhirsch hat die Anmeldungen dieser Öffnung angehalten, weil ungewöhnlich viele Seitenaufrufe entstanden sind. Bitte selbst in LPIS nachsehen.",
@@ -71,7 +76,7 @@ export const texts = {
     waitlistPosition: (position: number, total: number) => `Warteliste Platz ${position} von ${total}`,
     waitlist: "Warteliste",
     tooClose: "Die Öffnung ist weniger als 60 Sekunden entfernt. Das ist zu knapp, lieber mehrere Minuten vorher starten.",
-    openingFull: "Für diese Öffnung sind schon 5 Aufträge angelegt. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.",
+    openingFull: `Für diese Öffnung sind schon ${perOpening} Aufträge angelegt. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.`,
   },
   greeting: "Hallo, Platzhirsch!",
   exploration: {

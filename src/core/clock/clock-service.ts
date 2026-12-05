@@ -19,6 +19,8 @@ export interface MeasuredSync extends ClockSync {
    * Stichproben bzw. (ohne HTTP-Stichprobe) mit der letzten gültigen Messung. Fehlt bei vollständiger Messung.
    */
   readonly truncated?: true;
+  /** Bei `truncated`: gerechnet mit den bisherigen Stichproben (`samples`) oder mit der letzten Messung (`last`). */
+  readonly fallback?: "samples" | "last";
 }
 
 /**
@@ -81,6 +83,10 @@ export class ClockService {
         break;
       }
       await this.clock.sleepUntil(next);
+      // GP17 I1b: Frist auch nach dem Schlafen prüfen (verspätetes Aufwachen startet keine Stichprobe mehr).
+      if (!within(this.clock.now())) {
+        break;
+      }
       next = this.clock.now() + clockConfig.httpSpacing;
       await take();
     }
@@ -99,6 +105,9 @@ export class ClockService {
         break;
       }
       await this.clock.sleepUntil(edge - center - halfTrip);
+      if (!within(this.clock.now())) {
+        break;
+      }
       await take();
     }
 
@@ -111,11 +120,15 @@ export class ClockService {
       }
     }
 
+    // GP17 I1b: Hat die letzte Stichprobe die Frist überschritten, ist die Messung ebenfalls abgeschnitten (laut).
+    if (Number.isFinite(deadline) && this.clock.now() >= deadline) {
+      truncated = true;
+    }
     const previous = this.last;
     if (truncated && httpSamples.length === 0 && previous !== null) {
       // Ohne neue HTTP-Stichprobe: mit der letzten gültigen Messung weiter (sie bleibt die gespeicherte Messung).
       this.logger?.log("clock.measure-truncated", { httpSamples: 0, ntpSamples: ntpSamples.length, fallback: "last" });
-      return { ...previous, truncated: true };
+      return { ...previous, truncated: true, fallback: "last" };
     }
     const sync = combineClockSamples(httpSamples, ntpSamples);
     const drift = previous !== null && driftExceeded(previous, sync);
@@ -127,7 +140,7 @@ export class ClockService {
       warnings: [...sync.warnings, ...extra],
       measuredAt: this.clock.now(),
       tripOrigin: tripMeasured ? this.probe.origin : null,
-      ...(truncated ? { truncated: true as const } : {}),
+      ...(truncated ? { truncated: true as const, fallback: "samples" as const } : {}),
     };
     if (truncated) {
       this.logger?.log("clock.measure-truncated", { httpSamples: httpSamples.length, ntpSamples: ntpSamples.length, fallback: "samples" });

@@ -27,18 +27,56 @@ export interface SchedulerDeps {
 /**
  * Geteilte Uhrmessung: Gleichzeitige `measure`-Aufrufe mehrerer Aufträge teilen sich eine Messung (eine
  * Stichprobenserie statt zehn, L3), dadurch haben Aufträge derselben Öffnung dasselbe fireAt.
+ *
+ * GP17 I1a: Jeder Aufrufer behält seine eigene Frist. Läuft schon eine Messung mit späterer oder ohne Frist, wartet ein
+ * Aufrufer mit Frist höchstens bis zu ihr und rechnet dann laut (`truncated`, `fallback: "last"`) mit der letzten
+ * abgeschlossenen Messung weiter; die laufende Messung bleibt gemeinsam (keine parallelen Stichproben). Ohne
+ * abgeschlossene Messung wartet er weiter (es gibt nichts, womit er rechnen könnte) und protokolliert das.
  */
-export function sharedClock(inner: JobClock): JobClock {
+export function sharedClock(inner: JobClock, clock?: Pick<Clock, "now" | "sleepUntil">, logger?: Logger): JobClock {
   let pending: Promise<MeasuredSync> | null = null;
-  const once = (start: () => Promise<MeasuredSync>) => {
-    pending ??= start().finally(() => {
-      pending = null;
-    });
+  let pendingDeadline = Number.POSITIVE_INFINITY;
+  let latest: MeasuredSync | null = null;
+  const once = (start: () => Promise<MeasuredSync>, deadline = Number.POSITIVE_INFINITY) => {
+    if (pending === null) {
+      pendingDeadline = deadline;
+      pending = start().then((result) => {
+        latest = result;
+        return result;
+      }).finally(() => {
+        pending = null;
+      });
+    }
     return pending;
   };
+  const measure = async (deadline?: number): Promise<MeasuredSync> => {
+    const own = deadline ?? Number.POSITIVE_INFINITY;
+    const joining = pending !== null;
+    const shared = once(() => inner.measure(deadline), own);
+    if (!joining || clock === undefined || !(own < pendingDeadline)) {
+      return shared;
+    }
+    const fallback = latest;
+    if (fallback === null) {
+      logger?.log("clock.shared-no-fallback", { deadline: own });
+      return shared;
+    }
+    let ownExpired = false;
+    const result = await Promise.race([
+      shared,
+      clock.sleepUntil(own).then(() => {
+        ownExpired = true;
+        return null;
+      }),
+    ]);
+    if (result !== null && !ownExpired) {
+      return result;
+    }
+    logger?.log("clock.shared-deadline", { deadline: own, fallback: "last" });
+    return { ...fallback, truncated: true, fallback: "last" };
+  };
   return {
-    // Geteilte Messung: Die Frist des ersten Aufrufers gilt (Aufträge einer Öffnung haben dasselbe FINAL_SYNC).
-    measure: (deadline?: number) => once(() => inner.measure(deadline)),
+    measure,
     current: () => once(() => inner.current()),
     fireAt: (opensAt, sync, fireUrl) => inner.fireAt(opensAt, sync, fireUrl),
     waitPrecisely: (deadline) => inner.waitPrecisely(deadline),
@@ -60,6 +98,8 @@ export class Scheduler {
   private readonly stopped = new Set<string>();
   /** E-031 (D-172): vergebene Plätze je Öffnung (beim Anlegen mit `opensAt`, sonst beim Scharfschalten). */
   private readonly openingSlots = new Map<OpeningKey, Set<string>>();
+  /** Aufträge, deren Lauf gestartet und noch nicht beendet ist (ein Platz wird erst am Ende frei, kein sechster Schuss). */
+  private readonly running = new Set<string>();
 
   constructor(private readonly deps: SchedulerDeps) {}
 
@@ -69,6 +109,20 @@ export class Scheduler {
    */
   stop(jobId: string): void {
     this.stopped.add(jobId);
+    // PR-28 G3: Ein Auftrag, der noch nicht läuft, gibt seinen Platz sofort frei; ein laufender am Ende (siehe run).
+    if (!this.running.has(jobId)) {
+      this.release(jobId);
+    }
+  }
+
+  /** PR-28 G3: Plätze des Auftrags in allen Öffnungen freigeben (gestoppt bzw. beendet). */
+  private release(jobId: string): void {
+    for (const [key, slots] of this.openingSlots) {
+      slots.delete(jobId);
+      if (slots.size === 0) {
+        this.openingSlots.delete(key);
+      }
+    }
   }
 
   add(spec: JobSpec): Result<void> {
@@ -133,7 +187,7 @@ export class Scheduler {
       logger?.log("scheduler.config-invalid", { problems: problems.join("; ") });
       throw new RangeError(`Engine-Konfiguration ungültig: ${problems.join("; ")}`);
     }
-    const clockService = sharedClock(this.deps.clockService);
+    const clockService = sharedClock(this.deps.clockService, this.deps.clock, logger);
     const brake = new SessionBrake();
     // D-109 (AC-10): ein Wartepunkt je Öffnung für alle Aufträge dieser Session, Platz = Reihenfolge von `add`.
     const fireGates = new FireGates({
@@ -153,6 +207,7 @@ export class Scheduler {
     this.jobs.forEach((job, index) => {
       const { spec } = job;
       // In einer eigenen Task gestartet, damit auch ein synchroner Fehler (z. B. in createPage) nur diesen Auftrag trifft.
+      this.running.add(spec.id);
       const report = Promise.resolve().then(() => {
         const deps: JobRunnerDeps = {
           fireGate: fireGates.forJob(index),
@@ -184,6 +239,10 @@ export class Scheduler {
           // Der Empfänger darf andere Aufträge nicht stören.
         }
         return { state: { ...initialJobState, phase: job.phase }, phases: [], fire: null };
+      }).finally(() => {
+        // PR-28 G3: Ende des Auftrags → Plätze frei (auch nach Ausnahme).
+        this.running.delete(spec.id);
+        this.release(spec.id);
       });
       each.set(spec.id, report);
     });

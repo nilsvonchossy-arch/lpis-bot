@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { engineConfig } from "../../src/core/config.js";
 import { expect, test } from "vitest";
 import {
   attentionCode, attentionReasons, initialJobState, jobOutcomes, jobPhases, restoreJob, transitionJob, type JobEvent, type JobState,
@@ -66,4 +68,13 @@ test("LB-40c-A: neue Texte vorhanden und vom NEEDS_ATTENTION-Text verschieden", 
   expect(texts.notify["job.network-warning"]).not.toBe(texts.notify["job.attention.network"]);
   expect(texts.notify["job.network-warning"]).toContain("bleibt scharf");
   expect(texts.notify["job.network-alarm"]).toContain("bleibt scharf");
+});
+
+/** PR-28 G8 (P-004): Die Grenze je Öffnung steht nur in der Konfiguration; die Texte nennen ihren Wert. */
+test("G8: Texte zur Grenze je Öffnung aus maxJobsPerOpening", () => {
+  const limit = String(engineConfig.maxJobsPerOpening);
+  expect(texts.notify["job.opening-full"]).toContain(` ${limit} Aufträge`);
+  expect(texts.jobList.openingFull).toContain(` ${limit} Aufträge`);
+  const source = readFileSync("src/renderer/texte.ts", "utf8");
+  expect(source).not.toMatch(/schon \d+ Aufträge/);
 });

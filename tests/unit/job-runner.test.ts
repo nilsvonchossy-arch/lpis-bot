@@ -1012,3 +1012,139 @@ describe("LB-40c-A-N2 (PR-26 I1): Gesamtfrist für die Uhrmessung bei FINAL_SYNC
     expect(engineConfig.finalSyncBefore - engineConfig.finalSyncMeasureBudgetMs / 1000 - 2).toBeGreaterThanOrEqual(30);
   });
 });
+
+describe("LB-40c-A-N3 (GP17 F3-Rest, PR-28 G4/G5): Feuerfrist vor jedem Login-Einstieg, Folgezähler", () => {
+  const fireOk = (index: number, _url: string, now: number): Result<PageSnapshot> => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) });
+  const registered = (): Result<PageSnapshot> => ({ ok: true, value: groups(99, "unregister", true, opensAt) });
+
+  test("F3-Rest: FINAL_SYNC-Reload liefert LOGGED_OUT erst nach der Feuerfrist → kein recover(\"login\"), GAVE_UP laut, kein weiterer Load", async () => {
+    const env = setup({ load: fireOk, click: registered });
+    const original = env.page.loadAndScan;
+    let hit = false;
+    let loginsAtHit = -1;
+    let loadsAfter = 0;
+    env.page.loadAndScan = async (url, admit) => {
+      if (hit) {
+        loadsAfter += 1;
+        return original(url, admit);
+      }
+      if (env.clock.time >= opensAt - timeline.finalSyncBefore) {
+        // FINAL_SYNC-Reload: zugelassen vor Z.start, Antwort (z. B. nach BUSY-Warten) erst lange nach der Feuerfrist.
+        hit = true;
+        const admitted = admit();
+        if (!admitted.ok) return { ok: false, error: admitted.error };
+        admitted.value.start();
+        env.clock.advance(300);
+        loginsAtHit = env.logins();
+        return { ok: true, value: { kind: "LOGGED_OUT" } };
+      }
+      return original(url, admit);
+    };
+    const report = await run(env);
+    expect(hit).toBe(true);
+    expect(env.logins()).toBe(loginsAtHit);
+    expect(loadsAfter).toBe(0);
+    expect(report.state.phase).toBe("GAVE_UP");
+    expect(env.codes()).toContain("job.recovery-deadline");
+    expect(env.events).toContain("job.recovery-deadline");
+  });
+
+  test("F3-Rest: FINAL_SYNC-Reload LOGGED_OUT vor der Frist → Erholung wie bisher (Login, weiter, REGISTERED)", async () => {
+    const env = setup({ load: fireOk, click: registered });
+    const original = env.page.loadAndScan;
+    let hit = false;
+    env.page.loadAndScan = async (url, admit) => {
+      if (!hit && env.clock.time >= opensAt - timeline.finalSyncBefore) {
+        hit = true;
+        return viaAdmission(admit, () => ({ ok: true, value: { kind: "LOGGED_OUT" } }));
+      }
+      return original(url, admit);
+    };
+    const report = await run(env);
+    expect(hit).toBe(true);
+    expect(env.logins()).toBe(2);
+    expect(report.state.phase).toBe("REGISTERED");
+  });
+
+  /** Wartestelle vor dem ersten Feuer-Load, die erst lange nach der Frist zurückkehrt (verspätetes Aufwachen). */
+  function lateWake(env: ReturnType<typeof setup>, during: () => Promise<void>) {
+    const inner = env.clockService;
+    return {
+      measure: (deadline?: number) => inner.measure(deadline),
+      current: () => inner.current(),
+      fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
+      waitPrecisely: async (deadline: number) => {
+        const late = await inner.waitPrecisely(deadline);
+        await during();
+        env.clock.advance(300);
+        return late;
+      },
+    };
+  }
+
+  test("G4 (b): Session während des Wartens erneuert, Aufwachen nach der Frist → kein rebaseUrl (keine session-changed-Meldung), GAVE_UP", async () => {
+    const env = setup({ load: fireOk, click: registered });
+    let loginsBefore = -1;
+    const clockService = lateWake(env, async () => {
+      env.session.reportExpired();
+      await env.session.ensure(spec.id);
+      loginsBefore = env.logins();
+    });
+    const urls = env.urls.length;
+    const report = await run(env, { clockService });
+    expect(loginsBefore).toBeGreaterThan(0);
+    expect(env.logins()).toBe(loginsBefore);
+    expect(env.events).not.toContain("job.session-changed");
+    expect(env.urls.length).toBeGreaterThan(urls);
+    expect(report.state.phase).toBe("GAVE_UP");
+    expect(env.codes()).toContain("job.recovery-deadline");
+  });
+
+  test("G4 (c): Session vor der Freigabe verloren, Aufwachen nach der Frist → Feuer-Schleife ohne Login-Einstieg, GAVE_UP, kein Load", async () => {
+    const env = setup({ load: fireOk, click: registered });
+    let urlsBefore = -1;
+    let loginsBefore = -1;
+    const clockService = lateWake(env, async () => {
+      env.session.reportExpired();
+      urlsBefore = env.urls.length;
+      loginsBefore = env.logins();
+    });
+    const report = await run(env, { clockService });
+    expect(env.logins()).toBe(loginsBefore);
+    expect(env.urls.length).toBe(urlsBefore);
+    expect(report.state.phase).toBe("GAVE_UP");
+    expect(env.codes()).toContain("job.recovery-deadline");
+  });
+
+  test("G5 (D-173): nicht-netzbedingtes Preflight-Ergebnis setzt den Folgezähler zurück → nächster Netzfehler nur Warnung", async () => {
+    // Letzter Keepalive (≈ +800 s) scheitert am Netz (1), FINAL_SYNC-Reload ausgeloggt → Erholung → Preflight: erst
+    // ausgeloggt (setzt zurück), dann Netzfehler → wieder 1 (Warnung), nicht 2 (Alarm).
+    let stage = 0;
+    const env = setup({
+      load: (index, url, now) => {
+        if (stage === 0 && now >= opensAt - timeline.finalSyncBefore - timeline.keepaliveEvery && now < opensAt - timeline.finalSyncBefore) {
+          return { ok: false, error: { code: "timeout" } };
+        }
+        if (stage === 0 && now >= opensAt - timeline.finalSyncBefore) {
+          stage = 1;
+          return { ok: true, value: { kind: "LOGGED_OUT" } };
+        }
+        if (stage === 1) {
+          stage = 2;
+          return { ok: true, value: { kind: "LOGGED_OUT" } };
+        }
+        if (stage === 2) {
+          stage = 3;
+          return { ok: false, error: { code: "timeout" } };
+        }
+        return fireOk(index, url, now);
+      },
+      click: registered,
+    });
+    const report = await run(env);
+    expect(stage).toBe(3);
+    const network = env.notices.flatMap((notice) => (notice.kind === "notify" && notice.code.startsWith("job.network-") ? [notice.code] : []));
+    expect(network).toEqual(["job.network-warning", "job.network-warning"]);
+    expect(report.state.phase).toBe("REGISTERED");
+  });
+});
