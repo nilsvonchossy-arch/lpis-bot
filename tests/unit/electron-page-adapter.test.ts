@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
+import { engineConfig } from "../../src/core/config.js";
 import {
   debuggerTransport, ElectronPageAdapter, hiddenJobWindows, jobWebPreferences, type JobWindow,
 } from "../../src/adapters/electron-page-adapter.js";
@@ -266,5 +267,44 @@ describe("UI-3-H1-N3: Absturz und Austausch über onCrash (PR-32 B-G2, B-G3)", (
     expect(await adapter.scan()).toEqual({ ok: false, error: { code: "crashed", details: "not-replaced" } });
     expect(events.filter((event) => event === "adapter.crashed-not-replaced")).toHaveLength(1);
     expect(tabs.entries[0]!.fake.calls.filter((call) => call === "Page.navigate")).toHaveLength(1);
+  });
+});
+
+describe("LB-INT11 (R1, PR-47 H2): Entsorgen im Electron-Adapter", () => {
+  test("Fenster schließen lehnt ab → laut tab.close-unconfirmed mit Grund, Adapter bleibt nutzbar", async () => {
+    vi.useFakeTimers();
+    try {
+      const events: { event: string; fields: unknown }[] = [];
+      const tabs = electronFakeTabs((fake, index) => { if (index === 0) fake.autoLoad = false; });
+      tabs.tabs.close = () => Promise.reject(new Error("close abgelehnt"));
+      const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, { log: (event, fields) => events.push({ event, fields }) }, "fake");
+      const pending = adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT);
+      await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+      await pending;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events.find((entry) => entry.event === "tab.close-unconfirmed")?.fields).toMatchObject({ reason: "poisoned", detail: expect.stringContaining("close abgelehnt") });
+      vi.useRealTimers();
+      expect((await adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT)).ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("Schließen hängt → nach der eigenen Zeitgrenze laut (limit)", async () => {
+    vi.useFakeTimers();
+    try {
+      const events: { event: string; fields: unknown }[] = [];
+      const tabs = electronFakeTabs((fake, index) => { if (index === 0) fake.autoLoad = false; });
+      tabs.tabs.close = () => new Promise(() => undefined);
+      const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, { log: (event, fields) => events.push({ event, fields }) }, "fake");
+      const pending = adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT);
+      await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+      await pending;
+      expect(events.map((entry) => entry.event)).not.toContain("tab.close-unconfirmed");
+      await vi.advanceTimersByTimeAsync(5_001);
+      expect(events.find((entry) => entry.event === "tab.close-unconfirmed")?.fields).toMatchObject({ reason: "poisoned", detail: "limit" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

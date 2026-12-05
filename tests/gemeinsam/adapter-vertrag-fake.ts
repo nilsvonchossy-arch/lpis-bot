@@ -156,6 +156,39 @@ export function adapterVertragFake(name: string, make: HarnessFactory): void {
       expect((await h.adapter.scan(OPEN_LIMIT)).ok).toBe(true);
     });
 
+    test("LB-INT11 (PR-47 H1, R3): ein POST, der vor diesem Klick lief, gilt nicht als Klickantwort (Grenze > postMark)", async () => {
+      const h = make();
+      const loaded = await h.adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT);
+      if (!loaded.ok || loaded.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+      const fake = h.fake();
+      fake.postOnClick = false;
+      // Älterer Dokument-POST (z. B. Vorversuch) – sein Loader ist genau das Dokument, das nach dem Klick lädt.
+      const next = `l${Number(fake.loaderId.slice(1)) + 1}`;
+      fake.emit("Network.requestWillBeSent", { loaderId: next, frameId: "f", type: "Document", request: { method: "POST", url } });
+      const clicked = await h.adapter.clickAndWait({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" }, fixtureAdmission, OPEN_LIMIT);
+      expect(clicked).toEqual({ ok: false, error: { code: "io", details: "click-foreign-document" } });
+      expect(fake.clicks).toBe(1);
+    });
+
+    test("LB-INT11 (R1): vergifteter Tab ist nach dem Ergebnis sofort geschlossen, ohne Folgeaufruf; nicht doppelt", async () => {
+      const h = make((fake, index) => { if (index === 0) fake.autoLoad = false; });
+      vi.useFakeTimers();
+      try {
+        const pending = h.adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT);
+        await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+        expect(await pending).toEqual({ ok: false, error: { code: "timeout", details: "domcontentloaded" } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.closed(0)).toBe(1);
+        expect(h.listeners(0)).toBe(0);
+        expect(h.tabCount()).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect((await h.adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT)).ok).toBe(true);
+      expect(h.closed(0)).toBe(1);
+      expect(h.tabCount()).toBe(2);
+    });
+
     test("zweiter Aufruf während eines laufenden → busy", async () => {
       const h = make((fake) => { fake.autoLoad = false; });
       const first = h.adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT);

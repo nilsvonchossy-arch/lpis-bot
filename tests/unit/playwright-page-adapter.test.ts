@@ -717,3 +717,24 @@ describe("LB-40e-N1 R3: Klickantwort nur aus der POST-Navigation des Klicks (OR-
     }
   });
 });
+
+describe("LB-INT11 (PR-47 H2): abgelehntes Schließen meldet laut", () => {
+  test("page.close() lehnt ab → tab.close-unconfirmed an Protokoll und Kontextbesitzer, mit Grund", async () => {
+    vi.useFakeTimers();
+    try {
+      const events: { event: string; fields: unknown }[] = [];
+      const reported: string[] = [];
+      const { adapter, tabs } = adapterWith((fake, index) => { if (index === 0) fake.autoLoad = false; },
+        { log: (event, fields) => events.push({ event, fields }) }, { onCloseUnconfirmed: (_page, reason) => reported.push(reason) });
+      (tabs[0]!.page as unknown as { close: () => Promise<void> }).close = () => Promise.reject(new Error("close abgelehnt"));
+      const pending = adapter.loadAndScan(url, fixtureAdmission);
+      await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+      await pending;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events.find((entry) => entry.event === "tab.close-unconfirmed")?.fields).toMatchObject({ reason: "poisoned", detail: expect.stringContaining("close abgelehnt") });
+      expect(reported).toEqual(["poisoned"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
