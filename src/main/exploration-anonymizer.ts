@@ -2,7 +2,7 @@ import { classify } from "../core/lpis/classify.js";
 import type { AlertObservation, ProbeObservation, ProbeResult } from "../shared/exploration.js";
 import type { BlockedRequest, HostClass, Vocabulary } from "../shared/exploration-schema.js";
 import { isMicrosoftAssetHost, isMicrosoftLoginHost } from "../shared/navigation-allowlist.js";
-import { isKnownExplorationHost, loginReturnQuery, lpisEntry, lpisPathClass } from "./exploration-policy.js";
+import { isKnownExplorationHost, kdcsShape, loginReturnQuery, lpisEntry, lpisPathClass } from "./exploration-policy.js";
 
 const email = /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(?:@|%40|&#0*64;|&#x0*40;)[\p{L}\p{N}.-]+\.[\p{L}]{2,}/giu;
 const studentId = /(?<![\p{L}\p{N}])h?\d{7,8}(?![\p{L}\p{N}])/giu;
@@ -144,23 +144,46 @@ function otherKind(host: string): BlockedRequest["otherKind"] {
   return microsoftFamilySuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)) ? "ms-family" : "none";
 }
 
+/** Quelle einer Sperre und Hostklasse des vorigen Hauptschritts (OR-ERK3 §3). */
+export interface BlockedContext {
+  readonly source: BlockedRequest["source"];
+  readonly after: BlockedRequest["after"];
+}
+
 /**
- * Diagnose einer gesperrten Anfrage (OR-ERK1 §4): nur Auswahlwerte, nie Host, Pfad, Query oder Werte. `count` ergänzt
- * der Aufrufer. Unbekannte Ressourcentypen und Methoden werden `other`; eine ungültige Adresse liefert nichts.
+ * Diagnose einer gesperrten Anfrage (OR-ERK1 §4, OR-ERK3 §3): nur Auswahlwerte, nie Host, Pfad, Query oder Werte.
+ * `count` ergänzt der Aufrufer. Unbekannte Ressourcentypen werden `other`; Methode `GET`/`POST`, `unknown` (Quelle
+ * kennt sie nicht, z. B. Navigations-Guard), sonst `other`. `kdcsShape` nur bei `lpisPath kdcs-other`. Eine ungültige
+ * Adresse liefert nichts.
  */
-export function blockedDiagnosis(value: string, method: string, resourceType: string): Omit<BlockedRequest, "count"> | undefined {
+export function blockedDiagnosis(
+  value: string, method: string, resourceType: string, context: BlockedContext,
+): Omit<BlockedRequest, "count"> | undefined {
   const url = URL.parse(value);
   if (!url?.hostname) return undefined;
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
   const kind = hostClass(host);
+  const lpisPath = kind === "lpis" ? lpisPathClass(url.href) : "n-a";
   return {
     hostClass: kind,
     resource: blockedResources.has(resourceType) ? resourceType as BlockedRequest["resource"] : "other",
-    method: method === "GET" || method === "POST" ? method : "other",
-    lpisPath: kind === "lpis" ? lpisPathClass(url.href) : "n-a",
+    method: method === "GET" || method === "POST" || method === "unknown" ? method : "other",
+    source: context.source,
+    lpisPath,
+    kdcsShape: lpisPath === "kdcs-other" ? kdcsDiagnosis(url.pathname) : "n-a",
     query: kind === "lpis" ? loginReturnQuery(url.search) : "n-a",
     otherKind: kind === "other" ? otherKind(host) : "n-a",
+    after: context.after,
   };
+}
+
+/**
+ * Form eines `kdcs-other`-Pfads für die Diagnose. `session` (zwei Segmente mit Schrägstrich, aber Zeichen außerhalb des
+ * strengen Session-Musters, z. B. Punkt oder Tilde) erscheint als `bad-chars`, weil `kdcs-other` sonst `session` wäre.
+ */
+function kdcsDiagnosis(pathname: string): BlockedRequest["kdcsShape"] {
+  const shape = kdcsShape(pathname) ?? "bad-chars";
+  return shape === "session" ? "bad-chars" : shape;
 }
 
 export function observeAlert(alert: string): AlertObservation {

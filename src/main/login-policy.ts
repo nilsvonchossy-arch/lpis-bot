@@ -12,7 +12,7 @@ export { lpisOrigin };
 const isAuthHost = (host: string) => host === "bach-id.wu.ac.at" || isMicrosoftLoginHost(host);
 const entryHosts = new Set(["short.wu.ac.at", "bach.wu.ac.at"]);
 const loginResourceTypes = new Set(["stylesheet", "script", "image", "font"]);
-const sessionPath = /^\/kdcs\/[a-z\d_-]+\/[a-z\d_-]+\/$/i;
+const sessionPath = /^\/kdcs\/[a-z\d_-]{1,128}\/[a-z\d_-]{1,128}\/$/i; // LB-ERK3 E11: Segmente höchstens 128 Zeichen
 /**
  * LB-46 (OR-ERK1 §1, D-135): Keycloak leitet nach dem Microsoft-Login mit einer OIDC-Query zu LPIS zurück, im Fehlerfall
  * mit der OIDC-Fehlerantwort. Zugelassen sind nur diese Schlüssel, roh geschrieben (keine %-Kodierung), je höchstens
@@ -23,6 +23,23 @@ const oidcErrorKeys = new Set(["error", "error_description", "error_uri"]);
 const oidcValue = /^[\w.~%+-]*$/;
 const maxReturnQuery = 4096;
 export type LoginReturnQuery = "none" | "oidc-only" | "oidc-error" | "oidc-plus-other" | "other";
+/**
+ * LB-ERK3 (OR-ERK3 §2): Segment einer `/kdcs/`-Rückleitung, nicht `.` oder `..`. Verbotsmuster je Segment (L2, wie die
+ * Navigations-Allowlist), Groß-/Kleinschreibung egal.
+ */
+const returnSegment = /^[A-Za-z0-9_.~-]{1,128}$/;
+const forbiddenSegment = /wldel|lvdel|del|abmeld|austrag|logout/i;
+/**
+ * OR-ERK3 §2 Bedingung 6 (P-004, eine Stelle für Erkundung und App): Ursprung einer belegten Weiterleitung, nach der
+ * eine Rückleitung auf `/kdcs/` folgen darf – nur bach-id (Keycloak).
+ */
+export function isReturnRedirectSource(value: string): boolean {
+  return URL.parse(value)?.hostname === "bach-id.wu.ac.at";
+}
+/** Form eines `/kdcs/`-Pfads (OR-ERK3 §3); nie der Pfad selbst. */
+export type KdcsShape = "session" | "session-no-slash" | "one-extra" | "deeper" | "bad-chars" | "forbidden-token";
+/** Formen, auf die eine OIDC-Rückleitung im Login-Fenster nach §2 zurückkehren darf. */
+export type ReturnShape = "session" | "session-no-slash" | "one-extra";
 
 export function isKnownExplorationHost(host: string): boolean {
   return host === lpisHost || entryHosts.has(host) || isAuthHost(host) || isMicrosoftAssetHost(host);
@@ -51,13 +68,14 @@ export function getSessionRoot(value: string): string | undefined {
  * Navigationsschranke des Login-Fensters. `mainFrame` nur aus dem Hauptframe des Login-Fensters setzen: Nur dort ist die
  * OIDC-Rückleitung zu LPIS zusätzlich erlaubt (LB-46). Alle anderen Aufrufer (Lese-Transport, Proben) bleiben ohne.
  */
-export function canNavigateLogin(value: string, mainFrame = false): boolean {
+export function canNavigateLogin(value: string, mainFrame = false, returnAllowed = false): boolean {
   const url = httpsUrl(value);
   if (!url) {
     return false;
   }
   if (url.origin === lpisOrigin) {
-    return isLpisLoginPath(url, mainFrame);
+    // OR-ERK3 §2: die Rückleitung auf `/kdcs/` nur im Hauptrahmen und nur, wenn der Aufrufer Bedingungen 6/7 bestätigt.
+    return isLpisLoginPath(url, mainFrame) || (mainFrame && returnAllowed && isLpisReturnPath(value) !== undefined);
   }
   return entryHosts.has(url.hostname) || isAuthHost(url.hostname);
 }
@@ -69,7 +87,29 @@ export function canNavigateLogin(value: string, mainFrame = false): boolean {
 function isLpisLoginPath(url: URL, oidcReturn = false): boolean {
   if (!isLpisLoginTarget(url)) return false;
   if (!url.search) return true;
-  return oidcReturn && oidcReturnKind(url) !== undefined;
+  // LB-ERK3-N1 F1 (D-211): Eine OIDC-Rückleitung auf `/kdcs/` – auch auf den exakten Session-Pfad – läuft nie über
+  // diesen alten Zweig, sondern nur über `isLpisReturnPath` mit Herkunft und Zähler (Bedingungen 3, 6, 7).
+  // LB-ERK3-N2-ERG (PR-39-N1): Positivliste – die alte OIDC-Freigabe gilt nur für die Einstiegspfade.
+  return oidcReturn && (url.pathname === "/lpis" || url.pathname === "/lpispd") && oidcReturnKind(url) !== undefined;
+}
+
+/**
+ * LB-ERK3-N2 F1: eine Schreibweise der Pfadklasse `/kdcs/` für Freigabe, Basiszweig und Diagnose – groß-/klein-
+ * schreibungsunabhängig wie das Session-Muster. Jede Schreibweise läuft damit durch die eine Rückleitungsregel.
+ */
+const kdcsPrefix = /^\/kdcs\//i;
+const isKdcsPath = (url: URL) => kdcsPrefix.test(url.pathname);
+
+/**
+ * LB-ERK3-N1 F4: Die URL-Auflösung entfernt Punkt-Segmente (auch kodiert `%2e`) und macht `\` zu `/`, bevor die Regel
+ * den Pfad sieht. Eine Rohform mit solchen Teilen wird deshalb vor `new URL` gesperrt; kanonische Adressen (wie sie
+ * Chromium liefert) prüft die Regel normal.
+ */
+function hasRawDotSegment(value: string): boolean {
+  // LB-ERK3-N2 (GP20 F4-Rest): Tabulator und Zeilenumbruch entfernt der URL-Parser still → vorher sperren.
+  if (/[\t\n\r]/.test(value)) return true;
+  const path = value.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#\\]*/i, "").split(/[?#]/, 1)[0] ?? "";
+  return path.includes("\\") || path.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment));
 }
 
 /**
@@ -85,13 +125,57 @@ function isLpisLoginTarget(url: URL): boolean {
 }
 
 /**
- * Einzige Stelle der OIDC-Rückleitungsregel (P-004): LPIS-Ursprung, Login-Pfad, kein Fragment, Query `oidc-only`
- * (Erfolg) oder `oidc-error` (Fehlerantwort). Gilt für das Login-Fenster (D-135) und die Probe (OR-ERK2).
+ * Form eines Pfads unter `/kdcs/` (OR-ERK3 §2 Bedingung 2/3, §3): Segmente nach S (`[A-Za-z0-9_.~-]{1,128}`, nicht
+ * `.`/`..`), ein Segment mit Verbotsmuster → `forbidden-token`; zwei Segmente mit bzw. ohne Schrägstrich am Ende →
+ * `session`/`session-no-slash`; drei → `one-extra`; mehr → `deeper`; sonst `bad-chars`. `undefined` außerhalb `/kdcs/`.
+ */
+export function kdcsShape(pathname: string): KdcsShape | undefined {
+  if (!kdcsPrefix.test(pathname)) return undefined;
+  const rest = pathname.slice("/kdcs/".length);
+  const slash = rest.endsWith("/");
+  const segments = (slash ? rest.slice(0, -1) : rest).split("/");
+  if (segments.some((segment) => !returnSegment.test(segment) || segment === "." || segment === "..")) return "bad-chars";
+  if (segments.some((segment) => forbiddenSegment.test(segment))) return "forbidden-token";
+  if (segments.length === 2) return slash ? "session" : "session-no-slash";
+  if (segments.length === 3) return "one-extra";
+  return segments.length > 3 ? "deeper" : "bad-chars";
+}
+
+/**
+ * OR-ERK3 §2 Bedingungen 1–4 (P-004, einzige Stelle): OIDC-Rückleitung auf `/kdcs/` – LPIS-Ursprung ohne Port,
+ * Benutzerteil und Fragment; Pfad Session-Muster mit oder ohne Schrägstrich oder genau ein weiteres Segment, ohne
+ * Verbotsmuster; Query genau `oidc-only` oder `oidc-error`. Liefert die Form oder `undefined`. Die Bedingungen 5–8
+ * (Hauptrahmen des Login-Fensters, direkt nach bach-id, höchstens zweimal, GET) prüft der Aufrufer.
+ */
+export function isLpisReturnPath(value: string): ReturnShape | undefined {
+  if (hasRawDotSegment(value)) return undefined;
+  const url = httpsUrl(value);
+  if (url?.origin !== lpisOrigin || hasFragment(url)) return undefined;
+  const query = loginReturnQuery(url.search);
+  if (query !== "oidc-only" && query !== "oidc-error") return undefined;
+  const shape = kdcsShape(url.pathname);
+  return shape === "session" || shape === "session-no-slash" || shape === "one-extra" ? shape : undefined;
+}
+
+/**
+ * OIDC-Rückleitungsregel der Probe (OR-ERK2) und der Einstiegspfade: LPIS-Ursprung, `/lpis`, `/lpispd` oder exakter
+ * Session-Pfad, kein Fragment, Query `oidc-only` oder `oidc-error`. LB-ERK3-N1 F2 (D-211): unverändert wie d346ddb;
+ * die erweiterten Pfadformen gelten nur im Login-Fenster (`isLoginOidcError`, `isLpisReturnPath`).
  */
 function oidcReturnKind(url: URL): "success" | "error" | undefined {
   if (url.origin !== lpisOrigin || !isLpisLoginTarget(url) || hasFragment(url)) return undefined;
   const kind = loginReturnQuery(url.search);
   return kind === "oidc-only" ? "success" : kind === "oidc-error" ? "error" : undefined;
+}
+
+/**
+ * Login-Fenster (OR-ERK3 §2 Bedingung 9): geladene OIDC-Fehlerantwort auf `/lpis`/`/lpispd` oder auf einem
+ * Rückleitungspfad nach `isLpisReturnPath`. Nur für den Hauptrahmen des sichtbaren Login-Fensters.
+ */
+export function isLoginOidcError(value: string): boolean {
+  const url = httpsUrl(value);
+  if (!url || loginReturnQuery(url.search) !== "oidc-error") return false;
+  return isKdcsPath(url) ? isLpisReturnPath(value) !== undefined : oidcReturnKind(url) === "error";
 }
 
 /** OR-ERK2 Grenze 4: Rückleitung mit `state`/`session_state`/`code`/`iss` (ohne Fehlerschlüssel). */
@@ -141,9 +225,15 @@ export function isLoginReturnQuery(search: string): boolean {
  */
 export function loginLandingRoot(value: string): string | undefined {
   const url = httpsUrl(value);
-  if (url?.origin !== lpisOrigin || !sessionPath.test(url.pathname) || hasFragment(url)) return undefined;
-  if (url.search && loginReturnQuery(url.search) !== "oidc-only") return undefined;
-  return `${url.origin}${url.pathname}`;
+  if (url?.origin !== lpisOrigin || hasFragment(url)) return undefined;
+  if (sessionPath.test(url.pathname) && !url.search) return `${url.origin}${url.pathname}`;
+  // LB-ERK3-N1 F1: mit OIDC-Query gilt für jede `/kdcs/`-Form dieselbe Rückleitungsregel (auch Verbotsmuster).
+  // OR-ERK3 §2 Landung: die Rückleitung selbst (reine OIDC-Query) → Wurzel aus den ersten beiden Segmenten, ohne Query.
+  // Ob diese Wurzel für den Rundgang taugt, entscheidet weiter `getSessionRoot` (streng); sonst `session-root-failed`.
+  if (isLpisReturnPath(value) === undefined || loginReturnQuery(url.search) !== "oidc-only") return undefined;
+  const [instance, session] = url.pathname.slice("/kdcs/".length).split("/");
+  // Präfix in der Schreibweise der Adresse (LB-ERK3-N2 F1); die Wurzel prüft danach `getSessionRoot`.
+  return `${url.origin}${url.pathname.slice(0, "/kdcs/".length)}${instance}/${session}/`;
 }
 
 /** Pfadklasse auf dem LPIS-Ursprung für die Diagnose gesperrter Anfragen (LB-46); nie der Pfad selbst. */
@@ -152,12 +242,12 @@ export function lpisPathClass(value: string): "lpis" | "lpispd" | "session" | "k
   if (pathname === "/lpis") return "lpis";
   if (pathname === "/lpispd") return "lpispd";
   if (sessionPath.test(pathname)) return "session";
-  if (pathname.startsWith("/kdcs/")) return "kdcs-other";
+  if (kdcsPrefix.test(pathname)) return "kdcs-other";
   if (pathname === "/favicon.ico") return "favicon";
   return "other";
 }
 
-export function canLoadLoginRequest(value: string, method: string, resourceType: string): boolean {
+export function canLoadLoginRequest(value: string, method: string, resourceType: string, returnAllowed = false): boolean {
   const url = httpsUrl(value);
   if (!url) {
     return false;
@@ -165,6 +255,8 @@ export function canLoadLoginRequest(value: string, method: string, resourceType:
   if (url.origin === lpisOrigin) {
     return method === "GET" && (
       ((resourceType === "mainFrame" || resourceType === "subFrame") && isLpisLoginPath(url, resourceType === "mainFrame")) ||
+      // OR-ERK3 §2 Bedingung 8: der Netzfilter lässt die Rückleitung auf `/kdcs/` nur als GET-Hauptrahmen durch.
+      (resourceType === "mainFrame" && returnAllowed && isLpisReturnPath(value) !== undefined) ||
       (resourceType === "image" && url.pathname === "/favicon.ico" && !url.search)
     );
   }
@@ -252,6 +344,8 @@ export const appSession = {
   loginIdleMs: 180_000,
   /** Einmalige Klick-Erlaubnis für einen Formular-POST (OR-POST §2, D-197): höchstens so lange nach dem Ausstellen. */
   submitPermitWindowMs: 3_000,
+  /** OR-ERK3 §2 Bedingung 7: höchstens so viele Rückleitungen auf `/kdcs/` je Login-Fenster. */
+  maxReturns: 2,
 } as const;
 
 const courseResourceTypes = new Set(["mainFrame", "subFrame", "stylesheet", "script", "image", "font"]);

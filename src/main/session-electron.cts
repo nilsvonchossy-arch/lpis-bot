@@ -18,8 +18,9 @@ import { BrowserWindow, session as electronSession, WebContentsView, dialog, typ
 import type { Logger, Result, SessionPort, SessionStatus } from "../core/ports.js";
 import type { SubmitPermitter } from "../shared/submit-permit.js";
 import {
-  appSession, canLoadCourseRequest, canLoadLoginRequest, canNavigateLogin, chromeUserAgent, courseSubmitCheck,
-  hasForbiddenAction, isClockProbeRequest, loginLandingRoot, lpisEntry, lpisOrigin, requestClass, type SubmitBlockReason,
+  appSession, canLoadCourseRequest, canLoadLoginRequest, canNavigateLogin, chromeUserAgent, courseSubmitCheck, getSessionRoot,
+  hasForbiddenAction, isClockProbeRequest, isLoginOidcError, isLpisReturnPath, isReturnRedirectSource, loginLandingRoot,
+  lpisEntry, lpisOrigin, requestClass, type SubmitBlockReason,
 } from "./login-policy.js";
 
 /** Texte des sichtbaren Login-Fensters; der Aufrufer liefert sie aus `texte.ts`. */
@@ -28,13 +29,15 @@ export interface LoginTexts {
   readonly halted: string;
   readonly blocked: string;
   readonly idle: string;
+  /** LB-ERK3-INT (OR-ERK3 §2 Bedingung 9): geladene OIDC-Fehlerantwort im sichtbaren Login-Fenster. */
+  readonly oidcError: string;
   readonly ok: string;
   readonly failed: string;
 }
 
 export type InteractiveLoginResult =
   | { readonly kind: "LOGGED_IN"; readonly baseUrl: string; readonly since: number }
-  | { readonly kind: "blocked-redirect" | "idle-timeout" | "closed-by-user" | "busy" };
+  | { readonly kind: "blocked-redirect" | "idle-timeout" | "closed-by-user" | "busy" | "oidc-error" | "session-root-failed" };
 
 export interface BlockedCount {
   readonly target: ReturnType<typeof requestClass>;
@@ -80,6 +83,8 @@ interface UploadData {
 }
 
 interface RequestDetails {
+  /** Request-ID; bleibt in Chromium über Weiterleitungen gleich (LB-ERK3-INT, OR-ERK3 §2). */
+  readonly id?: number;
   readonly url: string;
   readonly method: string;
   readonly resourceType: string;
@@ -131,6 +136,20 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
 
   /** Login-Fenster (versteckt oder sichtbar): je WebContents-ID der Rückruf für Hauptschritte. */
   const loginSteps = new Map<number, MainStep>();
+  /**
+   * LB-ERK3-INT (OR-ERK3 §2, dieselbe Regel wie die Erkundung): je Login-Fenster die zugelassenen Rückleitungen auf
+   * `/kdcs/` (höchstens zwei) und die belegten Weiterleitungen von bach-id je Request-ID (einmal verbraucht).
+   */
+  const loginReturns = new Map<number, { count: number; armed: Map<number, string> }>();
+  const returnState = (id: number) => {
+    let state = loginReturns.get(id);
+    if (!state) loginReturns.set(id, state = { count: 0, armed: new Map() });
+    return state;
+  };
+  const armedTarget = (id: number, url: string) => {
+    const state = loginReturns.get(id);
+    return state !== undefined && state.count < appSession.maxReturns && [...state.armed.values()].includes(url);
+  };
   const stopped = new Set<number>();
   const counts = new Map<string, BlockedCount>();
   const nowMs = () => options.now() * 1000;
@@ -199,7 +218,17 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
     const step = id === undefined ? undefined : loginSteps.get(id);
     if (step && id !== undefined) {
       const mainFrame = details.resourceType === "mainFrame";
-      const allowed = !(mainFrame && stopped.has(id)) && canLoadLoginRequest(details.url, details.method, details.resourceType);
+      const open = !(mainFrame && stopped.has(id));
+      const base = open && canLoadLoginRequest(details.url, details.method, details.resourceType);
+      // OR-ERK3 §2 (LB-ERK3-N2): Rückleitung nur als dieselbe Anfrage, deren Weiterleitung von bach-id genau auf diese
+      // Adresse belegt ist, als GET-Hauptrahmen, höchstens zweimal; die Bestätigung wird hier verbraucht.
+      const state = mainFrame ? returnState(id) : undefined;
+      const armed = state && details.id !== undefined ? state.armed.get(details.id) : undefined;
+      if (state && details.id !== undefined) state.armed.delete(details.id);
+      const viaReturn = !base && open && state !== undefined && armed === details.url && state.count < appSession.maxReturns &&
+        canLoadLoginRequest(details.url, details.method, details.resourceType, true);
+      if (viaReturn && state) state.count += 1;
+      const allowed = base || viaReturn;
       if (!mainFrame) return verdict(allowed);
       const next = step(allowed, details.url);
       return next === "stop" ? "stop" : verdict(allowed && next === "continue");
@@ -210,6 +239,23 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
     if (details.resourceType === "mainFrame") revokeSubmit(id);
     return verdict(canLoadCourseRequest(details.url, details.method, details.resourceType));
   }
+
+  // LB-ERK3-INT (PR-39 H2): der einzige `onBeforeRedirect`-Listener dieser Session. Belegt Ursprung bach-id, Ziel nach
+  // `isLpisReturnPath` und Request-ID eines Hauptrahmens eines Login-Fensters; sonst wird die Bestätigung gelöscht.
+  browser.webRequest.onBeforeRedirect((details: { id: number; url: string; redirectURL: string; resourceType: string; webContentsId?: number }) => {
+    try {
+      const id = details.webContentsId;
+      if (id === undefined || !loginSteps.has(id) || details.resourceType !== "mainFrame") return;
+      const state = returnState(id);
+      if (isReturnRedirectSource(details.url) && isLpisReturnPath(details.redirectURL) !== undefined) {
+        state.armed.set(details.id, details.redirectURL);
+      } else {
+        state.armed.delete(details.id);
+      }
+    } catch {
+      // Eine unlesbare Weiterleitung bestätigt nichts (fail closed).
+    }
+  });
 
   browser.webRequest.onBeforeRequest((details: RequestDetails, respond: (result: { cancel: boolean }) => void) => {
     let verdict: "allow" | "block" | "stop" = "block";
@@ -229,15 +275,17 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
   });
 
   function guardNavigation(contents: WebContents, onBlocked: () => void): void {
-    const guard = (event: GuardEvent) => {
+    const guard = (redirect: boolean) => (event: GuardEvent) => {
       const mainFrame = event.isMainFrame === true;
-      if (!canNavigateLogin(event.url, mainFrame) || (mainFrame && stopped.has(contents.id))) {
+      // OR-ERK3 §2: eine Rückleitung nur als belegte Weiterleitung (`will-redirect`) im Hauptrahmen.
+      const viaReturn = redirect && mainFrame && canNavigateLogin(event.url, true, armedTarget(contents.id, event.url));
+      if ((!canNavigateLogin(event.url, mainFrame) && !viaReturn) || (mainFrame && stopped.has(contents.id))) {
         event.preventDefault();
         if (mainFrame) onBlocked();
       }
     };
-    contents.on("will-frame-navigate", guard);
-    contents.on("will-redirect", guard);
+    contents.on("will-frame-navigate", guard(false));
+    contents.on("will-redirect", guard(true));
     contents.setWindowOpenHandler(() => {
       onBlocked();
       return { action: "deny" };
@@ -266,6 +314,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         clearTimeout(settle);
         clearTimeout(total);
         loginSteps.delete(id);
+        loginReturns.delete(id);
         stopped.delete(id);
         hiddenBusy = false;
         log("session.hidden-result", { mode, reason, steps, status: result.ok ? result.value.kind : result.error.code });
@@ -300,7 +349,9 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       });
       contents.on("did-navigate", (_event: unknown, url: string, status: number) => {
         const root = status === 200 ? loginLandingRoot(url) : undefined;
-        if (root) finish(ok({ kind: "LOGGED_IN", baseUrl: root, since: options.now() }), "landing");
+        // OR-ERK3 §2 Landung: die Wurzel einer Rückleitung muss streng gültig sein, sonst laut `session-root-failed`.
+        if (root && getSessionRoot(root) === undefined) finish(err("unavailable", "session-root-failed"), "session-root-failed");
+        else if (root) finish(ok({ kind: "LOGGED_IN", baseUrl: root, since: options.now() }), "landing");
       });
       contents.on("did-stop-loading", () => {
         clearTimeout(settle);
@@ -347,10 +398,12 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       login.on("resize", resize);
       resize();
 
-      let halt: "blocked-redirect" | "idle-timeout" | undefined;
+      let halt: "blocked-redirect" | "idle-timeout" | "oidc-error" | undefined;
       let idleTimer: ReturnType<typeof setTimeout> | undefined;
       let root: string | undefined;
-      const warn = (kind: "blocked-redirect" | "idle-timeout") => {
+      let rootFailed = false;
+      const messages = { "blocked-redirect": texts.blocked, "idle-timeout": texts.idle, "oidc-error": texts.oidcError } as const;
+      const warn = (kind: "blocked-redirect" | "idle-timeout" | "oidc-error") => {
         if (halt === "blocked-redirect" || halt === kind || login.isDestroyed()) return;
         halt = kind;
         if (kind === "blocked-redirect") stopped.add(id);
@@ -358,7 +411,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         login.setTitle(`${texts.title} · ${texts.halted}`);
         // Laut (L5), nie mit Adresse; kein automatisches Schließen.
         void dialog.showMessageBox(login, {
-          type: "warning", title: texts.halted, message: kind === "blocked-redirect" ? texts.blocked : texts.idle, buttons: [texts.ok],
+          type: "warning", title: texts.halted, message: messages[kind], buttons: [texts.ok],
         }).catch(() => undefined);
       };
       const armIdle = () => {
@@ -380,18 +433,32 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         const host = URL.parse(url)?.hostname;
         if (host && canNavigateLogin(url, true) && !halt) login.setTitle(`${texts.title} · 🔒 ${host}`);
         root = status === 200 && !stopped.has(id) ? loginLandingRoot(url) : undefined;
-        if (root) login.close();
+        if (root && getSessionRoot(root) === undefined) {
+          // OR-ERK3 §2 Landung: Wurzel der Rückleitung taugt nicht → laut, kein LOGGED_IN.
+          root = undefined;
+          rootFailed = true;
+          login.close();
+          return;
+        }
+        if (root) {
+          login.close();
+          return;
+        }
+        // OR-ERK3 §2 Bedingung 9: geladene OIDC-Fehlerantwort → lauter Hinweis, Ergebnis `oidc-error`; nie die Adresse.
+        if (status === 200 && !stopped.has(id) && isLoginOidcError(url)) warn("oidc-error");
       });
       login.on("closed", () => {
         clearTimeout(idleTimer);
         const blocked = stopped.has(id);
         loginSteps.delete(id);
+        loginReturns.delete(id);
         stopped.delete(id);
         interactive = undefined;
         interactiveWindow = undefined;
         if (!contents.isDestroyed()) contents.close();
         const result: InteractiveLoginResult = blocked
           ? { kind: "blocked-redirect" }
+          : rootFailed ? { kind: "session-root-failed" }
           : root ? { kind: "LOGGED_IN", baseUrl: root, since: options.now() } : { kind: halt ?? "closed-by-user" };
         log("session.login-result", { result: result.kind });
         resolve(result);

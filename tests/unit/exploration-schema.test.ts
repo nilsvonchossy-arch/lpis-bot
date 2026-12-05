@@ -3,7 +3,7 @@ import { createContext, Script } from "node:vm";
 import { describe, expect, test } from "vitest";
 import {
   emptyExport, exportSpec, limits, parseExport, parseStructure, saturate, schemaTestAccess, schemaWords, toJsonSchema, vocabulary,
-  type ExplorationExportV3, type PageStructure,
+  type ExplorationExportV4, type PageStructure,
 } from "../../src/shared/exploration-schema.js";
 
 /** LB-33 T1 (Schema-Test), T2 (Vokabeltest) und T7 statisch (alter Pfad nicht importiert). */
@@ -35,8 +35,9 @@ const structure: PageStructure = {
   rowsTruncated: false,
   outsideForms: [{ ...form, placement: "outside", prefix: { source: "name", class: "WLDEL" }, numberMatch: "no-row-lv" }], outsideFormsTruncated: false,
 };
-const sample: ExplorationExportV3 = {
-  ...emptyExport,
+// LB-ERK3: Dieses Beispiel ist ein v4-Bericht (weiter lesbar); v5 prüft tests/unit/exploration-erk3.test.ts.
+const sample: ExplorationExportV4 = {
+  ...emptyExport, schemaVersion: 4,
   pages: [{ page: "plan", result: "captured" }, { page: "course", result: "captured" }],
   structures: [structure],
   probes: { restart: { result: "direct", minutesSinceLogin: 1, durationS: 2, sessionPathChanged: true } },
@@ -290,8 +291,8 @@ describe("T2 Vokabular", () => {
     expect(new Set(Object.values(vocabulary).flat()).size).toBeLessThan(words.length);
   });
 
-  test("exportSpec hat schemaVersion 4 als Konstante (LB-46)", () => {
-    expect(toJsonSchema(exportSpec)).toMatchObject({ properties: { schemaVersion: { const: 4 } } });
+  test("exportSpec hat schemaVersion 5 als Konstante (LB-ERK3; v4 bleibt lesbar)", () => {
+    expect(toJsonSchema(exportSpec)).toMatchObject({ properties: { schemaVersion: { const: 5 } } });
     expect(parseExport({ ...sample, schemaVersion: 2 }).ok).toBe(false);
     expect(parseExport({ ...sample, schemaVersion: 3 }).ok).toBe(false);
   });

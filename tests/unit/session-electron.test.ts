@@ -16,12 +16,15 @@ import * as policy from "../../src/main/login-policy.js";
  * gebündelt (`electron` extern) und mit einem Fake-`require` geladen.
  */
 type Handler = (details: Details, respond: (result: { cancel: boolean }) => void) => void;
-interface Details { url: string; method: string; resourceType: string; webContentsId?: number }
+interface Details { id?: number; url: string; method: string; resourceType: string; webContentsId?: number }
+type RedirectHandler = (details: { id: number; url: string; redirectURL: string; resourceType: string; webContentsId?: number }) => void;
 
 const lpis = "https://lpis.wu.ac.at";
 const root = `${lpis}/kdcs/bach-s12/A1B2C3/`;
 const marker = "GEHEIM9z";
-const texts: LoginTexts = { title: "Login", halted: "angehalten", blocked: "blockiert", idle: "ruhig", ok: "OK", failed: "fehlgeschlagen" };
+const texts: LoginTexts = {
+  title: "Login", halted: "angehalten", blocked: "blockiert", idle: "ruhig", oidcError: "oidc-fehler", ok: "OK", failed: "fehlgeschlagen",
+};
 
 let nextId = 1;
 class FakeContents extends EventEmitter {
@@ -67,10 +70,15 @@ class FakeView {
 
 const electron = {
   handler: undefined as Handler | undefined,
+  redirectHandlers: [] as RedirectHandler[],
   showMessageBox: vi.fn(async () => ({ response: 0 })),
 };
 const fakeSession = {
-  webRequest: { onBeforeRequest: (handler: Handler) => { electron.handler = handler; } },
+  webRequest: {
+    onBeforeRequest: (handler: Handler) => { electron.handler = handler; },
+    // LB-ERK3-INT: Electron kennt je Session nur einen Listener je Ereignis (PR-39 H2); der Test zählt die Anmeldungen.
+    onBeforeRedirect: (handler: RedirectHandler) => { electron.redirectHandlers.push(handler); },
+  },
   getUserAgent: () => "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Platzhirsch/0.1 Chrome/140.0.0.0 Electron/38.0.0 Safari/537.36",
   setUserAgent: vi.fn(),
   setPermissionCheckHandler: vi.fn(),
@@ -116,11 +124,29 @@ function request(details: Details): boolean {
   if (cancel === undefined) throw new Error("Filter hat nicht entschieden");
   return !cancel;
 }
+/** Request-IDs wie in Chromium: je Hauptschritt neu, eine Weiterleitung behält die ID (LB-ERK3-INT). */
+let nextRequestId = 1000;
+const lastMain = new Map<number, { id: number; url: string }>();
 /** Hauptschritt eines Fensters: Filter, bei Erfolg `did-navigate` mit Status. */
-function step(contents: FakeContents, url: string, status = 302): boolean {
-  const allowed = request({ url, method: "GET", resourceType: "mainFrame", webContentsId: contents.id });
+function step(contents: FakeContents, url: string, status = 302, id = nextRequestId++): boolean {
+  const allowed = request({ id, url, method: "GET", resourceType: "mainFrame", webContentsId: contents.id });
+  lastMain.set(contents.id, { id, url });
   if (allowed) contents.emit("did-navigate", {}, url, status);
   return allowed;
+}
+/**
+ * 302 der letzten Hauptanfrage (`from`) auf `url`: `onBeforeRedirect` mit deren ID, Guard (`will-redirect`), dann der
+ * Netzfilter mit derselben ID und bei Erfolg `did-navigate`. Liefert [Guard, Filter].
+ */
+function redirect(contents: FakeContents, url: string, status = 200, from = lastMain.get(contents.id)): [boolean, boolean] {
+  if (!from) throw new Error("keine Hauptanfrage");
+  for (const handler of electron.redirectHandlers.slice(-1)) {
+    handler({ id: from.id, url: from.url, redirectURL: url, resourceType: "mainFrame", webContentsId: contents.id });
+  }
+  let stopped = false;
+  contents.emit("will-redirect", { url, isMainFrame: true, preventDefault: () => { stopped = true; } });
+  if (stopped) return [false, false];
+  return [true, step(contents, url, status, from.id)];
 }
 const lastWindow = () => {
   const window = FakeWindow.all.at(-1);
@@ -187,8 +213,10 @@ describe("SessionPort im versteckten Fenster", () => {
       `${lpis}/lpis`,
       "https://bach-id.wu.ac.at/realms/wu/protocol/openid-connect/auth?client_id=lpis",
       "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?x=1",
-      `${root}?code=${marker}&state=${marker}&session_state=${marker}`,
-    ]) expect(step(contents, url, url.startsWith(root) ? 200 : 302)).toBe(true);
+      "https://bach-id.wu.ac.at/realms/wu/broker/wu/endpoint",
+    ]) expect(step(contents, url)).toBe(true);
+    // LB-ERK3-INT (OR-ERK3 §2, D-211): die Rückleitung ist die belegte 302 der bach-id-Anfrage.
+    expect(redirect(contents, `${root}?code=${marker}&state=${marker}&session_state=${marker}`)).toEqual([true, true]);
     await expect(pending).resolves.toEqual({ ok: true, value: { kind: "LOGGED_IN", baseUrl: root, since: 1_000 } });
     expect(JSON.stringify(logs)).not.toContain(marker);
     expect(JSON.stringify(logs)).not.toContain("kdcs");
@@ -284,7 +312,8 @@ describe("Interaktiver Login (sichtbares Fenster)", () => {
     const contents = contentsOf(window);
     step(contents, "https://bach-id.wu.ac.at/realms/wu/login", 200);
     expect(window.titles.at(-1)).toBe("Login · 🔒 bach-id.wu.ac.at");
-    step(contents, `${root}?code=${marker}&state=${marker}`, 200);
+    // LB-ERK3-INT: Rückleitung als belegte 302 der bach-id-Anfrage.
+    expect(redirect(contents, `${root}?code=${marker}&state=${marker}`)).toEqual([true, true]);
     await expect(pending).resolves.toEqual({ kind: "LOGGED_IN", baseUrl: root, since: 1_000 });
     await expect(second).resolves.toEqual({ kind: "LOGGED_IN", baseUrl: root, since: 1_000 });
     expect(JSON.stringify([logs, window.titles])).not.toContain(marker);

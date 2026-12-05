@@ -112,12 +112,16 @@ test.each([
   ["https://login.microsoftonline.com/common", "GET", "font",
     { hostClass: "microsoft-login", resource: "font", method: "GET", lpisPath: "n-a", query: "n-a", otherKind: "n-a" }],
 ] as const)("OR-ERK1 §4 Diagnose gesperrter Anfrage %s", (url, method, resourceType, expected) => {
-  const diagnosis = blockedDiagnosis(url, method, resourceType);
-  expect(diagnosis).toEqual(expected);
+  // LB-ERK3 (v5): Quelle, Form und Vorschritt kommen vom Aufrufer bzw. aus der Form; der v4-Teil bleibt gleich.
+  const diagnosis = blockedDiagnosis(url, method, resourceType, { source: "filter", after: "none" });
+  const { source, kdcsShape, after, ...v4 } = diagnosis ?? { source: undefined, kdcsShape: undefined, after: undefined };
+  expect(v4).toEqual(expected);
+  expect({ source, after }).toEqual({ source: "filter", after: "none" });
+  expect(kdcsShape).toEqual(expected.lpisPath === "kdcs-other" ? expect.any(String) : "n-a");
   // Nur Auswahlwerte: kein Host-, Pfad- oder Queryteil der Adresse im Ergebnis.
   expect(JSON.stringify(diagnosis)).not.toMatch(/wu\.ac\.at|microsoft\.com|microsoftonline|PRIVATE|state=|SPP|OneCollector|sso|device/);
 });
 
 test("LB-46 Diagnose: ungültige Adresse liefert nichts", () => {
-  expect(blockedDiagnosis("not a url", "GET", "mainFrame")).toBeUndefined();
+  expect(blockedDiagnosis("not a url", "GET", "mainFrame", { source: "filter", after: "none" })).toBeUndefined();
 });
