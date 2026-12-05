@@ -39,6 +39,8 @@ let currentHeaders: Record<string, string> = {};
 /** LB-ERK6-N2: Kopfzeilen, die der Fake-Server tatsächlich erhält (nach `onBeforeSendHeaders`). */
 const serverHeaders: Record<string, string>[] = [];
 let requestSerial = 0;
+/** LB-ERK7: Ressourcentyp, mit dem Chromium den Lese-Transport (`net.request`) im Netzfilter meldet. */
+let readResourceType = "other";
 
 type SendHeadersHandler = (
   details: Parameters<RequestHandler>[0] & { requestHeaders: Record<string, string> },
@@ -658,7 +660,7 @@ async function loginChain(
       setHeader(name: string, value: string) { headers[name] = value; },
       abort() { shell.emit("close"); },
       end() {
-        const details = { id: ++requestSerial, url: options.url, method: "GET", resourceType: "other", webContentsId: readWebContentsId };
+        const details = { id: ++requestSerial, url: options.url, method: "GET", resourceType: readResourceType, webContentsId: readWebContentsId };
         let allowed = false;
         electron.onBeforeRequest.mock.lastCall![0](details, ({ cancel }) => { allowed = !cancel; });
         let sent: Record<string, string> | undefined;
@@ -1776,7 +1778,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
       expect(exported.login).toMatchObject({ outcome: "session", landing: "post-return" });
       expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
       // LB-ERK6-N1 F4: getrennt: drei Fenster-Unterressourcen, jeder Lese-GET des Rundgangs unter der Wurzel
-      expect(exported.login.reads).toEqual({ transport: readDecisions.length, transportContents: 0, window: 3, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } });
+      expect(exported.login.reads).toEqual({ transport: readDecisions.length, transportContents: 0, transportNotOther: 0, window: 3, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } });
       expectNoMarkers(surfaces);
       for (const surface of surfaces) expect(surface).not.toMatch(/MARKER|PRIVATE|\.css|\.gif|woff/);
     } finally {
@@ -1795,7 +1797,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     });
     expect(early).toEqual([false, false]);
     expect(exported.blocked).toContainEqual(expect.objectContaining({ resource: "stylesheet", source: "filter", lpisPath: "other" }));
-    expect(exported.login.reads).toEqual({ transport: 0, transportContents: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } });
+    expect(exported.login.reads).toEqual({ transport: 0, transportContents: 0, transportNotOther: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } });
   });
 
   test("Kurs-Tab bzw. anderes Fenster und Verbotsmuster bleiben gesperrt, auch nach der Landung; nach Fensterschluss vorbei", async () => {
@@ -1855,7 +1857,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
       expect(readDecisions.every(([, allowed]) => allowed)).toBe(true);
       expect(exported.login.outcome).toBe("session");
       expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
-      expect(exported.login.reads).toEqual({ transport: readDecisions.length, transportContents: readDecisions.length, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } });
+      expect(exported.login.reads).toEqual({ transport: readDecisions.length, transportContents: readDecisions.length, transportNotOther: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } });
     } finally {
       readWebContentsId = undefined;
     }
@@ -1942,7 +1944,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     expect(await read(foreignSession)).toBe(false);
     expect(await read(forbidden)).toBe(false);
     expect(await read(root)).toBe(true);
-    expect(gate.readStats()).toEqual({ transport: 1, transportContents: 0, window: 0, refusedContents: 0, refusedNoContents: 2, unseen: 0, overflow: 0 });
+    expect(gate.readStats()).toEqual({ transport: 1, transportContents: 0, transportNotOther: 0, window: 0, refusedContents: 0, refusedNoContents: 2, unseen: 0, overflow: 0 });
     // Ohne Wurzel (Proben) gilt wieder die strenge Schranke; die fremde Session ohne Query besteht sie wie bisher.
     confirmed = undefined;
     expect(await read(foreignSession)).toBe(true);
@@ -1989,7 +1991,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     expect(steps).toEqual(["provisional", "window", "provisional", "window", "provisional", "own", "foreign", "window"]);
     expect(Object.keys(currentHeaders).map((name) => name.toLowerCase())).toContain(readNonceHeader);
     expect(Object.keys(sentToServer!).map((name) => name.toLowerCase())).not.toContain(readNonceHeader);
-    expect(gate.readStats()).toMatchObject({ transport: 1, transportContents: 1, window: 3 });
+    expect(gate.readStats()).toMatchObject({ transport: 1, transportContents: 1, transportNotOther: 0, window: 3 });
     // Jede Anfrage bekommt einen neuen Wert; der alte gilt nicht mehr.
     const previous = currentHeaders[readNonceHeader];
     script = (g, url) => {
@@ -2020,7 +2022,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     // Der Filter sieht die eigene Anfrage nicht (andere Adresse) → `unseen`.
     script = (g, url) => g.isRead({ id: 3, url: `${url}x`, method: "GET", resourceType: "other" }, currentHeaders);
     expect(await read(root)).toBe(false);
-    expect(gate.readStats()).toEqual({ transport: 0, transportContents: 0, window: 0, refusedContents: 1, refusedNoContents: 1, unseen: 1, overflow: 0 });
+    expect(gate.readStats()).toEqual({ transport: 0, transportContents: 0, transportNotOther: 0, window: 0, refusedContents: 1, refusedNoContents: 1, unseen: 1, overflow: 0 });
     // Fremde Anfragen ohne Einmal-Wert: Kopfzeilen bleiben, nichts wird abgebrochen.
     expect(gate.confirm({ id: 9, url: `${root}x.css`, method: "GET", resourceType: "stylesheet", requestHeaders: { Accept: "text/css" } }))
       .toEqual({ verdict: "pass", requestHeaders: { Accept: "text/css" } });
@@ -2121,5 +2123,80 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     // Die älteste offene Fensteranfrage sendet erst jetzt: weiterhin gesperrt (nicht `pass`).
     expect(gate.confirm({ ...oldest!, requestHeaders: {} }).verdict).toBe("window");
     expect(gate.readStats().overflow).toBe(1);
+  });
+
+  /**
+   * LB-ERK7 (D-247): Runde 6 nachgestellt. Login-Kette bis `landing post-return` (DSP 200), dann lädt der Rundgang die
+   * Wurzel frisch über den Transport; Chromium-Reihenfolge onBeforeRequest → onBeforeSendHeaders. Chromium meldet die
+   * `net.request` dabei mit einem Ressourcentyp, den der Bericht als `other` zeigt, der aber nicht wörtlich `other` ist.
+   */
+  describe("LB-ERK7 Runde 6: frischer Load der Wurzel durch den Transport", () => {
+    const reported = ["ping", "object", "media", "cspReport", ""] as const;
+    test.each(reported.flatMap((type) => [[type, undefined], [type, 5]] as const))(
+      "Typ %j, webContentsId %s → Wurzel geladen, Rundgang, transport gezählt, nichts gesperrt",
+      async (type, id) => {
+        readResourceType = type;
+        readWebContentsId = id;
+        try {
+          const { exported, readDecisions } = await loginChain((control) => {
+            chain(control);
+            control.contents.emit("did-navigate", {}, step3, 200);
+          });
+          expect(exported.login.landing).toBe("post-return");
+          expect(readDecisions[0]).toEqual([root, true]);
+          expect(exported.login.outcome).toBe("session");
+          expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
+          expect(exported.blocked.filter((entry) => entry.lpisPath === "session")).toEqual([]);
+          expect(exported.login.reads).toMatchObject({
+            transport: readDecisions.length, transportNotOther: readDecisions.length, refused: { unseen: 0 },
+          });
+        } finally {
+          readResourceType = "other";
+          readWebContentsId = undefined;
+        }
+      },
+    );
+  });
+
+  test("LB-ERK7: der Transport gilt nie unter Fenster-, Navigations-, Skript- oder WebSocket-Typen (auch mit Einmal-Wert)", async () => {
+    const seen: string[] = [];
+    const gate = await transportWith((g, url) => {
+      for (const resourceType of ["mainFrame", "subFrame", "stylesheet", "image", "font", "script", "webSocket"]) {
+        seen.push(g.classify({ id: seen.length + 1, url, method: "GET", resourceType }));
+      }
+      return false;
+    }, () => root);
+    await gate.transport.request({ url: `${root}DSP?R=1`, method: "GET", redirect: "manual" }).catch(() => undefined);
+    expect(seen).toEqual(Array(7).fill("foreign"));
+    expect(gate.readStats()).toMatchObject({ transport: 0, unseen: 1 });
+  });
+
+  test("LB-ERK7 Runde 6: Unterressourcen des Login-Fensters in echter Reihenfolge (vor did-navigate gesperrt, im gelandeten Fenster zugelassen, nach closed gesperrt)", async () => {
+    LoginWindow.deferClose = true;
+    const decisions: [string, boolean][] = [];
+    const image = "https://lpis.wu.ac.at/img/logo.gif";
+    try {
+      const { exported } = await loginChain((control) => {
+        chain(control);
+        // Der Renderer fordert Stylesheets der DSP-Seite an, bevor `did-navigate` im Hauptprozess verarbeitet ist.
+        decisions.push(["vorher stylesheet", control.send(css, "GET", "stylesheet")]);
+        control.contents.emit("did-navigate", {}, step3, 200);
+        decisions.push(["gelandet stylesheet", control.send(css, "GET", "stylesheet")]);
+        decisions.push(["gelandet image", control.send(image, "GET", "image")]);
+        LoginWindow.last!.finishClose();
+        // Nach `closed` (loginContentsId weg): Restanfragen der Seite sind kein Login-Fenster mehr.
+        decisions.push(["nach closed image", control.send(image, "GET", "image")]);
+      });
+      expect(decisions).toEqual([
+        ["vorher stylesheet", false], ["gelandet stylesheet", true], ["gelandet image", true], ["nach closed image", false],
+      ]);
+      expect(exported.login.reads).toMatchObject({ window: 2 });
+      expect(exported.blocked).toContainEqual(expect.objectContaining({ resource: "stylesheet", source: "filter", after: "lpis" }));
+      expect(exported.blocked).toContainEqual(expect.objectContaining({ resource: "image", source: "filter", after: "none" }));
+      // Der Rundgang hängt davon nicht ab: Er liest über den Transport.
+      expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
+    } finally {
+      LoginWindow.deferClose = false;
+    }
   });
 });

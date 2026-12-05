@@ -349,6 +349,8 @@ export const exportSpec = obj({
       transport: int(0, limits.loginFollowups),
       /** LB-ERK6-N2: davon mit Fensterzuordnung durch Chromium (Ursache 1 aus Runde 5) */
       transportContents: int(0, limits.loginFollowups),
+      /** LB-ERK7: davon mit einem Ressourcentyp, der nicht wörtlich `other` war (Ursache Runde 6) */
+      transportNotOther: optional(int(0, limits.loginFollowups)),
       window: int(0, limits.loginFollowups),
       /** LB-ERK6-N1 F4: abgewiesene eigene Lesezugriffe: mit/ohne Fensterzuordnung, vom Filter nicht als eigene gesehen. */
       refused: obj({
@@ -397,7 +399,7 @@ export const emptyExport: ExplorationExportV3 = {
   schemaVersion: 6, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
   login: {
     steps: 0, trail: [], truncated: false, returns: { count: 0, shapes: [] }, followups: { count: 0, shapes: [] }, landing: "none",
-    reads: { transport: 0, transportContents: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } },
+    reads: { transport: 0, transportContents: 0, transportNotOther: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } },
   },
   blocked: [], blockedTruncated: false, blockedDropped: [],
 };

@@ -131,6 +131,13 @@ export const readNonceHeader = "x-platzhirsch-lesen";
 /** LB-ERK6-N3: höchstens so viele gleichzeitig offene vorläufige Anfragen; darüber wird die neue abgebrochen. */
 export const maxProvisional = 256;
 
+/**
+ * LB-ERK7: Typen, unter denen Chromium den eigenen Lese-Transport melden darf. Nie die Typen, die der Fensterzweig selbst
+ * zulässt (stylesheet, image, font) oder die Navigationen sind (mainFrame, subFrame), nie Skripte oder WebSockets.
+ */
+const nonTransportTypes = new Set(["mainFrame", "subFrame", "stylesheet", "image", "font", "script", "webSocket"]);
+const transportTypes = (resourceType: string) => !nonTransportTypes.has(resourceType);
+
 function get(browser: Session, url: string, readBody = true, nonce?: string): Promise<ReadResponse> {
   const request = net.request({
     url, session: browser, credentials: "include", method: "GET", redirect: "manual", cache: "no-store",
@@ -210,6 +217,8 @@ export interface ReadStats {
   transport: number;
   /** davon mit Fensterzuordnung durch Chromium (`webContentsId` gesetzt): belegt Ursache 1 aus Runde 5 */
   transportContents: number;
+  /** LB-ERK7: davon mit einem Ressourcentyp, der nicht wörtlich `other` war (belegt die Ursache aus Runde 6) */
+  transportNotOther: number;
   /** Anfragen mit gleicher Adresse ohne gültigen Einmal-Wert (Fenster oder Fälschung), vor dem Senden abgebrochen */
   window: number;
   /** LB-ERK6-N3: wegen vollem Bestand vorläufiger Einträge sofort abgebrochen (fail-closed) */
@@ -247,11 +256,11 @@ export function createReadTransport(
    */
   let pending: { readonly url: string; readonly nonce: string; used: boolean; seen: boolean } | undefined;
   /** vorläufig durchgelassene Anfragen (Chromium-Request-ID, sonst Adresse); höchstens `maxProvisional` */
-  const provisional = new Set<number | string>();
+  const provisional = new Map<number | string, boolean>();
   let pendingOidc = false;
   let pendingChain = false;
   const stats: ReadStats = {
-    transport: 0, transportContents: 0, window: 0, refusedContents: 0, refusedNoContents: 0, unseen: 0, overflow: 0,
+    transport: 0, transportContents: 0, transportNotOther: 0, window: 0, refusedContents: 0, refusedNoContents: 0, unseen: 0, overflow: 0,
   };
   const transport: ReadTransport = {
     async request({ url, oidcReturn, loginChain }) {
@@ -304,14 +313,17 @@ export function createReadTransport(
    */
   const classify = (details: RequestDetails & { readonly id?: number }): "foreign" | "provisional" | "refused" | "overflow" => {
     const resourceType = details.resourceType ?? "other";
-    if (!pending || pending.used || pending.url !== details.url || details.method !== "GET" || resourceType !== "other") {
+    // LB-ERK7 (Runde 6): Chromium meldet `net.request` nicht zwingend wörtlich als `other` (der Bericht zeigt jeden
+    // unbekannten Typ als `other`). Die Herkunft bindet der Einmal-Wert (N2), nicht der Typ; ausgeschlossen bleiben nur
+    // Typen, die der Fensterzweig selbst zulassen kann oder die Navigationen sind, sowie WebSockets.
+    if (!pending || pending.used || pending.url !== details.url || details.method !== "GET" || !transportTypes(resourceType)) {
       return "foreign";
     }
     const root = sessionRoot();
     const tour = root !== undefined && !pendingOidc && !pendingChain;
     // OR-ERK2 Grenze 7: gekennzeichnet nur genau die Rückleitung; ungekennzeichnet nie eine LPIS-Adresse mit OIDC-Query.
     const allowed = pendingOidc ? isOidcReturn(details.url) : pendingChain ? isLpisLoginChain(details.url)
-      : tour ? isLpisSessionRead(details.url, root, "transport", details.method, resourceType) : canReadHost(details.url);
+      : tour ? isLpisSessionRead(details.url, root, "transport", details.method, "other") : canReadHost(details.url);
     pending.seen = true;
     if (!allowed) {
       // Diagnose: abgewiesen, bevor die Herkunft feststeht (eigene Anfrage oder gleichlautende Fensteranfrage).
@@ -325,7 +337,7 @@ export function createReadTransport(
       stats.overflow += 1;
       return "overflow";
     }
-    provisional.add(keyOf(details));
+    provisional.set(keyOf(details), resourceType !== "other");
     return "provisional";
   };
   /**
@@ -343,6 +355,7 @@ export function createReadTransport(
       else requestHeaders[name] = value;
     }
     const key = keyOf(details);
+    const notOther = provisional.get(key) === true;
     const wasProvisional = provisional.delete(key);
     if (nonce === undefined && !wasProvisional) return { verdict: "pass", requestHeaders };
     const own = wasProvisional && pending !== undefined && !pending.used && nonce === pending.nonce &&
@@ -355,6 +368,7 @@ export function createReadTransport(
     if (sessionRoot() !== undefined && !pendingOidc && !pendingChain) {
       stats.transport += 1;
       if (details.webContentsId !== undefined) stats.transportContents += 1;
+      if (notOther) stats.transportNotOther += 1;
     }
     return { verdict: "own", requestHeaders };
   };
@@ -641,9 +655,9 @@ export function attachExploration(window: BrowserWindow): void {
   function currentReads(): ReadsExport {
     if (restoredReads) return restoredReads;
     const cap = (value: number) => Math.min(value, limits.loginFollowups);
-    const { transport: read, transportContents, window: foreign, refusedContents, refusedNoContents, unseen, overflow } = readStats();
+    const { transport: read, transportContents, transportNotOther, window: foreign, refusedContents, refusedNoContents, unseen, overflow } = readStats();
     return {
-      transport: cap(read), transportContents: cap(transportContents), window: windowReads,
+      transport: cap(read), transportContents: cap(transportContents), transportNotOther: cap(transportNotOther), window: windowReads,
       refused: { contents: cap(refusedContents), noContents: cap(refusedNoContents), unseen: cap(unseen), window: cap(foreign), overflow: cap(overflow) },
     };
   }
