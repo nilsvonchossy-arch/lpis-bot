@@ -9,13 +9,14 @@ import { structureScript, type CollectedPage } from "../core/lpis/exploration-st
 import { texts } from "../renderer/texte.js";
 import type { ExplorationCommand, ExplorationState, Probe, ProbeResult } from "../shared/exploration.js";
 import {
-  emptyExport, limits, parseExport, parseExportV5, saturate, upgradeV4, type BlockedRequest, type ExplorationExportV3,
-  type HostClass, type ReturnShapeClass,
+  emptyExport, limits, parseExport, parseExportV6, saturate, upgradeV4, upgradeV5, type BlockedRequest, type DroppedReason,
+  type ExplorationExportV3, type FollowupShapeClass, type HostClass, type ReturnShapeClass,
 } from "../shared/exploration-schema.js";
-import { blockedDiagnosis, hostClass, observeProbe, type BlockedContext } from "./exploration-anonymizer.js";
+import { blockedDiagnosisV6, hostClass, observeProbe, type BlockedContext } from "./exploration-anonymizer.js";
 import {
   canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginOidcError, isLpisReturnPath, isOidcErrorReturn, isOidcReturn,
-  isReadableLpisUrl, lpisEntry, loginLandingRoot,
+  isReadableLpisUrl, lpisEntry, loginLandingRoot, canLoadPostReturn, canNavigatePostReturn, isLpisPostReturnRedirect,
+  postReturnRoot, returnSession,
 } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -74,7 +75,9 @@ async function loadCheckpoint(filename: string): Promise<LoadedCheckpoint> {
   return {
     discarded: false,
     // LB-ERK3: ein v4-Zwischenstand (Runde 2) bleibt lesbar und wird in v5 überführt.
-    report: report.value.schemaVersion === 4 ? upgradeV4(report.value) : report.value,
+    // LB-ERK4: v4 (über v5) und v5 werden in v6 überführt; nicht übernommene Sperren landen in `blockedDropped`.
+    report: report.value.schemaVersion === 4 ? upgradeV5(upgradeV4(report.value))
+      : report.value.schemaVersion === 5 ? upgradeV5(report.value) : report.value,
     loginAtMs: nonnegative(stored.loginAtMs) ? stored.loginAtMs : undefined,
     lastPathDigest: typeof stored.lastPathDigest === "string" && /^[a-f\d]{64}$/.test(stored.lastPathDigest)
       ? stored.lastPathDigest : undefined,
@@ -83,7 +86,7 @@ async function loadCheckpoint(filename: string): Promise<LoadedCheckpoint> {
 
 /** Schreibt Export oder Zwischenstand nur nach erfolgreicher Prüfung und nur die geprüfte Kopie (A2). */
 export async function saveJson(filename: string, value: ExplorationExportV3 | Checkpoint): Promise<void> {
-  const report = parseExportV5("schemaVersion" in value ? value : value.report);
+  const report = parseExportV6("schemaVersion" in value ? value : value.report);
   if (!report.ok) throw new ExportRejected();
   const content: ExplorationExportV3 | Checkpoint = "schemaVersion" in value
     ? report.value
@@ -212,7 +215,7 @@ export function createReadTransport(
         if (!target) throw new Error("Exploration redirect invalid");
         // Eine OIDC-Location von Keycloak entscheidet die Probe (folgen oder manual-required); alles andere zählt hier.
         if (!canNavigateLogin(target) && !isKeycloakReturn(url, target)) {
-          const diagnosis = blockedDiagnosis(target, "GET", "other", { source: "filter", after: "none" });
+          const diagnosis = blockedDiagnosisV6(target, "GET", "other", { source: "filter", after: "none" });
           if (diagnosis) refused(diagnosis);
         }
         return { status: reply.status, location: target };
@@ -276,10 +279,26 @@ export function attachExploration(window: BrowserWindow): void {
   // Gesperrte Anfragen je Kombination aus Auswahlwerten, und wie der letzte Login endete.
   const blocked = new Map<string, BlockedRequest>();
   let blockedTruncated = false;
+  /** OR-ERK4 §2: Sperren ohne Diagnose-Eintrag je Hostklasse und Grund (Invariante mit `network`). */
+  const blockedDropped = new Map<string, { hostClass: HostClass; reason: DroppedReason; count: number }>();
   let loginOutcome: ExplorationExportV3["login"]["outcome"];
   // OR-ERK3 §2/§3: Hostklasse des vorigen Hauptschritts im Login-Fenster und die zugelassenen Rückleitungen je Login.
   let previousMain: BlockedContext["after"] = "none";
   let loginReturns: { count: number; shapes: ReturnShapeClass[] } = { count: 0, shapes: [] };
+  /** OR-ERK4 §1/§2: zugelassene LPIS-Weiterleitung nach der Rückleitung (höchstens eine je Login) und Art der Landung. */
+  let loginFollowups: { count: number; shapes: FollowupShapeClass[] } = { count: 0, shapes: [] };
+  let loginLanding: ExplorationExportV3["login"]["landing"] = "none";
+  /**
+   * OR-ERK4 §1 Bedingung 1: Request-ID der gezählten Rückleitung → deren Adresse. Nur eine Server-Weiterleitung genau
+   * dieser Anfrage kann eine Weiterleitung nach der Rückleitung belegen; der Eintrag wird beim ersten Redirect verbraucht.
+   */
+  const countedReturns = new Map<number, string>();
+  /** Belegte Weiterleitung nach der Rückleitung je Request-ID (Ziel und Rückleitung), vom Netzfilter einmal verbraucht. */
+  const armedFollowups = new Map<number, { target: string; returnUrl: string }>();
+  /** Segmente S1/S2 der letzten zugelassenen Rückleitung, nur für `sameSession` und nie im Export. */
+  let lastReturnSession: readonly [string, string] | undefined;
+  /** Ziel der zugelassenen Weiterleitung nach der Rückleitung (Landung mit Status 200). */
+  let followedTarget: string | undefined;
   /**
    * Diagnose `after` des Guards (LB-ERK3-N1): Hostklasse der letzten Adresse der laufenden Hauptnavigation (Start über
    * `did-start-navigation`, jede zugelassene Weiterleitung über `will-redirect`). Keine Freigabewirkung (LB-ERK3-N2 F3).
@@ -322,12 +341,20 @@ export function attachExploration(window: BrowserWindow): void {
     network.set(key, { hostClass: kind, allowed, count: Math.min(previous + count, limits.count) });
   }
 
+  function rememberDropped(kind: HostClass, reason: DroppedReason, count = 1): void {
+    const key = `${kind}:${reason}`;
+    const previous = blockedDropped.get(key)?.count ?? 0;
+    blockedDropped.set(key, { hostClass: kind, reason, count: Math.min(previous + count, limits.count) });
+  }
+
   function rememberBlocked(entry: BlockedRequest): void {
     const { count, ...fields } = entry;
     const key = JSON.stringify(fields);
     const previous = blocked.get(key);
     if (!previous && blocked.size >= limits.blocked) {
       blockedTruncated = true;
+      // OR-ERK4 §2: die Sperre bleibt sichtbar (Invariante mit `network`).
+      rememberDropped(entry.hostClass, "limit", count);
       return;
     }
     blocked.set(key, { ...entry, count: Math.min((previous?.count ?? 0) + count, limits.count) });
@@ -336,8 +363,14 @@ export function attachExploration(window: BrowserWindow): void {
   /** Gesperrte Anfrage: Hostklasse wie bisher zählen, dazu die Diagnose ohne Inhalte (OR-ERK1 §4, OR-ERK3 §3). */
   function recordBlocked(value: string, method: string, resourceType: string, context: BlockedContext): void {
     recordHost(value, false);
-    const diagnosis = blockedDiagnosis(value, method, resourceType, context);
-    if (diagnosis) rememberBlocked({ ...diagnosis, count: 1 });
+    const diagnosis = blockedDiagnosisV6(value, method, resourceType, { ...context, session: lastReturnSession });
+    if (diagnosis) {
+      rememberBlocked({ ...diagnosis, count: 1 });
+      return;
+    }
+    // OR-ERK4 §2: gezählt, aber ohne Diagnose → als Lücke mit Grund `invalid` (heute gleiche Hostnamen-Regel wie oben).
+    const hostname = URL.parse(value)?.hostname;
+    if (hostname) rememberDropped(hostClass(hostname), "invalid");
   }
 
   /** Hauptschritt des Login-Fensters: Spur und Hostklasse für `after` bzw. Bedingung 6 (OR-ERK3 §2). */
@@ -370,6 +403,15 @@ export function attachExploration(window: BrowserWindow): void {
     } else {
       armedReturns.delete(details.id);
     }
+    // OR-ERK4 §1 Bedingung 1: Server-Weiterleitung genau der Anfrage, die als Rückleitung zugelassen und gezählt wurde,
+    // von genau deren Adresse; nur Bedingungen 2–5 erfüllende Ziele werden belegt. Je Rückleitung höchstens ein Redirect.
+    const returnUrl = countedReturns.get(details.id);
+    countedReturns.delete(details.id);
+    if (returnUrl !== undefined && details.url === returnUrl && isLpisPostReturnRedirect(returnUrl, details.redirectURL) !== undefined) {
+      armedFollowups.set(details.id, { target: details.redirectURL, returnUrl });
+    } else {
+      armedFollowups.delete(details.id);
+    }
   });
 
   browser.webRequest.onBeforeRequest((details: {
@@ -391,11 +433,26 @@ export function attachExploration(window: BrowserWindow): void {
     const armed = details.id !== undefined ? armedReturns.get(details.id) : undefined;
     const viaReturn = !base && loginRequest && !stoppedMain && armed === details.url &&
       loginReturns.count < limits.loginReturns && canLoadLoginRequest(details.url, details.method, details.resourceType, true);
-    if (loginRequest && mainFrame && details.id !== undefined) armedReturns.delete(details.id);
-    const login = base || viaReturn;
+    // OR-ERK4 §1 Bedingungen 1, 6–8: dieselbe Anfrage (ID) mit belegtem Ziel, GET-Hauptrahmen des Login-Fensters, einmal.
+    const followup = details.id !== undefined ? armedFollowups.get(details.id) : undefined;
+    const viaFollowup = !base && !viaReturn && loginRequest && !stoppedMain && followup !== undefined &&
+      followup.target === details.url && loginFollowups.count < limits.loginFollowups &&
+      canLoadPostReturn(followup.returnUrl, details.url, details.method, details.resourceType);
+    if (loginRequest && mainFrame && details.id !== undefined) {
+      armedReturns.delete(details.id);
+      armedFollowups.delete(details.id);
+    }
+    const login = base || viaReturn || viaFollowup;
     if (viaReturn) {
       const shape = isLpisReturnPath(details.url);
       if (shape) loginReturns = { count: loginReturns.count + 1, shapes: [...loginReturns.shapes, shape] };
+      if (details.id !== undefined) countedReturns.set(details.id, details.url);
+      lastReturnSession = returnSession(details.url);
+    }
+    if (viaFollowup && followup) {
+      const shape = isLpisPostReturnRedirect(followup.returnUrl, details.url);
+      if (shape) loginFollowups = { count: loginFollowups.count + 1, shapes: [...loginFollowups.shapes, shape] };
+      followedTarget = details.url;
     }
     if (read || login) {
       recordHost(details.url, true);
@@ -423,6 +480,9 @@ export function attachExploration(window: BrowserWindow): void {
       loginOutcome = outcome;
       for (const entry of checkpoint.report.blocked) rememberBlocked(entry);
       blockedTruncated = checkpoint.report.blockedTruncated;
+      for (const { hostClass: kind, reason, count } of checkpoint.report.blockedDropped) rememberDropped(kind, reason, count);
+      loginFollowups = { count: checkpoint.report.login.followups.count, shapes: [...checkpoint.report.login.followups.shapes] };
+      loginLanding = checkpoint.report.login.landing;
     }
     loginAtMs = checkpoint.loginAtMs;
     lastPathDigest = checkpoint.lastPathDigest;
@@ -431,14 +491,16 @@ export function attachExploration(window: BrowserWindow): void {
 
   function reportForExport(): ExplorationExportV3 {
     return {
-      schemaVersion: 5, pages: report.pages, structures: report.structures, rejectedStructures: report.rejectedStructures,
+      schemaVersion: 6, pages: report.pages, structures: report.structures, rejectedStructures: report.rejectedStructures,
       probes: report.probes, network: [...network.values()],
       login: {
         steps: loginSteps, trail: [...trailHead, ...trailTail], truncated: loginTruncated,
         ...(loginOutcome ? { outcome: loginOutcome } : {}),
         returns: { count: loginReturns.count, shapes: [...loginReturns.shapes] },
+        followups: { count: loginFollowups.count, shapes: [...loginFollowups.shapes] },
+        landing: loginLanding,
       },
-      blocked: [...blocked.values()], blockedTruncated,
+      blocked: [...blocked.values()], blockedTruncated, blockedDropped: [...blockedDropped.values()],
     };
   }
 
@@ -471,6 +533,12 @@ export function attachExploration(window: BrowserWindow): void {
       armedReturns.clear();
       loginReturns = { count: 0, shapes: [] };
       landedViaReturn = false;
+      countedReturns.clear();
+      armedFollowups.clear();
+      loginFollowups = { count: 0, shapes: [] };
+      loginLanding = "none";
+      lastReturnSession = undefined;
+      followedTarget = undefined;
       const login = new BrowserWindow({
         parent: window, modal: true, width: 900, height: 720, title: marked(texts.exploration.loginTitle),
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
@@ -532,7 +600,11 @@ export function attachExploration(window: BrowserWindow): void {
         const source = redirect && mainFrame ? navChain ?? previousMain : previousMain;
         const base = canNavigateLogin(event.url, mainFrame);
         const viaReturn = !base && canNavigateLogin(event.url, mainFrame, returnAllowed(redirect && mainFrame, event.url));
-        if ((!base && !viaReturn) || (mainFrame && loginStopped)) {
+        // OR-ERK4 §1: Weiterleitung nach der Rückleitung nur als belegter Server-Redirect (Bedingung 1, 6, 8).
+        const followup = [...armedFollowups.values()].find(({ target }) => target === event.url);
+        const viaFollowup = !base && !viaReturn && redirect && followup !== undefined &&
+          loginFollowups.count < limits.loginFollowups && canNavigatePostReturn(followup.returnUrl, event.url, mainFrame);
+        if ((!base && !viaReturn && !viaFollowup) || (mainFrame && loginStopped)) {
           // OR-ERK3 §3 (E13): Die Methode ist bei Navigationsereignissen nicht bekannt → `unknown`, Quelle `guard`.
           recordBlocked(event.url, "unknown", mainFrame ? "mainFrame" : "subFrame", { source: "guard", after: source });
           event.preventDefault();
@@ -572,10 +644,15 @@ export function attachExploration(window: BrowserWindow): void {
           login.setTitle(marked(`${texts.exploration.loginTitle} · 🔒 ${host}`));
         }
         // OR-ERK1 §2: auch die Landung mit reiner OIDC-Query schließt; der Rundgang startet mit der sauberen Wurzel.
-        root = status === 200 && !loginStopped ? loginLandingRoot(url) : undefined;
+        const landing = status === 200 && !loginStopped ? loginLandingRoot(url) : undefined;
+        // OR-ERK4 §1 Landung: das Ziel der zugelassenen Weiterleitung lädt mit 200 → Wurzel `/kdcs/S1/S2/` ohne Query.
+        const postReturn = !landing && status === 200 && !loginStopped && followedTarget !== undefined && url === followedTarget
+          ? postReturnRoot(url) : undefined;
+        root = landing ?? postReturn;
         if (root) {
           // OR-ERK3 §2: Wurzel aus einer Rückleitung außerhalb des Session-Musters (ohne Schrägstrich, ein Segment mehr).
-          landedViaReturn = getSessionRoot(url.split("?")[0] ?? "") === undefined;
+          landedViaReturn = postReturn !== undefined || getSessionRoot(url.split("?")[0] ?? "") === undefined;
+          loginLanding = postReturn !== undefined ? "post-return" : "session";
           login.close();
           return;
         }
@@ -590,7 +667,10 @@ export function attachExploration(window: BrowserWindow): void {
         onMainStep = undefined;
         clearTimeout(idleTimer);
         loginOutcome = loginStopped ? "blocked-redirect" : root ? "session" : oidcError ? "oidc-error" : halt ?? "closed-by-user";
-        if (loginStopped) root = undefined;
+        if (loginStopped) {
+          root = undefined;
+          loginLanding = "none";
+        }
         if (!contents.isDestroyed()) {
           contents.close();
         }

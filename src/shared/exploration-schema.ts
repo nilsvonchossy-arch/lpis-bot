@@ -64,6 +64,8 @@ export const limits = {
   blocked: 32,
   /** OR-ERK3 §2 Bedingung 7: höchstens zwei zugelassene Rückleitungen je Login-Vorgang. */
   loginReturns: 2,
+  /** OR-ERK4 §1 Bedingung 8: höchstens eine LPIS-Weiterleitung nach der Rückleitung je Login. */
+  loginFollowups: 1,
   /** Präfixlänge im Form-Deskriptor; 13 heißt „13 oder mehr“. */
   prefixLength: 13,
   probeMinutes: 720,
@@ -130,6 +132,18 @@ export const vocabulary = {
   afterClasses: ["lpis", "wu-entry", "wu-auth", "wu-other", "microsoft-login", "microsoft-asset", "other", "none"],
   returnShapes: ["session", "session-no-slash", "one-extra"],
   loginOutcomesV5: ["session", "blocked-redirect", "closed-by-user", "idle-timeout", "oidc-error", "session-root-failed"],
+  /**
+   * Schema v6 (LB-ERK4, OR-ERK4 §2): feine Query-Diagnose nur bei `query other` (sonst `n-a`), ohne Werte und
+   * Schlüsselnamen; `sameSession` nur bei `kdcs-other`; Sperren ohne Diagnose-Eintrag mit Grund; Weiterleitung nach der
+   * Rückleitung und Art der Landung.
+   */
+  queryKeyCounts: ["0", "1", "2", "3-8", "more", "n-a"],
+  queryKeyShapes: ["short-alpha", "long-alpha", "with-digits", "other", "n-a"],
+  queryValueShapes: ["empty", "digits", "alnum-short", "alnum-long", "encoded", "other", "n-a"],
+  yesNo: ["yes", "no", "n-a"],
+  droppedReasons: ["limit", "checkpoint-old", "invalid"],
+  followupShapes: ["one-extra", "one-extra-slash"],
+  landings: ["session", "post-return", "none"],
 } as const;
 
 const v = vocabulary;
@@ -266,8 +280,8 @@ const blockedRequestV5 = obj({
   count: int(1, limits.count),
 });
 
-/** Schema v5 (LB-ERK3): wird geschrieben; Validator geschlossen wie v4. */
-export const exportSpec = obj({
+/** Schema v5 (LB-ERK3): bleibt lesbar (Berichte und Zwischenstände der Runde 3), wird nicht mehr geschrieben. */
+export const exportSpecV5 = obj({
   schemaVersion: literal(5),
   pages: arr(obj({ page: enumOf(v.pages), result: enumOf(v.pageResults) }), limits.pages),
   structures: arr(structureSpec, limits.structures),
@@ -286,6 +300,58 @@ export const exportSpec = obj({
   blockedTruncated: bool,
 });
 
+/**
+ * LB-ERK4 (OR-ERK4 §2): eine Kombination gesperrter Anfragen in v6. Zusätzlich zu v5 die Query-Diagnose (genau bei
+ * `query other` nicht `n-a`) und `sameSession` (nur bei `kdcs-other` nicht `n-a`). Weiter nie Host, Pfad, Query oder Werte.
+ */
+const blockedRequestV6 = obj({
+  hostClass: enumOf(v.hostClasses),
+  resource: enumOf(v.blockedResources),
+  method: enumOf(v.blockedMethodsV5),
+  source: enumOf(v.blockedSources),
+  lpisPath: enumOf(v.lpisPaths),
+  kdcsShape: enumOf(v.kdcsShapes),
+  query: enumOf(v.queryClasses),
+  queryKeys: enumOf(v.queryKeyCounts),
+  queryKeyShape: enumOf(v.queryKeyShapes),
+  queryValueShape: enumOf(v.queryValueShapes),
+  queryForbidden: enumOf(v.yesNo),
+  sameSession: enumOf(v.yesNo),
+  otherKind: enumOf(v.otherKinds),
+  after: enumOf(v.afterClasses),
+  count: int(1, limits.count),
+});
+
+/**
+ * Schema v6 (LB-ERK4): wird geschrieben; Validator geschlossen. Invariante (OR-ERK4 §2): je Hostklasse
+ * `Summe(blocked.count) + Summe(blockedDropped.count) == network[allowed:false].count` (unterhalb der Sättigung).
+ */
+export const exportSpec = obj({
+  schemaVersion: literal(6),
+  pages: arr(obj({ page: enumOf(v.pages), result: enumOf(v.pageResults) }), limits.pages),
+  structures: arr(structureSpec, limits.structures),
+  rejectedStructures: small,
+  probes: obj({ restart: optional(probeObservation), silent: optional(probeObservation), idle: optional(probeObservation) }),
+  network: arr(obj({ hostClass: enumOf(v.hostClasses), allowed: bool, count: int(0, limits.count) }), v.hostClasses.length * 2),
+  login: obj({
+    steps: count,
+    trail: arr(obj({ hostClass: enumOf(v.hostClasses), allowed: bool }), limits.trailHead + limits.trailTail),
+    truncated: bool,
+    outcome: optional(enumOf(v.loginOutcomesV5)),
+    returns: obj({ count: int(0, limits.loginReturns), shapes: arr(enumOf(v.returnShapes), limits.loginReturns) }),
+    /** OR-ERK4 §1/§2: zugelassene LPIS-Weiterleitungen nach der Rückleitung (höchstens eine) und ihre Form. */
+    followups: obj({ count: int(0, limits.loginFollowups), shapes: arr(enumOf(v.followupShapes), limits.loginFollowups) }),
+    landing: enumOf(v.landings),
+  }),
+  blocked: arr(blockedRequestV6, limits.blocked),
+  blockedTruncated: bool,
+  /** Sperren ohne Diagnose-Eintrag je Hostklasse und Grund (OR-ERK4 §2): eine Lücke ist nie still. */
+  blockedDropped: arr(
+    obj({ hostClass: enumOf(v.hostClasses), reason: enumOf(v.droppedReasons), count: int(1, limits.count) }),
+    v.hostClasses.length * v.droppedReasons.length,
+  ),
+});
+
 export type Vocabulary = typeof vocabulary;
 export type Limits = typeof limits;
 export type PageStructure = Infer<typeof structureSpec>;
@@ -296,15 +362,28 @@ export type HostClass = Vocabulary["hostClasses"][number];
 export type PrefixClass = Vocabulary["prefixClasses"][number];
 export type LabelClass = Vocabulary["labels"][number];
 export type ExplorationExportV4 = Infer<typeof exportSpecV4>;
-export type ExplorationExportV5 = Infer<typeof exportSpec>;
-/** Name aus v3 beibehalten, damit Aufrufer nicht doppelt geführt werden; gilt jetzt für v5 (geschriebenes Format). */
-export type ExplorationExportV3 = ExplorationExportV5;
+export type ExplorationExportV5 = Infer<typeof exportSpecV5>;
+export type ExplorationExportV6 = Infer<typeof exportSpec>;
+/** Name aus v3 beibehalten, damit Aufrufer nicht doppelt geführt werden; gilt jetzt für v6 (geschriebenes Format). */
+export type ExplorationExportV3 = ExplorationExportV6;
 export type BlockedRequestV4 = Infer<typeof blockedRequest>;
-export type BlockedRequest = Infer<typeof blockedRequestV5>;
+export type BlockedRequestV5 = Infer<typeof blockedRequestV5>;
+export type BlockedRequest = Infer<typeof blockedRequestV6>;
+export type DroppedReason = Vocabulary["droppedReasons"][number];
+export type FollowupShapeClass = Vocabulary["followupShapes"][number];
 export type ReturnShapeClass = Vocabulary["returnShapes"][number];
 export type ProbeObservationV3 = Infer<typeof probeObservation>;
 
 export const emptyExport: ExplorationExportV3 = {
+  schemaVersion: 6, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
+  login: {
+    steps: 0, trail: [], truncated: false, returns: { count: 0, shapes: [] }, followups: { count: 0, shapes: [] }, landing: "none",
+  },
+  blocked: [], blockedTruncated: false, blockedDropped: [],
+};
+
+/** Leerer v5-Bericht (Runde 3), nur zum Lesen alter Stände und für Tests. */
+export const emptyExportV5: ExplorationExportV5 = {
   schemaVersion: 5, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
   login: { steps: 0, trail: [], truncated: false, returns: { count: 0, shapes: [] } }, blocked: [], blockedTruncated: false,
 };
@@ -402,32 +481,82 @@ export const schemaTestAccess = { parse, obj, optional, bool } as const;
 /** Prüft eine Seitenstruktur und liefert eine frische Kopie nur aus Spec-Feldern. */
 export const parseStructure = (value: unknown): ParseResult<PageStructure> => parse(structureSpec, value);
 /** OR-ERK1 §4: Zusatzfelder gesperrter Anfragen passen zur Hostklasse; sonst ist der Eintrag ungültig. */
-function blockedConsistent(entry: BlockedRequestV4 | BlockedRequest): boolean {
+function blockedConsistent(entry: BlockedRequestV4 | BlockedRequestV5 | BlockedRequest): boolean {
   const lpis = entry.hostClass === "lpis";
   const other = entry.hostClass === "other";
   // v5 (OR-ERK3 §3): `kdcsShape` genau bei `lpisPath kdcs-other`.
   const shape = !("kdcsShape" in entry) || (entry.kdcsShape !== "n-a") === (entry.lpisPath === "kdcs-other");
-  return shape && (entry.lpisPath !== "n-a") === lpis && (entry.query !== "n-a") === lpis && (entry.otherKind !== "n-a") === other;
+  // v6 (OR-ERK4 §2): Query-Diagnose genau bei `query other`; `sameSession` nur bei `kdcs-other`.
+  const fine = !("queryKeys" in entry) || (
+    [entry.queryKeys, entry.queryKeyShape, entry.queryValueShape, entry.queryForbidden].every((value) => (value !== "n-a") === (entry.query === "other")) &&
+    (entry.sameSession === "n-a" || entry.lpisPath === "kdcs-other")
+  );
+  return shape && fine && (entry.lpisPath !== "n-a") === lpis && (entry.query !== "n-a") === lpis && (entry.otherKind !== "n-a") === other;
 }
 
-function checkBlocked<T extends { readonly blocked: readonly (BlockedRequestV4 | BlockedRequest)[] }>(result: ParseResult<T>): ParseResult<T> {
+function checkBlocked<T extends { readonly blocked: readonly (BlockedRequestV4 | BlockedRequestV5 | BlockedRequest)[] }>(result: ParseResult<T>): ParseResult<T> {
   if (!result.ok) return result;
   const index = result.value.blocked.findIndex((entry) => !blockedConsistent(entry));
   return index < 0 ? result : { ok: false, path: `$.blocked[${index}]` };
 }
 
 /**
- * Prüft einen Export bzw. Zwischenstand; v5 (geschrieben) oder v4 (LB-46, weiter lesbar). Geschlossen: fremde Felder,
- * fremde Werte und unpassende Zusatzfelder werden abgelehnt.
+ * Prüft einen Export bzw. Zwischenstand; v6 (geschrieben), v5 (LB-ERK3) oder v4 (LB-46), beide weiter lesbar.
+ * Geschlossen: fremde Felder, fremde Werte und unpassende Zusatzfelder werden abgelehnt.
  */
-export function parseExport(value: unknown): ParseResult<ExplorationExportV5 | ExplorationExportV4> {
+export function parseExport(value: unknown): ParseResult<ExplorationExportV6 | ExplorationExportV5 | ExplorationExportV4> {
   const version = plainObject(value) ? Object.getOwnPropertyDescriptor(value, "schemaVersion")?.value : undefined;
-  return version === 4 ? checkBlocked(parse(exportSpecV4, value)) : checkBlocked(parse(exportSpec, value));
+  if (version === 4) return checkBlocked(parse(exportSpecV4, value));
+  if (version === 5) return checkBlocked(parse(exportSpecV5, value));
+  return parseExportV6(value);
 }
 
-/** Nur v5; läuft vor jedem Schreiben (A2). */
+/** Nur v5 (Lesen alter Stände). */
 export function parseExportV5(value: unknown): ParseResult<ExplorationExportV5> {
+  return checkBlocked(parse(exportSpecV5, value));
+}
+
+/** Nur v6; läuft vor jedem Schreiben (A2). */
+export function parseExportV6(value: unknown): ParseResult<ExplorationExportV6> {
   return checkBlocked(parse(exportSpec, value));
+}
+
+/**
+ * OR-ERK4 §2 Invariante je Hostklasse: Sperren laut `network` minus Diagnose-Einträge minus bekannte Lücken. 0 heißt
+ * „erfüllt“; positiv sind Sperren ohne Eintrag, negativ Einträge ohne Sperre. Nur Hostklassen mit Abweichung.
+ */
+export function blockedInvariantGaps(
+  report: Pick<ExplorationExportV6, "network" | "blocked"> & { readonly blockedDropped?: ExplorationExportV6["blockedDropped"] },
+): Partial<Record<HostClass, number>> {
+  const gaps: Partial<Record<HostClass, number>> = {};
+  const add = (hostClass: HostClass, delta: number) => { gaps[hostClass] = (gaps[hostClass] ?? 0) + delta; };
+  for (const { hostClass, allowed, count } of report.network) if (!allowed) add(hostClass, count);
+  for (const { hostClass, count } of report.blocked) add(hostClass, -count);
+  for (const { hostClass, count } of report.blockedDropped ?? []) add(hostClass, -count);
+  for (const key of Object.keys(gaps) as HostClass[]) if (gaps[key] === 0) delete gaps[key];
+  return gaps;
+}
+
+/**
+ * v5-Zwischenstand in v6 überführen (Runde 3 → Runde 4, OR-ERK4 §2): Einträge mit `query other` lassen sich nicht fein
+ * nachdiagnostizieren und werden nicht übernommen; jede Sperre laut `network` ohne übernommenen Eintrag (auch die schon
+ * in v5 fehlenden, etwa aus `upgradeV4`) landet in `blockedDropped` mit Grund `checkpoint-old`. Die Zähler in `network`
+ * bleiben, damit die Invariante gilt.
+ */
+export function upgradeV5(report: ExplorationExportV5): ExplorationExportV6 {
+  const blocked: BlockedRequest[] = report.blocked.filter((entry) => entry.query !== "other").map((entry) => ({
+    ...entry, queryKeys: "n-a", queryKeyShape: "n-a", queryValueShape: "n-a", queryForbidden: "n-a", sameSession: "n-a",
+  }));
+  const gaps = blockedInvariantGaps({ network: report.network, blocked });
+  const blockedDropped = v.hostClasses.flatMap((hostClass) => {
+    const gap = gaps[hostClass] ?? 0;
+    return gap > 0 ? [{ hostClass, reason: "checkpoint-old" as const, count: Math.min(gap, limits.count) }] : [];
+  });
+  return {
+    ...report, schemaVersion: 6,
+    login: { ...report.login, followups: { count: 0, shapes: [] }, landing: "none" },
+    blocked, blockedDropped,
+  };
 }
 
 /**

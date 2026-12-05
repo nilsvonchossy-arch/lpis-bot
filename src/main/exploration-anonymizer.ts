@@ -2,7 +2,9 @@ import { classify } from "../core/lpis/classify.js";
 import type { AlertObservation, ProbeObservation, ProbeResult } from "../shared/exploration.js";
 import type { BlockedRequest, HostClass, Vocabulary } from "../shared/exploration-schema.js";
 import { isMicrosoftAssetHost, isMicrosoftLoginHost } from "../shared/navigation-allowlist.js";
-import { isKnownExplorationHost, kdcsShape, loginReturnQuery, lpisEntry, lpisPathClass } from "./exploration-policy.js";
+import {
+  isKnownExplorationHost, kdcsShape, loginReturnQuery, lpisEntry, lpisPathClass, queryDiagnosis, sameKdcsSession,
+} from "./exploration-policy.js";
 
 const email = /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(?:@|%40|&#0*64;|&#x0*40;)[\p{L}\p{N}.-]+\.[\p{L}]{2,}/giu;
 const studentId = /(?<![\p{L}\p{N}])h?\d{7,8}(?![\p{L}\p{N}])/giu;
@@ -148,6 +150,8 @@ function otherKind(host: string): BlockedRequest["otherKind"] {
 export interface BlockedContext {
   readonly source: BlockedRequest["source"];
   readonly after: BlockedRequest["after"];
+  /** OR-ERK4 §2: Segmente S1/S2 der letzten zugelassenen Rückleitung, nur zum Vergleich (`sameSession`), nie im Export. */
+  readonly session?: readonly [string, string];
 }
 
 /**
@@ -156,9 +160,11 @@ export interface BlockedContext {
  * kennt sie nicht, z. B. Navigations-Guard), sonst `other`. `kdcsShape` nur bei `lpisPath kdcs-other`. Eine ungültige
  * Adresse liefert nichts.
  */
+type FineFields = "queryKeys" | "queryKeyShape" | "queryValueShape" | "queryForbidden" | "sameSession";
+
 export function blockedDiagnosis(
   value: string, method: string, resourceType: string, context: BlockedContext,
-): Omit<BlockedRequest, "count"> | undefined {
+): Omit<BlockedRequest, "count" | FineFields> | undefined {
   const url = URL.parse(value);
   if (!url?.hostname) return undefined;
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
@@ -211,4 +217,25 @@ export function anonymize(value: string, names: readonly string[] = []): string 
   const namesPattern = [...variants].sort((a, b) => b.length - a.length)
     .map((name) => escapeRegex(name.normalize("NFC")).replaceAll(" ", "\\s+")).join("|");
   return safe.replace(new RegExp(`(?<![\\p{L}\\p{N}])(?:${namesPattern})(?![\\p{L}\\p{N}])`, "giu"), "NAME");
+}
+
+/**
+ * Diagnose v6 (OR-ERK4 §2): die v5-Diagnose plus feine Query-Diagnose (nur bei `query other`, nur Klassen, nie
+ * Schlüssel oder Werte) und `sameSession` (nur bei `kdcs-other`, Vergleich mit den Segmenten der Rückleitung).
+ */
+export function blockedDiagnosisV6(
+  value: string, method: string, resourceType: string, context: BlockedContext,
+): Omit<BlockedRequest, "count"> | undefined {
+  const base = blockedDiagnosis(value, method, resourceType, context);
+  if (!base) return undefined;
+  const url = new URL(value);
+  const fine = base.query === "other"
+    ? queryDiagnosis(url.search)
+    : { queryKeys: "n-a", queryKeyShape: "n-a", queryValueShape: "n-a", queryForbidden: "n-a" } as const;
+  const { otherKind, after, ...head } = base;
+  return {
+    ...head, ...fine,
+    sameSession: base.lpisPath === "kdcs-other" ? sameKdcsSession(url.href, context.session) : "n-a",
+    otherKind, after,
+  };
 }

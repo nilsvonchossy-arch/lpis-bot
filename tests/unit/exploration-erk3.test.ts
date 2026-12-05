@@ -4,7 +4,7 @@ import {
   canLoadLoginRequest, canNavigateLogin, getSessionRoot, isLoginOidcError, isLpisReturnPath, isOidcErrorReturn, isOidcReturn, isReadableLpisUrl,
   kdcsShape, loginLandingRoot,
 } from "../../src/main/exploration-policy.js";
-import { emptyExport, parseExport, parseExportV5, schemaWords, upgradeV4, type ExplorationExportV4 } from "../../src/shared/exploration-schema.js";
+import { emptyExport, emptyExportV5, parseExport, parseExportV5, schemaWords, upgradeV4, type ExplorationExportV4 } from "../../src/shared/exploration-schema.js";
 
 /** LB-ERK3 (OR-ERK3 §2–§4): Regel `isLpisReturnPath`, Diagnose v5 und Schema v5 auf Funktionsebene. */
 const oidc = "code=MARKER-CODE&state=MARKER-STATE&session_state=MARKER-SESSION&iss=https%3A%2F%2Fbach-id.wu.ac.at%2Frealms%2Fx";
@@ -105,7 +105,7 @@ describe("Diagnose v5 (OR-ERK3 §3)", () => {
 
 describe("Schema v5 (E14)", () => {
   const v5 = {
-    ...emptyExport,
+    ...emptyExportV5,
     login: { steps: 2, trail: [{ hostClass: "wu-auth", allowed: true }, { hostClass: "lpis", allowed: false }], truncated: false,
       outcome: "oidc-error", returns: { count: 2, shapes: ["session-no-slash", "one-extra"] } },
     blocked: [
@@ -135,7 +135,7 @@ describe("Schema v5 (E14)", () => {
   });
   test("v4-Bericht bleibt lesbar und wird in v5 überführt (ohne v4-Sperrliste)", () => {
     const v4: ExplorationExportV4 = {
-      ...emptyExport, schemaVersion: 4, login: { steps: 1, trail: [{ hostClass: "lpis", allowed: false }], truncated: false, outcome: "blocked-redirect" },
+      ...emptyExportV5, schemaVersion: 4, login: { steps: 1, trail: [{ hostClass: "lpis", allowed: false }], truncated: false, outcome: "blocked-redirect" },
       blocked: [{ hostClass: "lpis", resource: "mainFrame", method: "other", lpisPath: "kdcs-other", query: "oidc-only", otherKind: "n-a", count: 4 }],
     };
     const parsed = parseExport(v4);
