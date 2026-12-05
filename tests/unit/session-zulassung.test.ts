@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { engineConfig } from "../../src/core/config.js";
 import { SessionManager, type LoginRequest } from "../../src/core/engine/session-manager.js";
+import type { CourseScan } from "../../src/core/lpis/course-page.js";
+import { classifyDocument, logoutEvidence } from "../../src/core/lpis/session-evidence.js";
 import { appSession } from "../../src/main/login-policy.js";
 import { deadlineAt, type Deadline, type Result, type SessionPort, type SessionStatus } from "../../src/core/ports.js";
 
@@ -328,7 +330,7 @@ interface PortCall {
  * URL-Neuauflösungen ohne Grund. Ereignisse laufen als Fortsetzungen nach zufällig vielen Mikroschritten (wie die
  * `await`-Ketten des Runners), damit Prüfung und Übernahme mit einem Fensterbeginn verzahnt werden können.
  */
-async function scenario(seed: number) {
+async function scenario(seed: number, documents = false) {
   const random = rng(seed);
   let now = 0;
   const clock = { now: () => now };
@@ -441,6 +443,31 @@ async function scenario(seed: number) {
     pendingEvidence = null;
   };
 
+  /**
+   * B8 (OR-SESSION-C): Antwort wie im Runner – Adapter ordnet ein (`classifyDocument`), Beleg nur über `logoutEvidence`
+   * mit der Epoche der Anfrage. `documented`: Epochen, für die ein tatsächlich positives Dokument vorlag (Wahrheit des
+   * Generators, unabhängig von der Einordnung).
+   */
+  const documented = new Set<number>();
+  const respond = (job: string, epoch: number) => {
+    const sessionBase = manager.snapshot().baseUrl ?? base(0);
+    const roll = random();
+    const kinds = [
+      { url: `${sessionBase}DLVO?SPP=1`, scan: { kind: "NO_TABLE" } as CourseScan, positive: false },
+      { url: `${site}/kdcs/info/x/Hinweis`, scan: { kind: "NO_TABLE", page: "info" } as CourseScan, positive: false },
+      { url: `${site}/kdcs/i/s${900 + Math.floor(random() * 9)}/DLVO`, scan: { kind: "NO_TABLE" } as CourseScan, positive: false },
+      { url: `${sessionBase}DLVO`, scan: { kind: "NO_TABLE", page: "error" } as CourseScan, status: 500, positive: false },
+      { url: `${site}/kdcs/x/`, chain: ["https://bach-id.wu.ac.at/realms/wu/auth"], scan: { kind: "NO_TABLE" } as CourseScan, positive: true },
+      { url: `${sessionBase}DLVO`, scan: { kind: "LOGOUT_PAGE" } as CourseScan, positive: true },
+    ];
+    const kind = kinds[Math.floor(roll * kinds.length)]!;
+    if (kind.positive) documented.add(epoch);
+    const snapshot = classifyDocument({ url: kind.url, chain: kind.chain, status: kind.status ?? 200, expectedBase: sessionBase, scan: kind.scan }, 1);
+    const found = logoutEvidence(snapshot, epoch);
+    if (found !== null) submitEvidence(job, found.epoch);
+    else quiet(manager.ensure(job, deadlineAt(now + 30 + random() * 100, "fire-deadline"), clock));
+  };
+
   quiet(manager.ensure("init", deadlineAt(1e6, "caller"), clock, { reason: "initial" }));
   const jobs = 2 + Math.floor(random() * 4);
   for (let j = 0; j < jobs; j++) {
@@ -477,7 +504,8 @@ async function scenario(seed: number) {
     for (let k = 0; k < 2; k++) {
       at(random() * 400, () => void hops().then(() => {
         const roll = random();
-        if (roll < 0.4) submitEvidence(job, manager.epoch);
+        if (documents) respond(job, roll < 0.7 ? manager.epoch : Math.max(0, manager.epoch - 1 - Math.floor(random() * 3)));
+        else if (roll < 0.4) submitEvidence(job, manager.epoch);
         else if (roll < 0.7) submitEvidence(job, Math.max(0, manager.epoch - 1 - Math.floor(random() * 3)));
         else quiet(manager.ensure(job, deadlineAt(now + 30 + random() * 100, "fire-deadline"), clock));
       }));
@@ -524,6 +552,10 @@ async function scenario(seed: number) {
     if (call.reason === "logout-observed" && (call.evidenceEpoch === null || !accepted.has(call.evidenceEpoch) || call.evidenceEpoch !== call.outage)) {
       violations.push(`(c) Aufruf ${call.id} logout-observed mit Beleg ${call.evidenceEpoch}, aktuelle Abmeldung ${call.outage}`);
     }
+    // B8: jeder logout-observed-Login geht auf ein positiv klassifiziertes Dokument der aktuellen Epoche zurück.
+    if (documents && call.reason === "logout-observed" && (call.evidenceEpoch === null || !documented.has(call.evidenceEpoch))) {
+      violations.push(`(B8) Aufruf ${call.id} logout-observed ohne positives Dokument der Epoche ${call.evidenceEpoch}`);
+    }
     if (call.reason === "initial" && call.everLoggedIn) violations.push(`(c) Aufruf ${call.id} initial nach früherer Session`);
     if ((call.reason === "planned") !== call.planned) violations.push(`(c) Aufruf ${call.id}: Grund ${call.reason}, Lease ${call.planned}`);
   }
@@ -548,5 +580,19 @@ describe("S8: Eigenschaftstest über ≥ 500 zufällige Abläufe (OR-SESSION §4
     expect(planned).toBeGreaterThan(200);
     expect(aborted).toBeGreaterThan(20);
     expect(observed).toBeGreaterThan(100);
+  }, 120_000);
+});
+
+describe("B8 (OR-SESSION-C): S8 mit eingeordneten Antworten inkl. Pfadabweichungen", () => {
+  test("jeder logout-observed-Login geht auf ein positiv klassifiziertes Dokument der aktuellen Epoche zurück; S8-Invarianten gelten weiter", async () => {
+    const failures: string[] = [];
+    let observed = 0;
+    for (let seed = 1; seed <= 500; seed++) {
+      const { violations, calls } = await scenario(seed, true);
+      observed += calls.filter((call) => call.reason === "logout-observed").length;
+      failures.push(...violations.map((violation) => `Lauf ${seed}: ${violation}`));
+    }
+    expect(failures.slice(0, 20)).toEqual([]);
+    expect(observed).toBeGreaterThan(50);
   }, 120_000);
 });

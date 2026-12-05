@@ -11,7 +11,7 @@ import { runJob, type JobSpec, type JobTimeline } from "../../src/core/engine/jo
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ButtonAction, PageSnapshot } from "../../src/core/lpis/model.js";
 import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
-import type { Clock, EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, TimeTransport } from "../../src/core/ports.js";
+import { deadlineAt, type Clock, type EngineNotice, type PageAdapter, type Result, type SessionPort, type SessionStatus, type TimeTransport } from "../../src/core/ports.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
 import { rowControl } from "../gemeinsam/row-control.js";
 
@@ -105,6 +105,8 @@ function setup(options: {
   login: (index: number, now: number, signal?: AbortSignal) => Result<SessionStatus> | Promise<Result<SessionStatus>>;
   /** Dauer je HTTP-Date-Stichprobe (Standard 0,02 s). */
   sampleDelay?: number;
+  /** LB-34-AUDIT-N6: eigene Antwortseite (vom Adapter schon eingeordnet) für diesen Load, sonst Kursseite. */
+  pageFor?: (url: string, now: number) => PageSnapshot | undefined;
 }) {
   const clock = new VirtualClock(options.start);
   const loads: Load[] = [];
@@ -116,6 +118,8 @@ function setup(options: {
       loads.push({ url, at: clock.time });
       clock.advance(0.03);
       if (options.failLoad?.(url, clock.time)) return { ok: false, error: { code: "io" } };
+      const own = options.pageFor?.(url, clock.time);
+      if (own !== undefined) return { ok: true, value: own };
       const opens = options.opensFor(url);
       return { ok: true, value: groups(loads.length, "register", clock.time >= (options.openFrom?.(url) ?? opens ?? 0), opens) };
     }),
@@ -511,3 +515,115 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
   });
 });
 
+describe("LB-34-AUDIT-N6 (OR-SESSION-C §4): unerwartete Seite im Ablauf", () => {
+  const info: PageSnapshot = { kind: "UNEXPECTED_PAGE", pageClass: "lpis-info" };
+  const bLoads = (env: ReturnType<typeof setup>) => env.loads.filter((load) => load.url.includes(specB.sppId));
+
+  test("B1 (F1): A im Schutzfenster (FINAL_SYNC bis FIRING), B's Vorprüfungs-Load landet auf einer LPIS-Infoseite außerhalb des Präfixes → unexpected-page, keine Entwertung, kein Login, A und B REGISTERED", async () => {
+    const opensB = T + 600;
+    let hit = Number.NaN;
+    const env = setup({
+      start: T - 920,
+      opensFor: (url) => (url.includes(specB.sppId) ? opensB : T),
+      // A ist ab T−45 (FINAL_SYNC) bis T+25 im Schutzfenster; B's erster Load darin (Vorprüfung bei T) liefert die Infoseite.
+      openFrom: (url) => (url.includes(specB.sppId) ? opensB : T + 25),
+      login: (index, now) => loggedIn(now, index),
+      pageFor: (url, now) => {
+        if (!url.includes(specB.sppId) || !Number.isNaN(hit) || now < T - timeline.finalSyncBefore || now > T + 25) return undefined;
+        hit = now;
+        return info;
+      },
+    });
+    const [a, b] = await drive(env.clock, Promise.all([env.run(specA, T), env.run(specB, opensB)]));
+    expect(hit).toBeGreaterThanOrEqual(T - timeline.finalSyncBefore);
+    expect(a.state.phase).toBe("REGISTERED");
+    expect(b.state.phase).toBe("REGISTERED");
+    expect(env.logins).toHaveLength(1);
+    expect(env.events.filter((entry) => entry.event === "session.login-start")).toHaveLength(1);
+    expect(env.events.filter((entry) => entry.event === "session.transition" && entry.data?.event === "expired")).toEqual([]);
+    expect(env.session.epoch).toBe(1);
+    // Laut (L5): Ereignis mit Seitenklasse ohne URL-Werte (P-003) und Warnung, kein Alarm.
+    const logged = env.events.filter((entry) => entry.event === "job.unexpected-page");
+    expect(logged.map((entry) => entry.data)).toEqual([{ at: "PREFLIGHT", pageClass: "lpis-info", count: 1 }]);
+    const warned = env.codeTimes("job.unexpected-page");
+    expect(warned).toHaveLength(1);
+    expect(warned[0]! - hit).toBeLessThan(1);
+    // Kein Halt-Alarm (die Signatur-Alarme `job.synthetic-signature-live` stammen vom Testaufbau, nicht von N6).
+    expect(env.notices.flatMap(({ notice }) => (notice.kind === "notify" && notice.level === "alarm" && notice.code.startsWith("job.attention.") ? [notice.code] : []))).toEqual([]);
+  });
+
+  test("B6: eine unerwartete Seite → Warnung, nächster Load erst im regulären Takt (kein Zusatz-Request); zwei in Folge → NEEDS_ATTENTION mit Alarm", async () => {
+    const opensB = T + 600;
+    // Eine: B's erster Keepalive nach der Vorprüfung.
+    let first = Number.NaN;
+    const one = setup({
+      start: T - 920, opensFor: () => opensB, login: (index, now) => loggedIn(now, index),
+      pageFor: (_url, now) => {
+        if (!Number.isNaN(first) || now < opensB - 590) return undefined;
+        first = now;
+        return info;
+      },
+    });
+    const once = await drive(one.clock, one.run(specB, opensB));
+    expect(once.state.phase).toBe("REGISTERED");
+    expect(one.codeTimes("job.unexpected-page")).toHaveLength(1);
+    const after = one.loads.filter((load) => load.at > first);
+    expect(after[0]!.at - first).toBeGreaterThanOrEqual(timeline.keepaliveEvery - 1);
+    expect(one.logins).toHaveLength(1);
+
+    // Zwei in Folge: der zweite Keepalive liefert wieder eine unerwartete Seite.
+    let count = 0;
+    const two = setup({
+      start: T - 920, opensFor: () => opensB, login: (index, now) => loggedIn(now, index),
+      pageFor: (_url, now) => (now >= opensB - 590 && count++ < 2 ? info : undefined),
+    });
+    const twice = await drive(two.clock, two.run(specB, opensB));
+    expect(count).toBe(2);
+    expect(twice.state.phase).toBe("NEEDS_ATTENTION");
+    expect(two.codeTimes("job.unexpected-page")).toHaveLength(1);
+    expect(two.codeTimes("job.attention.layout")).toHaveLength(1);
+    expect(two.logins).toHaveLength(1);
+    expect(bLoads(two).length).toBeGreaterThan(0);
+    expect(two.events.filter((entry) => entry.event === "job.unexpected-page").map((entry) => entry.data?.count)).toEqual([1, 2]);
+  });
+
+  test("Zähler: eine unerwartete Seite, dann wieder die Kursseite, dann wieder eine → keine NEEDS_ATTENTION (nur in Folge)", async () => {
+    const opensB = T + 900;
+    const hits: number[] = [];
+    let loads = 0;
+    const env = setup({
+      start: T - 920, opensFor: () => opensB, login: (index, now) => loggedIn(now, index),
+      pageFor: (_url, now) => {
+        if (now < opensB - 880) return undefined;
+        loads += 1;
+        if (loads === 1 || loads === 3) {
+          hits.push(now);
+          return info;
+        }
+        return undefined;
+      },
+    });
+    const report = await drive(env.clock, env.run(specB, opensB));
+    expect(hits).toHaveLength(2);
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.codeTimes("job.attention.layout")).toEqual([]);
+  });
+
+  test("F1 im Ablauf: Session-Verlust in A's FIRING nur aus dem Zustand (session-changed, kein Dokument) → A startet keinen logout-observed-Login", async () => {
+    // Ein anderer Auftrag hat ein echtes Logout-Dokument der aktuellen Epoche gesehen; sein Login scheitert (Transport).
+    // A sieht nur session-changed am Gate: kein Beleg, also nur Neuauflösung (D-260), kein eigener Login-Start.
+    const env = setup({
+      start: T - 920, opensFor: () => T, openFrom: () => T + 20,
+      login: (index, now) => (index === 2 ? { ok: false, error: { code: "io" } } : loggedIn(now, index)),
+    });
+    void env.clock.sleepUntil(T + 2).then(() => env.session.ensure("job-x", deadlineAt(T + 100, "caller"), env.clock, {
+      reason: "logout-observed", evidence: { epoch: env.session.epoch, evidence: "logout-document" },
+    }));
+    await drive(env.clock, env.run(specA, T));
+    const starts = env.events.filter((entry) => entry.event === "session.login-start").map((entry) => entry.data?.job ?? null);
+    expect(starts).toHaveLength(2);
+    expect(starts).not.toContain(specA.id);
+    expect(env.logins).toHaveLength(2);
+    expect(env.events.some((entry) => entry.event === "fire.session-changed" || entry.event === "gate.session-changed" || entry.event === "fire.session-lost-before-release")).toBe(true);
+  });
+});
