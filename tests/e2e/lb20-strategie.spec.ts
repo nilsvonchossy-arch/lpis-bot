@@ -14,6 +14,7 @@ import type { TimeTransport } from "../../src/core/ports.js";
 import { exactInstant } from "../../src/core/lpis/opening.js";
 import { fixtureAdmission } from "../gemeinsam/admission.js";
 import { boundGate } from "../gemeinsam/gate.js";
+import { OPEN } from "../gemeinsam/frist.js";
 
 /**
  * LB-20 Teil C, D-052 (2)(c): Strategievergleich exakte Ankunft gegen Vorlauf unter H-A (Entscheidung bei der
@@ -74,19 +75,20 @@ test("LB-20 Strategievergleich gegen die Fake-Öffnungsschlange", async () => {
               const adapter = new PlaywrightPageAdapter(page, undefined, "fake");
               const clock = new EngineClock({ timeOrigin: performance.timeOrigin, now: () => performance.now() });
               const transport: TimeTransport = {
-                async measureHttpDate(probe) {
+                async measureHttpDate(probe, limit) {
                   const t0 = clock.now();
                   const response = await fetch(probeUrl(probe), { method: probe.method, headers: { "x-fake-job": `clock-${run}` } });
                   const t1 = clock.now();
                   const date = response.headers.get("date");
-                  return date ? { ok: true, value: { t0, t1, server: Date.parse(date) / 1000 } } : { ok: false, error: { code: "io" } };
+                  // LB-CLK2 (PR-43 A2): Empfangsbeleg ist das übergebene Restbudget.
+                  return date ? { ok: true, value: { t0, t1, server: Date.parse(date) / 1000, limit } } : { ok: false, error: { code: "io" } };
                 },
                 async measureNtp() {
                   return { ok: false, error: { code: "unavailable" } };
                 },
               };
               const service = new ClockService(clock, transport, clockProbeFor(course), []);
-              const sync = await service.measure();
+              const sync = await service.measure(OPEN);
               const opening = exactInstant(fake.opensAtMs / 1000);
               // Adaptiv (D-052 (2)(b)): ein einzelner Mess-Reload je Tab bei T−20 s (L3-konform), dann Vorlauf bestimmen.
               let offset: number;

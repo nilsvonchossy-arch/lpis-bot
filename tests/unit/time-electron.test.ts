@@ -92,7 +92,7 @@ describe("HTTP-Date", () => {
       credentials: "include", redirect: "manual", cache: "no-store",
     });
     expect(h.head.end).toHaveBeenCalledTimes(1);
-    expect(await sample).toEqual({ ok: true, value: { t0: unixSeconds + 4, t1: unixSeconds + 4.125, server: unixSeconds } });
+    expect(await sample).toEqual({ ok: true, value: { t0: unixSeconds + 4, t1: unixSeconds + 4.125, server: unixSeconds, limit: OPEN_LIMIT } });
   });
 
   test("nutzt Date der ursprünglichen Weiterleitung ohne Request zum Ziel", async () => {
@@ -102,7 +102,7 @@ describe("HTTP-Date", () => {
     h.head.emit("redirect", 302, "HEAD", "https://login.example.invalid/", { date: [date] });
     h.head.emit("close");
 
-    expect(await sample).toEqual({ ok: true, value: { t0: unixSeconds, t1: unixSeconds + 0.25, server: unixSeconds } });
+    expect(await sample).toEqual({ ok: true, value: { t0: unixSeconds, t1: unixSeconds + 0.25, server: unixSeconds, limit: OPEN_LIMIT } });
     expect(h.request).toHaveBeenCalledTimes(1);
   });
 
@@ -187,7 +187,7 @@ describe("SNTP", () => {
     h.advance(0.25);
     h.socket.respond();
 
-    expect(await sample).toEqual({ ok: true, value: { offset: 0.09375, rtt: 0.1875 } });
+    expect(await sample).toEqual({ ok: true, value: { offset: 0.09375, rtt: 0.1875, limit: OPEN_LIMIT } });
     expect(h.socket.close).toHaveBeenCalledTimes(1);
   });
 
@@ -280,4 +280,13 @@ describe("LB-INT10 (LB-CLK1, D-207): Restbudget des Aufrufers", () => {
     expect(h.request).not.toHaveBeenCalled();
     expect(h.openSocket).not.toHaveBeenCalled();
   });
+});
+
+test("LB-INT11 (LB-CLK2, PR-43 A2): Empfangsbeleg ist genau das übergebene Restbudget (Identität)", async () => {
+  const h = harness();
+  const limit = { budgetMs: 1_000, reason: "final-sync" } as const;
+  const sample = h.transport.measureHttpDate(clockProbeFor(course), limit);
+  h.head.emit("response", new FakeResponse(200, { date: [date] }));
+  const result = await sample;
+  expect(result.ok && result.value.limit).toBe(limit);
 });

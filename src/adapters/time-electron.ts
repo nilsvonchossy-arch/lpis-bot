@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { clockConfig } from "../core/config.js";
 import { probeUrl, type ClockProbe } from "../core/clock/clock-probe.js";
 import type { ClockTransport } from "../core/clock/clock-service.js";
-import type { Clock, HttpDateSample, NtpSample, OperationLimit, Result } from "../core/ports.js";
+import type { Clock, HttpDateSample, NtpSample, OperationLimit, Result, WithinLimit } from "../core/ports.js";
 import { createSntpRequest, parseSntpResponse, type SntpRequest } from "./sntp-packet.js";
 
 const coursePartition = "persist:wu";
@@ -86,17 +86,17 @@ export function createElectronTimeTransport<BrowserSession>(
   }
 
   /**
-   * LB-CLK1 (D-207): Eine Stichprobe endet spätestens nach dem kleineren aus eigener Zeitgrenze und Restbudget des
-   * Aufrufers. Ohne Restbudget startet keine Anfrage (laut `timeout`, nie still).
+   * LB-CLK1 (D-207), LB-CLK2 (PR-43 A2): Das Restbudget ist Pflicht. Eine Stichprobe endet spätestens nach dem kleineren
+   * aus eigener Zeitgrenze und Restbudget; ohne Restbudget startet keine Anfrage (laut `timeout`, nie still). Eine
+   * erfolgreiche Stichprobe trägt als Empfangsbeleg genau das übergebene `limit`.
    */
-  const within = (own: number, limit?: OperationLimit): number | null => {
-    if (limit === undefined) return own;
+  const within = (own: number, limit: OperationLimit): number | null => {
     const budget = Math.floor(limit.budgetMs);
     return Number.isFinite(budget) && budget < 1 ? null : Math.min(own, Number.isFinite(budget) ? budget : own);
   };
 
   return {
-    measureHttpDate(probe: ClockProbe, limit?: OperationLimit): Promise<Result<HttpDateSample>> {
+    measureHttpDate<L extends OperationLimit>(probe: ClockProbe, limit: L): Promise<Result<WithinLimit<HttpDateSample, L>>> {
       const timeoutMs = within(httpTimeoutMs, limit);
       if (timeoutMs === null) return Promise.resolve({ ok: false, error: { code: "timeout", details: "http-date-deadline" } });
       return new Promise((resolve) => {
@@ -108,7 +108,7 @@ export function createElectronTimeTransport<BrowserSession>(
           if (!finished) {
             finished = true;
             clearTimeout(timer);
-            resolve(result);
+            resolve(result.ok ? { ok: true, value: { ...result.value, limit } } : result);
           }
         };
         const receive = (t1: number, status: number, headers: ResponseHeaders): void => {
@@ -182,7 +182,7 @@ export function createElectronTimeTransport<BrowserSession>(
       });
     },
 
-    measureNtp(server: string, limit?: OperationLimit): Promise<Result<NtpSample>> {
+    measureNtp<L extends OperationLimit>(server: string, limit: L): Promise<Result<WithinLimit<NtpSample, L>>> {
       const timeoutMs = within(ntpTimeoutMs, limit);
       if (timeoutMs === null) return Promise.resolve({ ok: false, error: { code: "timeout", details: "ntp-deadline" } });
       return new Promise((resolve) => {
@@ -202,7 +202,7 @@ export function createElectronTimeTransport<BrowserSession>(
           }
           finished = true;
           clearTimeout(timer);
-          resolve(result);
+          resolve(result.ok ? { ok: true, value: { ...result.value, limit } } : result);
           try {
             socket.close();
           } catch {
