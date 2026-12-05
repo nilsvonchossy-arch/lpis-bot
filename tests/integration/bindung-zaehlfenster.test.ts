@@ -1,13 +1,19 @@
 import { describe, expect, test } from "vitest";
 import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
-import type { JobClock, JobSpec } from "../../src/core/engine/job-runner.js";
+import { engineConfig } from "../../src/core/config.js";
+import { runFireLoop } from "../../src/core/engine/fire-loop.js";
+import { runJob, type JobClock, type JobSpec } from "../../src/core/engine/job-runner.js";
+import { OpeningRegister, openingUncertaintyProblems } from "../../src/core/engine/opening-binding.js";
+import { RequestGate } from "../../src/core/engine/request-gate.js";
+import { openingKey } from "../../src/core/engine/session-brake.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ButtonAction, PageSnapshot } from "../../src/core/lpis/model.js";
 import { exactInstant, pageOpening } from "../../src/core/lpis/opening.js";
 import type { EngineNotice, Logger, PageAdapter, Result, SessionPort, TimeTransport } from "../../src/core/ports.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
+import { boundGate } from "../gemeinsam/gate.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { rowControl } from "../gemeinsam/row-control.js";
 
@@ -28,7 +34,7 @@ function locked(id: number, lv: string, action: ButtonAction = "register"): Grou
   return { kind: "GROUPS", snapshotId: id, opensAt: opening, alert: null, rowsByLv: { [lv]: { lv, free: 0, button: rowControl(action, false) } } };
 }
 
-interface Navigation { readonly job: string; readonly at: number; readonly kind: "load" | "click" }
+interface Navigation { readonly job: string; readonly at: number; readonly kind: "load" | "click"; readonly url: string }
 
 function environment() {
   const clock = new JumpClock(start, 0.0001);
@@ -65,14 +71,14 @@ function environment() {
         const index = loads++;
         await hold?.(index);
         return viaAdmission(admit, () => {
-          server.push({ job, at: clock.time, kind: "load" });
+          server.push({ job, at: clock.time, kind: "load", url });
           clock.advance(0.03);
           return { ok: true, value: locked(index + 1, lv) } as Result<PageSnapshot>;
         });
       },
       scan: async () => ({ ok: true, value: locked(loads, lv) }),
       clickAndWait: (_target, admit) => viaAdmission(admit, () => {
-        server.push({ job, at: clock.time, kind: "click" });
+        server.push({ job, at: clock.time, kind: "click", url: "" });
         return { ok: false, error: { code: "io" } } as Result<PageSnapshot>;
       }, "click"),
     };
@@ -83,7 +89,14 @@ function environment() {
     const fixed = events.find(({ event }) => event === "fire.anchor");
     return typeof fixed?.fields.start === "number" ? fixed.fields.start : Number.NaN;
   };
-  return { clock, server, events, logger, notices, sink, session, clockService, page, codes, anchor };
+  /** Aktuelles Zählfenster Z (letztes `opening.window` bzw. `opening.window-widened`). */
+  const window = () => {
+    const last = events.filter(({ event }) => event === "opening.window" || event === "opening.window-widened").at(-1);
+    const { start: from, end: to } = last?.fields ?? {};
+    if (typeof from !== "number" || typeof to !== "number") throw new Error("kein Zählfenster");
+    return { start: from, end: to };
+  };
+  return { clock, server, events, logger, notices, sink, session, clockService, page, codes, anchor, window };
 }
 
 const specOf = (id: string, lv: string): JobSpec => ({ id, sppId: `spp-${id}`, groups: [lv], waitlist: "firstChoice", opensAt: exactInstant(opensAt) });
@@ -148,4 +161,389 @@ describe("LB-51 Z1 (F1): später erster Anker, vorgezogener Adapterstart", () =>
       expect(inBudget(job).length, job).toBeLessThanOrEqual(counted);
     }
   });
+});
+
+/** Uhrmessung ohne Zeitverbrauch nach der ersten echten (die springende Uhr verschiebt sonst jede Messung um Sekunden). */
+function cachedClock(env: ReturnType<typeof environment>, before?: () => Promise<void> | void): JobClock {
+  let measured: ReturnType<JobClock["measure"]> | null = null;
+  return {
+    measure: async () => {
+      await before?.();
+      measured ??= env.clockService.measure();
+      return measured;
+    },
+    current: () => env.clockService.current(),
+    fireAt: (opening, sync, url) => env.clockService.fireAt(opening, sync, url),
+    waitPrecisely: (deadline) => env.clockService.waitPrecisely(deadline),
+  };
+}
+
+/** Server-Starts eines Auftrags in [start, end). */
+const startsIn = (server: readonly Navigation[], job: string, window: { start: number; end: number }) =>
+  server.filter((entry) => entry.job === job && entry.at >= window.start && entry.at < window.end).length;
+
+describe("LB-51 Z2: Anker vor der Navigation (übliche Reihenfolge)", () => {
+  test("zwei Aufträge ohne Verzögerung: ein Anker, Server = Gates in Z, je Auftrag ≤ 15 in Z", async () => {
+    const env = environment();
+    const scheduler = new Scheduler({
+      clock: env.clock, session: env.session, clockService: cachedClock(env), sink: env.sink, logger: env.logger,
+      createPage: (id) => env.page(id, id === "job-a" ? "9001" : "9002"),
+    });
+    expect(scheduler.add(specOf("job-a", "9001")).ok).toBe(true);
+    expect(scheduler.add(specOf("job-b", "9002")).ok).toBe(true);
+    const run = scheduler.run();
+    await run.all;
+    const key = openingKey(exactInstant(opensAt), "job-a");
+    const window = run.openings.window(key);
+    if (window === null) throw new Error("kein Zählfenster");
+    expect(env.events.filter(({ event }) => event === "fire.anchor")).toHaveLength(1);
+    const anchor = env.anchor();
+    expect(anchor).toBeGreaterThanOrEqual(window.start);
+    expect(anchor + 10).toBeLessThanOrEqual(window.end);
+    for (const job of ["job-a", "job-b"]) expect(startsIn(env.server, job, window), job).toBeLessThanOrEqual(15);
+    expect(run.brake.count(key, window)).toBe(env.server.filter((entry) => entry.at >= window.start && entry.at < window.end).length);
+  });
+
+  test("später Beitritt übernimmt Z und A unverändert (auch mit abweichender Schätzung innerhalb von ε)", () => {
+    const clock = new JumpClock(900, 0);
+    const events: string[] = [];
+    const register = new OpeningRegister(clock, { log: (event) => events.push(event) });
+    const key = openingKey(exactInstant(1020), "a");
+    register.open(key, 1000);
+    const anchor = register.fix(key, 1000.2);
+    register.open(key, 1001);
+    expect(register.window(key)).toEqual({ start: 997, end: 1013 });
+    expect(register.fix(key, 1001.3)).toBe(anchor);
+    expect(events).toContain("fire.anchor-kept");
+    expect(events).not.toContain("opening.window-widened");
+  });
+});
+
+describe("LB-51 Z3 (F2): opens:-Auftrag, Seite schon offen ohne Countdown", () => {
+  const openGroups = (id: number, lv: string, action: ButtonAction = "register"): Groups =>
+    ({ kind: "GROUPS", snapshotId: id, opensAt: null, alert: null, rowsByLv: { [lv]: { lv, free: 3, button: rowControl(action) } } });
+  function openPage(env: ReturnType<typeof environment>, lv: string, firstLoadTakes: number): PageAdapter {
+    let loads = 0;
+    return {
+      loadAndScan: async (url, admit) => viaAdmission(admit, () => {
+        env.server.push({ job: "job-a", at: env.clock.time, kind: "load", url });
+        env.clock.advance(loads++ === 0 ? firstLoadTakes : 0.03);
+        return { ok: true, value: openGroups(loads, lv) } as Result<PageSnapshot>;
+      }),
+      scan: async () => ({ ok: true, value: openGroups(loads, lv) }),
+      clickAndWait: (_target, admit) => viaAdmission(admit, () => {
+        env.server.push({ job: "job-a", at: env.clock.time, kind: "click", url: "" });
+        return { ok: true, value: { ...openGroups(100, lv, "unregister"), alert: "Testanmeldung erfolgreich." } } as Result<PageSnapshot>;
+      }, "click"),
+    };
+  }
+  const deps = (env: ReturnType<typeof environment>, page: PageAdapter) =>
+    ({ clock: env.clock, page, session: env.session, clockService: cachedClock(env), sink: env.sink, logger: env.logger });
+
+  test("jetzt in Z → Feuern unter opens:, nur ein Schlüssel; Anker = max(Schätzung, jetzt) in Z", async () => {
+    const env = environment();
+    env.clock.time = opensAt - 3.2; // erster Load startet vor Z.start, die Seite kommt in Z zurück
+    const report = await runJob(specOf("job-a", "9001"), deps(env, openPage(env, "9001", 0.5)));
+    expect(report.phases).toContain("FIRING");
+    expect(report.state.phase).toBe("REGISTERED");
+    const keys = new Set(env.events.filter(({ event }) => event === "fire.anchor" || event === "opening.window").map(({ fields }) => fields.key));
+    expect([...keys]).toEqual([`opens:${opensAt}`]);
+    // Die Messung beim Feuern verbraucht auf der springenden Uhr Zeit: A = max(Schätzung, jetzt), in Z.
+    const window = { start: opensAt - engineConfig.openingUncertainty, end: opensAt + engineConfig.openingUncertainty + 10 };
+    expect(env.anchor()).toBeGreaterThanOrEqual(opensAt);
+    expect(env.anchor()).toBeLessThan(window.end);
+    expect(env.server.filter((entry) => entry.at >= window.start && entry.at < window.end).length).toBeLessThanOrEqual(15);
+  });
+
+  test("Seite erst nach Z offen zurück → NEEDS_ATTENTION (laut und anhalten), kein weiterer Load", async () => {
+    const env = environment();
+    env.clock.time = opensAt - 3.2;
+    const report = await runJob(specOf("job-a", "9001"), deps(env, openPage(env, "9001", 20)));
+    expect(report.state.phase).toBe("NEEDS_ATTENTION");
+    expect(report.state.attention).toMatchObject({ reason: "opening-changed", details: "opening-passed" });
+    expect(env.server).toHaveLength(1);
+    expect(env.codes("job-a")).toContain("job.missed");
+  });
+
+  test("Auftrag beginnt erst hinter Z → kein Load, laut angehalten", async () => {
+    const env = environment();
+    env.clock.time = opensAt + 30;
+    const report = await runJob(specOf("job-a", "9001"), deps(env, openPage(env, "9001", 0.5)));
+    expect(env.server).toHaveLength(0);
+    expect(report.phases).not.toContain("FIRING");
+    expect(env.codes("job-a")).toContain("job.missed");
+  });
+});
+
+describe("LB-51 Z4 (F3): Session-Epoche", () => {
+  test("Ablauf, während der Fire-Load vor goto wartet → session-changed, kein Request mit der alten URL, neue URL danach", async () => {
+    const env = environment();
+    let expiredAt = Number.NaN;
+    let oldBase = "";
+    const page = env.page("job-a", "9001", async () => {
+      if (Number.isNaN(expiredAt) && env.clock.time >= opensAt - 1) {
+        oldBase = env.session.current.baseUrl ?? "";
+        expiredAt = env.clock.time;
+        env.session.reportExpired();
+      }
+    });
+    const report = await runJob(specOf("job-a", "9001"), {
+      clock: env.clock, page, session: env.session, clockService: cachedClock(env), sink: env.sink, logger: env.logger,
+    });
+    expect(oldBase).not.toBe("");
+    expect(env.server.filter((entry) => entry.at >= expiredAt && entry.url.startsWith(oldBase))).toHaveLength(0);
+    expect(env.server.some((entry) => entry.at >= expiredAt)).toBe(true);
+    // Abgelehnt am Navigationspunkt (laut), danach Erholung mit neuem Login (AC-11, laut) und neue URL.
+    expect(env.events.map(({ event }) => event)).toContain("gate.session-changed");
+    expect(env.codes("job-a")).toContain("job.attention.login");
+    expect(report.phases).toContain("RECOVERING");
+  });
+
+  test("während LOGGING_IN: alte Epoche wird abgelehnt, auch nach dem neuen Login", async () => {
+    const clock = new JumpClock(1000, 0);
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let logins = 0;
+    const port: SessionPort = {
+      check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+      silentLogin: async () => {
+        logins += 1;
+        if (logins === 2) await pending;
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${logins}/`, since: clock.now() } };
+      },
+    };
+    const session = new SessionManager(port, { report: () => undefined });
+    expect((await session.ensure("job-a")).ok).toBe(true);
+    const old = session.epoch;
+    expect(session.isCurrent(old)).toBe(true);
+    session.reportExpired(old);
+    const renewing = session.ensure("job-a");
+    expect(session.current.phase).toBe("LOGGING_IN");
+    expect(session.isCurrent(old)).toBe(false);
+    const navigations: number[] = [];
+    const tab: PageAdapter = {
+      loadAndScan: (_url, admit) => viaAdmission(admit, () => { navigations.push(clock.time); return { ok: true, value: locked(1, "9001") }; }),
+      scan: async () => ({ ok: true, value: locked(1, "9001") }),
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+    };
+    const { gate } = boundGate(tab, clock, { fireAt: 1000, session });
+    expect(await gate.load({ url: `${site}/kdcs/i/s1/DLVO`, epoch: old }, "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-changed" } });
+    release();
+    expect((await renewing).ok).toBe(true);
+    expect(await gate.load({ url: `${site}/kdcs/i/s1/DLVO`, epoch: old }, "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-changed" } });
+    expect((await gate.load({ url: `${site}/kdcs/i/s2/DLVO`, epoch: session.epoch }, "fire")).ok).toBe(true);
+    expect(navigations).toHaveLength(1);
+  });
+});
+
+describe("LB-51 Z5: Z wird erweitert, nie verkleinert; Invariante zu ε", () => {
+  test("Uhrsprung > ε erweitert Z laut, kleinere Schätzung verkleinert nie; Anker außerhalb erweitert ebenfalls", () => {
+    const clock = new JumpClock(900, 0);
+    const events: string[] = [];
+    const register = new OpeningRegister(clock, { log: (event) => events.push(event) });
+    const key = openingKey(exactInstant(1020), "a");
+    register.open(key, 1000);
+    // Innerhalb von Z deckt ε die Abweichung: Z bleibt, keine Warnung.
+    register.refine(key, 1002);
+    expect(register.window(key)).toEqual({ start: 997, end: 1013 });
+    expect(events).not.toContain("opening.window-widened");
+    // Außerhalb von Z (Sprung > ε): Hülle, laut.
+    register.refine(key, 1015);
+    expect(register.window(key)).toEqual({ start: 997, end: 1028 });
+    expect(events).toContain("opening.window-widened");
+    register.refine(key, 1000);
+    expect(register.window(key)).toEqual({ start: 997, end: 1028 });
+    // Ein Anker, dessen [A, A + 10 s) über Z hinausgeht, erweitert ebenfalls.
+    register.fix(key, 1020);
+    expect(register.window(key)).toEqual({ start: 997, end: 1030 });
+  });
+
+  test("Invariante: Standard erfüllt, ε unter Uhrfehler + Vorlauf + Spin schlägt fehl", () => {
+    expect(openingUncertaintyProblems()).toEqual([]);
+    expect(engineConfig.openingUncertainty).toBe(3);
+    expect(openingUncertaintyProblems({ openingUncertainty: 2, openingSendLead: 1 })).toHaveLength(1);
+    expect(openingUncertaintyProblems({ openingUncertainty: 3, openingSendLead: 1 }, { maxWebUncertainty: 1, localUncertainty: 0.5, safetyMargin: 0.02, spinLead: 0.04 })).toHaveLength(1);
+    expect(openingUncertaintyProblems({ openingUncertainty: 3, openingSendLead: -1 })).toHaveLength(1);
+  });
+});
+
+describe("LB-51 Z6: Anker ohne Messung bis Z.start", () => {
+  test("Register: ab Z.start Schätzung als Anker mit Warnung; eine spätere Messung ändert A nicht", () => {
+    const clock = new JumpClock(990, 0);
+    const events: string[] = [];
+    const register = new OpeningRegister(clock, { log: (event) => events.push(event) });
+    const key = openingKey(exactInstant(1020), "a");
+    register.open(key, 1000);
+    expect(register.anchor(key)).toBeNull();
+    clock.time = 997;
+    expect(register.anchor(key)?.start).toBe(1000);
+    expect(events).toContain("opening.anchor-estimated");
+    register.refine(key, 1001);
+    expect(register.fix(key, 1001.4).start).toBe(1000);
+    expect(events).toContain("opening.estimate-after-anchor");
+  });
+
+  test("Ablauf: FINAL_SYNC-Messung kommt erst nach Z.start zurück → Anker = Schätzung, Warnung, Server ≤ 15 in Z", async () => {
+    const env = environment();
+    const clockService = cachedClock(env, () => {
+      // Zweite Messung (FINAL_SYNC) hängt bis kurz vor der Öffnung, also nach Z.start.
+      if (env.clock.time >= opensAt - 50 && env.clock.time < opensAt) env.clock.time = opensAt - 1;
+    });
+    const report = await runJob(specOf("job-a", "9001"), {
+      clock: env.clock, page: env.page("job-a", "9001"), session: env.session, clockService, sink: env.sink, logger: env.logger,
+    });
+    expect(env.events.map(({ event }) => event)).toContain("opening.anchor-estimated");
+    expect(env.events.filter(({ event }) => event === "fire.anchor")).toHaveLength(1);
+    expect(report.phases).toContain("FIRING");
+    const anchor = env.anchor();
+    const window = env.window();
+    expect(anchor).toBeGreaterThanOrEqual(window.start);
+    expect(anchor + 10).toBeLessThanOrEqual(window.end);
+    expect(startsIn(env.server, "job-a", window)).toBeLessThanOrEqual(15);
+    expect(startsIn(env.server, "job-a", { start: anchor, end: anchor + 10 })).toBeLessThanOrEqual(15);
+  });
+});
+
+describe("LB-51 Z8 (F5): Frist verstreicht zwischen Prüfung und Zulassung des Klicks", () => {
+  test("kein Klick gezählt, kein unklarer Ausgang", async () => {
+    const clock = new JumpClock(1000, 0);
+    const openRow: Groups = { kind: "GROUPS", snapshotId: 1, opensAt: null, alert: null, rowsByLv: { "9001": { lv: "9001", free: 3, button: rowControl("register") } } };
+    const clicks: number[] = [];
+    let loads = 0;
+    const page: PageAdapter = {
+      loadAndScan: (_url, admit) => viaAdmission(admit, () => {
+        loads += 1;
+        clock.time = 1119.9; // der Load endet kurz vor der Frist
+        return { ok: true, value: { ...openRow, snapshotId: loads } };
+      }),
+      scan: async () => ({ ok: true, value: openRow }),
+      clickAndWait: async (_target, admit) => {
+        clock.time = 1120.3; // Tab-Bereitstellung bis hinter die Feuerfrist
+        return viaAdmission(admit, () => { clicks.push(clock.time); return { ok: true, value: openRow }; }, "click");
+      },
+    };
+    const { gate } = boundGate(page, clock, { fireAt: 1000 });
+    const events: string[] = [];
+    const report = await runFireLoop({ target: { url: "u", epoch: 0 }, groups: ["9001"], fireAt: 1000, waitlist: "firstChoice" }, gate, clock, undefined, { log: (event) => events.push(event) });
+    expect(clicks).toHaveLength(0);
+    expect(report.clicks).toBe(0);
+    expect(report.result).not.toMatchObject({ reason: "click-outcome-unknown" });
+    expect(events).not.toContain("gate.click-outcome-unknown");
+    expect(gate.stats.submits).toBe(0);
+  });
+});
+
+describe("LB-51 Z9 (F6): Vorbereitungs-Load mit Timeout nach der Zulassung", () => {
+  test("Keepalive: Adapter-Timeout nach Zulassung ist ein Netzfehler (nicht unterdrückt)", async () => {
+    const env = environment();
+    let loads = 0;
+    const real = env.page("job-a", "9001");
+    const page: PageAdapter = {
+      loadAndScan: async (url, admit) => {
+        loads += 1;
+        if (loads !== 3) return real.loadAndScan(url, admit);
+        const admitted = admit();
+        if (!admitted.ok) return { ok: false, error: admitted.error };
+        admitted.value.start();
+        env.server.push({ job: "job-a", at: env.clock.time, kind: "load", url });
+        return { ok: false, error: { code: "timeout", details: "Timeout 60000ms exceeded" } };
+      },
+      scan: () => real.scan(),
+      clickAndWait: (target, admit) => real.clickAndWait(target, admit),
+    };
+    const report = await runJob(specOf("job-a", "9001"), {
+      clock: env.clock, page, session: env.session, clockService: cachedClock(env), sink: env.sink, logger: env.logger,
+    });
+    expect(env.events.map(({ event }) => event)).not.toContain("job.prep-suppressed");
+    // Netzpfad wie bisher (D-113 „laut, kein Stopp“ folgt mit LB-40b): Problem `network`, kein stilles Weiter.
+    expect(report.state.attention).toMatchObject({ reason: "network", details: "timeout" });
+  });
+});
+
+describe("LB-51 Z10 (F7): synchroner Wurf im stillen Login", () => {
+  test("→ FAILED, nicht LOGGING_IN; ein Folgeauftrag bekommt einen neuen Login", async () => {
+    let calls = 0;
+    const port: SessionPort = {
+      check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+      silentLogin: (() => {
+        calls += 1;
+        if (calls === 1) throw new Error("synchron");
+        return Promise.resolve({ ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${calls}/`, since: 0 } });
+      }) as SessionPort["silentLogin"],
+    };
+    const session = new SessionManager(port, { report: () => undefined });
+    const first = await session.ensure("job-a");
+    expect(first.ok).toBe(false);
+    expect(session.current.phase).not.toBe("LOGGING_IN");
+    const second = await Promise.race([
+      session.ensure("job-b"),
+      new Promise<"hängt">((resolve) => setTimeout(() => resolve("hängt"), 1000)),
+    ]);
+    expect(second).toMatchObject({ ok: true });
+    expect(calls).toBe(2);
+  });
+});
+
+describe("LB-51 Z11: alte Fensterpfade entfernt", () => {
+  test("RequestGate hat weder setWindow noch bind noch openWindow", () => {
+    for (const name of ["setWindow", "bind", "openWindow"]) expect(name in RequestGate.prototype, name).toBe(false);
+  });
+});
+
+/** Deterministischer Zufall (mulberry32), fester Seed. */
+function random(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("LB-51 Z13: Eigenschaftstest über zufällige Reihenfolgen (fester Seed)", () => {
+  const seed = 51;
+  const runs = 30;
+  test(`${runs} Läufe, Seed ${seed}: kein Engine-Start in Z fehlt in der Historie, je Auftrag ≤ 15 Starts in Z`, async () => {
+    const next = random(seed);
+    for (let run = 0; run < runs; run++) {
+      const env = environment();
+      const jobs = ["job-a", "job-b", "job-c", "job-d"].slice(0, 2 + Math.floor(next() * 3));
+      // Zufällige Tab-Bereitstellung je Load (0–6 s, gelegentlich bis über die Öffnung), Messdauer und Login-Wechsel.
+      const holds = new Map(jobs.map((job) => [job, Array.from({ length: 6 }, () => ({ index: Math.floor(next() * 40), by: next() * 6, toOpening: next() < 0.3 }))]));
+      const measureDelay = next() < 0.5 ? next() * 60 : 0;
+      const expireAt = next() < 0.6 ? opensAt - 60 + next() * 80 : Number.POSITIVE_INFINITY;
+      let expired = false;
+      const clockService = cachedClock(env, () => {
+        if (env.clock.time >= opensAt - 50 && env.clock.time < opensAt) env.clock.advance(measureDelay);
+      });
+      const scheduler = new Scheduler({
+        clock: env.clock, session: env.session, clockService, sink: env.sink, logger: env.logger,
+        createPage: (id) => env.page(id, "9001", async (index) => {
+          for (const hold of holds.get(id) ?? []) {
+            if (hold.index !== index) continue;
+            env.clock.time = hold.toOpening ? Math.max(env.clock.time, opensAt + hold.by - 3) : env.clock.time + hold.by;
+          }
+          if (!expired && env.clock.time >= expireAt) {
+            expired = true;
+            env.session.reportExpired();
+          }
+          await Promise.resolve();
+        }),
+      });
+      for (const job of jobs) expect(scheduler.add(specOf(job, "9001")).ok).toBe(true);
+      const result = scheduler.run();
+      await result.all;
+      const key = openingKey(exactInstant(opensAt), jobs[0] ?? "");
+      const window = result.openings.window(key);
+      if (window === null) throw new Error(`Lauf ${run}: kein Zählfenster`);
+      const inZ = env.server.filter((entry) => entry.at >= window.start && entry.at < window.end);
+      const context = `Lauf ${run} (Aufträge ${jobs.length}, Messung +${measureDelay.toFixed(1)} s, Ablauf ${Number.isFinite(expireAt) ? (expireAt - opensAt).toFixed(1) : "nie"})`;
+      expect(result.brake.count(key, window), context).toBe(inZ.length);
+      for (const job of jobs) expect(startsIn(env.server, job, window), `${context} ${job}`).toBeLessThanOrEqual(15);
+      // Jede Navigation ist auch im Gate gebucht (Server = Summe der Gate-Starts).
+      expect(env.events.filter(({ event }) => event === "gate.navigate"), context).toHaveLength(env.server.length);
+    }
+  }, 120_000);
 });

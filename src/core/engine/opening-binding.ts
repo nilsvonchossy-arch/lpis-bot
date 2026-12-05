@@ -36,8 +36,8 @@ export function countWindowAround(estimate: number): CountWindow {
  * `fireAtFrom`) + safetyMargin; dazu Sendevorlauf (LB-20) und Spin-Vorlauf. Leer heißt erfüllt.
  */
 export function openingUncertaintyProblems(
-  config: Pick<typeof engineConfig, "openingUncertainty" | "openingSendLead"> = engineConfig,
-  clock: Pick<typeof clockConfig, "maxWebUncertainty" | "localUncertainty" | "safetyMargin" | "spinLead"> = clockConfig,
+  config: { readonly openingUncertainty: number; readonly openingSendLead: number } = engineConfig,
+  clock: { readonly maxWebUncertainty: number; readonly localUncertainty: number; readonly safetyMargin: number; readonly spinLead: number } = clockConfig,
 ): string[] {
   const clockError = 2 * Math.max(clock.maxWebUncertainty, clock.localUncertainty) + clock.safetyMargin;
   const required = clockError + config.openingSendLead + clock.spinLead;
@@ -81,7 +81,10 @@ export class OpeningRegister {
     this.logger?.log("opening.window", { key, start: window.start, end: window.end });
   }
 
-  /** Neue Schätzung (Uhrmessung). Vor dem Anker: übernehmen, Z bei Bedarf erweitern; danach nur protokolliert. */
+  /**
+   * Neue Schätzung (Uhrmessung). Vor dem Anker: übernehmen; liegt sie außerhalb von Z (Uhrsprung > ε), wird Z zur Hülle
+   * erweitert (laut). Innerhalb von Z deckt ε die Abweichung ab. Nach dem Anker nur protokolliert.
+   */
   refine(key: OpeningKey, estimate: number): void {
     const entry = this.entries.get(key);
     if (!entry || !Number.isFinite(estimate)) {
@@ -92,7 +95,9 @@ export class OpeningRegister {
       return;
     }
     entry.estimate = estimate;
-    this.widen(key, entry, countWindowAround(estimate));
+    if (estimate < entry.window.start || estimate >= entry.window.end) {
+      this.widen(key, entry, countWindowAround(estimate));
+    }
   }
 
   window(key: OpeningKey): CountWindow | null {

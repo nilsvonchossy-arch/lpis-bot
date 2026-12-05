@@ -35,7 +35,10 @@ export interface JobTimeline {
 }
 
 /** Was der JobRunner von der Uhr braucht; der Scheduler reicht eine geteilte Messung für alle Aufträge durch. */
-export type JobClock = Pick<ClockService, "measure" | "current" | "fireAt" | "waitPrecisely">;
+export type JobClock = Pick<ClockService, "measure" | "current" | "fireAt" | "waitPrecisely"> & {
+  /** Letzte Messung ohne neue (LB-51: erste Schätzung der Öffnung auf der Engine-Uhr); fehlt sie, gilt Offset 0. */
+  readonly latest?: MeasuredSync | null;
+};
 
 export interface JobRunnerDeps {
   readonly clock: Clock;
@@ -158,7 +161,11 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    */
   const openings = deps.openings ?? new OpeningRegister(clock, logger);
   const explicit = spec.opensAt ?? null;
-  const binding = new OpeningBinding(openings, explicit === null ? null : openingKey(explicit, spec.id), explicit ?? undefined);
+  // Erste Schätzung E auf der Engine-Uhr: LPIS-Zeit − letzter bekannter Offset (ohne Messung 0; eine spätere Messung
+  // außerhalb von Z erweitert Z laut).
+  const estimateOf = (lpis: number) => lpis - (clockService.latest?.offset ?? 0);
+  const binding = new OpeningBinding(openings, explicit === null ? null : openingKey(explicit, spec.id),
+    explicit === null ? undefined : estimateOf(explicit));
 
   // Tab-Absturz beim Laden (AC-29): neuen Tab erzeugen und über das Gate fortsetzen. Ein möglicher Klick beim
   // Absturz zählt und beendet den Lauf unklar (B10). Jede Navigation dieses
@@ -443,7 +450,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     // Bindung einmal festlegen (ohne `opensAt` aus der ersten Seite); mit `opensAt` ist sie schon gesetzt. „Jetzt
     // anmelden“ bindet direkt vor dem ersten Fire-Load (Z um den Anker „jetzt“).
     if (!openNow && opensAt !== null) {
-      binding.settle(openingKey(opensAt, spec.id), opensAt);
+      binding.settle(openingKey(opensAt, spec.id), estimateOf(opensAt));
     }
     // OR-N3 §1.1: `opens:`-Auftrag, die Seite ist schon offen. In Z: feuern unter demselben Schlüssel (der Anker steht ab
     // Z.start fest). Hinter Z: laut anhalten, kein Load mehr. Vor Z: regulär scharf, gefeuert wird am Anker.
@@ -457,9 +464,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     let anchor: OpeningAnchor;
     if (passed) {
       if (step({ type: "arm", conflicts })) {
+        // Laut und anhalten (OR-N3 §1.8): NEEDS_ATTENTION mit Alarm; der Hinweis auf „Jetzt anmelden“ folgt als Info.
         logger?.log("job.opening-passed", { at: "page-open" });
-        notify("alarm", "job.missed");
         step({ type: "problem", reason: "opening-changed", details: "opening-passed" });
+        notify("info", "job.missed");
       }
       return;
     }
