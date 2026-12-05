@@ -1190,7 +1190,7 @@ describe("PR-35 G-2/G-3 (LB-40c-A-N4-G): Messfrist ab FINAL_SYNC, Rückfallart i
       waitPrecisely: (deadline: number) => inner.waitPrecisely(deadline),
     };
     // Session älter als TTL − Marge → Erneuerung bei FINAL_SYNC (D-048).
-    const report = await run(env, { clockService, timeline: { ...timeline, sessionTtl: engineConfig.sessionRenewMargin + 1 } });
+    const report = await run(env, { clockService, timeline: { ...timeline, earlyRenewLead: 0, sessionTtl: engineConfig.sessionRenewMargin + 1 } });
     expect(env.events).toContain("job.session-renew");
     // LB-40c-A-N5: Auch die erste Messung (ARMED) hat jetzt eine Frist (Z.start); hier zählt die Messung in FINAL_SYNC.
     const finalSync = calls.filter(({ now }) => now >= opensAt - timeline.finalSyncBefore);
@@ -1263,7 +1263,7 @@ describe("LB-40c-A-N5 (OR-GP18 §5): Frist als Wert im Runner", () => {
       loadsAtWake = env.urls.length;
       return opensAt + engineConfig.giveUpAfter + engineConfig.openingUncertainty + 60;
     });
-    const report = await run(env, { clock, timeline: { ...timeline, sessionTtl: engineConfig.sessionRenewMargin + 1 } });
+    const report = await run(env, { clock, timeline: { ...timeline, earlyRenewLead: 0, sessionTtl: engineConfig.sessionRenewMargin + 1 } });
     expect(loginsAtWake).toBe(1);
     expect(env.logins()).toBe(loginsAtWake);
     expect(env.urls.length).toBe(loadsAtWake);
@@ -1529,4 +1529,75 @@ test("LB-CLK1-N1 F3: Sofortpfad übergibt eine endliche Messfrist und meldet den
   expect(env.codes()).toContain("job.clock-measure-truncated");
   expect(report.fire?.clockWarnings).toContain("local-fallback");
   expect(report.state).toMatchObject({ phase: "REGISTERED", immediate: true });
+});
+
+test("LB-TTL1: übergroße Timeline-TTL wird im Lauf gekappt und gemeldet", async () => {
+  const env = setup({ load: () => ({ ok: false, error: { code: "io" } }) });
+  const fields: Readonly<Record<string, unknown>>[] = [];
+  await run(env, {
+    timeline: { ...timeline, sessionTtl: 1801 },
+    logger: { log: (event, data) => { if (event === "job.session-ttl-capped" && data) fields.push(data); } },
+  });
+  expect(fields).toEqual([{ job: spec.id, requested: 1801, ttl: 1800 }]);
+  expect(env.codes()).toContain("job.session-ttl-capped");
+});
+
+describe("LB-TTL1: frühzeitige absolute Session-Erneuerung", () => {
+  function oldSession(failEarly: boolean) {
+    const logins: number[] = [];
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt, "Testanmeldung erfolgreich.") }),
+      login: (index) => {
+        logins.push(env.clock.time);
+        if (failEarly && index === 2) return { ok: false, error: { code: "io" } };
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`,
+          since: index === 1 ? opensAt - 1640 : env.clock.now() } };
+      },
+    });
+    return { env, logins };
+  }
+
+  test("LB-TTL1: prüft das Alter am Ende des Feuerfensters und erneuert bei T−300 s", async () => {
+    const { env, logins } = oldSession(false);
+    const report = await run(env, {}, { ...spec, opensAt: exactInstant(opensAt) });
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(logins).toHaveLength(2);
+    expect(logins[1]).toBeCloseTo(opensAt - 300, 0);
+    expect(env.events).not.toContain("job.session-renew");
+    expect(env.urls.at(-1)).toContain("/s2/");
+  });
+
+  test("LB-TTL1: früher Fehler wird gemeldet und der Rückfall versucht erst in FINAL_SYNC erneut", async () => {
+    const { env, logins } = oldSession(true);
+    const report = await run(env, {}, { ...spec, opensAt: exactInstant(opensAt) });
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(logins).toHaveLength(3);
+    expect(logins[1]).toBeCloseTo(opensAt - 300, 0);
+    expect(logins[2]).toBeCloseTo(opensAt - timeline.finalSyncBefore, 0);
+    expect(env.codes()).toContain("job.early-session-renewal-failed");
+  });
+
+  test("LB-TTL1: ein erfolgreicher Keepalive nach 20 Minuten verschiebt das Ablaufende nicht", async () => {
+    const since = opensAt - 1390;
+    const ages: number[] = [];
+    const expiries: Array<number | null | undefined> = [];
+    const env = setup({
+      load: (index, _url, now) => {
+        if (now >= since + 1200 && now < opensAt - timeline.finalSyncBefore) {
+          ages.push(now - since);
+          expiries.push(env.session.absoluteExpiry?.(1800));
+        }
+        return { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) };
+      },
+      login: () => ({ ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s1/`, since } }),
+      click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt, "Testanmeldung erfolgreich.") }),
+    });
+    const report = await run(env, {}, { ...spec, opensAt: exactInstant(opensAt) });
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(ages.length).toBeGreaterThan(0);
+    expect(expiries).toEqual(ages.map(() => since + 1800));
+    expect(env.session.absoluteExpiry?.(1800)).toBe(since + 1800);
+    expect(env.logins()).toBe(1);
+  });
 });

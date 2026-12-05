@@ -20,6 +20,8 @@ const notify = {
   "job.network-alarm": "LPIS ist wiederholt nicht erreichbar. Der Auftrag bleibt scharf; bitte das Netzwerk prüfen.",
   "job.started-too-late": "Der Auftrag wurde zu kurz vor der Öffnung gestartet und lädt nicht mehr. Ab der Öffnung kannst du ‚Jetzt anmelden‘ wählen.",
   "job.unclear-start": "Platzhirsch kann nicht sicher sagen, ob eine Seite geladen wurde. Der Auftrag ist angehalten; bitte in LPIS nachsehen.",
+  "job.session-ttl-capped": "Die konfigurierte Session-Dauer ist ungültig. Platzhirsch verwendet eine Dauer von höchstens 30 Minuten.",
+  "job.early-session-renewal-failed": "Die frühe WU-Anmeldung war nicht erfolgreich. Platzhirsch prüft die Anmeldung vor der Öffnung erneut.",
   "job.clock-measure-truncated": "Die Uhrmessung konnte nicht rechtzeitig abgeschlossen werden. Platzhirsch verwendet verfügbare Messwerte oder die PC-Uhr. Die Auslösung kann ungenauer sein.",
   "job.opening-full": `Für diese Öffnung laufen schon ${perOpening} Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.`,
   "opening.window-widened": "Die Uhrmessung hat sich verschoben. Platzhirsch zählt die Seitenaufrufe um die Öffnung vorsichtshalber über ein längeres Fenster.",

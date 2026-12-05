@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
-import type { EngineNotice, Result, SessionPort, SessionStatus } from "../../src/core/ports.js";
+import { deadlineAt, type Deadline, type EngineNotice, type Result, type SessionPort, type SessionStatus } from "../../src/core/ports.js";
 import type { SessionState } from "../../src/core/engine/session-machine.js";
 import { OPEN, ANY_TIME } from "../gemeinsam/frist.js";
 
@@ -128,5 +128,82 @@ describe("LB-40c-A H4 (PR-24): zweite Netze einzeln geprüft", () => {
       (manager as unknown as { state: SessionState }).state = { ...manager.current, phase };
       expect(manager.isCurrent(epoch), phase).toBe(false);
     }
+  });
+});
+
+describe("LB-TTL1: vorgezogener Login ist sessionweit", () => {
+  const renewal = (clock: { now(): number }, jobId: string, cutoff = 1100) => ({
+    jobId, opening: 1300, neededUntil: 1423, deadline: deadlineAt(cutoff, "session-renewal"), clock, ttl: 500, margin: 60,
+  });
+
+  test("zwei Beitritte teilen einen Portaufruf und behalten je ihre Frist", async () => {
+    let now = 1000;
+    const clock = { now: () => now };
+    const seen: Deadline[] = [];
+    let release!: () => void;
+    const manager = new SessionManager({
+      check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+      async silentLogin(deadline) {
+        seen.push(deadline);
+        if (seen.length === 1) return loggedIn("https://lpis.fake.test/kdcs/i/old/")();
+        await new Promise<void>((resolve) => { release = resolve; });
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: "https://lpis.fake.test/kdcs/i/new/", since: now } };
+      },
+    });
+    await manager.ensure("initial", OPEN, clock);
+    // Optionale Auswertung erlaubt dieselbe gezielte Gegenprobe vor Einführung des Erneuerungseinstiegs.
+    const later = manager.renewEarly?.(renewal(clock, "later"));
+    const short = manager.renewEarly?.(renewal(clock, "short", 1010));
+    await Promise.resolve();
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual(deadlineAt(1100, "session-renewal"));
+    now = 1011;
+    release();
+    expect(await short).toMatchObject({ ok: false, error: { code: "timeout" } });
+    expect(await later).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/new/" });
+    expect(seen).toHaveLength(2);
+  });
+
+  test("ein zwischen ensure und Port erreichtes FINAL_SYNC-Fenster blockiert den frühen Start", async () => {
+    let now = 1000;
+    const clock = { now: () => now };
+    const p = port([loggedIn("https://lpis.fake.test/kdcs/i/old/"), loggedIn("https://lpis.fake.test/kdcs/i/new/")]);
+    const manager = new SessionManager(p);
+    await manager.ensure("initial", OPEN, clock);
+    const pending = manager.renewEarly?.(renewal(clock, "early"));
+    const release = manager.protectRenewalFrom?.(1000);
+    expect(await pending).toMatchObject({ ok: false });
+    expect(p.calls()).toBe(1);
+    release?.();
+    now = 1001;
+    expect(await manager.ensure("final", OPEN, clock)).toMatchObject({ ok: true });
+    expect(p.calls()).toBe(2);
+  });
+
+  test("eine verspätete Antwort des Login-Ports wird als Erneuerungsfehler verworfen", async () => {
+    let now = 1000;
+    const clock = { now: () => now };
+    const p = port([
+      loggedIn("https://lpis.fake.test/kdcs/i/old/"),
+      async () => {
+        now = 1101;
+        return loggedIn("https://lpis.fake.test/kdcs/i/new/")();
+      },
+    ]);
+    const manager = new SessionManager(p);
+    await manager.ensure("initial", OPEN, clock);
+    expect(await manager.renewEarly?.(renewal(clock, "early"))).toMatchObject({ ok: false, error: { code: "timeout" } });
+    expect(manager.current.phase).toBe("LOGGED_OUT");
+  });
+
+  test("eine erneute Landung unter derselben Session-Wurzel bestätigt keine Erneuerung", async () => {
+    const clock = { now: () => 1000 };
+    const p = port([loggedIn("https://lpis.fake.test/kdcs/i/old/")]);
+    const manager = new SessionManager(p);
+    await manager.ensure("initial", OPEN, clock);
+    expect(await manager.renewEarly?.(renewal(clock, "early"))).toMatchObject({
+      ok: false, error: { details: "session-not-renewed" },
+    });
+    expect(p.calls()).toBe(2);
   });
 });

@@ -29,7 +29,7 @@ export interface Clock {
  * keine Frist bekannt (z. B. Auftrag ohne Öffnung vor der ersten Seite); das ist eine ausdrückliche Angabe.
  */
 /** `click-outcome` (OR-N5, D-215): Warten auf die Antwort eines ausgelösten Klicks, Klickstart + navTimeout. */
-export type DeadlineReason = "fire-deadline" | "final-sync" | "measure" | "caller" | "click-outcome";
+export type DeadlineReason = "fire-deadline" | "final-sync" | "measure" | "caller" | "click-outcome" | "session-renewal";
 
 export interface Deadline {
   readonly at: number;

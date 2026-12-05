@@ -1,5 +1,6 @@
+import { maxSessionTtl } from "../config.js";
 import { describeError } from "./describe-error.js";
-import { expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PortError, type Result, type SessionPort } from "../ports.js";
+import { deadlineAt, earlier, expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PortError, type Result, type SessionPort, type SessionStatus } from "../ports.js";
 import { safeLogger } from "./safe-logger.js";
 import {
   initialSessionState, transitionSession, type SessionEffect, type SessionEvent, type SessionState,
@@ -21,6 +22,11 @@ export class SessionManager {
   private state: SessionState = initialSessionState;
   private readonly waiters = new Map<string, LoginWaiter[]>();
   private epochCount = 0;
+  private readonly renewalBarriers = new Map<symbol, number>();
+  private readonly renewedOpenings = new Map<number, number>();
+  private renewingEpoch: number | null = null;
+  private renewalStart: { readonly deadline: Deadline; readonly previous: string } | null = null;
+
 
   /** Nie werfend (LB-40b-N3, N6): ein Logger-Fehler unterbricht keinen Login und keine Wartenden. */
   private readonly logger: Logger | undefined;
@@ -53,6 +59,66 @@ export class SessionManager {
   /** Session-Pfad und Epoche als zusammengehöriger Stand (N2): beides im selben Augenblick gelesen. */
   snapshot(): { readonly baseUrl: string | null; readonly epoch: number } {
     return { baseUrl: this.state.phase === "LOGGED_IN" ? this.state.baseUrl : null, epoch: this.epochCount };
+  }
+
+  /** Absoluter Ablauf ab bestätigtem Login. Erfolgreiches Lesen verändert ihn nicht (D-235). */
+  absoluteExpiry(ttl: number): number | null {
+    return this.state.phase === "LOGGED_IN" && this.state.since !== null ? this.state.since + Math.min(ttl, maxSessionTtl) : null;
+  }
+
+  /** Schützt die Session ab dem geplanten FINAL_SYNC bzw. während einer Sofortanmeldung. */
+  protectRenewalFrom(at: number): () => void {
+    const token = Symbol();
+    this.renewalBarriers.set(token, at);
+    return () => { this.renewalBarriers.delete(token); };
+  }
+
+  private renewalLimit(deadline: Deadline): Deadline {
+    return earlier(deadline, deadlineAt(Math.min(...this.renewalBarriers.values()), "session-renewal"));
+  }
+
+  /**
+   * D-235: Pro Öffnung höchstens ein vorgezogener Erneuerungsversuch. Gleichzeitige Aufträge treten über ensure mit
+   * eigener Frist bei. `null` heißt: noch ausreichend gültig, geschützt oder bereits erfolgreich erneuert.
+   */
+  async renewEarly(input: {
+    jobId: string; opening: number; neededUntil: number; ttl: number; margin: number;
+    deadline: Deadline; clock: Pick<Clock, "now">;
+  }): Promise<Result<string> | null> {
+    const { jobId, opening, neededUntil, ttl, margin, deadline, clock } = input;
+    const now = clock.now();
+    const limit = this.renewalLimit(deadlineAt(deadline.at, "session-renewal"));
+    const expiry = this.absoluteExpiry(ttl);
+    if (expiry !== null && neededUntil < expiry - margin) return null;
+    if (expired(limit, now)) {
+      this.logger?.log("session.early-renewal-deferred", { job: jobId, deadline: limit.at });
+      return null;
+    }
+
+    for (const [key, until] of this.renewedOpenings) {
+      if (now > until) this.renewedOpenings.delete(key);
+    }
+    if (this.renewingEpoch === this.epoch && expiry === null) {
+      if (this.state.phase === "LOGGED_OUT") {
+        return { ok: false, error: { code: "unavailable", details: "early-renewal-failed" } };
+      }
+      this.renewedOpenings.set(opening, neededUntil);
+      return this.ensure(jobId, limit, clock);
+    }
+    const previous = this.state.baseUrl;
+    if (expiry === null || previous === null || this.renewedOpenings.has(opening)) return null;
+
+    this.renewedOpenings.set(opening, neededUntil);
+    const renewal = { deadline: limit, previous };
+    this.renewalStart = renewal;
+    this.reportExpired(this.epoch);
+    this.renewingEpoch = this.epoch;
+    this.logger?.log("session.early-renewal", { job: jobId, deadline: limit.at });
+    try {
+      return await this.ensure(jobId, limit, clock);
+    } finally {
+      if (this.renewalStart === renewal) this.renewalStart = null;
+    }
   }
 
   /**
@@ -198,8 +264,11 @@ export class SessionManager {
 
   private async silentLogin(): Promise<void> {
     // F7 (OR-N3 §1.7): auch ein synchroner Wurf läuft wie eine abgelehnte Promise über `loginResult: FAILED`.
+    let renewal = this.renewalStart;
     const outcome = await Promise.resolve().then(() => {
       // F1: Die Teilnehmer können seit ensure abgelaufen sein. Nur ein noch gültiger Auftrag darf den Port starten.
+      renewal = this.renewalStart;
+      this.renewalStart = null;
       if (this.state.phase !== "LOGGING_IN") {
         return null;
       }
@@ -207,7 +276,14 @@ export class SessionManager {
         .sort((left, right) => right.notAfter.at - left.notAfter.at);
       const active = participants.find(({ notAfter, clock }) => !expired(notAfter, clock.now()));
       if (active) {
-        return this.port.silentLogin(active.notAfter, active.clock);
+        const limit = renewal === null ? active.notAfter : this.renewalLimit(deadlineAt(Math.min(renewal.deadline.at, active.notAfter.at), "session-renewal"));
+        if (!expired(limit, active.clock.now())) {
+          const pending = this.port.silentLogin(limit, active.clock);
+          if (renewal === null) return pending;
+          return pending.then((result): Result<SessionStatus> => expired(limit, active.clock.now())
+            ? { ok: false, error: { code: "timeout", details: "early-renewal-deadline" } }
+            : result);
+        }
       }
       this.waiters.clear();
       this.apply({ type: "loginSkipped" });
@@ -219,7 +295,7 @@ export class SessionManager {
     if (outcome === null) {
       return;
     }
-    if (outcome.ok && outcome.value.kind === "LOGGED_IN") {
+    if (outcome.ok && outcome.value.kind === "LOGGED_IN" && outcome.value.baseUrl !== renewal?.previous) {
       this.apply({ type: "loginResult", result: { kind: "LOGGED_IN", baseUrl: outcome.value.baseUrl, since: outcome.value.since } });
       return;
     }
@@ -229,7 +305,9 @@ export class SessionManager {
     }
     const waiting = [...this.state.waiting];
     this.apply({ type: "loginResult", result: { kind: "FAILED" } });
-    const error: PortError = outcome.ok ? { code: "unavailable", details: outcome.value.kind } : outcome.error;
+    const error: PortError = outcome.ok
+      ? { code: "unavailable", details: outcome.value.kind === "LOGGED_IN" ? "session-not-renewed" : outcome.value.kind }
+      : outcome.error;
     for (const job of waiting) {
       this.settle(job, { ok: false, error });
     }

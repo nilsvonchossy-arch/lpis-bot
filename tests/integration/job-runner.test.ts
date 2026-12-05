@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { engineConfig } from "../../src/core/config.js";
 import { loadScenario, type MatrixScenario } from "../../fakelpis/scenario.js";
 import { runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
@@ -132,23 +133,25 @@ describe("JobRunner gegen den Fake-LPIS (Fake-Uhr, Speicherstreams)", () => {
   });
 
   test("D-048: kurze absolute TTL → Erneuerung schon bei FINAL_SYNC, POST ≤ +60 ms; ohne Prüfung käme die Erholung erst in FIRING", async () => {
-    const outcome = async (sessionTtl: number) => {
+    const outcome = async (renewalCheckUsesActualTtl: boolean) => {
       const h = engineHarness(scenario("S14", { opensInSec: 400, session: { ttlSec: 150, mode: "silent", expiry: "absolute" } }));
       const report = await runJob(spec, {
         clock: h.clock, page: h.page, session: h.session, clockService: h.clockService, sink: h.sink, logger: h.logger,
-        timeline: { preflightBefore: 600, keepaliveEvery: 120, finalSyncBefore: 45, sessionTtl },
+        // Frühe Erneuerung in diesem D-048-Test aus. Im Kontrolllauf läuft der Fake absichtlich früher als erwartet ab.
+        timeline: { preflightBefore: 600, keepaliveEvery: 120, finalSyncBefore: 45,
+          earlyRenewLead: 0, sessionTtl: renewalCheckUsesActualTtl ? 150 : engineConfig.sessionTtl },
       });
       const post = posts(h)[0]?.relativeToOpeningMs ?? Number.NaN;
       return { report, post, events: h.events, h };
     };
-    const checked = await outcome(150);
+    const checked = await outcome(true);
     expect(checked.report.state.phase).toBe("REGISTERED");
     expect(checked.events).toContain("job.session-renew");
     expect(checked.post).toBeLessThanOrEqual(60);
     expect(checked.report.phases.slice(checked.report.phases.indexOf("FIRING"))).toEqual(["FIRING", "REGISTERED"]);
     expectGentle(checked.h);
     // Kontrolle: Mit einer TTL-Annahme, die nie greift, läuft die Session nach dem FINAL_SYNC-Reload ab.
-    const unchecked = await outcome(100_000);
+    const unchecked = await outcome(false);
     expect(unchecked.events).not.toContain("job.session-renew");
     expect(unchecked.report.phases.slice(unchecked.report.phases.indexOf("FIRING"))).toEqual(["FIRING", "NEEDS_ATTENTION", "RECOVERING", "FIRING", "REGISTERED"]);
     expect(unchecked.post).toBeGreaterThan(60);

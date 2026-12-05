@@ -17,7 +17,7 @@ test("alle notify-Codes haben einen Text", () => {
     ...attentionReasons.map(attentionCode),
     // LB-40c-A: Netz-Hinweise (D-113/D-173), Öffnungsgrenze (E-031), Öffnungs-Infos und Signaturwarnung.
     "job.network-warning", "job.network-alarm", "job.opening-full", "job.clock-measure-truncated", "opening.window-widened", "opening.anchor-estimated",
-    "job.synthetic-signature-live",
+    "job.synthetic-signature-live", "job.session-ttl-capped", "job.early-session-renewal-failed",
   ]);
   // Alle Codes, die die Automaten über alle Zustände und Ereignisse tatsächlich erzeugen.
   const jobEvents: JobEvent[] = [

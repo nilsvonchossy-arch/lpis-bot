@@ -1,6 +1,6 @@
 import { safeLogger } from "./safe-logger.js";
 import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
-import { engineConfig } from "../config.js";
+import { engineConfig, maxSessionTtl } from "../config.js";
 import type { PageSnapshot } from "../lpis/model.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
 import { deadlineAt, earlier, expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PageAdapter, type PortError, type Result } from "../ports.js";
@@ -35,6 +35,7 @@ export interface JobTimeline {
   readonly finalSyncBefore: number;
   /** Angenommene Session-Lebensdauer (Standard `engineConfig.sessionTtl`), für die Prüfung bei FINAL_SYNC (D-048). */
   readonly sessionTtl?: number;
+  readonly earlyRenewLead?: number;
 }
 
 /** Was der JobRunner von der Uhr braucht; der Scheduler reicht eine geteilte Messung für alle Aufträge durch. */
@@ -221,6 +222,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   let state = initialJobState;
   const phases: JobPhase[] = [];
   let fire: FireReport | null = null;
+  let releaseRenewalBarrier: (() => void) | undefined;
 
   const notify = (level: "info" | "result" | "alarm", code: string) => {
     try {
@@ -229,6 +231,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       logger?.log("job.sink-failed", { error: describeError(error) });
     }
   };
+  const requestedTtl = timeline.sessionTtl ?? engineConfig.sessionTtl;
+  const ttl = Number.isFinite(requestedTtl) && requestedTtl > 0 ? Math.min(requestedTtl, maxSessionTtl) : engineConfig.sessionTtl;
+  if (ttl !== requestedTtl) {
+    logger?.log("job.session-ttl-capped", { job: spec.id, requested: requestedTtl, ttl });
+    notify("info", "job.session-ttl-capped");
+  }
   const step = (event: JobEvent): boolean => {
     const result = transitionJob(state, event);
     if (!result.ok) {
@@ -780,6 +788,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       notify("info", "job.clock-measure-truncated");
     };
     if (openNow || lateOpen) {
+      releaseRenewalBarrier = session.protectRenewalFrom(clock.now());
       // „Jetzt anmelden“ (AC-26) bzw. bekannte Öffnung schon offen (in Z): PREFLIGHT → FIRING sofort.
       if (!step({ type: "fireNow", opensAt: snapshot?.opensAt ?? null, buttonActive: true, conflicts })) {
         return;
@@ -820,13 +829,41 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const holdingSince = clock.now();
       // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle, Wunsch-LV, Öffnungszeit und Netz prüfen (04 §9, N-2).
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
+      releaseRenewalBarrier = session.protectRenewalFrom(finalSyncAt());
+      const renewLead = timeline.earlyRenewLead ?? engineConfig.earlyRenewLead;
+      let renewAt = engineAt(opensAt - renewLead);
+      let earlyRenewalFailed = false;
       // N5: Das Raster folgt dem tatsächlichen letzten Start (auch nach Erholung, verspätetem Keepalive oder Ersatz-Load).
       // D-113 (GP10 F6): Ein reiner Netzfehler stoppt nicht. Erster Fehler Warnung, ab dem zweiten in Folge Alarm; der
       // nächste Versuch kommt mit dem regulären Takt (ab dem letzten Versuch, auch wenn er nicht gebucht wurde, L3).
       const nextKeepalive = () => Math.max(gate.lastStartedAt, lastAttempt) + timeline.keepaliveEvery;
       let keepalives = 0;
-      for (let next = nextKeepalive(); next < finalSyncAt(); next = nextKeepalive()) {
-        await clock.sleepUntil(next);
+      for (;;) {
+        const next = nextKeepalive();
+        const wake = Math.min(next, renewAt);
+        if (wake >= finalSyncAt()) break;
+        await clock.sleepUntil(wake);
+        if (renewAt <= clock.now()) {
+          renewAt = Number.POSITIVE_INFINITY;
+          const until = earlier(notAfter(), deadlineAt(finalSyncAt() - engineConfig.tabReplaceReserve, "session-renewal"));
+          const renewed = await untilStopped(() => session.renewEarly({
+            jobId: spec.id, opening: opensAt, deadline: until, clock: deps.clock,
+            neededUntil: engineAt(opensAt + engineConfig.giveUpAfter + engineConfig.openingUncertainty),
+            ttl, margin: engineConfig.sessionRenewMargin,
+          }));
+          if (renewed?.ok === false) {
+            // Laut und weiter: kein vorgezogener Zweitversuch; FINAL_SYNC übernimmt die Prüfung.
+            logger?.log("job.early-session-renewal-failed", { code: renewed.error.code, deadline: until.at });
+            notify("info", "job.early-session-renewal-failed");
+            earlyRenewalFailed = true;
+            break;
+          }
+          if (renewed?.ok === true) {
+            const fresh = session.snapshot();
+            if (fresh.baseUrl !== null) target = { url: courseUrl(fresh.baseUrl, spec.sppId), epoch: fresh.epoch };
+          }
+          continue;
+        }
         lastAttempt = clock.now();
         // D-115/Z2: Protokoll direkt vor dem Keepalive-Load (nur Keepalive, nicht Preflight, FINAL_SYNC oder Fire).
         keepalives += 1;
@@ -869,7 +906,6 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // D-048: kostenlose Prüfung ohne Request. Ist die Session älter als TTL − Marge (gemessen ab dem Login, also
       // auch für absolute Abläufe sicher), erneuern wir sie jetzt, damit die Erholung nicht erst in FIRING nötig wird.
       const current = session.current;
-      const ttl = timeline.sessionTtl ?? engineConfig.sessionTtl;
       if (current.phase === "LOGGED_IN" && current.since !== null && clock.now() - current.since > ttl - engineConfig.sessionRenewMargin) {
         logger?.log("job.session-renew", { age: clock.now() - current.since, ttl });
         // OR-GP18 F3: Nach der Feuerfrist kein Login-Einstieg; auch die gemeinsame Session wird dann nicht verworfen.
@@ -881,6 +917,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           step({ type: "problem", reason: "login" });
           return;
         }
+      } else if (earlyRenewalFailed && !(await resolve())) {
+        step({ type: "problem", reason: "login" });
+        return;
       }
       // PR-26 I1: Gesamtfrist für die Messung, damit Reload und Feuern rechtzeitig bleiben (D-051: LPIS unter Last).
       const measured = await clockService.measure(measureDeadline);
@@ -1090,6 +1129,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     if (!step({ type: "problem", reason: "exception", details })) {
       notify("alarm", "job.attention.exception");
     }
+  } finally {
+    releaseRenewalBarrier?.();
   }
   return done();
 }

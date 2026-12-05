@@ -15,7 +15,7 @@
  * (P-004: sie stehen in `texte.ts`).
  */
 import { BrowserWindow, session as electronSession, WebContentsView, dialog, type Session, type WebContents } from "electron";
-import type { Logger, Result, SessionPort, SessionStatus } from "../core/ports.js";
+import type { Clock, Deadline, Logger, Result, SessionPort, SessionStatus } from "../core/ports.js";
 import type { SubmitPermitter } from "../shared/submit-permit.js";
 import {
   appSession, canLoadCourseRequest, canLoadLoginRequest, canNavigateLogin, chromeUserAgent, courseSubmitCheck, getSessionRoot,
@@ -295,7 +295,9 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
 
   let hiddenBusy = false;
 
-  function navigateHidden(mode: Mode): Promise<Result<SessionStatus>> {
+  function navigateHidden(mode: Mode, renewal?: { deadline: Deadline; clock: Pick<Clock, "now"> }): Promise<Result<SessionStatus>> {
+    const pastRenewal = () => renewal !== undefined && renewal.clock.now() >= renewal.deadline.at;
+    const timeout = () => err("timeout", "early-renewal-deadline");
     if (hiddenBusy) return Promise.resolve(err("busy", "session-busy"));
     hiddenBusy = true;
     return new Promise<Result<SessionStatus>>((resolve) => {
@@ -322,13 +324,19 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         if (!window.isDestroyed()) window.destroy();
         resolve(result);
       };
-      const total = setTimeout(() => finish(err("timeout", "hidden-timeout"), "timeout"), appSession.hiddenTimeoutMs);
+      const budget = renewal === undefined ? appSession.hiddenTimeoutMs
+        : Math.min(appSession.hiddenTimeoutMs, Math.max(0, (renewal.deadline.at - renewal.clock.now()) * 1000));
+      const total = setTimeout(() => finish(pastRenewal() ? timeout() : err("timeout", "hidden-timeout"), "timeout"), budget);
       // GP23 G2: auch ein vorzeitig geschlossenes verstecktes Fenster räumt sofort auf (Zähler, Bestätigungen, Sperren,
       // `hiddenBusy`); `finish` ist idempotent, das reguläre Zerstören nach `finish` ändert nichts mehr.
       window.on("closed", () => finish(err("unavailable", "window-closed"), "window-closed"));
       loginSteps.set(id, (allowed, url) => {
         clearTimeout(settle);
         if (done) return "stop";
+        if (pastRenewal()) {
+          finish(timeout(), "early-renewal-deadline");
+          return "stop";
+        }
         if (!allowed) {
           // L5: gesperrte Weiterleitung im versteckten Fenster → laut, kein weiterer Schritt.
           stopped.add(id);
@@ -352,6 +360,10 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         finish(err("unavailable", "blocked-redirect"), "blocked-redirect");
       });
       contents.on("did-navigate", (_event: unknown, url: string, status: number) => {
+        if (pastRenewal()) {
+          finish(timeout(), "early-renewal-deadline");
+          return;
+        }
         const root = status === 200 && loginRunning(id) ? loginChainRoot(url) : undefined;
         if (root) landed.add(id);
         // OR-ERK5 Landung: die gebildete Wurzel muss streng gültig sein, sonst laut `session-root-failed`.
@@ -361,13 +373,20 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       contents.on("did-stop-loading", () => {
         clearTimeout(settle);
         // Keine Weiterleitung mehr: Die Seite wartet auf eine Eingabe (Login) → nicht angemeldet.
-        settle = setTimeout(() => finish(ok(notLoggedIn), "settled"), appSession.hiddenSettleMs);
+        settle = setTimeout(() => {
+          if (pastRenewal()) finish(timeout(), "early-renewal-deadline");
+          else finish(ok(notLoggedIn), "settled");
+        }, appSession.hiddenSettleMs);
       });
       contents.on("did-fail-load", (_event: unknown, code: number, _description: string, _url: string, mainFrame: boolean) => {
         // -3 = ERR_ABORTED: eigene Sperre oder Abbruch; das Ergebnis steht dann schon fest.
         if (mainFrame && code !== -3) finish(err("unavailable", "load-failed"), "load-failed");
       });
       contents.on("render-process-gone", () => finish(err("unavailable", "crashed"), "crashed"));
+      if (pastRenewal()) {
+        finish(timeout(), "early-renewal-deadline");
+        return;
+      }
       void contents.loadURL(lpisEntry).catch(() => undefined);
     });
   }
@@ -491,7 +510,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       // die übergebene monotone Engine-Uhr prüfen; ab `notAfter` öffnet kein Fenster und es gibt keine Anfrage.
       silentLogin: (notAfter, clock) => clock.now() >= notAfter.at
         ? Promise.resolve(err("timeout", `too-late:${notAfter.reason}`))
-        : navigateHidden("silent"),
+        : navigateHidden("silent", notAfter.reason === "session-renewal" ? { deadline: notAfter, clock } : undefined),
     },
     permitSubmit,
     revokeSubmit,
