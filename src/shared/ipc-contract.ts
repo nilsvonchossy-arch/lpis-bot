@@ -8,7 +8,7 @@ import { clockWarningLevels, type ClockWarning } from "../core/clock/clock-math.
 import { attentionReasons, jobOutcomes, jobPhases } from "../core/engine/job-machine.js";
 import type { Result } from "../core/ports.js";
 import {
-  appCommandTypes, appEventTypes, type AppCommands, type AppCommandType, type AppEvent,
+  alarmSounds, appCommandTypes, appEventTypes, endReasons, powerCodes, type AppCommands, type AppCommandType, type AppEvent,
 } from "./app-bridge.js";
 
 type Guard<T> = (value: unknown) => value is T;
@@ -110,6 +110,8 @@ const commands = {
   "job.runNow": byId,
   "session.openLogin": empty,
   "plan.load": empty,
+  "alarm.acknowledge": shape({ jobId: nullable(id) }),
+  "alarm.test": empty,
 } as const satisfies Readonly<Record<AppCommandType, Guard<unknown>>>;
 
 const jobView = shape({
@@ -124,7 +126,11 @@ const jobView = shape({
   immediate: boolean,
   // PR-31 M1: nur geschlossene Kurzwerte des Kerns, nie freier Text (z. B. ein Fehlertext mit Session-Pfad).
   attention: nullable(shape({ reason: attentionReason, details: nullable(id) })),
-  outcome: nullable(shape({ outcome, lv: nullable(lv), position: nullable(position), alert: nullable(shortText) })),
+  outcome: nullable(shape(
+    { outcome, lv: nullable(lv), position: nullable(position), alert: nullable(shortText) },
+    // PR-44 M2: geschlossener Grund eines GAVE_UP (optional: ältere Stände ohne Grund zeigen „Nicht angemeldet“).
+    { endReason: nullable(oneOf(...endReasons)) },
+  )),
   lastNotice: nullable(shape({ level, code: id })),
   hints: list(oneOf("too-close", "opening-full")),
 });
@@ -161,6 +167,8 @@ const events = {
   "session.changed": shape({ session: sessionView }),
   "limits.changed": shape({ limits: limitsView }),
   "plan.updated": shape({ plan: planView }),
+  "alarm.sound": shape({ sound: nullable(oneOf(...alarmSounds)) }),
+  "power.changed": shape({ kind: oneOf("show", "clear"), code: oneOf(...powerCodes) }),
 } as const satisfies Readonly<Record<AppEvent["type"], Guard<unknown>>>;
 
 /** Antworten der Befehle (Erfolgsfall), damit auch der Rückweg nur Vertragsdaten trägt. */
@@ -175,6 +183,8 @@ const replies = {
   "job.runNow": jobView,
   "session.openLogin": sessionView,
   "plan.load": planView,
+  "alarm.acknowledge": empty,
+  "alarm.test": empty,
 } as const satisfies Readonly<Record<AppCommandType, Guard<unknown>>>;
 
 export type IpcCommand = { [C in AppCommandType]: { readonly type: C; readonly payload: AppCommands[C]["payload"] } }[AppCommandType];
@@ -269,7 +279,7 @@ export function validateReply<C extends AppCommandType>(type: C, value: unknown)
 /** Gemeinsame Bausteine für den Store (OR-SHELL §4: Prüfung beim Lesen über diese Guards). */
 export const guards = {
   record, shape, oneOf, list, nullable, text, shortText, boolean, finite, duration, count, id, lv,
-  phase, outcome, attentionReason, position, jobDraft,
+  phase, outcome, attentionReason, position, jobDraft, endReason: oneOf(...endReasons),
 } as const;
 
 export { appCommandTypes, appEventTypes };

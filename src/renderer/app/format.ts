@@ -1,7 +1,6 @@
 /** Anzeigeformate des Entwurfs. Alle Zeiten in Europe/Vienna (P-009). */
 import type { JobPhase } from "../../core/engine/job-machine.js";
 import { texts } from "../texte.js";
-import { entwurfTexte } from "./entwurf-texte.js";
 
 const zone = "Europe/Vienna";
 
@@ -77,13 +76,9 @@ export const phaseLook: Readonly<Record<JobPhase, { readonly symbol: string; rea
   UNCLEAR: { symbol: "?", tone: "danger" },
 };
 
-const notifyTexts: Readonly<Record<string, string>> = { ...texts.notify, ...entwurfTexte.notifyVorgriff };
+const notifyTexts: Readonly<Record<string, string>> = texts.notify;
 
 /** Text zu einem Meldungsschlüssel; fehlt er, wird das laut sichtbar statt still leer (L5). */
 export function noticeText(code: string): string {
   return notifyTexts[code] ?? `Unbekannte Meldung (${code})`;
-}
-
-export function attentionCode(reason: string): string {
-  return reason === "unclear-start" || reason === "started-too-late" ? `job.${reason}` : `job.attention.${reason}`;
 }
