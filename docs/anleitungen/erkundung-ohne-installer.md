@@ -2,6 +2,12 @@
 
 Statt `Platzhirsch.exe` startest du das App-Bündel aus der CI mit dem offiziellen Electron-Binary. Du installierst dabei nichts und führst kein Skript aus. Alle Befehle tippst du selbst in PowerShell. Plane für die Vorbereitung etwa 10 Minuten ein.
 
+**Gut zu wissen (E-032):** Weg B schützt weniger als der spätere Installer.
+- Das offizielle `electron.exe` hat keine Fuses. Fuses sind Schalter im Programm, die z. B. Debug-Zugänge abschalten. Der Installer setzt sie, Weg B kann das nicht, ohne die Signatur zu brechen.
+- Deine Anmelde-Cookies liegen unverschlüsselt im App-Profil (`%APPDATA%\Platzhirsch`). Ein Schadprogramm mit deinen Rechten könnte sie lesen. Das gilt genauso für dein normales Browserprofil.
+- Das Profil bleibt beim Beenden erhalten. So musst du dich nicht jedes Mal mit 2FA anmelden.
+- Die volle Härtung kommt erst mit einem signierten Installer.
+
 ## 1 · Electron 42.11.18 laden und prüfen
 
 1. Öffne die Release-Seite `https://github.com/electron/electron/releases/tag/v42.11.18`. Lade von dort `electron-v42.11.18-win32-x64.zip` und `SHASUMS256.txt` in denselben Ordner, z. B. `C:\Platzhirsch-B`.

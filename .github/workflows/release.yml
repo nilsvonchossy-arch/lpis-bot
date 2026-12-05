@@ -34,6 +34,20 @@ jobs:
       - run: npm run build
       - name: Installer bauen
         run: npm exec --no -- electron-builder --config build/electron-builder.yml --${{ matrix.platform }} --${{ matrix.arch }} --publish never
+      # AC-18 (UI-3-H5): Fuses im gebauten Binary prüfen, ohne Zusatzpaket. Verzeichnisnamen nach electron-builder-Konvention
+      # (win-unpacked, mac-arm64); fehlt das Ziel, bricht der Schritt laut ab.
+      - name: Fuses im gebauten Binary prüfen
+        shell: bash
+        run: |
+          case "${{ matrix.platform }}" in
+            win) target="release/win-unpacked/Platzhirsch.exe" ;;
+            mac) target="release/mac-${{ matrix.arch }}/Platzhirsch.app" ;;
+          esac
+          if [ ! -e "$target" ]; then
+            echo "Fuse-Ziel $target fehlt. Vorhanden:"; ls -la release
+            exit 1
+          fi
+          node scripts/fuses-pruefen.mjs "$target"
       - name: SHA-256-Prüfsummen erzeugen
         shell: bash
         working-directory: release
