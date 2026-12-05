@@ -14,6 +14,7 @@ import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js
 import type { Classification } from "../../src/core/lpis/classify.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
 import { boundGate, course } from "../gemeinsam/gate.js";
+import { OPEN, ANY_TIME } from "../gemeinsam/frist.js";
 
 const site = "https://lpis.fake.test";
 const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
@@ -504,7 +505,7 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     const loadsBefore = () => env.urls.length;
     let loadsAtClick = -1;
     const click = env.page.clickAndWait;
-    env.page.clickAndWait = async (target, admit) => { loadsAtClick = loadsBefore(); return click(target, admit); };
+    env.page.clickAndWait = async (target, admit, limit) => { loadsAtClick = loadsBefore(); return click(target, admit, limit); };
     const report = await run(env, { recreatePage: () => { recreated += 1; throw new Error("Tab nicht erzeugbar"); } });
     expect(clicks).toBe(1);
     expect(recreated).toBe(0);
@@ -538,7 +539,7 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     };
     let loadsAtClick = -1;
     const click = env.page.clickAndWait;
-    env.page.clickAndWait = async (target, admit) => { loadsAtClick = env.urls.length; return click(target, admit); };
+    env.page.clickAndWait = async (target, admit, limit) => { loadsAtClick = env.urls.length; return click(target, admit, limit); };
     const report = await run(env);
     expect(clicks).toBe(1);
     expect(scans).toBeGreaterThan(4);
@@ -920,7 +921,7 @@ describe("LB-40c-A-N1 (GP15): erste Seite, Frist vor Login-Einstieg", () => {
     });
     const original = env.page.loadAndScan;
     let delayed = false;
-    env.page.loadAndScan = async (url, admit) => {
+    env.page.loadAndScan = async (url, admit, limit) => {
       if (url.includes("/s2/") && !delayed) {
         delayed = true;
         // Die Session geht verloren, die Zulassung meldet session-changed; die Antwort kommt erst nach der Frist.
@@ -929,7 +930,7 @@ describe("LB-40c-A-N1 (GP15): erste Seite, Frist vor Login-Einstieg", () => {
         env.clock.advance(200);
         return admitted.ok ? { ok: false, error: { code: "io" } } : { ok: false, error: admitted.error };
       }
-      return original(url, admit);
+      return original(url, admit, limit);
     };
     const report = await run(env);
     expect(delayed).toBe(true);
@@ -999,7 +1000,7 @@ describe("LB-40c-A-N2 (PR-26 I1): Gesamtfrist für die Uhrmessung bei FINAL_SYNC
     const service = new ClockService(env.clock, transportFail, clockProbeFor(`${site}/`), [], env.logger, env.sink);
     const loads: number[] = [];
     const page = env.page.loadAndScan;
-    env.page.loadAndScan = async (url, admit) => { loads.push(env.clock.time); return page(url, admit); };
+    env.page.loadAndScan = async (url, admit, limit) => { loads.push(env.clock.time); return page(url, admit, limit); };
     const report = await run(env, { clockService: service });
     expect(slow).toBe(true);
     expect(report.state.phase).toBe("REGISTERED");
@@ -1023,10 +1024,10 @@ describe("LB-40c-A-N3 (GP17 F3-Rest, PR-28 G4/G5): Feuerfrist vor jedem Login-Ei
     let hit = false;
     let loginsAtHit = -1;
     let loadsAfter = 0;
-    env.page.loadAndScan = async (url, admit) => {
+    env.page.loadAndScan = async (url, admit, limit) => {
       if (hit) {
         loadsAfter += 1;
-        return original(url, admit);
+        return original(url, admit, limit);
       }
       if (env.clock.time >= opensAt - timeline.finalSyncBefore) {
         // FINAL_SYNC-Reload: zugelassen vor Z.start, Antwort (z. B. nach BUSY-Warten) erst lange nach der Feuerfrist.
@@ -1038,27 +1039,30 @@ describe("LB-40c-A-N3 (GP17 F3-Rest, PR-28 G4/G5): Feuerfrist vor jedem Login-Ei
         loginsAtHit = env.logins();
         return { ok: true, value: { kind: "LOGGED_OUT" } };
       }
-      return original(url, admit);
+      return original(url, admit, limit);
     };
     const report = await run(env);
     expect(hit).toBe(true);
     expect(env.logins()).toBe(loginsAtHit);
     expect(loadsAfter).toBe(0);
     expect(report.state.phase).toBe("GAVE_UP");
-    expect(env.codes()).toContain("job.recovery-deadline");
-    expect(env.events).toContain("job.recovery-deadline");
+    // LB-40c-A-N5 (OR-GP18 §2.2 c): Die Antwort kommt nach der Frist des Reloads (Z.start − tabReplaceReserve) und wird
+    // schon im Gate verworfen (`gate.late-result`); die Seite ist ungeprüft, also gar kein Login-Anlass mehr.
+    expect(env.events).toContain("gate.late-result");
+    expect(env.codes()).toContain("job.final-sync-unchecked");
+    expect(env.codes()).toContain("job.outcome.GAVE_UP");
   });
 
   test("F3-Rest: FINAL_SYNC-Reload LOGGED_OUT vor der Frist → Erholung wie bisher (Login, weiter, REGISTERED)", async () => {
     const env = setup({ load: fireOk, click: registered });
     const original = env.page.loadAndScan;
     let hit = false;
-    env.page.loadAndScan = async (url, admit) => {
+    env.page.loadAndScan = async (url, admit, limit) => {
       if (!hit && env.clock.time >= opensAt - timeline.finalSyncBefore) {
         hit = true;
         return viaAdmission(admit, () => ({ ok: true, value: { kind: "LOGGED_OUT" } }));
       }
-      return original(url, admit);
+      return original(url, admit, limit);
     };
     const report = await run(env);
     expect(hit).toBe(true);
@@ -1087,7 +1091,7 @@ describe("LB-40c-A-N3 (GP17 F3-Rest, PR-28 G4/G5): Feuerfrist vor jedem Login-Ei
     let loginsBefore = -1;
     const clockService = lateWake(env, async () => {
       env.session.reportExpired();
-      await env.session.ensure(spec.id);
+      await env.session.ensure(spec.id, OPEN, ANY_TIME);
       loginsBefore = env.logins();
     });
     const urls = env.urls.length;
@@ -1178,8 +1182,10 @@ describe("PR-35 G-2/G-3 (LB-40c-A-N4-G): Messfrist ab FINAL_SYNC, Rückfallart i
     // Session älter als TTL − Marge → Erneuerung bei FINAL_SYNC (D-048).
     const report = await run(env, { clockService, timeline: { ...timeline, sessionTtl: engineConfig.sessionRenewMargin + 1 } });
     expect(env.events).toContain("job.session-renew");
-    expect(calls).toHaveLength(1);
-    const rest = calls[0]!.deadline - calls[0]!.now;
+    // LB-40c-A-N5: Auch die erste Messung (ARMED) hat jetzt eine Frist (Z.start); hier zählt die Messung in FINAL_SYNC.
+    const finalSync = calls.filter(({ now }) => now >= opensAt - timeline.finalSyncBefore);
+    expect(finalSync).toHaveLength(1);
+    const rest = finalSync[0]!.deadline - finalSync[0]!.now;
     expect(rest).toBeGreaterThan(engineConfig.finalSyncMeasureBudgetMs / 1000 - 8 - 0.5);
     expect(rest).toBeLessThan(engineConfig.finalSyncMeasureBudgetMs / 1000 - 8 + 0.5);
     expect(report.state.phase).toBe("REGISTERED");
@@ -1217,5 +1223,101 @@ describe("LB-40c-A-N4 (OR-HOST §3 b): Phasen-Rückruf im Runner", () => {
     expect(report.state.phase).toBe("REGISTERED");
     expect(seen).toEqual(reference.phases);
     expect(env.events).toContain("job.on-phase-failed");
+  });
+});
+
+describe("LB-40c-A-N5 (OR-GP18 §5): Frist als Wert im Runner", () => {
+  const fireOk = (index: number, _url: string, now: number): Result<PageSnapshot> => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) });
+  const registered = (): Result<PageSnapshot> => ({ ok: true, value: groups(99, "unregister", true, opensAt) });
+  /** Uhr des Runners, deren Schlaf bis FINAL_SYNC erst bei `wakeAt` endet (verspätetes Aufwachen aus HOLDING). */
+  const lateWake = (env: ReturnType<typeof setup>, wakeAt: (planned: number) => number) => ({
+    now: () => env.clock.now(),
+    sleepUntil: async (deadline: number) => {
+      if (Math.abs(deadline - (opensAt - timeline.finalSyncBefore)) < 1) {
+        env.clock.time = Math.max(env.clock.time, wakeAt(deadline));
+        return;
+      }
+      return env.clock.sleepUntil(deadline);
+    },
+  });
+
+  test("D3 (F3): HOLDING wacht erst nach der Feuerfrist zu FINAL_SYNC auf, Session laut D-048 fällig → kein Login, kein Load, GAVE_UP laut", async () => {
+    const env = setup({ load: fireOk, click: registered });
+    let loginsAtWake = -1;
+    let loadsAtWake = -1;
+    const clock = lateWake(env, () => {
+      loginsAtWake = env.logins();
+      loadsAtWake = env.urls.length;
+      return opensAt + engineConfig.giveUpAfter + engineConfig.openingUncertainty + 60;
+    });
+    const report = await run(env, { clock, timeline: { ...timeline, sessionTtl: engineConfig.sessionRenewMargin + 1 } });
+    expect(loginsAtWake).toBe(1);
+    expect(env.logins()).toBe(loginsAtWake);
+    expect(env.urls.length).toBe(loadsAtWake);
+    expect(report.state).toMatchObject({ phase: "GAVE_UP", clicksByGroup: {} });
+    expect(report.phases).toContain("FINAL_SYNC");
+    expect(env.codes()).toEqual(expect.arrayContaining(["job.too-late-for-login", "job.outcome.GAVE_UP"]));
+    expect(env.events).toContain("job.too-late-for-login");
+    // Die gemeinsame Session wird nach der Frist nicht verworfen (kein reportExpired ohne möglichen Login).
+    expect(env.session.current.phase).toBe("LOGGED_IN");
+    expect(env.notices.filter((notice) => notice.kind === "job-finished")).toMatchObject([{ outcome: "GAVE_UP" }]);
+  });
+
+  test("D4: Login aus der Keepalive-Erholung wird erst nach notAfter fertig → Session gilt, aber kein Load dieses Auftrags mehr", async () => {
+    let loadsAtLogin = -1;
+    const env = setup({
+      // Keepalive in HOLDING sieht eine ausgeloggte Seite (alte Session s1).
+      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now > opensAt - 500 && now < opensAt - 100 ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: registered,
+      login: (index) => {
+        if (index >= 2) {
+          loadsAtLogin = env.urls.length;
+          env.clock.advance(800);
+        }
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
+      },
+    });
+    const report = await run(env);
+    expect(env.logins()).toBe(2);
+    expect(loadsAtLogin).toBeGreaterThan(0);
+    expect(env.urls.length).toBe(loadsAtLogin);
+    expect(env.urls.some((url) => url.includes("/s2/"))).toBe(false);
+    expect(env.session.current.phase).toBe("LOGGED_IN");
+    expect(report.phases).toContain("NEEDS_ATTENTION");
+    expect(report.state.phase).toBe("GAVE_UP");
+    expect(env.codes()).toContain("job.too-late-for-login");
+    expect(env.events).toContain("session.result-after-deadline");
+  });
+
+  test("D7 (I1b, Aufruferseite): Aufwachen 5 s verspätet → Messfrist ab geplantem Beginn von FINAL_SYNC (Rest ≈ 7 s), erster Fire-Load pünktlich", async () => {
+    const env = setup({ load: fireOk, click: registered });
+    const planned = opensAt - timeline.finalSyncBefore;
+    const clock = lateWake(env, (deadline) => deadline + 5);
+    const calls: { deadline: number; now: number }[] = [];
+    const inner = env.clockService;
+    const clockService = {
+      measure: (deadline: number) => {
+        calls.push({ deadline, now: env.clock.time });
+        return inner.measure(deadline);
+      },
+      current: () => inner.current(),
+      fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
+      waitPrecisely: (deadline: number) => inner.waitPrecisely(deadline),
+    };
+    const fireLoads: number[] = [];
+    const page = env.page.loadAndScan;
+    env.page.loadAndScan = async (url, admit, limit) => {
+      if (env.clock.time >= opensAt - 1) fireLoads.push(env.clock.time);
+      return page(url, admit, limit);
+    };
+    const report = await run(env, { clock, clockService });
+    const finalSync = calls.filter(({ now }) => now >= planned);
+    expect(finalSync).toHaveLength(1);
+    // Geplanter Beginn auf der Engine-Uhr (LPIS-Zeit − gemessener Offset von wenigen ms).
+    expect(finalSync[0]!.deadline).toBeCloseTo(planned + engineConfig.finalSyncMeasureBudgetMs / 1000, 1);
+    expect(finalSync[0]!.deadline - finalSync[0]!.now).toBeLessThan(engineConfig.finalSyncMeasureBudgetMs / 1000 - 4.9);
+    expect(env.events).toContain("job.final-sync-late-wake");
+    expect(fireLoads[0]! - opensAt).toBeLessThan(0.06);
+    expect(report.state.phase).toBe("REGISTERED");
   });
 });

@@ -425,6 +425,42 @@
       "from": { "phase": "REGISTERED" },
       "event": { "type": "fireNow", "opensAt": null, "buttonActive": true, "conflicts": [] },
       "expected": { "error": { "code": "invalid-transition" } }
+    },
+    {
+      "name": "LB-40c-A-N5 (OR-GP18 §2.4): Session-Einstieg nach der Feuerfrist in ARMED → GAVE_UP laut (job.too-late-for-login)",
+      "from": { "phase": "ARMED" },
+      "event": { "type": "tooLate" },
+      "expected": { "phase": "GAVE_UP", "attention": null, "effects": ["stop-firing", "notify:alarm:job.too-late-for-login", "notify:alarm:job.outcome.GAVE_UP", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N5 (OR-GP18 §2.4): Session-Einstieg nach der Feuerfrist in PREFLIGHT → GAVE_UP laut (job.too-late-for-login)",
+      "from": { "phase": "PREFLIGHT" },
+      "event": { "type": "tooLate" },
+      "expected": { "phase": "GAVE_UP", "attention": null, "effects": ["stop-firing", "notify:alarm:job.too-late-for-login", "notify:alarm:job.outcome.GAVE_UP", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N5 (OR-GP18 §2.4): Session-Einstieg nach der Feuerfrist in HOLDING → GAVE_UP laut (job.too-late-for-login)",
+      "from": { "phase": "HOLDING" },
+      "event": { "type": "tooLate" },
+      "expected": { "phase": "GAVE_UP", "attention": null, "effects": ["stop-firing", "notify:alarm:job.too-late-for-login", "notify:alarm:job.outcome.GAVE_UP", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N5 (OR-GP18 §2.4): Session-Einstieg nach der Feuerfrist in FINAL_SYNC → GAVE_UP laut (job.too-late-for-login)",
+      "from": { "phase": "FINAL_SYNC" },
+      "event": { "type": "tooLate" },
+      "expected": { "phase": "GAVE_UP", "attention": null, "effects": ["stop-firing", "notify:alarm:job.too-late-for-login", "notify:alarm:job.outcome.GAVE_UP", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N5 (OR-GP18 §2.4): Session-Einstieg nach der Feuerfrist in NEEDS_ATTENTION → GAVE_UP laut (job.too-late-for-login)",
+      "from": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "login", "from": "HOLDING", "details": null } },
+      "event": { "type": "tooLate" },
+      "expected": { "phase": "GAVE_UP", "attention": null, "effects": ["stop-firing", "notify:alarm:job.too-late-for-login", "notify:alarm:job.outcome.GAVE_UP", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N5: zu spät für den Login nach erfasstem Klick → UNCLEAR mit Alarm, nie GAVE_UP",
+      "from": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "login", "from": "FINAL_SYNC", "details": null }, "clicksByGroup": { "9001": 1 } },
+      "event": { "type": "tooLate" },
+      "expected": { "phase": "UNCLEAR", "effects": ["stop-firing", "notify:alarm:job.click-outcome-unknown", "notify:alarm:job.outcome.UNCLEAR", "archive"] }
     }
   ],
   "restore": [

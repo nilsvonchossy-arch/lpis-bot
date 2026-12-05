@@ -121,7 +121,12 @@ export type JobEvent =
     readonly position?: { readonly position: number; readonly total: number } | null;
     readonly alert?: string | null;
   }
-  | { readonly type: "stop" };
+  | { readonly type: "stop" }
+  /**
+   * OR-GP18 §2.4 (LB-40c-A-N5): Session-Einstieg nach der spätesten Feuerfrist abgelehnt. Der Auftrag kann nichts mehr
+   * erreichen: laut und anhalten. Ohne Klick GAVE_UP (`job.too-late-for-login`), mit erfasstem Klick UNCLEAR.
+   */
+  | { readonly type: "tooLate" };
 
 export type JobEventType = JobEvent["type"];
 
@@ -150,6 +155,7 @@ export type JobTransition =
 
 const disarmResult = "READY | UNCLEAR (Klick erfasst)";
 const stopResult = "GAVE_UP | UNCLEAR (Klick erfasst)";
+const tooLateResult = stopResult;
 
 /**
  * Erlaubte Übergänge je Zustand (Ereignis → Folgezustand). Ein Paar außerhalb dieser Tabelle wird abgelehnt.
@@ -159,13 +165,15 @@ export const jobTransitionTable: Readonly<Record<JobPhase, Partial<Record<JobEve
   // LB-40c-A-N4 (OR-HOST §3): `stop` (Entschärfen im Lauf) aus jeder Phase, in der ein Lauf aktiv sein kann.
   DRAFT: { validate: "READY", halt: "NEEDS_ATTENTION", stop: stopResult },
   READY: { edit: "DRAFT", arm: "ARMED", fireNow: "PREFLIGHT", halt: "NEEDS_ATTENTION", stop: stopResult },
-  ARMED: { disarm: disarmResult, preflightDue: "PREFLIGHT", fireNow: "PREFLIGHT", problem: "NEEDS_ATTENTION", stop: stopResult },
-  PREFLIGHT: { disarm: disarmResult, preflightOk: "HOLDING | FIRING (immediate)", problem: "NEEDS_ATTENTION", tabCrashed: "PREFLIGHT", stop: stopResult },
-  HOLDING: { disarm: disarmResult, finalSyncDue: "FINAL_SYNC", problem: "NEEDS_ATTENTION", tabCrashed: "HOLDING", stop: stopResult },
-  FINAL_SYNC: { disarm: disarmResult, fireDue: "FIRING", problem: "NEEDS_ATTENTION", tabCrashed: "FINAL_SYNC", stop: stopResult },
+  // LB-40c-A-N5 (OR-GP18 §2.4): `tooLate` aus jeder scharfen Phase vor dem Feuern, in der ein Session-Einstieg möglich
+  // ist (in der Feuerphase gilt der Abschluss über `finished`, K1/K2).
+  ARMED: { disarm: disarmResult, preflightDue: "PREFLIGHT", fireNow: "PREFLIGHT", problem: "NEEDS_ATTENTION", stop: stopResult, tooLate: tooLateResult },
+  PREFLIGHT: { disarm: disarmResult, preflightOk: "HOLDING | FIRING (immediate)", problem: "NEEDS_ATTENTION", tabCrashed: "PREFLIGHT", stop: stopResult, tooLate: tooLateResult },
+  HOLDING: { disarm: disarmResult, finalSyncDue: "FINAL_SYNC", problem: "NEEDS_ATTENTION", tabCrashed: "HOLDING", stop: stopResult, tooLate: tooLateResult },
+  FINAL_SYNC: { disarm: disarmResult, fireDue: "FIRING", problem: "NEEDS_ATTENTION", tabCrashed: "FINAL_SYNC", stop: stopResult, tooLate: tooLateResult },
   FIRING: { finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "FIRING", stop: stopResult, clicked: "FIRING" },
   RECOVERING: { recovered: "FIRING", finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "RECOVERING", stop: stopResult },
-  NEEDS_ATTENTION: { resume: "PREFLIGHT | RECOVERING", disarm: disarmResult, stop: stopResult },
+  NEEDS_ATTENTION: { resume: "PREFLIGHT | RECOVERING", disarm: disarmResult, stop: stopResult, tooLate: tooLateResult },
   MISSED: { fireNow: "PREFLIGHT", disarm: disarmResult },
   REGISTERED: {},
   WAITLISTED: {},
@@ -359,6 +367,18 @@ export function transitionJob(state: JobState, event: JobEvent): JobTransition {
       return ok(
         { phase: "GAVE_UP", outcome: { lv: null, position: null, alert: null } },
         [{ type: "stop-firing" }, notify("info", "job.stopped-by-user"), { type: "archive" }],
+      );
+    case "tooLate":
+      // OR-GP18 §2.4: laut und anhalten. Ein erfasster Klick kann wirksam sein → UNCLEAR (wie K1), sonst GAVE_UP.
+      if (Object.values(state.clicksByGroup).some((clicks) => clicks > 0)) {
+        return ok(
+          { phase: "UNCLEAR", immediate: false, attention: null, outcome: { lv: null, position: null, alert: null } },
+          [{ type: "stop-firing" }, notify("alarm", "job.click-outcome-unknown"), notify("alarm", "job.outcome.UNCLEAR"), { type: "archive" }],
+        );
+      }
+      return ok(
+        { phase: "GAVE_UP", immediate: false, attention: null, outcome: { lv: null, position: null, alert: null } },
+        [{ type: "stop-firing" }, notify("alarm", "job.too-late-for-login"), notify("alarm", "job.outcome.GAVE_UP"), { type: "archive" }],
       );
   }
 }

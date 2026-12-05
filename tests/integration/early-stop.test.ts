@@ -11,6 +11,7 @@ import { boundGate, course } from "../gemeinsam/gate.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
 import type { Result } from "../../src/core/ports.js";
+import { OPEN_LIMIT, OPEN } from "../gemeinsam/frist.js";
 
 /**
  * LB-40c-A-N4 (OR-HOST §3, D-191, D-193): Entschärfen wirkt sofort in jeder Phase. Pflichttests T1–T8 und der
@@ -44,13 +45,13 @@ function observedPage(inner: PageAdapter, hooks: {
     get(target, property) {
       if (property === "loadAndScan") {
         return async (url: string, admit: NavigationAdmission) => {
-          const result = await target.loadAndScan(url, wrap(admit));
+          const result = await target.loadAndScan(url, wrap(admit), OPEN_LIMIT);
           hooks.onSettled?.(result);
           return result;
         };
       }
       if (property === "clickAndWait") {
-        return (clickTarget: Parameters<PageAdapter["clickAndWait"]>[0], admit: NavigationAdmission) => target.clickAndWait(clickTarget, wrap(admit));
+        return (clickTarget: Parameters<PageAdapter["clickAndWait"]>[0], admit: NavigationAdmission) => target.clickAndWait(clickTarget, wrap(admit), OPEN_LIMIT);
       }
       const value: unknown = Reflect.get(target, property);
       return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
@@ -183,13 +184,13 @@ describe("LB-40c-A-N4: früher Stopp (OR-HOST §3)", () => {
     };
     let stop = false;
     const { gate } = boundGate(page, clock, { fireAt: 1000, stopped: () => stop });
-    expect((await gate.load(course(), "fire")).ok).toBe(true);
+    expect((await gate.load(course(), "fire", OPEN)).ok).toBe(true);
     const stats = gate.stats;
     const starts = gate.starts.length;
     stop = true;
-    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "stopped" } });
-    expect(await gate.load(course(), "prep")).toEqual({ ok: false, error: { code: "invalid-state", details: "stopped" } });
-    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0)).toEqual({ ok: false, error: { code: "invalid-state", details: "stopped" } });
+    expect(await gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "stopped" } });
+    expect(await gate.load(course(), "prep", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "stopped" } });
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "stopped" } });
     expect(navigations).toBe(1);
     expect(gate.stats).toEqual(stats);
     expect(gate.starts.length).toBe(starts);

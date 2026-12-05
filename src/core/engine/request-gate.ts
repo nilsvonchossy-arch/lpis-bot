@@ -1,13 +1,15 @@
 import { safeLogger } from "./safe-logger.js";
 import { engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
-import type { Clock, Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../ports.js";
+import { deadlineAt, operationLimit, type Clock, type Deadline, type Logger, type NavigationAdmission, type OperationLimit, type PageAdapter, type PortError, type Result } from "../ports.js";
 import type { OpeningBinding } from "./opening-binding.js";
 import { overlaps, type OpeningKey, type SessionBrake, type StartSpan } from "./session-brake.js";
 
 const burstEnd = engineConfig.retryPauses[0].until;
 const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
 const unknownClick = { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } } as const;
+/** Antwort eines ausgelösten Klicks: volles Adapter-Budget (navTimeout), siehe `submit`. */
+const CLICK_OUTCOME_LIMIT: OperationLimit = { budgetMs: Number.POSITIVE_INFINITY, reason: "caller" };
 
 /** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
 export function retryPause(sinceFire: number): number {
@@ -179,8 +181,13 @@ export class RequestGate {
     return Math.max(now, paced, full && window ? window.end : Number.NEGATIVE_INFINITY);
   }
 
-  /** Lädt die Seite frisch, frühestens zu `nextAt()`; eine Warteseite wird ohne neues Laden abgewartet. */
-  async load(target: CourseTarget, purpose: NavigationPurpose, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
+  /**
+   * Lädt die Seite frisch, frühestens zu `nextAt()`; eine Warteseite wird ohne neues Laden abgewartet. `deadline`
+   * (OR-GP18 §2, Pflicht): späteste Zeit für Start, Adaptervorgang, Warteseite und Annahme des Ergebnisses; nach Zweck
+   * weiter verkürzt (prep: Z.start, fire: Feuerfrist).
+   */
+  async load(target: CourseTarget, purpose: NavigationPurpose, deadline: Deadline): Promise<Result<PageSnapshot>> {
+    const busyUntil = deadline.at;
     return this.exclusive(async () => {
       let result = await this.loadOnce(target, busyUntil, purpose);
       if (this.crashed(result)) {
@@ -188,6 +195,11 @@ export class RequestGate {
       }
       return this.settleBusy(result, busyUntil);
     });
+  }
+
+  /** Restbudget für den Adapter bis `finishBy` (Engine-Uhr), am Aufruf berechnet. */
+  private limitOf(finishBy: number, purpose: NavigationPurpose): OperationLimit {
+    return operationLimit(deadlineAt(finishBy, purpose === "prep" ? "caller" : "fire-deadline"), this.clock.now());
   }
 
   /** Späteste Startzeit einer Navigation (am Navigationspunkt gelesen): prep bis Z.start, fire bis zur Feuerfrist. */
@@ -202,16 +214,17 @@ export class RequestGate {
     for (;;) {
       // Nicht über die Frist hinaus warten; ob sie schon verstrichen ist, entscheidet die Zulassung am Navigationspunkt.
       const until = this.deadlineOf(deadline, purpose);
+      // OR-GP18 §2.2: Ende des Vorgangs und Annahme gelten bis zur Frist des Aufrufers (fire: Feuerfrist). Z.start ist für
+      // Vorbereitungs-Loads nur Startgrenze (OR-N3 §1.4); eine vorher gestartete Seite darf in Z ankommen (LB-51).
+      const finishBy = purpose === "fire" ? until : deadline;
       await this.clock.sleepUntil(Number.isFinite(until) ? Math.min(this.nextAt(), until) : this.nextAt());
       // D-128: Zulassung und Buchung am Navigationsaufruf im Adapter (nach Tab-Bereitstellung), nie vorher.
       const admission = this.admission("load", target.epoch, deadline, purpose);
       let result: Result<PageSnapshot>;
       try {
-        // OR-FS §3.2: Der Vorgang endet spätestens an der Frist dieser Navigation (prep: Z.start bzw. enger, fire: Feuerfrist).
-        const finishBy = this.deadlineOf(deadline, purpose);
-        result = Number.isFinite(finishBy)
-          ? await this.page.loadAndScan(target.url, admission.admit, { budgetMs: Math.max(0, (finishBy - this.clock.now()) * 1000) })
-          : await this.page.loadAndScan(target.url, admission.admit);
+        // OR-FS §3.2, OR-GP18 §2.2: Der Vorgang endet spätestens an der Frist dieser Navigation (prep: Z.start bzw.
+        // enger, fire: Feuerfrist); das Restbudget wird am Aufruf berechnet.
+        result = await this.page.loadAndScan(target.url, admission.admit, this.limitOf(finishBy, purpose));
       } catch (error) {
         // F4 (GP10): Auch eine abgelehnte Promise wird nach dem Drei-Zustandsvertrag abgerechnet (möglicherweise
         // gestartet → gebucht und laut); die Ausnahme bleibt.
@@ -220,6 +233,12 @@ export class RequestGate {
       }
       result = admission.settle(result);
       this.recordSelfNavigations();
+      // OR-GP18 §2.2 (c): Annahme gegen die Uhr, nicht gegen den Timer. Eine Seite nach der Frist gilt nie als Erfolg:
+      // gestartet und gebucht, Ergebnis verworfen (still und weiter, `timeout/deadline`).
+      if (result.ok && this.clock.now() > finishBy) {
+        this.logger?.log("gate.late-result", { purpose, over: this.clock.now() - finishBy, kind: result.value.kind });
+        return { ok: false, error: { code: "timeout", details: "deadline" } };
+      }
       if (!result.ok && result.error.code === "invalid-state" && result.error.details === "budget") {
         // Budget erschöpft (still und weiter): nächster getakteter Versuch, nicht ohne Pause.
         await this.clock.sleepUntil(Math.max(this.nextAt(), this.clock.now() + engineConfig.minRetryPause));
@@ -431,7 +450,8 @@ export class RequestGate {
   }
 
   /** Echter Klick über den Adapter (dort `checkClick` und frisches Urteil); zählt ins Budget (L3.1). */
-  async submit(target: ClickTarget, epoch: number, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
+  async submit(target: ClickTarget, epoch: number, deadline: Deadline): Promise<Result<PageSnapshot>> {
+    const busyUntil = deadline.at;
     return this.exclusive(async () => {
       // D-128: Zulassung im Adapter direkt vor dem Klick; ein sicher abgelehnter Klick gibt seine Reservierung frei.
       const admission = this.admission("submit", epoch, busyUntil, "fire");
@@ -439,7 +459,11 @@ export class RequestGate {
       // und jeder Fehler außer invalid-state/busy (Adapter hat sicher nicht geklickt) gelten als unklarer Klickausgang.
       let result: Result<PageSnapshot>;
       try {
-        result = await this.page.clickAndWait(target, admission.admit);
+        // OR-GP18 §2.3 „Feuern: Feuerfrist wie bisher“: Die Frist begrenzt den Start des Klicks (Zulassung). Auf die
+        // Antwort eines ausgelösten Klicks wartet der Adapter mit seinem vollen Budget (navTimeout), denn sie ist das
+        // Anmeldeergebnis (L5); ein Abschneiden an der Feuerfrist machte ein mögliches REGISTERED zu UNCLEAR.
+        // Offene Entscheidung für den Orchestrator (Rückgabe LB-40c-A-N5).
+        result = await this.page.clickAndWait(target, admission.admit, CLICK_OUTCOME_LIMIT);
         admission.settle(result);
       } catch (error) {
         try {
@@ -488,16 +512,16 @@ export class RequestGate {
     return unknownClick;
   }
 
-  /** Liest das aktuelle Dokument erneut, ohne Netz (kein Budget). */
-  async observe(): Promise<Result<PageSnapshot>> {
-    return this.exclusive(async () => this.observeNow());
+  /** Liest das aktuelle Dokument erneut, ohne Netz (kein Budget); der Lesevorgang endet spätestens an `deadline`. */
+  async observe(deadline: Deadline): Promise<Result<PageSnapshot>> {
+    return this.exclusive(async () => this.observeNow(true, deadline.at));
   }
 
   /** Lokales Lesen; `recreate`: ein abgestürzter Tab wird über `onCrash` ersetzt (nie nach einem möglichen Klick, GP2). */
-  private async observeNow(recreate = true): Promise<Result<PageSnapshot>> {
+  private async observeNow(recreate: boolean, until: number): Promise<Result<PageSnapshot>> {
     let result: Result<PageSnapshot>;
     try {
-      result = await this.page.scan();
+      result = await this.page.scan(recreate ? operationLimit(deadlineAt(until, "caller"), this.clock.now()) : CLICK_OUTCOME_LIMIT);
     } catch (error) {
       // Lesen genau während einer Selbst-Navigation des Browsers (meta refresh): kein Abbruch, später erneut lesen.
       this.logger?.log("gate.observe-failed", { error: error instanceof Error ? error.message : String(error) });
@@ -519,7 +543,7 @@ export class RequestGate {
     let current: Result<PageSnapshot> = first;
     while (current.ok && current.value.kind === "BUSY" && this.clock.now() < until) {
       await this.clock.sleepUntil(Math.min(this.clock.now() + engineConfig.busyPoll, until));
-      const observed = await this.observeNow(recreate);
+      const observed = await this.observeNow(recreate, until);
       // Lesen während einer Selbst-Navigation (observe-failed, navigation-in-progress): bis zur Frist erneut lesen (B1).
       current = !observed.ok && TRANSIENT_DURING_BUSY.has(observed.error.details ?? "") ? first : observed;
       this.recordSelfNavigations();

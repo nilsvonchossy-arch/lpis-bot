@@ -8,6 +8,7 @@ import type { Logger, PageAdapter } from "../../src/core/ports.js";
 import { exactInstant } from "../../src/core/lpis/opening.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
+import { OPEN_LIMIT, OPEN, ANY_TIME } from "../gemeinsam/frist.js";
 
 /** LB-40b: FireGate im echten Ablauf (Scheduler + JobRunner + Fake-LPIS), PR-12 A3, A4, Prüfliste 7. */
 const latency = { normalMs: [20, 20], atOpeningMs: [20, 20], spikeSec: 0 };
@@ -81,12 +82,12 @@ describe("FireGate im JobRunner (LB-40b)", () => {
           loadAndScan: async (url, admit) => {
             // FINAL_SYNC-Reload (45 s vor der Öffnung) hängt, bis der Wartepunkt die anderen freigegeben hat.
             if (h.clock.time >= opensAt - 50 && h.clock.time < opensAt) await gateReleased;
-            const result = await real.loadAndScan(url, admit);
+            const result = await real.loadAndScan(url, admit, OPEN_LIMIT);
             if (result.ok && result.value.kind === "GROUPS" && result.value.opensAt !== null) opensAt = result.value.opensAt;
             return result;
           },
-          scan: () => real.scan(),
-          clickAndWait: (target, admit) => real.clickAndWait(target, admit),
+          scan: () => real.scan(OPEN_LIMIT),
+          clickAndWait: (target, admit) => real.clickAndWait(target, admit, OPEN_LIMIT),
         };
       },
     });
@@ -149,7 +150,7 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
       join: async (_opensAt, fireAt) => {
         oldBase = h.session.current.baseUrl;
         h.session.reportExpired();
-        expect((await h.session.ensure("job-2")).ok).toBe(true);
+        expect((await h.session.ensure("job-2", OPEN, ANY_TIME)).ok).toBe(true);
         await h.clock.sleepUntil(fireAt);
         return released(fireAt);
       },
@@ -209,12 +210,12 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
         return {
           loadAndScan: async (url, admit) => {
             if (h.clock.time >= opensAt - 50 && h.clock.time < opensAt) await releasedGate;
-            const result = await real.loadAndScan(url, admit);
+            const result = await real.loadAndScan(url, admit, OPEN_LIMIT);
             if (result.ok && result.value.kind === "GROUPS" && result.value.opensAt !== null) opensAt = result.value.opensAt;
             return result;
           },
-          scan: () => real.scan(),
-          clickAndWait: (target, admit) => real.clickAndWait(target, admit),
+          scan: () => real.scan(OPEN_LIMIT),
+          clickAndWait: (target, admit) => real.clickAndWait(target, admit, OPEN_LIMIT),
         };
       },
     });
@@ -262,12 +263,12 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
             if (oldBase === null && h.clock.time * 1000 >= h.fake.opensAtMs - 50) {
               oldBase = h.session.current.baseUrl;
               h.session.reportExpired();
-              expect((await h.session.ensure("job-2")).ok).toBe(true);
+              expect((await h.session.ensure("job-2", OPEN, ANY_TIME)).ok).toBe(true);
             }
-            return real.loadAndScan(url, admit);
+            return real.loadAndScan(url, admit, OPEN_LIMIT);
           },
-          scan: () => real.scan(),
-          clickAndWait: (target, admit) => real.clickAndWait(target, admit),
+          scan: () => real.scan(OPEN_LIMIT),
+          clickAndWait: (target, admit) => real.clickAndWait(target, admit, OPEN_LIMIT),
         } satisfies PageAdapter;
       })(),
     });
@@ -283,10 +284,10 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
 
   test("N2: veraltete Ablaufmeldung der alten Epoche entwertet die neue Session nicht", async () => {
     const h = engineHarness(s01());
-    expect((await h.session.ensure("job-1")).ok).toBe(true);
+    expect((await h.session.ensure("job-1", OPEN, ANY_TIME)).ok).toBe(true);
     const old = h.session.epoch;
     h.session.reportExpired(old);
-    expect((await h.session.ensure("job-1")).ok).toBe(true);
+    expect((await h.session.ensure("job-1", OPEN, ANY_TIME)).ok).toBe(true);
     h.session.reportExpired(old);
     expect(h.session.current.phase).toBe("LOGGED_IN");
     // LB-51: Die Epoche steigt beim Verlassen von LOGGED_IN und beim neuen LOGGED_IN.
@@ -300,7 +301,7 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
     const page: PageAdapter = {
       loadAndScan: async (url, admit) => {
         loads += 1;
-        const result = await real.loadAndScan(url, admit);
+        const result = await real.loadAndScan(url, admit, OPEN_LIMIT);
         if (loads === 3) {
           // Erster Keepalive: Seite ausgeloggt, die Erholung dauert 20 s (Re-Login).
           await h.clock.sleepUntil(h.clock.time + 20);
@@ -308,8 +309,8 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
         }
         return result;
       },
-      scan: () => real.scan(),
-      clickAndWait: (target, admit) => real.clickAndWait(target, admit),
+      scan: () => real.scan(OPEN_LIMIT),
+      clickAndWait: (target, admit) => real.clickAndWait(target, admit, OPEN_LIMIT),
     };
     const every = 100;
     const report = await runJob(single, {
@@ -357,7 +358,7 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
     const port = { check: async () => ({ ok: true as const, value: { kind: "UNKNOWN" as const } }),
       silentLogin: async () => ({ ok: true as const, value: { kind: "LOGGED_IN" as const, baseUrl: "http://127.0.0.1/kdcs/i/s1/", since: h.clock.now() } }) };
     const session = new SessionManager(port, h.sink, { log: () => { throw new Error("Logger kaputt"); } });
-    const result = await Promise.race([session.ensure("job-1"), new Promise((resolve) => setTimeout(() => resolve("hängt"), 1000))]);
+    const result = await Promise.race([session.ensure("job-1", OPEN, ANY_TIME), new Promise((resolve) => setTimeout(() => resolve("hängt"), 1000))]);
     expect(result).toEqual({ ok: true, value: "http://127.0.0.1/kdcs/i/s1/" });
   });
 });

@@ -46,11 +46,11 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe("sharedClock (GP17 I1a)", () => {
   test("laufende unbefristete Messung, zweiter Aufrufer mit Frist → endet an seiner Frist mit der letzten Messung (truncated, last)", async () => {
     const h = harness();
-    const earlier = h.shared.measure();
+    const earlier = h.shared.measure(Infinity);
     h.pending[0]!(sync(7.5, 100));
     await earlier;
     // Auftrag A (ARMED) startet eine unbefristete Messung; Auftrag B (FINAL_SYNC) tritt mit Frist 112 bei.
-    const a = h.shared.measure();
+    const a = h.shared.measure(Infinity);
     let settled: MeasuredSync | null = null;
     void h.shared.measure(112).then((result) => { settled = result; });
     await flush();
@@ -62,15 +62,16 @@ describe("sharedClock (GP17 I1a)", () => {
     // A bekommt weiter das Ergebnis der gemeinsamen Messung; keine zweite Messung gestartet.
     h.pending[1]!(sync(7.6, 113));
     expect((await a).offset).toBe(7.6);
-    expect(h.calls).toEqual([undefined, undefined]);
+    // LB-40c-A-N5: Die Frist ist Pflicht; „ohne Frist“ heißt ausdrücklich Infinity.
+    expect(h.calls).toEqual([Infinity, Infinity]);
   });
 
   test("Ergebnis vor der eigenen Frist → gemeinsames Ergebnis, nicht abgeschnitten", async () => {
     const h = harness();
-    const earlier = h.shared.measure();
+    const earlier = h.shared.measure(Infinity);
     h.pending[0]!(sync(1, 100));
     await earlier;
-    void h.shared.measure();
+    void h.shared.measure(Infinity);
     const b = h.shared.measure(112);
     h.pending[1]!(sync(2, 105));
     expect(await b).toMatchObject({ offset: 2 });
@@ -88,7 +89,7 @@ describe("sharedClock (GP17 I1a)", () => {
 
   test("noch keine abgeschlossene Messung → wartet weiter auf die gemeinsame (nichts zum Rückfallen), laut protokolliert", async () => {
     const h = harness();
-    void h.shared.measure();
+    void h.shared.measure(Infinity);
     let settled: MeasuredSync | null = null;
     void h.shared.measure(112).then((result) => { settled = result; });
     h.advance(120);
@@ -106,8 +107,8 @@ describe("sharedClock: Stopp (LB-40c-A-N4, OR-HOST §3)", () => {
     const h = harness();
     const a = new AbortController();
     const b = new AbortController();
-    void h.shared.measure(undefined, a.signal);
-    void h.shared.measure(undefined, b.signal);
+    void h.shared.measure(Infinity, a.signal);
+    void h.shared.measure(Infinity, b.signal);
     expect(h.calls).toHaveLength(1);
     a.abort();
     expect(h.signals[0]!.aborted).toBe(false);
@@ -119,25 +120,25 @@ describe("sharedClock: Stopp (LB-40c-A-N4, OR-HOST §3)", () => {
   test("ein Teilnehmer ohne Signal hält die Messung am Leben", () => {
     const h = harness();
     const a = new AbortController();
-    void h.shared.measure(undefined, a.signal);
-    void h.shared.measure();
+    void h.shared.measure(Infinity, a.signal);
+    void h.shared.measure(Infinity);
     a.abort();
     expect(h.signals[0]!.aborted).toBe(false);
   });
 
   test("schon gestoppter Teilnehmer allein → Messung sofort abgebrochen; Ergebnis wird nicht zur letzten Messung", async () => {
     const h = harness();
-    const first = h.shared.measure();
+    const first = h.shared.measure(Infinity);
     h.pending[0]!(sync(1, 100));
     await first;
     const stopped = new AbortController();
     stopped.abort();
-    const result = h.shared.measure(undefined, stopped.signal);
+    const result = h.shared.measure(Infinity, stopped.signal);
     expect(h.signals[1]!.aborted).toBe(true);
     h.pending[1]!(sync(9, 101));
     expect((await result).offset).toBe(9);
     // Ein späterer beitretender Aufrufer mit Frist fällt auf die letzte *vollständige* Messung zurück (Offset 1).
-    void h.shared.measure();
+    void h.shared.measure(Infinity);
     let settled: MeasuredSync | null = null;
     void h.shared.measure(112).then((value) => { settled = value; });
     h.advance(112);

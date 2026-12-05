@@ -22,6 +22,41 @@ export interface Clock {
 }
 
 /**
+ * OR-GP18 §2 (LB-40c-A-N5): Frist als Wert. Ein Zeitpunkt auf der monotonen Engine-Uhr (Sekunden) mit der Art der Frist,
+ * damit Meldungen sagen, welche griff. Pflichtargument jeder blockierenden Grenze (Session-Einstieg, Uhrmessung,
+ * Adaptervorgang, Beitritt im Scheduler); geprüft vor dem Start, beim Warten und beim Annehmen des Ergebnisses, jeweils
+ * gegen `clock.now()`. Weitergegeben wird sie nur verkürzt (`earlier`), nie verlängert. `at: Infinity` heißt: noch
+ * keine Frist bekannt (z. B. Auftrag ohne Öffnung vor der ersten Seite); das ist eine ausdrückliche Angabe.
+ */
+export type DeadlineReason = "fire-deadline" | "final-sync" | "measure" | "caller";
+
+export interface Deadline {
+  readonly at: number;
+  readonly reason: DeadlineReason;
+}
+
+export function deadlineAt(at: number, reason: DeadlineReason): Deadline {
+  if (Number.isNaN(at)) {
+    throw new RangeError("Invalid deadline");
+  }
+  return { at, reason };
+}
+
+/** Restzeit in Sekunden; ≤ 0 heißt abgelaufen. */
+export function remaining(deadline: Deadline, now: number): number {
+  return deadline.at - now;
+}
+
+export function expired(deadline: Deadline, now: number): boolean {
+  return now >= deadline.at;
+}
+
+/** Die frühere zweier Fristen (bei Gleichstand die erste). */
+export function earlier(a: Deadline, b: Deadline): Deadline {
+  return b.at < a.at ? b : a;
+}
+
+/**
  * Ein Adapter kapselt genau einen Tab. Je Tab ist höchstens ein Aufruf aktiv: Ein weiterer Aufruf,
  * während einer läuft, wird nicht eingereiht, sondern sofort mit `busy` abgelehnt (L3, L5).
  */
@@ -40,24 +75,32 @@ export interface Clock {
 export type NavigationAdmission = () => Result<{ readonly start: () => void }>;
 
 /**
- * OR-FS §3.2 (D-192): Aufrufer-Frist eines Ladevorgangs. Der Adapter bricht nach `budgetMs` ab (höchstens sein eigenes
- * Budget, `navTimeout`) und stuft nach erreichter Phase ein, wie beim eigenen Budget (OR-40d).
+ * OR-FS §3.2 (D-192), OR-GP18 §2.2 (LB-40c-A-N5): Aufrufer-Frist eines Adaptervorgangs als Restbudget, vom Gate aus der
+ * `Deadline` am Aufruf berechnet (der Adapter kennt die Engine-Uhr nicht). Der Adapter bricht nach
+ * min(`budgetMs`, navTimeout) ab und stuft nach erreichter Phase ein, wie beim eigenen Budget (OR-40d), nie als Erfolg.
+ * Pflichtargument aller drei Vorgänge.
  */
-export interface LoadLimit {
+export interface OperationLimit {
   readonly budgetMs: number;
+  readonly reason: DeadlineReason;
+}
+
+/** Restbudget einer Frist für einen Adaptervorgang (nie negativ; `Infinity` bleibt: dann gilt navTimeout). */
+export function operationLimit(deadline: Deadline, now: number): OperationLimit {
+  return { budgetMs: Math.max(0, remaining(deadline, now) * 1000), reason: deadline.reason };
 }
 
 export interface PageAdapter {
-  /** Lädt die Seite und liest sie; `admit` direkt vor dem Navigationsaufruf (D-128). `limit`: Aufrufer-Frist (OR-FS). */
-  loadAndScan(url: string, admit: NavigationAdmission, limit?: LoadLimit): Promise<Result<PageSnapshot>>;
-  scan(): Promise<Result<PageSnapshot>>;
+  /** Lädt die Seite und liest sie; `admit` direkt vor dem Navigationsaufruf (D-128). `limit`: Aufrufer-Frist (OR-GP18). */
+  loadAndScan(url: string, admit: NavigationAdmission, limit: OperationLimit): Promise<Result<PageSnapshot>>;
+  scan(limit: OperationLimit): Promise<Result<PageSnapshot>>;
   /**
    * Echter DOM-Klick (L1) auf den Button der Zielzeile im aktuell geladenen Dokument, danach Warten auf
    * die neue Seite. Vorher Pflicht: `checkClick` aus `lpis/click-guard` mit dem aktuellen Dokument und
    * dem zuletzt geklickten Dokument; bei Ablehnung kein Klick, sondern `invalid-state` mit dem Grund.
    * Unerwartete Dialoge werden gemeldet, nie bestätigt.
    */
-  clickAndWait(target: ClickTarget, admit: NavigationAdmission): Promise<Result<PageSnapshot>>;
+  clickAndWait(target: ClickTarget, admit: NavigationAdmission, limit: OperationLimit): Promise<Result<PageSnapshot>>;
   /**
    * Anzahl der Navigationen, die der Browser seit dem letzten Aufruf selbst ausgelöst hat (meta refresh, Seiten-JS),
    * also nicht durch Laden oder Klick des Adapters. Nur zur Aufzeichnung im RequestGate (D-061 e).

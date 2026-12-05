@@ -3,7 +3,7 @@ import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
 import type { PageSnapshot } from "../lpis/model.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
-import type { Clock, EngineEventSink, Logger, PageAdapter, PortError, Result } from "../ports.js";
+import { deadlineAt, earlier, expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PageAdapter, type PortError, type Result } from "../ports.js";
 import { evaluateDocument } from "./evaluate-document.js";
 import type { FireGateHandle, FireRelease } from "./fire-gate.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
@@ -38,7 +38,12 @@ export interface JobTimeline {
 }
 
 /** Was der JobRunner von der Uhr braucht; der Scheduler reicht eine geteilte Messung für alle Aufträge durch. */
-export type JobClock = Pick<ClockService, "measure" | "current" | "fireAt" | "waitPrecisely"> & {
+export type JobClock = Pick<ClockService, "current" | "fireAt" | "waitPrecisely"> & {
+  /**
+   * OR-GP18 §2.2 (LB-40c-A-N5): Messung mit Pflichtfrist (Engine-Uhr, Sekunden; `Infinity` ausdrücklich „ohne“). Die
+   * Aufruferseite übergibt die Frist; `ClockService` nimmt sie heute als Zahl (Umstellung auf `Deadline`: LB-CLK1).
+   */
+  measure(deadline: number, signal?: AbortSignal): Promise<MeasuredSync>;
   /** Letzte Messung ohne neue (LB-51: erste Schätzung der Öffnung auf der Engine-Uhr); fehlt sie, gilt Offset 0. */
   readonly latest?: MeasuredSync | null;
 };
@@ -151,6 +156,17 @@ function positionOf(classification: Classification): WaitlistPosition | null {
  * SessionManager (stiller Re-Login, neuer Session-Pfad, Kurs-URL neu), dann weiter. Der JobRunner löst nie selbst
  * einen Login aus und meldet nie ab (L2/L4).
  */
+/**
+ * OR-GP18 §2.4 (LB-40c-A-N5): Der Auftrag ist schon laut beendet (Session-Einstieg nach der Feuerfrist); wird bis an den
+ * Rand von `runJob` durchgereicht, damit kein Pfad danach noch lädt.
+ */
+class JobEnded extends Error {
+  constructor() {
+    super("Auftrag beendet");
+    this.name = "JobEnded";
+  }
+}
+
 /** Abbruch eines Laufs durch den Nutzer (Entschärfen); wird bis an den Rand von `runJob` durchgereicht. */
 class JobStopped extends Error {
   constructor() {
@@ -188,7 +204,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   /** Uhr und Uhrdienst des Laufs mit Stopp-Wirkung; das Gate behält die rohe Uhr (Abwarten nach einem Klick bleibt). */
   const clock: Clock = { now: () => deps.clock.now(), sleepUntil: (deadline) => untilStopped(() => deps.clock.sleepUntil(deadline)) };
   const clockService: JobClock = {
-    measure: (deadline?: number) => untilStopped(() => deps.clockService.measure(deadline, stopSignal)),
+    measure: (deadline: number) => untilStopped(() => deps.clockService.measure(deadline, stopSignal)),
     current: () => untilStopped(() => deps.clockService.current(stopSignal)),
     fireAt: (opensAt, sync, fireUrl) => deps.clockService.fireAt(opensAt, sync, fireUrl),
     waitPrecisely: (deadline) => untilStopped(() => deps.clockService.waitPrecisely(deadline)),
@@ -312,6 +328,43 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     }
     return loaded;
   };
+  /**
+   * OR-GP18 §2.3: späteste Feuerfrist der Bindung als Wert; Pflichtfrist jedes Session-Einstiegs und Obergrenze aller
+   * Vorbereitungs-Loads (das Gate verkürzt nach Zweck weiter).
+   */
+  const notAfter = (): Deadline => deadlineAt(binding.latestFireDeadline(), "fire-deadline");
+  /**
+   * OR-GP18 §2.4: Session-Einstieg nach der Feuerfrist abgelehnt → laut und anhalten. Vor dem Scharfschalten (Entwurf,
+   * READY) wie ein zu später Start (NEEDS_ATTENTION `started-too-late`), sonst `tooLate` (GAVE_UP bzw. UNCLEAR nach
+   * Klick) mit Endmeldung. Danach kein Pfad mehr (`JobEnded`).
+   */
+  const tooLateForLogin = (details: string): never => {
+    logger?.log("job.too-late-for-login", { phase: state.phase, details, deadline: binding.latestFireDeadline() });
+    // In der Feuerphase gilt der bisherige laute Abschluss (K1/K2, PR-17): ohne Klick GAVE_UP `job.recovery-deadline`,
+    // mit Klick UNCLEAR. Aus NEEDS_ATTENTION der Feuerphase über RECOVERING (die Mini-Vorprüfung entfällt, keine Navigation).
+    const from = state.phase === "NEEDS_ATTENTION" ? state.attention?.from : state.phase;
+    if (from === "FIRING" || from === "RECOVERING") {
+      if (state.phase === "NEEDS_ATTENTION") {
+        step({ type: "resume" });
+      }
+      if (deadlinePassed(clockService.latest?.warnings ?? [], notAfter().at)) {
+        throw new JobEnded();
+      }
+    }
+    if (state.phase === "DRAFT" || state.phase === "READY") {
+      step({ type: "halt", reason: "started-too-late" });
+    } else if (step({ type: "tooLate" }) && isTerminal(state.phase)) {
+      try {
+        deps.sink?.report({
+          kind: "job-finished", jobId: spec.id, outcome: state.phase, lv: null, alert: null, position: null,
+          clockWarnings: clockService.latest?.warnings ?? [],
+        });
+      } catch (error) {
+        logger?.log("job.sink-failed", { error: describeError(error) });
+      }
+    }
+    throw new JobEnded();
+  };
   /** Kurs-URL mit der Epoche, zu der sie aufgelöst wurde (OR-N3 §1.5); vor der ersten Auflösung ungültig. */
   let target: CourseTarget = { url: "", epoch: -1 };
   /**
@@ -320,7 +373,11 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    */
   const resolve = async (): Promise<boolean> => {
     stopGuard();
-    const base = await untilStopped(() => session.ensure(spec.id));
+    // OR-GP18 §2.3 (F3): einziger Session-Einstieg des Auftrags, mit der spätesten Feuerfrist der Bindung als Pflicht.
+    const base = await untilStopped(() => session.ensure(spec.id, notAfter(), deps.clock));
+    if (!base.ok && base.error.code === "timeout" && base.error.details?.startsWith("too-late") === true) {
+      tooLateForLogin(base.error.details);
+    }
     if (base.ok) {
       const now = session.snapshot();
       target = { url: courseUrl(now.baseUrl ?? base.value, spec.sppId), epoch: now.epoch };
@@ -375,9 +432,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * Fire-Load ersetzt ihn); ein Timeout des Adapters nach der Zulassung ist ein Netzfehler (F6). Session gewechselt:
    * neue URL, ein weiterer Versuch.
    */
-  const prepLoad = async (until = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot> | "suppressed"> => {
+  const prepLoad = async (until: Deadline = notAfter()): Promise<Result<PageSnapshot> | "suppressed"> => {
     for (let attempt = 0; ; attempt++) {
-      // `until` (OR-FS §3.2): engere Frist als Z.start für Start, Adapter-Budget und Warten auf eine Warteseite.
+      // `until` (OR-FS §3.2, OR-GP18): Frist für Start, Adapter-Budget, Warteseite und Annahme; das Gate kürzt auf Z.start.
       const loaded = await loadGate(target, "prep", until);
       if (isError(loaded, "timeout", "late-start")) {
         logger?.log("job.prep-suppressed", { phase: state.phase });
@@ -389,17 +446,28 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       return loaded;
     }
   };
+  /**
+   * OR-GP18 §2.4: Ergebnis nach der Frist verworfen (`timeout/deadline`, gestartet und gebucht) → still und weiter wie ein
+   * unterdrückter Vorbereitungs-Load (der nächste Load bzw. der erste Fire-Load prüft frisch), kein Netzfehler.
+   */
+  const discardLate = (loaded: Result<PageSnapshot> | "suppressed"): Result<PageSnapshot> | "suppressed" => {
+    if (loaded !== "suppressed" && isError(loaded, "timeout", "deadline")) {
+      logger?.log("job.prep-late-result", { phase: state.phase });
+      return "suppressed";
+    }
+    return loaded;
+  };
   /** Erster Load mit einmaliger Session-Erholung, falls die Seite ausgeloggt ist (vor ARMED, ohne Zustandswechsel). */
   const loadFresh = async (): Promise<Result<PageSnapshot>> => {
-    let first = await loadGate(target, "prep");
+    let first = await loadGate(target, "prep", notAfter());
     if (changed(first) && (await rebaseUrl())) {
-      first = await loadGate(target, "prep");
+      first = await loadGate(target, "prep", notAfter());
     }
     if (!first.ok || first.value.kind !== "LOGGED_OUT") {
       return first;
     }
     session.reportExpired(target.epoch);
-    return (await resolve()) ? loadGate(target, "prep") : first;
+    return (await resolve()) ? loadGate(target, "prep", notAfter()) : first;
   };
   /**
    * Session-Erholung aus einer aktiven Phase (AC-11): NEEDS_ATTENTION mit Alarm, Re-Login über den SessionManager
@@ -472,7 +540,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (expired()) {
         return "done";
       }
-      const loaded = await loadGate(target, "fire", deadline);
+      const loaded = await loadGate(target, "fire", deadlineAt(deadline, "fire-deadline"));
       if (!loaded.ok && loaded.error.code === "timeout" && expired()) {
         return "done";
       }
@@ -589,7 +657,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   const preflight = async (opensAt: Opening | null): Promise<Groups | "suppressed" | "unchecked" | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       lastAttempt = clock.now();
-      const loaded = await prepLoad();
+      const loaded = discardLate(await prepLoad());
       if (loaded !== "suppressed" && isNetworkError(loaded)) {
         networkFailures += 1;
         networkWarning("preflight", loaded, networkFailures);
@@ -626,7 +694,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       step({ type: "halt", reason: "unclear-start" });
       return;
     }
-    if (explicit !== null && isError(scanned, "timeout", "late-start")) {
+    if (explicit !== null && (isError(scanned, "timeout", "late-start") || isError(scanned, "timeout", "deadline"))) {
       // OR-N3 §1.4: Der erste Load einer bekannten Öffnung startet nie in Z. Hat der Auftrag erst ab Z.start begonnen,
       // hält er laut an (kein Load, NEEDS_ATTENTION, PR-24 H5/H6); „Jetzt anmelden“ legt der Nutzer neu an (AC-26).
       logger?.log("job.opening-passed", { at: "initial-load" });
@@ -708,7 +776,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
       warnSignatures();
       // 2. Zeitplan auf der Engine-Uhr (P-009): LPIS-Zeit − Offset.
-      sync = await clockService.measure();
+      // OR-GP18 §2.2: auch die erste Messung mit Frist (spätestens Z.start; kein Vorbereitungsschritt startet danach).
+      sync = await clockService.measure(earlier(deadlineAt(binding.window()?.start ?? Number.POSITIVE_INFINITY, "measure"), notAfter()).at);
       const engineAt = (lpis: number) => lpis - sync.offset;
       // Bessere Schätzung der Öffnung: Z wird nur erweitert, nie verkleinert (OR-N3 §1.2).
       binding.refine(engineAt(opensAt));
@@ -719,6 +788,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (!step({ type: "preflightOk" })) {
         return;
       }
+      // LB-40c-A-N5: Beginn von HOLDING. Liegt er nach der geplanten FINAL_SYNC-Zeit (kurzfristig angelegter Auftrag),
+      // beginnt FINAL_SYNC planmäßig sofort; das ist kein verspätetes Aufwachen (I1b).
+      const holdingSince = clock.now();
       // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle, Wunsch-LV, Öffnungszeit und Netz prüfen (04 §9, N-2).
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
       // N5: Das Raster folgt dem tatsächlichen letzten Start (auch nach Erholung, verspätetem Keepalive oder Ersatz-Load).
@@ -732,7 +804,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         // D-115/Z2: Protokoll direkt vor dem Keepalive-Load (nur Keepalive, nicht Preflight, FINAL_SYNC oder Fire).
         keepalives += 1;
         logger?.log("job.keepalive", { job: spec.id, n: keepalives, sinceLast: lastAttempt - gate.lastStartedAt });
-        const loaded = await prepLoad();
+        const loaded = discardLate(await prepLoad());
         if (loaded !== "suppressed" && isNetworkError(loaded)) {
           networkFailures += 1;
           networkWarning("keepalive", loaded, networkFailures);
@@ -757,14 +829,26 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (!step({ type: "finalSyncDue" })) {
         return;
       }
-      // GP17 I1b: Die Messfrist beginnt mit FINAL_SYNC, also vor einer möglichen Session-Erneuerung.
-      const measureDeadline = clock.now() + engineConfig.finalSyncMeasureBudgetMs / 1000;
+      // GP17 I1b, OR-GP18 §2.3: Die Messfrist rechnet ab dem geplanten Beginn von FINAL_SYNC (nicht ab dem Aufwachen),
+      // also auch vor einer möglichen Session-Erneuerung; nie später als Z.start − tabReplaceReserve.
+      const plannedFinalSync = Math.max(finalSyncAt(), holdingSince);
+      const measureDeadline = earlier(
+        deadlineAt(plannedFinalSync + engineConfig.finalSyncMeasureBudgetMs / 1000, "measure"),
+        deadlineAt((binding.window()?.start ?? Number.POSITIVE_INFINITY) - engineConfig.tabReplaceReserve, "final-sync"),
+      );
+      if (clock.now() > plannedFinalSync + 1) {
+        logger?.log("job.final-sync-late-wake", { late: clock.now() - plannedFinalSync });
+      }
       // D-048: kostenlose Prüfung ohne Request. Ist die Session älter als TTL − Marge (gemessen ab dem Login, also
       // auch für absolute Abläufe sicher), erneuern wir sie jetzt, damit die Erholung nicht erst in FIRING nötig wird.
       const current = session.current;
       const ttl = timeline.sessionTtl ?? engineConfig.sessionTtl;
       if (current.phase === "LOGGED_IN" && current.since !== null && clock.now() - current.since > ttl - engineConfig.sessionRenewMargin) {
         logger?.log("job.session-renew", { age: clock.now() - current.since, ttl });
+        // OR-GP18 F3: Nach der Feuerfrist kein Login-Einstieg; auch die gemeinsame Session wird dann nicht verworfen.
+        if (expired(notAfter(), clock.now())) {
+          tooLateForLogin("too-late:fire-deadline");
+        }
         session.reportExpired(target.epoch);
         if (!(await resolve())) {
           step({ type: "problem", reason: "login" });
@@ -772,7 +856,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         }
       }
       // PR-26 I1: Gesamtfrist für die Messung, damit Reload und Feuern rechtzeitig bleiben (D-051: LPIS unter Last).
-      const measured = await clockService.measure(measureDeadline);
+      const measured = await clockService.measure(measureDeadline.at);
       if (measured.truncated) {
         // PR-28 G7: Rückfallart aus der Messung selbst (letzte Messung bzw. bisherige Stichproben).
         logger?.log("job.clock-measure-truncated", { budgetMs: engineConfig.finalSyncMeasureBudgetMs, fallback: measured.fallback ?? "samples" });
@@ -789,7 +873,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // ist die Seite ungeprüft: laut und weiter (`job.final-sync-unchecked`), der erste Fire-Load prüft frisch.
       const zoneStart = binding.window()?.start ?? anchor.start;
       const finalSyncDeadline = zoneStart - engineConfig.tabReplaceReserve;
-      const finalLoad = clock.now() >= finalSyncDeadline ? "suppressed" : await prepLoad(finalSyncDeadline);
+      const finalLoad = clock.now() >= finalSyncDeadline ? "suppressed" : await prepLoad(deadlineAt(finalSyncDeadline, "final-sync"));
       const failure = finalLoad !== "suppressed" && !finalLoad.ok ? finalLoad.error : null;
       const overrun = finalLoad === "suppressed" ||
         (failure !== null && clock.now() >= finalSyncDeadline && !(failure.code === "invalid-state" && failure.details === "session-changed"));
@@ -967,6 +1051,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       throw new JobStopped();
     }
   } catch (error) {
+    if (error instanceof JobEnded) {
+      return done();
+    }
     if (error instanceof JobStopped || (isStopped() && !isTerminal(state.phase))) {
       // OR-HOST §3: Stopp ist kein Fehler (still und weiter, LE-026). Eine laufende Anfrage war schon zu Ende; danach nichts mehr.
       logger?.log("job.stopped", { phase: state.phase });

@@ -4,6 +4,7 @@ import { expect, test, type Browser, type BrowserContext, type Page } from "../e
 import type { NavigationAdmission, PageAdapter } from "../../src/core/ports.js";
 import { JumpClock } from "./jump-clock.js";
 import { boundGate, course } from "./gate.js";
+import { OPEN_LIMIT, OPEN } from "./frist.js";
 
 /**
  * Vertragstest für PageAdapter gegen echtes Chromium (OR-40d §3.4, LB-40e). Parameter ist die Adapterfabrik; derselbe
@@ -105,7 +106,7 @@ export function adapterVertrag(name: string, factory: AdapterFactory, launch: ()
       const { adapter } = factory(page);
       const { log, admit } = counting();
       for (let round = 0; round < 3; round++) {
-        const result = await adapter.loadAndScan(`${server.base}DLVO?SPP=1`, admit);
+        const result = await adapter.loadAndScan(`${server.base}DLVO?SPP=1`, admit, OPEN_LIMIT);
         expect(result.ok && result.value.kind).toBe("GROUPS");
       }
       expect(log).toEqual({ asked: 3, started: 3 });
@@ -115,7 +116,7 @@ export function adapterVertrag(name: string, factory: AdapterFactory, launch: ()
     test("Ablehnung ohne Navigation", async () => {
       const { adapter } = factory(page);
       const refusal = { code: "timeout" as const, details: "late-start" };
-      expect(await adapter.loadAndScan(`${server.base}DLVO?SPP=1`, () => ({ ok: false, error: refusal }))).toEqual({ ok: false, error: refusal });
+      expect(await adapter.loadAndScan(`${server.base}DLVO?SPP=1`, () => ({ ok: false, error: refusal }), OPEN_LIMIT)).toEqual({ ok: false, error: refusal });
       expect(server.requests).toEqual([]);
     });
 
@@ -123,7 +124,7 @@ export function adapterVertrag(name: string, factory: AdapterFactory, launch: ()
       const { adapter } = factory(page);
       await page.close();
       const { log, admit } = counting();
-      const result = await adapter.loadAndScan(`${server.base}DLVO?SPP=1`, admit);
+      const result = await adapter.loadAndScan(`${server.base}DLVO?SPP=1`, admit, OPEN_LIMIT);
       expect(result).toEqual({ ok: false, error: { code: "timeout", details: "not-started" } });
       expect(log).toEqual({ asked: 0, started: 0 });
       expect(server.requests).toEqual([]);
@@ -133,18 +134,18 @@ export function adapterVertrag(name: string, factory: AdapterFactory, launch: ()
       const { adapter, budgetMs } = factory(page);
       const { log, admit } = counting();
       const started = Date.now();
-      const result = await adapter.loadAndScan(`${server.base}hang`, admit);
+      const result = await adapter.loadAndScan(`${server.base}hang`, admit, OPEN_LIMIT);
       expect(Date.now() - started).toBeLessThan(budgetMs + 2_000);
       expect(result).toEqual({ ok: false, error: { code: "invalid-state", details: "unclear-start" } });
       expect(log).toEqual({ asked: 1, started: 1 });
-      const next = await adapter.loadAndScan(`${server.base}DLVO?SPP=1`, admit);
+      const next = await adapter.loadAndScan(`${server.base}DLVO?SPP=1`, admit, OPEN_LIMIT);
       expect(next.ok && next.value.kind).toBe("GROUPS");
     });
 
     test("Dokumentwechsel nach dem Ladeereignis → io/document-changed, gebucht, nie Snapshot des fremden Dokuments", async () => {
       const { adapter } = factory(page);
       const { log, admit } = counting();
-      const result = await adapter.loadAndScan(`${server.base}self?SPP=1`, admit);
+      const result = await adapter.loadAndScan(`${server.base}self?SPP=1`, admit, OPEN_LIMIT);
       expect(result).toEqual({ ok: false, error: { code: "io", details: "document-changed" } });
       expect(log.started).toBe(1);
     });
@@ -152,7 +153,7 @@ export function adapterVertrag(name: string, factory: AdapterFactory, launch: ()
     test("Dialog wird nur abgewiesen (confirm → false), Seite wird gelesen", async () => {
       const { adapter } = factory(page);
       const { admit } = counting();
-      const result = await adapter.loadAndScan(`${server.base}dialog?SPP=1`, admit);
+      const result = await adapter.loadAndScan(`${server.base}dialog?SPP=1`, admit, OPEN_LIMIT);
       expect(result.ok && result.value.kind).toBe("GROUPS");
       expect(await page.title()).toBe("false");
     });
@@ -161,17 +162,17 @@ export function adapterVertrag(name: string, factory: AdapterFactory, launch: ()
       const first = factory(page);
       const fresh = await context.newPage();
       const { admit } = counting();
-      expect((await first.adapter.loadAndScan(`${server.base}DLVO?SPP=1`, admit)).ok).toBe(true);
+      expect((await first.adapter.loadAndScan(`${server.base}DLVO?SPP=1`, admit, OPEN_LIMIT)).ok).toBe(true);
       // Absturz wie in lb27/lb28 (Testcode, kein Adapterweg).
       void page.goto("chrome://crash").catch(() => undefined);
-      await expect.poll(() => first.adapter.loadAndScan(`${server.base}DLVO?SPP=1`, admit))
+      await expect.poll(() => first.adapter.loadAndScan(`${server.base}DLVO?SPP=1`, admit, OPEN_LIMIT))
         .toEqual({ ok: false, error: { code: "crashed" } });
       let replaced = 0;
       const gate = boundGate(first.adapter, new JumpClock(1000.5), {
         fireAt: 1000,
         onCrash: () => { replaced += 1; return factory(fresh).adapter; },
       }).gate;
-      const loaded = await gate.load(course(`${server.base}DLVO?SPP=1`), "fire");
+      const loaded = await gate.load(course(`${server.base}DLVO?SPP=1`), "fire", OPEN);
       expect(replaced).toBe(1);
       expect(loaded.ok && loaded.value.kind).toBe("GROUPS");
     });
@@ -182,12 +183,12 @@ export function adapterVertrag(name: string, factory: AdapterFactory, launch: ()
         const clock = new JumpClock(1000.5);
         const gate = boundGate(adapter, clock, { fireAt: 1000 }).gate;
         const started = Date.now();
-        const result = await gate.load(course(`${server.base}${path}?SPP=1`), "fire");
+        const result = await gate.load(course(`${server.base}${path}?SPP=1`), "fire", OPEN);
         expect(Date.now() - started).toBeLessThan(budgetMs + 2_000);
         expect(result).toEqual({ ok: false, error: { code: "timeout", details } });
         expect(gate.stats.loads).toBe(1);
         clock.time = 1001;
-        const next = await gate.load(course(`${server.base}DLVO?SPP=1`), "fire");
+        const next = await gate.load(course(`${server.base}DLVO?SPP=1`), "fire", OPEN);
         expect(next.ok && next.value.kind).toBe("GROUPS");
         expect(gate.stats.loads).toBe(2);
       });

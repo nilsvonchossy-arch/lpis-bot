@@ -9,7 +9,7 @@ import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
 import { unclearStart } from "../core/engine/request-gate.js";
 import { safeLogger } from "../core/engine/safe-logger.js";
-import type { LoadLimit, Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
+import type { Logger, OperationLimit, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
 import {
   CdpTab, classifyLoadAbort, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers,
 } from "./cdp-operation.js";
@@ -97,7 +97,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
     return this.tab?.openHooks ?? 0;
   }
 
-  loadAndScan(url: string, admit: NavigationAdmission, limit?: LoadLimit): Promise<Result<PageSnapshot>> {
+  loadAndScan(url: string, admit: NavigationAdmission, limit?: OperationLimit): Promise<Result<PageSnapshot>> {
     return this.exclusive("load", async (op) => {
       let tab: CdpTab;
       try {
@@ -135,7 +135,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
     }, limit);
   }
 
-  scan(): Promise<Result<PageSnapshot>> {
+  scan(limit?: OperationLimit): Promise<Result<PageSnapshot>> {
     return this.exclusive("scan", async (op) => {
       const tab = await this.ready(op);
       if (this.blank) {
@@ -147,10 +147,10 @@ export class PlaywrightPageAdapter implements PageAdapter {
       }
       op.phase = "loaded";
       return this.read(op, tab, document);
-    });
+    }, limit);
   }
 
-  clickAndWait(target: ClickTarget, admit: NavigationAdmission): Promise<Result<PageSnapshot>> {
+  clickAndWait(target: ClickTarget, admit: NavigationAdmission, limit?: OperationLimit): Promise<Result<PageSnapshot>> {
     return this.exclusive("click", async (op) => {
       const allowed = checkClick(this.current, this.lastClicked, target);
       if (!allowed.ok) {
@@ -210,7 +210,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
       this.ownNavigations += 1;
       const next = await tab.nextDocument(op, document);
       return this.read(op, tab, next);
-    });
+    }, limit);
   }
 
   /** Navigationen, die der Browser selbst ausgelöst hat (meta refresh, Seiten-JS), seit dem letzten Aufruf. */
@@ -334,7 +334,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
    * Ein Vorgang je Aufruf: Budget, ein `finally` (in `Operation.run`), Einstufung nach Phase. Nach einem Abbruch ab
    * dem Absenden (oder beim Lesen) ist der Tab vergiftet und wird vor dem nächsten Aufruf ersetzt.
    */
-  private async exclusive(kind: CallKind, run: (op: Operation) => Promise<Result<PageSnapshot>>, limit?: LoadLimit): Promise<Result<PageSnapshot>> {
+  private async exclusive(kind: CallKind, run: (op: Operation) => Promise<Result<PageSnapshot>>, limit?: OperationLimit): Promise<Result<PageSnapshot>> {
     if (this.busy) {
       return { ok: false, error: { code: "busy" } };
     }
@@ -343,8 +343,9 @@ export class PlaywrightPageAdapter implements PageAdapter {
       if (this.didCrash) {
         return { ok: false, error: { code: "crashed" } };
       }
-      // OR-FS §3.2: Aufrufer-Frist (nur Laden) verkürzt das Budget, nie verlängert.
-      const budget = kind === "load" && limit !== undefined ? Math.min(this.budgetMs, Math.max(0, limit.budgetMs)) : this.budgetMs;
+      // OR-FS §3.2, OR-GP18 §2.2: Aufrufer-Frist verkürzt das Budget jedes Vorgangs, nie verlängert. Die Klasse nimmt sie
+      // optional (direkte Testaufrufe); über den Port (`PageAdapter`) ist sie Pflicht.
+      const budget = limit !== undefined ? Math.min(this.budgetMs, Math.max(0, limit.budgetMs)) : this.budgetMs;
       const op = new Operation(budget, this.options.timers);
       this.lastOperation = op;
       return await op.run(async () => {

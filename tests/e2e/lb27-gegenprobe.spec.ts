@@ -14,6 +14,7 @@ import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { sessionBaseOf } from "../../src/core/lpis/session-path.js";
 import type { EngineNotice, NavigationAdmission, PageAdapter, SessionPort, TimeTransport } from "../../src/core/ports.js";
 import { boundGate } from "../gemeinsam/gate.js";
+import { OPEN } from "../gemeinsam/frist.js";
 
 /**
  * LB-INT3 · Browser-Gegenprobe LB-27 (Regel 19; Claude prüft Claude-Code von worker-3, nach D-094 kein Codex-Prüfer).
@@ -280,7 +281,7 @@ test("4 B12 gemeinsame Bremse über eine Sekundengrenze und doppelte Schleife �
       await clock.sleepUntil(fireAt);
       const outcomes: string[] = [];
       while (clock.now() < fireAt + 11) {
-        const loaded = await gate.load({ url: courseUrl(base ?? "", job === "job-1" ? "900001" : "900002"), epoch: 0 }, "fire");
+        const loaded = await gate.load({ url: courseUrl(base ?? "", job === "job-1" ? "900001" : "900002"), epoch: 0 }, "fire", OPEN);
         const outcome = loaded.ok ? loaded.value.kind : loaded.error.details ?? loaded.error.code;
         outcomes.push(outcome);
         if (outcome === "session-brake") break;

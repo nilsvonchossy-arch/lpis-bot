@@ -64,6 +64,7 @@ export const texts = {
     "fire.late-join": "Dieser Auftrag kam zu spät zum gemeinsamen Startpunkt der Öffnung und startet einzeln. Die Reihenfolge der Aufträge ist dadurch nicht garantiert.",
     "fire.gate-error": "Der gemeinsame Startpunkt der Öffnung ist fehlgeschlagen. Dieser Auftrag hat nichts gesendet. Bitte selbst in LPIS nachsehen.",
     "job.final-sync-unchecked": "Die letzte Prüfung vor der Öffnung kam nicht rechtzeitig zurück. Der Auftrag bleibt scharf und prüft die Seite beim ersten Laden zur Öffnung.",
+    "job.too-late-for-login": "Die LPIS-Anmeldung hätte erst nach dem Ende des Anmeldefensters stattfinden können. Der Auftrag wurde aufgegeben.",
     "job.recovery-deadline": "Das Anmeldefenster ist abgelaufen, während die LPIS-Anmeldung erneuert wurde. Es ist kein Klick erfolgt.",
     "job.click-outcome-unknown": "Nach dem Klick kam keine sichere Antwort (z. B. Absturz, Verbindungsfehler oder Abmeldung). Bitte in LPIS prüfen, ob du angemeldet bist.",
     "session.expired": "Die LPIS-Anmeldung ist abgelaufen.",

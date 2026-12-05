@@ -6,6 +6,7 @@ import { Scheduler } from "../../src/core/engine/scheduler.js";
 import { exactInstant, type ExactInstant } from "../../src/core/lpis/opening.js";
 import type { PageAdapter } from "../../src/core/ports.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
+import { OPEN_LIMIT } from "../gemeinsam/frist.js";
 
 /** AC-08 (Sanftheitszähler je Auftrag) und AC-10 (Auslösung derselben Öffnung innerhalb von 10 ms). */
 const acLoadLimit = 15;
@@ -79,12 +80,12 @@ describe("Scheduler gegen den Fake-LPIS (Fake-Uhr)", () => {
       if (id !== "job-2") return real;
       return {
         loadAndScan: async (url, admit) => {
-          const result = await real.loadAndScan(url, admit);
+          const result = await real.loadAndScan(url, admit, OPEN_LIMIT);
           if (result.ok && result.value.kind === "GROUPS" && result.value.opensAt !== null) opensAt = result.value.opensAt;
           return h.clock.time >= opensAt - 1 ? new Promise(() => undefined) : result;
         },
-        scan: () => real.scan(),
-        clickAndWait: (target, admit) => real.clickAndWait(target, admit),
+        scan: () => real.scan(OPEN_LIMIT),
+        clickAndWait: (target, admit) => real.clickAndWait(target, admit, OPEN_LIMIT),
       };
     });
     for (const spec of jobsFor()) plan.add(spec);
@@ -114,10 +115,10 @@ describe("Scheduler gegen den Fake-LPIS (Fake-Uhr)", () => {
             crashes += 1;
             return { ok: false, error: { code: "crashed" } };
           }
-          return real.loadAndScan(url, admit);
+          return real.loadAndScan(url, admit, OPEN_LIMIT);
         },
-        scan: () => real.scan(),
-        clickAndWait: (target, admit) => real.clickAndWait(target, admit),
+        scan: () => real.scan(OPEN_LIMIT),
+        clickAndWait: (target, admit) => real.clickAndWait(target, admit, OPEN_LIMIT),
       };
     });
     for (const spec of jobsFor()) plan.add(spec);
@@ -137,13 +138,13 @@ describe("Scheduler gegen den Fake-LPIS (Fake-Uhr)", () => {
       if (id !== "job-4") return real;
       return {
         loadAndScan: async (url, admit) => {
-          const result = await real.loadAndScan(url, admit);
+          const result = await real.loadAndScan(url, admit, OPEN_LIMIT);
           if (result.ok && result.value.kind === "GROUPS" && result.value.opensAt !== null) opensAt = result.value.opensAt;
           if (h.clock.time >= opensAt - 1) throw new TypeError("kaputt");
           return result;
         },
-        scan: () => real.scan(),
-        clickAndWait: (target, admit) => real.clickAndWait(target, admit),
+        scan: () => real.scan(OPEN_LIMIT),
+        clickAndWait: (target, admit) => real.clickAndWait(target, admit, OPEN_LIMIT),
       };
     });
     for (const spec of jobsFor()) plan.add(spec);

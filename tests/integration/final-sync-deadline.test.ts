@@ -4,7 +4,7 @@ import { engineConfig } from "../../src/core/config.js";
 import type { JobClock, JobSpec, JobTimeline } from "../../src/core/engine/job-runner.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
-import type { LoadLimit, NavigationAdmission, PageAdapter, Result } from "../../src/core/ports.js";
+import type { OperationLimit, NavigationAdmission, PageAdapter, Result } from "../../src/core/ports.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
 
 /**
@@ -24,7 +24,7 @@ function slowPage(h: Harness, inner: PageAdapter, latencyFor: (startedAt: number
   return new Proxy(inner, {
     get(target, property) {
       if (property === "loadAndScan") {
-        return async (url: string, admit: NavigationAdmission, limit?: LoadLimit): Promise<Result<PageSnapshot>> => {
+        return async (url: string, admit: NavigationAdmission, limit: OperationLimit): Promise<Result<PageSnapshot>> => {
           let startedAt: number | null = null;
           const result = await target.loadAndScan(url, () => {
             const admitted = admit();
@@ -46,12 +46,15 @@ function slowPage(h: Harness, inner: PageAdapter, latencyFor: (startedAt: number
   });
 }
 
-/** Uhrdienst, dessen befristete Messung (FINAL_SYNC) ihr Budget ganz ausschöpft. */
+/** Uhrdienst, dessen FINAL_SYNC-Messung ihr Budget ganz ausschöpft. */
 function exhaustingClock(h: Harness, exhaust: boolean): JobClock {
   return {
     measure: async (deadline, signal) => {
       const measured = await h.clockService.measure(deadline, signal);
-      if (exhaust && deadline !== undefined && Number.isFinite(deadline)) h.clock.time = Math.max(h.clock.time, deadline);
+      // Nur die befristete FINAL_SYNC-Messung (Restbudget ≤ 12 s); seit LB-40c-A-N5 hat auch die erste Messung eine Frist (Z.start).
+      if (exhaust && Number.isFinite(deadline) && deadline - h.clock.time <= engineConfig.finalSyncMeasureBudgetMs / 1000 + 0.5) {
+        h.clock.time = Math.max(h.clock.time, deadline);
+      }
       return measured;
     },
     current: (signal) => h.clockService.current(signal),

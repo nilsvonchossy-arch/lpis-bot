@@ -3,7 +3,7 @@ import type { ClockWarning } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
 import type { Classification } from "../lpis/classify.js";
 import type { PageSnapshot } from "../lpis/model.js";
-import type { Clock, Logger, Result } from "../ports.js";
+import { deadlineAt, type Clock, type Logger, type Result } from "../ports.js";
 import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
 import { isUnclearStart, nextLoadAt, retryPause, type CourseTarget, type RequestGate } from "./request-gate.js";
 
@@ -67,6 +67,8 @@ export async function runFireLoop(
   const tries = new Map<string, number>(Object.entries(job.clicksByGroup ?? {}));
   const clickedEarlier = [...tries.values()].some((count) => count > 0);
   const deadline = job.fireAt + engineConfig.giveUpAfter;
+  /** OR-GP18 §2: dieselbe Feuerfrist als Wert für Gate und Adapter. */
+  const fireDeadline = deadlineAt(deadline, "fire-deadline");
   const loadsBefore = gate.stats.loads;
   let clicks = 0;
   let firstLoadLate: number | null = null;
@@ -117,7 +119,7 @@ export async function runFireLoop(
     tries.set(verdict.lv, (tries.get(verdict.lv) ?? 0) + 1);
     let after: Result<PageSnapshot>;
     try {
-      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, job.target.epoch, deadline);
+      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, job.target.epoch, fireDeadline);
     } catch (error) {
       // GP2: Eine Ausnahme nach dem Start des Submits kann nach einem ausgelösten Klick kommen: zählen, unklar enden.
       logger?.log("fire.submit-exception", { lv: verdict.lv, error: error instanceof Error ? error.message : String(error) });
@@ -170,7 +172,7 @@ export async function runFireLoop(
       break;
     }
     const busyBefore = gate.stats.loads;
-    const loaded = await gate.load(job.target, "fire", deadline);
+    const loaded = await gate.load(job.target, "fire", fireDeadline);
     const started = gate.lastStartedAt;
     firstLoadLate ??= started - job.fireAt;
     logger?.log("fire.load", { dt: clock.now() - started, ok: loaded.ok, kind: loaded.ok ? loaded.value.kind : loaded.error.code });

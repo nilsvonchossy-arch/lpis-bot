@@ -16,6 +16,7 @@ import { viaAdmission } from "../gemeinsam/admission.js";
 import { boundGate } from "../gemeinsam/gate.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { rowControl } from "../gemeinsam/row-control.js";
+import { OPEN_LIMIT, OPEN, ANY_TIME } from "../gemeinsam/frist.js";
 
 /**
  * LB-51 (OR-N3 §3): Bindung und Zählfenster im echten Ablauf (Scheduler + JobRunner + RequestGate). Die Tests benutzen
@@ -316,11 +317,11 @@ describe("LB-51 Z4 (F3): Session-Epoche", () => {
       },
     };
     const session = new SessionManager(port, { report: () => undefined });
-    expect((await session.ensure("job-a")).ok).toBe(true);
+    expect((await session.ensure("job-a", OPEN, ANY_TIME)).ok).toBe(true);
     const old = session.epoch;
     expect(session.isCurrent(old)).toBe(true);
     session.reportExpired(old);
-    const renewing = session.ensure("job-a");
+    const renewing = session.ensure("job-a", OPEN, ANY_TIME);
     expect(session.current.phase).toBe("LOGGING_IN");
     expect(session.isCurrent(old)).toBe(false);
     const navigations: number[] = [];
@@ -330,11 +331,11 @@ describe("LB-51 Z4 (F3): Session-Epoche", () => {
       clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
     };
     const { gate } = boundGate(tab, clock, { fireAt: 1000, session });
-    expect(await gate.load({ url: `${site}/kdcs/i/s1/DLVO`, epoch: old }, "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-changed" } });
+    expect(await gate.load({ url: `${site}/kdcs/i/s1/DLVO`, epoch: old }, "fire", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "session-changed" } });
     release();
     expect((await renewing).ok).toBe(true);
-    expect(await gate.load({ url: `${site}/kdcs/i/s1/DLVO`, epoch: old }, "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-changed" } });
-    expect((await gate.load({ url: `${site}/kdcs/i/s2/DLVO`, epoch: session.epoch }, "fire")).ok).toBe(true);
+    expect(await gate.load({ url: `${site}/kdcs/i/s1/DLVO`, epoch: old }, "fire", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "session-changed" } });
+    expect((await gate.load({ url: `${site}/kdcs/i/s2/DLVO`, epoch: session.epoch }, "fire", OPEN)).ok).toBe(true);
     expect(navigations).toHaveLength(1);
   });
 });
@@ -452,15 +453,15 @@ describe("LB-51 Z9 (F6) + N2 (GP10, D-113): Netzfehler in der Vorbereitung", () 
           env.clock.advance(1);
           return { ok: false, error: { code: "timeout" } };
         }
-        if (!failing.has(loads) && custom === null) return real.loadAndScan(url, admit);
+        if (!failing.has(loads) && custom === null) return real.loadAndScan(url, admit, OPEN_LIMIT);
         const admitted = admit();
         if (!admitted.ok) return { ok: false, error: admitted.error };
         admitted.value.start();
         env.server.push({ job: "job-a", at: env.clock.time, kind: "load", url });
         return custom ?? { ok: false, error: { code: "timeout", details: "Timeout 60000ms exceeded" } };
       },
-      scan: () => real.scan(),
-      clickAndWait: (target, admit) => real.clickAndWait(target, admit),
+      scan: () => real.scan(OPEN_LIMIT),
+      clickAndWait: (target, admit) => real.clickAndWait(target, admit, OPEN_LIMIT),
     };
     const report = await runJob(specOf("job-a", "9001"), {
       clock: env.clock, page, session: env.session, clockService: cachedClock(env), sink: env.sink, logger: env.logger,
@@ -539,11 +540,11 @@ describe("LB-51 Z10 (F7): synchroner Wurf im stillen Login", () => {
       }) as SessionPort["silentLogin"],
     };
     const session = new SessionManager(port, { report: () => undefined });
-    const first = await session.ensure("job-a");
+    const first = await session.ensure("job-a", OPEN, ANY_TIME);
     expect(first.ok).toBe(false);
     expect(session.current.phase).not.toBe("LOGGING_IN");
     const second = await Promise.race([
-      session.ensure("job-b"),
+      session.ensure("job-b", OPEN, ANY_TIME),
       new Promise<"hängt">((resolve) => setTimeout(() => resolve("hängt"), 1000)),
     ]);
     expect(second).toMatchObject({ ok: true });
@@ -566,9 +567,9 @@ describe("LB-51 Z10b: Ausnahme nach dem Port-Aufruf", () => {
     };
     const codes: string[] = [];
     const session = new SessionManager(port, { report: (notice) => { if (notice.kind === "notify") codes.push(notice.code); } });
-    expect(await session.ensure("job-a")).toMatchObject({ ok: false, error: { code: "io", details: "kaputtes Ergebnis" } });
+    expect(await session.ensure("job-a", OPEN, ANY_TIME)).toMatchObject({ ok: false, error: { code: "io", details: "kaputtes Ergebnis" } });
     expect(session.current.phase).not.toBe("LOGGING_IN");
-    expect((await session.ensure("job-b")).ok).toBe(true);
+    expect((await session.ensure("job-b", OPEN, ANY_TIME)).ok).toBe(true);
   });
 });
 
@@ -579,11 +580,11 @@ describe("LB-51-N1 Testnachtrag PR-23 (H1, H2, H4)", () => {
     let raced = false;
     // Der erste ensure-Aufruf liefert den alten Pfad; bevor der Auftrag fortsetzt, erneuert ein anderer Auftrag die Session.
     env.session.ensure = async (job: string) => {
-      const result = await ensure(job);
+      const result = await ensure(job, OPEN, ANY_TIME);
       if (!raced && result.ok) {
         raced = true;
         env.session.reportExpired();
-        expect((await ensure("job-x")).ok).toBe(true);
+        expect((await ensure("job-x", OPEN, ANY_TIME)).ok).toBe(true);
       }
       return result;
     };
@@ -601,7 +602,7 @@ describe("LB-51-N1 Testnachtrag PR-23 (H1, H2, H4)", () => {
       silentLogin: async () => ({ ok: true, get value(): never { throw new Error("kaputt"); } }) as unknown as Awaited<ReturnType<SessionPort["silentLogin"]>>,
     };
     const session = new SessionManager(port, { report: () => undefined });
-    const waiting = Promise.all([session.ensure("job-a"), session.ensure("job-b")]);
+    const waiting = Promise.all([session.ensure("job-a", OPEN, ANY_TIME), session.ensure("job-b", OPEN, ANY_TIME)]);
     const settled = await Promise.race([waiting, new Promise<"hängt">((resolve) => setTimeout(() => resolve("hängt"), 1000))]);
     expect(settled).toEqual([
       { ok: false, error: { code: "io", details: "kaputt" } },
@@ -630,7 +631,7 @@ describe("LB-51-N1 Testnachtrag PR-23 (H1, H2, H4)", () => {
         if (!renewed) {
           renewed = true;
           env.session.reportExpired();
-          expect((await env.session.ensure("job-x")).ok).toBe(true);
+          expect((await env.session.ensure("job-x", OPEN, ANY_TIME)).ok).toBe(true);
         }
         return viaAdmission(admit, () => {
           clicks.push({ at: env.clock.time, url: current });
