@@ -9,6 +9,11 @@ interface Activity {
   readonly arrivedAtMs: number;
   readonly relativeToOpeningMs: number;
   readonly pageLoad: boolean;
+  /**
+   * Navigation mit voller Antwortseite (GET oder POST auf Kursseite, Prüfungsseite, Studienplan). Zählt gegen die
+   * 15 im Öffnungsfenster wie das Budget der Engine (Laden + Absenden, AC-08, Z1). Ohne Angabe gilt `pageLoad`.
+   */
+  readonly navigation?: boolean;
   readonly keepalive: boolean;
 }
 
@@ -19,6 +24,7 @@ export interface RequestTiming {
 
 interface Budget {
   pageLoadsFirst10s: number;
+  navigationsFirst10s: number;
   lastKeepaliveMs: number | null;
   minKeepaliveGapMs: number | null;
 }
@@ -30,7 +36,7 @@ interface Totals extends Budget {
 }
 
 function emptyBudget(): Budget {
-  return { pageLoadsFirst10s: 0, lastKeepaliveMs: null, minKeepaliveGapMs: null };
+  return { pageLoadsFirst10s: 0, navigationsFirst10s: 0, lastKeepaliveMs: null, minKeepaliveGapMs: null };
 }
 
 export function createGentlenessCounter() {
@@ -48,10 +54,15 @@ export function createGentlenessCounter() {
     }
     const job = jobs.get(jobId) ?? emptyBudget();
     jobs.set(jobId, job);
-    const countAsOpeningLoad = activity.pageLoad && relativeToOpeningMs >= 0 && relativeToOpeningMs < openingWindowMs;
+    const inOpeningWindow = relativeToOpeningMs >= 0 && relativeToOpeningMs < openingWindowMs;
+    const countAsOpeningLoad = activity.pageLoad && inOpeningWindow;
+    const countAsOpeningNavigation = (activity.navigation ?? activity.pageLoad) && inOpeningWindow;
     for (const budget of [group, job]) {
       if (countAsOpeningLoad) {
         budget.pageLoadsFirst10s++;
+      }
+      if (countAsOpeningNavigation) {
+        budget.navigationsFirst10s++;
       }
       if (activity.keepalive) {
         if (budget.lastKeepaliveMs !== null) {
@@ -87,8 +98,10 @@ export function createGentlenessCounter() {
       return {
         ...group,
         jobPageLoadsFirst10s: job.pageLoadsFirst10s,
+        jobNavigationsFirst10s: job.navigationsFirst10s,
         jobMinKeepaliveGapMs: job.minKeepaliveGapMs,
-        passed: job.pageLoadsFirst10s <= pageLoadLimit && group.maxConcurrentRequests <= 1 &&
+        // Z1: Die Grenze gilt für alle Navigationen (GET + POST), nicht nur für GET.
+        passed: job.pageLoadsFirst10s <= pageLoadLimit && job.navigationsFirst10s <= pageLoadLimit && group.maxConcurrentRequests <= 1 &&
           (job.minKeepaliveGapMs === null || job.minKeepaliveGapMs >= keepaliveMinimumMs),
       };
     });

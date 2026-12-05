@@ -1,6 +1,9 @@
 import { Server } from "node:http";
 import { expect, test, vi } from "vitest";
+import { openingStamp } from "../../fakelpis/pages.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
+import { courseReader, snapshotFromScan } from "../../src/core/lpis/course-page.js";
+import { el, root, text } from "../gemeinsam/dom-nodes.js";
 import { courses, initialClientTime, login, parseForm, setup, testScenario } from "../gemeinsam/fake-lpis-http.js";
 
 test("stiller Login erzeugt einen Studienplan und ersetzt die alte Session", async () => {
@@ -220,6 +223,23 @@ test("eine exakte Öffnung folgt drei Sekunden nach dem verschobenen Serverstart
   expect((await fake.request(path)).body).toContain('value="anmelden">');
 });
 
+test("Z4: bei exakter Öffnung zeigt die Seite kein abgerundetes „ab hh:mm“; der Parser lehnt den Wert laut ab", async () => {
+  const fake = setup({ ...testScenario, opensInSec: 3.25, openingAlignment: "exact" });
+  const path = courses(await login(fake));
+  expect(fake.opensAtMs % 60_000).not.toBe(0);
+  fake.moveTo(-1_000);
+  const body = (await fake.request(path)).body;
+  const stamp = /class="timestamp"><span>ab ([^<]+)</.exec(body)?.[1];
+  expect(stamp).toBe(openingStamp(fake.opensAtMs));
+  expect(stamp).toMatch(/^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}(,\d{3})?$/);
+  // Derselbe Parser wie in der Engine, mit der Stempelzeile der Fake-Seite (Knotenmodell wie tests/unit/opening.test.ts).
+  const row = root(el("table", { class: "b3k-data" }, [el("tr", {}, [
+    el("td", { class: "ver_id" }, [text("9001")]),
+    el("td", { class: "action" }, [el("div", { class: "timestamp" }, [el("span", {}, [text(`ab ${stamp}`)])])]),
+  ])]));
+  expect(snapshotFromScan(courseReader().scan(row), 1)).toMatchObject({ kind: "GROUPS", opensAt: null, openingRejected: `ab ${stamp}` });
+});
+
 test("HEAD liefert die verschobene Serverzeit in ganzen HTTP-Sekunden", async () => {
   const fake = setup({ ...testScenario, serverClockOffsetMs: 2_350 });
   const response = await fake.request("/", "HEAD");
@@ -308,6 +328,21 @@ test("ein simuliertes Verbindungsende gibt den Tab für den nächsten Request fr
     [fake.opensAtMs, 1], [fake.opensAtMs, 1],
   ]);
   expect(fake.getGentleness()).toMatchObject([{ pageLoadsFirst10s: 2, maxConcurrentRequests: 1, passed: true }]);
+});
+
+test("Z1: 15 Kurs-GETs plus 1 POST im Öffnungsfenster → Sanftheit verletzt (POST zählt als Navigation)", async () => {
+  const fake = setup();
+  const path = courses(await login(fake));
+  const meta = { "x-fake-job": "job-a", "x-fake-tab": "tab-a" };
+  let last = "";
+  for (let n = 0; n < 15; n++) {
+    fake.moveTo(n * 200);
+    last = (await fake.request(path, "GET", "", meta)).body;
+  }
+  expect(fake.getGentleness()).toMatchObject([{ jobPageLoadsFirst10s: 15, jobNavigationsFirst10s: 15, passed: true }]);
+  fake.moveTo(3_100);
+  expect((await fake.request(path, "POST", parseForm(last, "9001").toString(), meta)).status).toBe(200);
+  expect(fake.getGentleness()).toMatchObject([{ jobPageLoadsFirst10s: 15, jobNavigationsFirst10s: 16, passed: false }]);
 });
 
 test("die HTTP-Auswertung erfasst Keepalives, parallele Requests und einen HEAD getrennt", async () => {

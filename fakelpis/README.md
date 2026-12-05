@@ -4,15 +4,15 @@
 
 Die JSON-Dateien ergänzen `scenarios/standard.json`. Abschnitte für Latenz, Session und Störungen werden zusammengeführt. Eine eigene Planpunktliste ersetzt die Standardliste. Die Zeitwerte in `fillCurve` beziehen sich in Sekunden auf die echte Öffnung. Jeder Punkt setzt die Zahl der durch andere belegten Plätze. Sinkende Werte simulieren frei werdende Plätze. Alle Kurse, Anmeldungen und Texte sind synthetisch.
 
-Die Öffnung fällt standardmäßig auf die volle Serverminute. Für kurze Messläufe kann das Szenario zum Beispiel `{ ...loadScenario("S01"), opensInSec: 3, openingAlignment: "exact" }` verwenden. `opensAtMs` liegt dann exakt drei Sekunden nach dem Start auf der verschobenen Serveruhr.
+Die Öffnung fällt standardmäßig auf die volle Serverminute. Für kurze Messläufe kann das Szenario zum Beispiel `{ ...loadScenario("S01"), opensInSec: 3, openingAlignment: "exact" }` verwenden. `opensAtMs` liegt dann exakt drei Sekunden nach dem Start auf der verschobenen Serveruhr. Liegt die Öffnung dann nicht auf einer vollen Minute, zeigt die Kursseite „ab TT.MM.JJJJ hh:mm:ss“ (bei Bruchteilen mit „,mmm“) statt der abgerundeten Minute davor (PR-08b Z4). Der Parser der Engine lehnt diesen Wert laut ab (D-047). Engine-Läufe gegen eine exakte Öffnung übergeben sie deshalb als `exactInstant(fake.opensAtMs / 1000)`.
 
 `app` und `expectedApp` beschreiben Eingaben und Sollverhalten für spätere App- und Engine-Tests. Die Servertests belegen die HTTP-Eigenschaften, die diese Fälle benötigen. Sie prüfen weder Zeitmessung und Disposition der Engine noch Betriebssystemalarme oder App-Neustarts.
 
 ## Sanftheitszähler
 
-- Ein Aufruf zählt im halboffenen Fenster von der tatsächlichen Öffnung bis 10 Sekunden danach, wenn er per `GET` den Studienplan, eine LV- oder eine Prüfungsseite aufruft. Die Obergrenze ist 15 je Auftrag, auch über einen Sessionwechsel hinweg.
+- Eine Navigation zählt im halboffenen Fenster von der tatsächlichen Öffnung bis 10 Sekunden danach, wenn sie per `GET` oder `POST` den Studienplan, eine LV- oder eine Prüfungsseite aufruft. Ein Klick (POST mit voller Antwortseite) zählt also mit, wie im Budget der Engine (Laden + Absenden, AC-08, PR-08b Z1). Die Obergrenze ist 15 je Auftrag, auch über einen Sessionwechsel hinweg. `HEAD` zählt nicht.
 - Synthetische Clients können `x-fake-job` und `x-fake-tab` setzen. Verwende pro Auftrag und pro Tab dieselbe Kennung über Sessionwechsel hinweg. Ohne Kennungen wird der Planpunkt als Auftrag und die Kombination aus Session und Auftrag als Tab verwendet. GET-Keepalives werden über `x-fake-purpose: keepalive` gekennzeichnet. Die Mindestlücke ist 120 Sekunden je Auftrag.
-- `getGentleness()` liefert pro Auftrag und Session `pageLoadsFirst10s`, `minKeepaliveGapMs` und `maxConcurrentRequests`. `jobPageLoadsFirst10s` und `jobMinKeepaliveGapMs` fassen dieselben Werte pro Auftrag über Sessions zusammen. `passed` berücksichtigt diese Auftragssummen und die Zustandsdauer der Requests im Tab bis `finish` oder `close`. Auch ein POST oder HEAD kann eine Parallelitätsverletzung auslösen.
+- `getGentleness()` liefert pro Auftrag und Session `pageLoadsFirst10s` (nur GET), `navigationsFirst10s` (GET + POST), `minKeepaliveGapMs` und `maxConcurrentRequests`. `jobPageLoadsFirst10s`, `jobNavigationsFirst10s` und `jobMinKeepaliveGapMs` fassen dieselben Werte pro Auftrag über Sessions zusammen. `passed` verlangt `jobNavigationsFirst10s` ≤ 15. `passed` berücksichtigt diese Auftragssummen und die Zustandsdauer der Requests im Tab bis `finish` oder `close`. Auch ein POST oder HEAD kann eine Parallelitätsverletzung auslösen.
 
 `getRequests()` meldet `inFlightAtArrival` einschließlich des angekommenen Requests. Bei fehlender Auftrags- oder Tab-Zuordnung steht dort `null`. `completedAtMs` bleibt bis `finish` oder `close` auf `null`.
 
@@ -100,5 +100,6 @@ Die Szenario-Tests stehen in [`tests/integration/fake-lpis-scenarios.test.ts`](.
 | S28 · Ladezeit 35 s | [S28.json](scenarios/S28.json) | `S28 Serververhalten und Sanftheit` |
 | S29 · Schlange H-A, Entscheidung beim Verarbeiten | [S29.json](scenarios/S29.json) | `S29 Serververhalten und Sanftheit` |
 | S30 · Schlange H-B, Entscheidung bei Ankunft | [S30.json](scenarios/S30.json) | `S30 Serververhalten und Sanftheit` |
+| S31 · Zeile nur mit Link (Anmeldung per Link statt Formular, D-054; App: früh erkennen und laut ablehnen, 0 POST, 0 Link-GET) | [S31.json](scenarios/S31.json) | `S31 Serververhalten und Sanftheit` |
 
-Die Grenzfälle für 15 und 16 Aufrufe, 120 Sekunden Keepalive-Abstand und überlappende Requests stehen in [`tests/unit/fake-lpis-gentleness.test.ts`](../tests/unit/fake-lpis-gentleness.test.ts).
+Die Grenzfälle für 15 und 16 Aufrufe, 15 GET + 1 POST (Z1), 120 Sekunden Keepalive-Abstand und überlappende Requests stehen in [`tests/unit/fake-lpis-gentleness.test.ts`](../tests/unit/fake-lpis-gentleness.test.ts).

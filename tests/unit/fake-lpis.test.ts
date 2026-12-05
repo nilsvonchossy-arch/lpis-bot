@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { nextOpeningMs, remainingSeats, requestDelayMs, standardScenario, type Scenario } from "../../fakelpis/scenario.js";
+import { openingStamp } from "../../fakelpis/pages.js";
 import { createFakeLpis } from "../../fakelpis/server.js";
 import { courses, login, setup, testScenario } from "../gemeinsam/fake-lpis-http.js";
 
@@ -9,6 +10,14 @@ test("die Öffnung liegt auf der nächsten vollen Serverminute", () => {
   expect(nextOpeningMs(120_000, 0)).toBe(120_000);
   expect(nextOpeningMs(119_999, 0.002)).toBe(180_000);
   expect(nextOpeningMs(60_350, 3.125, "exact")).toBe(63_475);
+});
+
+test("Z4: „ab …“ zeigt volle Minuten unverändert, sonst Sekunden und Millisekunden (Europe/Vienna)", () => {
+  const minute = Date.UTC(2026, 11, 3, 15, 30);
+  expect(openingStamp(minute)).toBe("03.12.2026 16:30");
+  expect(openingStamp(minute + 15_000)).toBe("03.12.2026 16:30:15");
+  expect(openingStamp(minute + 15_250)).toBe("03.12.2026 16:30:15,250");
+  expect(openingStamp(minute + 250)).toBe("03.12.2026 16:30:00,250");
 });
 
 test("die Latenzspitze beginnt an der Öffnung und endet am Rand des Fensters", () => {
