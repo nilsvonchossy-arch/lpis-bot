@@ -69,6 +69,15 @@ jobs:
       - run: npm run test:electron
         env:
           PLATZHIRSCH_TESTNETZ: sperren
+      # UI-3-H6-V (Offene Pflichtpunkte 2) und UI-3-H1: Electron-Specs unter tests/e2e-electron mit eigener Konfiguration.
+      # Bis UI-3-ANSCHLUSS sind alle Fälle fixme und laufen als skipped (Host in main.cts nicht angeschlossen, D-191).
+      # ENGINE_PROBE (h6-engine-probe) bleibt hier aus; lange Messläufe sind ein eigener Schritt nach dem Anschluss.
+      - name: Electron-Specs (H6, Adapter-Vertrag)
+        run: npx playwright test -c tests/e2e-electron/playwright.config.ts
+        env:
+          PLATZHIRSCH_TESTNETZ: sperren
+          ELECTRON_H6_E2E: "1"
+          ELECTRON_ADAPTER_E2E: "1"
       - uses: actions/upload-artifact@v4
         with:
           name: Platzhirsch-Rauchtest-${{ matrix.os }}
