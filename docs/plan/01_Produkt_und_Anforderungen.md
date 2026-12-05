@@ -114,7 +114,7 @@ IDs werden im Zielvertrag (`fat-man-vorlagen/zielvertrag-v001.entwurf.json`) als
 | Treffgenauigkeit | Reload kommt im Fake-LPIS bei simuliertem PC-Uhrfehler bis ±2 s und 20–200 ms RTT **0–60 ms nach Öffnung** an (95 % der Läufe) | Integrationstest mit Fake-Uhr/Fake-Latenz |
 | Gleichzeitigkeit | 5 Aufträge zur selben Sekunde: Abstand der Dispatches ≤ 10 ms | Integrationstest |
 | Robustheit | 0 Abstürze in 50 Trockenläufen mit Störungen (Logout, Warteseite, langsame Antworten, volle Gruppen) | Szenario-Suite |
-| Ehrlichkeit | Ergebnisklassifikation stimmt in 100 % der Fixture-Fälle (Fixplatz/Warteliste/bereits/Fehler) | Unit-Tests mit echten Fixtures |
+| Ehrlichkeit | Ergebnisklassifikation stimmt in 100 % der Fixture-Fälle (Fixplatz/Warteliste/bereits/Fehler) | Unit-Tests mit Rundweg-Fixtures |
 | Laienfreundlich | Freund ohne Hilfe: Installation bis „scharf" in ≤ 10 min (inkl. Sicherheitswarnung umgehen) | Beta-Test mit 2–3 Freunden, protokolliert |
 | Live-Bewährung | Ein echter Lauf mit ≥ 1 begehrtem Kurs: Klick + Ergebnis korrekt erkannt, Timeline plausibel | Nachweis nach echtem Anmeldefenster |
 | Sanftheit | ≤ 15 Seitenaufrufe pro Auftrag in den ersten 10 s nach Öffnung; Keepalive ≥ 120 s | Zählung im Fake-LPIS |

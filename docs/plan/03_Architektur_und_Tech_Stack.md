@@ -93,7 +93,7 @@ lpis-bot/                       (Repo-Name = Fat-Man-Projektname, ^[a-z0-9][a-z0
     shared/                     ipc-contract.ts (Befehle, Events, Validierung), version.ts
   fakelpis/                     server.ts (node:http, ohne Fremdpakete), scenarios/*.json, pages/*.ts
   tests/
-    unit/  integration/  e2e/  fixtures/lpis/*.html (anonymisiert, aus T0-2)  gemeinsam/*.json
+    unit/  integration/  e2e/  fixtures/lpis/*.html (synthetisch, Rundweg gegen T0-2-Export)  gemeinsam/*.json
   build/                        electron-builder.yml, Icons, Installer-Texte
   .github/workflows/            ci.yml (Tests), release.yml (Installer Win/Mac)
   docs/

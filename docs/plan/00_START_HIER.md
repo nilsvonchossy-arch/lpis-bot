@@ -60,7 +60,7 @@ Stand 2026-12-03 · Plan zum Nachbau von wubot.at (automatische LPIS-Anmeldung a
 6. Uhrabgleich: SNTP `timeserver.wu.ac.at` + HTTP-`Date`-Schranken von LPIS (Serveruhr = Autorität); Feuer: `opensAt − offset − RTT/2 + Unsicherheit + 20 ms`.
 7. Plätze sind in Sekunden weg; LPIS antwortet zur Öffnung langsam (Sekunden) → präzise zielen statt Dauerfeuer; Retries 0,15 s nur 2 s lang, dann Backoff.
 8. Zu später Klick ⇒ Warteliste statt Fehler → Alert-Text auswerten; Fixplatz storniert Wartelisten im Planpunkt (WU-Regel).
-9. Die Fat-Man-Sandbox erreicht nur npm/PyPI: **kein echtes LPIS fürs Team** → Fake-LPIS + Fake-Uhr + anonymisierte Fixtures; Live nur durch Nils.
+9. Die Fat-Man-Sandbox erreicht nur npm/PyPI: **kein echtes LPIS fürs Team** → Fake-LPIS + Fake-Uhr + synthetische Fixtures, deren Struktur im Rundweg dem anonymen Erkundungsexport entspricht (D-093, D-152); Live nur durch Nils.
 10. Architektur: reiner Kern (`src/core`) hinter Ports; `PageAdapter` einmal Electron (Produktion), einmal Playwright (Tests in Ubuntu).
 11. Electron-Binary/Installer nur auf CI/Windows (`ELECTRON_SKIP_BINARY_DOWNLOAD=1` in der Sandbox); Pakete nur aus der freigegebenen Liste.
 12. Verteilung: privates Repo, GitHub Actions baut NSIS (Win x64) + DMG (Mac arm64), unsigniert; Release-Kanal + `notice.json`-Notbremse.
