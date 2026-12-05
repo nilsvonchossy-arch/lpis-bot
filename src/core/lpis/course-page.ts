@@ -223,7 +223,7 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
    * gewünschten Aktion. Kein tiefer Vergleich aller Attribute; ein Unterschied der Fakten geht nur in die Timeline.
    * Prüfung und Klick laufen im selben synchronen Durchlauf.
    */
-  function click(root: InspectNode, lv: string, wanted: ClickAction, token: string, expectedPath: string, expected: ElementFacts | null): ClickOutcome {
+  function click(root: InspectNode, lv: string, wanted: ClickAction, token: string, expectedPath: string, expected: ElementFacts | null, notAfterMs?: number): ClickOutcome {
     if (tokenOf(root) !== token) {
       return { outcome: "stale-snapshot", diff: [] };
     }
@@ -249,8 +249,13 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
     if (mode !== "fake" && found.quelle !== "erkundung") {
       return { outcome: "synthetic-signature", diff };
     }
+    // F4: Der CDP-Aufruf kann im Renderer warten. Erst hier steht fest, ob die Startfrist noch gilt.
+    const clickedAtMs = notAfterMs === undefined ? undefined : performance.now();
+    if (clickedAtMs !== undefined && notAfterMs !== undefined && clickedAtMs >= notAfterMs) {
+      return { outcome: "late-start", diff };
+    }
     (found.element as ClickableElement).click();
-    return { outcome: "clicked", diff };
+    return { outcome: "clicked", diff, ...(clickedAtMs === undefined ? {} : { clickedAtMs }) };
   }
 
   return { scan, stamp, click };
@@ -271,8 +276,9 @@ export function snapshotFromScan(scan: CourseScan, snapshotId: number): PageSnap
 
 /** Ergebnis des In-Page-Klicks; nur `clicked` hat einen Klick ausgelöst. `diff`: geänderte Fakten (nur Timeline). */
 export interface ClickOutcome {
-  readonly outcome: "clicked" | "stale-snapshot" | "changed" | "refused" | "synthetic-signature";
+  readonly outcome: "clicked" | "stale-snapshot" | "changed" | "refused" | "synthetic-signature" | "late-start";
   readonly diff: readonly string[];
+  readonly clickedAtMs?: number;
 }
 
 /** Leser für Node (Tests, Fake-Adapter): derselbe Code wie in der Seite. */
@@ -288,7 +294,8 @@ export function courseScanScript(candidateToken: string): string {
 }
 
 /** In-Page-Skript: echter Klick nur im Dokument mit `token` und am Element `path`; liefert ein `ClickOutcome`. */
-export function courseClickScript(lv: string, action: ClickAction, token: string, path: string, expected: ElementFacts | null, mode: ClickMode = "live"): string {
+export function courseClickScript(lv: string, action: ClickAction, token: string, path: string, expected: ElementFacts | null, mode: ClickMode = "live", notAfterMs?: number): string {
+  const deadlineArg = notAfterMs === undefined ? "" : `, ${JSON.stringify(notAfterMs)}`;
   return `${pageReader(mode)}.click(document, ${JSON.stringify(lv)}, ${JSON.stringify(action)}, ` +
-    `${JSON.stringify(token)}, ${JSON.stringify(path)}, ${JSON.stringify(expected)})`;
+    `${JSON.stringify(token)}, ${JSON.stringify(path)}, ${JSON.stringify(expected)}${deadlineArg})`;
 }

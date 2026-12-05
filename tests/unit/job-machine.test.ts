@@ -38,6 +38,7 @@ const sampleEvents: Readonly<Record<JobEventType, JobEvent>> = {
   tabCrashed: { type: "tabCrashed" },
   finished: { type: "finished", outcome: "REGISTERED", lv: "9001" },
   stop: { type: "stop" },
+  tooLate: { type: "tooLate" },
 };
 const eventTypes = Object.keys(sampleEvents) as JobEventType[];
 

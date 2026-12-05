@@ -1,9 +1,15 @@
 import { describeError } from "./describe-error.js";
-import type { EngineEventSink, Logger, PortError, Result, SessionPort } from "../ports.js";
+import { expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PortError, type Result, type SessionPort } from "../ports.js";
 import { safeLogger } from "./safe-logger.js";
 import {
   initialSessionState, transitionSession, type SessionEffect, type SessionEvent, type SessionState,
 } from "./session-machine.js";
+
+interface LoginWaiter {
+  readonly notAfter: Deadline;
+  readonly clock: Pick<Clock, "now">;
+  accept(result: Result<string>): void;
+}
 
 /**
  * SessionManager (04 §3.1, §9): führt den Session-Automaten aus. Er ist der einzige Ort, der einen Login auslöst
@@ -13,7 +19,7 @@ import {
  */
 export class SessionManager {
   private state: SessionState = initialSessionState;
-  private readonly waiters = new Map<string, ((result: Result<string>) => void)[]>();
+  private readonly waiters = new Map<string, LoginWaiter[]>();
   private epochCount = 0;
 
   /** Nie werfend (LB-40b-N3, N6): ein Logger-Fehler unterbricht keinen Login und keine Wartenden. */
@@ -49,13 +55,66 @@ export class SessionManager {
     return { baseUrl: this.state.phase === "LOGGED_IN" ? this.state.baseUrl : null, epoch: this.epochCount };
   }
 
-  /** Liefert den aktuellen Session-Pfad; löst bei Bedarf genau einen stillen Login aus und wartet darauf. */
-  ensure(jobId: string): Promise<Result<string>> {
+  /**
+   * Session-Einstieg (OR-GP18 §2, F3): der einzige Weg zu einem Login. Liefert den aktuellen Session-Pfad; löst bei
+   * Bedarf genau einen stillen Login aus und wartet darauf. `notAfter` (Pflicht) ist die späteste Feuerfrist des
+   * Auftrags auf der Engine-Uhr `clock`, geprüft
+   * (a) vor dem Start: ab `notAfter` kein Einstieg und kein Login mehr (`timeout/too-late:<reason>`);
+   * (b) beim Warten: an `notAfter` endet das Warten dieses Auftrags (der Login selbst läuft für andere weiter);
+   * (c) beim Annehmen gegen `clock.now()`: ein Login, der erst nach `notAfter` fertig wird, gilt als Session, liefert
+   *     diesem Auftrag aber keinen Pfad mehr (kein weiterer Load dieses Auftrags).
+   */
+  ensure(jobId: string, notAfter: Deadline, clock: Pick<Clock, "now">): Promise<Result<string>> {
+    const tooLate = (): Result<string> => ({ ok: false, error: { code: "timeout", details: `too-late:${notAfter.reason}` } });
+    if (expired(notAfter, clock.now())) {
+      this.logger?.log("session.entry-refused", { job: jobId, deadline: notAfter.at, reason: notAfter.reason, over: clock.now() - notAfter.at });
+      return Promise.resolve(tooLate());
+    }
     if (this.state.phase === "LOGGED_IN" && this.state.baseUrl !== null) {
       return Promise.resolve({ ok: true, value: this.state.baseUrl });
     }
     return new Promise((resolve) => {
-      this.waiters.set(jobId, [...(this.waiters.get(jobId) ?? []), resolve]);
+      let wake: ReturnType<typeof setTimeout> | null = null;
+      let done = false;
+      const accept = (result: Result<string>) => {
+        if (done) {
+          return;
+        }
+        done = true;
+        if (wake !== null) {
+          clearTimeout(wake);
+        }
+        if (expired(notAfter, clock.now())) {
+          this.logger?.log("session.result-after-deadline", { job: jobId, ok: result.ok, reason: notAfter.reason, over: clock.now() - notAfter.at });
+          resolve(tooLate());
+          return;
+        }
+        resolve(result);
+      };
+      const waiter = { notAfter, clock, accept };
+      this.waiters.set(jobId, [...(this.waiters.get(jobId) ?? []), waiter]);
+      // (b) Wecker an der Frist (Echtzeit-Rest der Engine-Frist); maßgeblich bleibt die Prüfung gegen die Uhr in `accept`.
+      // PR-41 G-4: Der Wecker nutzt Echtzeit; in Produktion ist die Engine-Uhr monoton und echt (P-009). Feuert er zu früh
+      // (Engine-Uhr noch vor der Frist), wird er nicht neu gestellt: Das Warten endet dann erst mit dem Login-Ergebnis,
+      // das (c) nach der Frist verwirft. Kein Fehlerpfad, nur längeres Warten.
+      const rest = (notAfter.at - clock.now()) * 1000;
+      // Nur bis zur Timer-Grenze von 2^31 − 1 ms; eine fernere Frist prüft die Annahme gegen die Uhr.
+      if (Number.isFinite(rest) && rest < 2_147_483_647) {
+        wake = setTimeout(() => {
+          if (!expired(notAfter, clock.now())) {
+            return;
+          }
+          const pending = (this.waiters.get(jobId) ?? []).filter((entry) => entry !== waiter);
+          if (pending.length > 0) {
+            this.waiters.set(jobId, pending);
+          } else {
+            this.waiters.delete(jobId);
+          }
+          this.logger?.log("session.wait-deadline", { job: jobId, reason: notAfter.reason });
+          accept(tooLate());
+        }, Math.max(0, rest));
+        (wake as { unref?: () => void }).unref?.();
+      }
       this.apply({ type: "loginRequested", by: jobId });
     });
   }
@@ -139,9 +198,27 @@ export class SessionManager {
 
   private async silentLogin(): Promise<void> {
     // F7 (OR-N3 §1.7): auch ein synchroner Wurf läuft wie eine abgelehnte Promise über `loginResult: FAILED`.
-    const outcome = await Promise.resolve()
-      .then(() => this.port.silentLogin())
-      .catch((error: unknown): Result<never> => ({ ok: false, error: { code: "io", details: describeError(error) } }));
+    const outcome = await Promise.resolve().then(() => {
+      // F1: Die Teilnehmer können seit ensure abgelaufen sein. Nur ein noch gültiger Auftrag darf den Port starten.
+      if (this.state.phase !== "LOGGING_IN") {
+        return null;
+      }
+      const participants = [...this.waiters.values()].flat()
+        .sort((left, right) => right.notAfter.at - left.notAfter.at);
+      const active = participants.find(({ notAfter, clock }) => !expired(notAfter, clock.now()));
+      if (active) {
+        return this.port.silentLogin(active.notAfter, active.clock);
+      }
+      this.waiters.clear();
+      this.apply({ type: "loginSkipped" });
+      for (const waiter of participants) {
+        waiter.accept({ ok: false, error: { code: "timeout", details: "login-start-deadline" } });
+      }
+      return null;
+    }).catch((error: unknown): Result<never> => ({ ok: false, error: { code: "io", details: describeError(error) } }));
+    if (outcome === null) {
+      return;
+    }
     if (outcome.ok && outcome.value.kind === "LOGGED_IN") {
       this.apply({ type: "loginResult", result: { kind: "LOGGED_IN", baseUrl: outcome.value.baseUrl, since: outcome.value.since } });
       return;
@@ -161,8 +238,8 @@ export class SessionManager {
   private settle(job: string, result: Result<string>): void {
     const pending = this.waiters.get(job) ?? [];
     this.waiters.delete(job);
-    for (const resolve of pending) {
-      resolve(result);
+    for (const waiter of pending) {
+      waiter.accept(result);
     }
   }
 

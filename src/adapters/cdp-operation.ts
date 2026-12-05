@@ -3,9 +3,12 @@
  * nach erreichter Phase. Adapterunabhängig: Playwright (Hülle um `CDPSession`) und Electron (Hülle um
  * `webContents.debugger`, OR-SHELL H1) benutzen dieselbe Logik über die schmale Schnittstelle `CdpTransport`.
  *
- * Regel für dieses Modul (statisch geprüft in tests/unit/cdp-operation.test.ts): Jedes `await` in einem Vorgang
- * läuft über `op.race(…)`; ausgenommen ist nur der Rumpf von `Operation.run`.
+ * Regel für dieses Modul (statisch geprüft in tests/unit/cdp-operation.test.ts, PR-32 A-G1): Jedes `await` im Modul
+ * hat die Form `await op.race(…)`; ausgenommen ist nur `return await body(this)` in `Operation.run`.
  */
+
+import { describeError } from "../core/engine/describe-error.js";
+import type { ClickTiming } from "../core/ports.js";
 
 /** Schmale CDP-Schnittstelle (OR-40d §1.6). `on` liefert die Abmeldung. */
 export interface CdpTransport {
@@ -38,14 +41,6 @@ const realTimers: OperationTimers = {
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
-/** Ausnahmefreie Beschreibung eines Fehlerwerts (PR-18 N1; im Kern `describeError`, hier ohne Kernabhängigkeit). */
-export function describeFailure(error: unknown): string {
-  try {
-    return error instanceof Error ? String(error.message) : String(error);
-  } catch {
-    return "unbeschreibbarer Fehler";
-  }
-}
 
 function quietly(run: () => void): void {
   try {
@@ -66,9 +61,24 @@ export class Operation {
   private reason: OperationAborted | null = null;
   private ended = false;
 
-  constructor(readonly budgetMs: number, private readonly timers: OperationTimers = realTimers) {
-    const handle = timers.set(() => this.abort("budget", `${budgetMs} ms`), budgetMs);
-    this.defer(() => timers.clear(handle));
+  private timer: unknown;
+  budgetMs: number;
+
+  constructor(budgetMs: number, private readonly timers: OperationTimers = realTimers) {
+    this.budgetMs = budgetMs;
+    this.timer = timers.set(() => this.abort("budget", `${budgetMs} ms`), budgetMs);
+    this.defer(() => timers.clear(this.timer));
+  }
+
+  /** Beim Klick wechselt die Zeitgrenze mit der Phase. Alle Ressourcen bleiben im selben Vorgang. */
+  setBudget(budgetMs: number): void {
+    this.timers.clear(this.timer);
+    this.budgetMs = budgetMs;
+    if (budgetMs <= 0) {
+      this.abort("budget", "0 ms");
+      return;
+    }
+    this.timer = this.timers.set(() => this.abort("budget", `${budgetMs} ms`), budgetMs);
   }
 
   get active(): boolean {
@@ -226,7 +236,7 @@ export type NavigateOutcome =
 export type ClickScriptOutcome<T> =
   | { readonly kind: "stale" }
   | { readonly kind: "refused" }
-  | { readonly kind: "done"; readonly value: T };
+  | { readonly kind: "done"; readonly value: T; readonly engineTime?: (rendererMs: number) => number };
 
 /**
  * Zustand eines Tabs über CDP (adapterunabhängig): aktives Dokument des Hauptframes, geladene Dokumente, eine isolierte
@@ -332,6 +342,24 @@ export class CdpTab {
       // Tab schon geschlossen oder abgestürzt: vor der Zulassung abbrechen (nichts gestartet).
       throw op.aborted;
     }
+    // PR-32 A-G5: Wächter „loader-before-load“ schon vor dem Absenden anmelden. Ein Dokumentwechsel vor der Antwort
+    // (Selbst-Navigation der alten Seite) wird gemerkt und geprüft, sobald der eigene `loaderId` bekannt ist.
+    let own: string | null = null;
+    const early: string[] = [];
+    const foreign = (loaderId: string) => {
+      if (own !== null && loaderId !== own && !this.loaded.has(own)) {
+        op.abort("document-changed", "loader-before-load");
+      }
+    };
+    this.hook(op, (event) => {
+      if (event.kind === "switched" && event.loaderId !== null) {
+        if (own === null) {
+          early.push(event.loaderId);
+        } else {
+          foreign(event.loaderId);
+        }
+      }
+    });
     if (!admit()) {
       return { kind: "refused" };
     }
@@ -345,7 +373,7 @@ export class CdpTab {
         throw error;
       }
       // Ablehnung nach dem Absenden (Tab weg, Session geschlossen): möglicherweise gestartet, ungeklärt.
-      throw new OperationAborted(this.crashed ? "crashed" : "rejected", describeFailure(error));
+      throw new OperationAborted(this.crashed ? "crashed" : "rejected", describeError(error));
     }
     if (response.errorText || response.isDownload) {
       return { kind: "failed", details: `Page.navigate: ${response.errorText || "download"}` };
@@ -356,13 +384,13 @@ export class CdpTab {
     }
     const document = { frameId: response.frameId, loaderId: response.loaderId };
     op.phase = "answered";
-    // Ab der Antwort: Übernimmt ein anderes Dokument den Hauptframe, bevor das eigene geladen ist, ist das eigene verloren
-    // (Selbst-Navigation, Chromium meldet dann kein DOMContentLoaded mehr; Vertragstest „Dokumentwechsel“).
-    this.hook(op, (event) => {
-      if (event.kind === "switched" && event.loaderId !== null && event.loaderId !== document.loaderId && !this.loaded.has(document.loaderId)) {
-        op.abort("document-changed", "loader-before-load");
-      }
-    });
+    // Übernimmt ein anderes Dokument den Hauptframe, bevor das eigene geladen ist, ist das eigene verloren (Selbst-
+    // Navigation, Chromium meldet dann kein DOMContentLoaded mehr; Vertragstest „Dokumentwechsel“). Wechsel vor der
+    // Antwort zählen mit (A-G5), danach prüft derselbe Wächter jeden weiteren Wechsel.
+    own = document.loaderId;
+    for (const loaderId of early.splice(0)) {
+      foreign(loaderId);
+    }
     await op.race(loadedNow(document.loaderId));
     op.phase = "loaded";
     return { kind: "loaded", document };
@@ -374,7 +402,7 @@ export class CdpTab {
    */
   async evaluate<T>(op: Operation, document: DocumentRef, expression: string, phaseOnSend?: OperationPhase): Promise<T> {
     this.watchDocument(op, document);
-    const context = await this.contextFor(op, document);
+    const context = await op.race(this.contextFor(op, document));
     op.phase = phaseOnSend ?? "bound";
     this.watchContext(op, context);
     const result = await op.race(this.transport.send("Runtime.evaluate", {
@@ -392,18 +420,53 @@ export class CdpTab {
    * Klickskript im Kontext des zuletzt gelesenen Dokuments. Ist der Kontext nicht mehr gültig, wird nicht geklickt
    * (`stale`, vor der Zulassung). `admit` direkt vor dem Absenden des Skripts.
    */
-  async click<T>(op: Operation, document: DocumentRef, expression: string, admit: () => boolean): Promise<ClickScriptOutcome<T>> {
+  async click<T>(
+    op: Operation, document: DocumentRef, script: string | ((notAfterMs?: number) => string),
+    admit: () => boolean, timing?: ClickTiming,
+  ): Promise<ClickScriptOutcome<T>> {
     const context = this.contexts.get(document.loaderId);
     if (context === undefined || !this.isCurrent(document)) {
       return { kind: "stale" };
     }
     const offDocument = this.watchDocument(op, document);
     const offContext = this.watchContext(op, context);
+    let rendererDeadline: number | undefined;
+    let engineTime: ((rendererMs: number) => number) | undefined;
+    if (timing) {
+      // F4: Monotone Uhren derselben Seite per Hin-/Rücklauf koppeln. Die spätere Engine-Probe
+      // setzt konservativ die Renderer-Startgrenze, die frühere begrenzt das Antwortbudget.
+      const before = timing.now();
+      const sample = await op.race(this.transport.send("Runtime.evaluate", {
+        contextId: context, expression: "performance.now()", returnByValue: true, timeout: op.budgetMs,
+      })) as { result?: { value?: unknown } };
+      const after = timing.now();
+      const rendererNow = sample.result?.value;
+      if (typeof rendererNow !== "number" || !Number.isFinite(rendererNow)) {
+        throw new Error("Runtime.evaluate: keine monotone Renderer-Zeit");
+      }
+      rendererDeadline = timing.startBy.at === Number.NEGATIVE_INFINITY
+        ? rendererNow
+        : rendererNow + (timing.startBy.at - after) * 1000;
+      if (!Number.isFinite(rendererDeadline)) {
+        throw new Error("Runtime.evaluate: keine endliche Klickfrist");
+      }
+      engineTime = (rendererMs) => before + (rendererMs - rendererNow) / 1000;
+      this.ensureCurrent(op, document);
+    }
+    const expression = typeof script === "string" ? script : script(rendererDeadline);
+    if (timing && timing.now() < timing.startBy.at) {
+      // Das Skript kann rechtzeitig klicken, obwohl die CDP-Bestätigung noch unterwegs ist.
+      op.setBudget(timing.awaitingConfirmation().budgetMs);
+    }
+    const aborted = op.aborted;
+    if (aborted) {
+      throw aborted;
+    }
     if (!admit()) {
       return { kind: "refused" };
     }
-    const sent = this.transport.send("Runtime.evaluate", { contextId: context, expression, returnByValue: true, timeout: op.budgetMs });
     op.phase = "click-sent";
+    const sent = this.transport.send("Runtime.evaluate", { contextId: context, expression, returnByValue: true, timeout: op.budgetMs });
     const result = await op.race(sent) as { result?: { value?: unknown }; exceptionDetails?: { text?: string } };
     // Der Klick selbst wechselt das Dokument: ab hier ist ein neuer Loader bzw. ein zerstörter Kontext erwartet.
     offDocument();
@@ -411,7 +474,7 @@ export class CdpTab {
     if (result.exceptionDetails) {
       throw new Error(`Runtime.evaluate: ${result.exceptionDetails.text ?? "Skriptfehler"}`);
     }
-    return { kind: "done", value: result.result?.value as T };
+    return { kind: "done", value: result.result?.value as T, ...(engineTime ? { engineTime } : {}) };
   }
 
   /** Wartet nach einem Klick auf ein neues Dokument des Hauptframes (anderer `loaderId`) und dessen Ladeereignis. */
@@ -440,6 +503,11 @@ export class CdpTab {
     }));
     op.phase = "loaded";
     return document;
+  }
+
+  /** Angemeldete Tab-Hooks (PR-32 A-G2: nach jedem Vorgang 0, sonst wüchse die Menge mit jedem Keepalive). */
+  get openHooks(): number {
+    return this.hooks.size;
   }
 
   /** Entsorgt den Tab mit fester Zeitgrenze (nie im Vorgang selbst; Fehler nur protokolliert). */

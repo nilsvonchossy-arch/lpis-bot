@@ -1,7 +1,7 @@
 import type { MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
-import { initialJobState, planPointConflicts, type JobPhase } from "./job-machine.js";
+import { initialJobState, planPointConflicts, transitionJob, type JobPhase } from "./job-machine.js";
 import { FireGates } from "./fire-gate.js";
 import { OpeningRegister, openingUncertaintyProblems } from "./opening-binding.js";
 import { runJob, type JobClock, type JobRunnerDeps, type JobRunReport, type JobSpec, type JobTimeline } from "./job-runner.js";
@@ -22,24 +22,111 @@ export interface SchedulerDeps {
   readonly timeline?: JobTimeline;
   /** Klickmodus der Tabs für die Signaturwarnung beim Scharfschalten (Standard `live`, LB-40c-A A4). */
   readonly clickMode?: ClickMode;
+  /**
+   * LB-40c-A-N4 (OR-HOST §3 b, D-193): jeder Phasenwechsel eines Auftrags, synchron im Übergang (FIRING vor der
+   * Zulassung des ersten Feuer-Loads). Ein werfender Rückruf ändert den Ablauf nicht (Fehler nur im Log).
+   */
+  readonly onPhase?: (jobId: string, phase: JobPhase) => void;
 }
 
 /**
  * Geteilte Uhrmessung: Gleichzeitige `measure`-Aufrufe mehrerer Aufträge teilen sich eine Messung (eine
  * Stichprobenserie statt zehn, L3), dadurch haben Aufträge derselben Öffnung dasselbe fireAt.
+ *
+ * GP17 I1a, OR-GP18 §2.2 (LB-40c-A-N5): Jeder Aufrufer behält seine eigene Frist (Pflichtargument), immer:
+ * - Annahme: Ein Beitretender prüft das gemeinsame Ergebnis gegen `clock.now()`, auch wenn die laufende Messung eine
+ *   gleiche oder frühere Frist hat (sie kann sie überziehen) oder sein Wecker verspätet feuert. Nach seiner Frist rechnet
+ *   er laut (`truncated`, `fallback: "last"`) mit der letzten abgeschlossenen Messung weiter.
+ * - Warten: Liegt seine Frist vor der der laufenden Messung, weckt ihn ein eigener Wecker an seiner Frist. Sonst begrenzt
+ *   die Frist des Startenden das Warten; die setzt der Uhrdienst durch (Restbudget an den Transport, LB-CLK1).
+ * Die laufende Messung bleibt gemeinsam (keine parallelen Stichproben). Ohne abgeschlossene Messung wartet er weiter (es
+ * gibt nichts, womit er rechnen könnte) und protokolliert das.
+ *
+ * LB-40c-A-N4 (OR-HOST §3): Jeder Aufrufer kann sein Stopp-Signal mitgeben. Sind alle Aufrufer einer laufenden Messung
+ * gestoppt, wird sie abgebrochen (keine weitere Stichprobe); ein Aufrufer ohne Signal hält sie am Leben.
  */
-export function sharedClock(inner: JobClock): JobClock {
+export function sharedClock(inner: JobClock, clock?: Pick<Clock, "now" | "sleepUntil">, logger?: Logger): JobClock {
   let pending: Promise<MeasuredSync> | null = null;
-  const once = (start: () => Promise<MeasuredSync>) => {
-    pending ??= start().finally(() => {
-      pending = null;
-    });
+  let pendingDeadline = Number.POSITIVE_INFINITY;
+  let latest: MeasuredSync | null = null;
+  /** Teilnehmer der laufenden Messung: ihr Stopp-Signal (null = ohne Signal, hält die Messung am Leben). */
+  let participants: (AbortSignal | null)[] = [];
+  let control: AbortController | null = null;
+  const join = (signal: AbortSignal | undefined) => {
+    const entry = signal ?? null;
+    participants.push(entry);
+    const current = control;
+    const check = () => {
+      if (current === control && current !== null && !current.signal.aborted && participants.every((participant) => participant?.aborted === true)) {
+        logger?.log("clock.shared-stopped", { participants: participants.length });
+        current.abort();
+      }
+    };
+    if (entry?.aborted) {
+      check();
+    } else {
+      entry?.addEventListener("abort", check, { once: true });
+    }
+  };
+  const once = (start: (signal: AbortSignal) => Promise<MeasuredSync>, signal: AbortSignal | undefined, deadline = Number.POSITIVE_INFINITY) => {
+    if (pending === null) {
+      pendingDeadline = deadline;
+      participants = [];
+      const own = new AbortController();
+      control = own;
+      join(signal);
+      pending = start(own.signal).then((result) => {
+        if (!own.signal.aborted) {
+          latest = result;
+        }
+        return result;
+      }).finally(() => {
+        pending = null;
+        if (control === own) {
+          control = null;
+        }
+      });
+    } else {
+      join(signal);
+    }
     return pending;
   };
+  const measure = async (deadline: number, signal?: AbortSignal): Promise<MeasuredSync> => {
+    const own = deadline;
+    const joining = pending !== null;
+    const shared = once((stop) => inner.measure(deadline, stop), signal, own);
+    // Alle Wege nehmen das gemeinsame Ergebnis gleich spät an (`return await`): gleiche Microtask-Tiefe für Startenden und
+    // Beitretende, damit die Aufträge in Platzreihenfolge weiterlaufen (Wartepunkt, D-109).
+    if (!joining || clock === undefined || !Number.isFinite(own)) {
+      return await shared;
+    }
+    const fallback = latest;
+    if (fallback === null) {
+      if (own < pendingDeadline) {
+        logger?.log("clock.shared-no-fallback", { deadline: own });
+      }
+      return await shared;
+    }
+    let ownExpired = false;
+    const result = await (own < pendingDeadline
+      ? Promise.race([
+        shared,
+        clock.sleepUntil(own).then(() => {
+          ownExpired = true;
+          return null;
+        }),
+      ])
+      : shared);
+    // Annahme gegen die Uhr: ein Timer, der verspätet feuert (oder eine springende Uhr), ändert nichts an der Frist.
+    if (result !== null && !ownExpired && clock.now() <= own) {
+      return result;
+    }
+    logger?.log("clock.shared-deadline", { deadline: own, fallback: "last", pending: pendingDeadline });
+    return { ...fallback, truncated: true, fallback: "last" };
+  };
   return {
-    // Geteilte Messung: Die Frist des ersten Aufrufers gilt (Aufträge einer Öffnung haben dasselbe FINAL_SYNC).
-    measure: (deadline?: number) => once(() => inner.measure(deadline)),
-    current: () => once(() => inner.current()),
+    measure,
+    current: (signal?: AbortSignal) => once((stop) => inner.current(stop), signal),
     fireAt: (opensAt, sync, fireUrl) => inner.fireAt(opensAt, sync, fireUrl),
     waitPrecisely: (deadline) => inner.waitPrecisely(deadline),
   };
@@ -60,15 +147,62 @@ export class Scheduler {
   private readonly stopped = new Set<string>();
   /** E-031 (D-172): vergebene Plätze je Öffnung (beim Anlegen mit `opensAt`, sonst beim Scharfschalten). */
   private readonly openingSlots = new Map<OpeningKey, Set<string>>();
+  /** Aufträge, deren Lauf gestartet und noch nicht beendet ist (ein Platz wird erst am Ende frei, kein sechster Schuss). */
+  private readonly running = new Set<string>();
+  /** OR-HOST §3: Stopp-Signal je Auftrag (weckt alle Wartestellen; Zulassung lehnt ab). */
+  private readonly aborts = new Map<string, AbortController>();
 
   constructor(private readonly deps: SchedulerDeps) {}
 
   /**
-   * Stopp durch den Nutzer: Ein Auftrag am Wartepunkt feuert nach der Freigabe nicht (A3, PR-12). Wirkt am Übergang
-   * Wartepunkt → erster Request; eine laufende Feuer-Schleife beendet er nicht.
+   * Stopp durch den Nutzer (OR-HOST §3, D-191): wirkt sofort in jeder Phase. Wartestellen enden, die Zulassung lehnt
+   * jede weitere Navigation ab, keine Erholung, kein Login-Fenster; der Wartepunkt lässt den Auftrag los. Eine schon
+   * gesendete Anfrage läuft zu Ende, danach folgt nichts.
    */
   stop(jobId: string): void {
     this.stopped.add(jobId);
+    this.aborts.get(jobId)?.abort();
+    // PR-28 G3: Ein Auftrag, der noch nicht läuft, gibt seinen Platz sofort frei; ein laufender am Ende (siehe run).
+    if (!this.running.has(jobId)) {
+      this.release(jobId);
+    }
+  }
+
+  /** PR-35 G-1: Ergebnis eines vor `run()` gestoppten Auftrags, ohne ihn zu starten. */
+  private skipStopped(job: { spec: JobSpec; phase: JobPhase }, logger: Logger | undefined): JobRunReport {
+    const { spec } = job;
+    logger?.log("scheduler.job-skipped", { job: spec.id, reason: "stopped" });
+    this.release(spec.id);
+    const stopped = transitionJob({ ...initialJobState, phase: job.phase }, { type: "stop" });
+    if (!stopped.ok) {
+      return { state: { ...initialJobState, phase: job.phase }, phases: [], fire: null };
+    }
+    job.phase = stopped.state.phase;
+    try {
+      this.deps.onPhase?.(spec.id, job.phase);
+    } catch (error) {
+      logger?.log("scheduler.on-phase-failed", { job: spec.id, phase: job.phase, error: describeError(error) });
+    }
+    for (const effect of stopped.effects) {
+      if (effect.type === "notify") {
+        try {
+          this.deps.sink?.report({ kind: "notify", source: "job", jobId: spec.id, level: effect.level, code: effect.code });
+        } catch {
+          // Der Empfänger darf andere Aufträge nicht stören.
+        }
+      }
+    }
+    return { state: stopped.state, phases: [stopped.state.phase], fire: null };
+  }
+
+  /** PR-28 G3: Plätze des Auftrags in allen Öffnungen freigeben (gestoppt bzw. beendet). */
+  private release(jobId: string): void {
+    for (const [key, slots] of this.openingSlots) {
+      slots.delete(jobId);
+      if (slots.size === 0) {
+        this.openingSlots.delete(key);
+      }
+    }
   }
 
   add(spec: JobSpec): Result<void> {
@@ -133,7 +267,7 @@ export class Scheduler {
       logger?.log("scheduler.config-invalid", { problems: problems.join("; ") });
       throw new RangeError(`Engine-Konfiguration ungültig: ${problems.join("; ")}`);
     }
-    const clockService = sharedClock(this.deps.clockService);
+    const clockService = sharedClock(this.deps.clockService, this.deps.clock, logger);
     const brake = new SessionBrake();
     // D-109 (AC-10): ein Wartepunkt je Öffnung für alle Aufträge dieser Session, Platz = Reihenfolge von `add`.
     const fireGates = new FireGates({
@@ -152,9 +286,22 @@ export class Scheduler {
     });
     this.jobs.forEach((job, index) => {
       const { spec } = job;
+      if (this.stopped.has(spec.id)) {
+        // PR-35 G-1 (OR-HOST §3): vor dem Lauf gestoppt → nicht starten (kein Tab, kein Request, kein Platz, kein
+        // `job.opening-full`). Endzustand über die Zustandsmaschine (stop → GAVE_UP, Info `job.stopped-by-user`).
+        each.set(spec.id, Promise.resolve(this.skipStopped(job, logger)));
+        return;
+      }
       // In einer eigenen Task gestartet, damit auch ein synchroner Fehler (z. B. in createPage) nur diesen Auftrag trifft.
+      this.running.add(spec.id);
+      const abort = new AbortController();
+      this.aborts.set(spec.id, abort);
+      if (this.stopped.has(spec.id)) {
+        abort.abort();
+      }
       const report = Promise.resolve().then(() => {
         const deps: JobRunnerDeps = {
+          stopSignal: abort.signal,
           fireGate: fireGates.forJob(index),
           openings,
           stopRequested: () => this.stopped.has(spec.id),
@@ -168,6 +315,11 @@ export class Scheduler {
           conflicts: () => this.conflictsFor(spec),
           onPhase: (phase) => {
             job.phase = phase;
+            try {
+              this.deps.onPhase?.(spec.id, phase);
+            } catch (error) {
+              logger?.log("scheduler.on-phase-failed", { job: spec.id, phase, error: describeError(error) });
+            }
           },
           recreatePage: () => this.deps.createPage(spec.id),
           brake,
@@ -184,6 +336,11 @@ export class Scheduler {
           // Der Empfänger darf andere Aufträge nicht stören.
         }
         return { state: { ...initialJobState, phase: job.phase }, phases: [], fire: null };
+      }).finally(() => {
+        // PR-28 G3: Ende des Auftrags → Plätze frei (auch nach Ausnahme).
+        this.running.delete(spec.id);
+        this.aborts.delete(spec.id);
+        this.release(spec.id);
       });
       each.set(spec.id, report);
     });

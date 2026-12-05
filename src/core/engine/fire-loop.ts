@@ -4,7 +4,7 @@ import type { ClockWarning } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
 import type { Classification } from "../lpis/classify.js";
 import type { PageSnapshot } from "../lpis/model.js";
-import type { Clock, Logger, Result } from "../ports.js";
+import { deadlineAt, type Clock, type Logger, type Result } from "../ports.js";
 import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
 import { isUnclearStart, nextLoadAt, retryPause, type CourseTarget, type RequestGate } from "./request-gate.js";
 
@@ -68,6 +68,8 @@ export async function runFireLoop(
   const tries = new Map<string, number>(Object.entries(job.clicksByGroup ?? {}));
   const clickedEarlier = [...tries.values()].some((count) => count > 0);
   const deadline = job.fireAt + engineConfig.giveUpAfter;
+  /** OR-GP18 §2: dieselbe Feuerfrist als Wert für Gate und Adapter. */
+  const fireDeadline = deadlineAt(deadline, "fire-deadline");
   const loadsBefore = gate.stats.loads;
   let clicks = 0;
   let firstLoadLate: number | null = null;
@@ -129,7 +131,9 @@ export async function runFireLoop(
     tries.set(verdict.lv, (tries.get(verdict.lv) ?? 0) + 1);
     let after: Result<PageSnapshot>;
     try {
-      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, job.target.epoch, deadline);
+      // OR-N5 (D-215): Die Antwort eines ausgelösten Klicks hat ihre eigene Frist (Klickstart + navTimeout), auch über die
+      // Feuerfrist hinaus; währenddessen kein weiterer Request. Danach gilt der Ausgang als unklar.
+      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, job.target.epoch, fireDeadline);
     } catch (error) {
       // GP2: Eine Ausnahme nach dem Start des Submits kann nach einem ausgelösten Klick kommen: zählen, unklar enden.
       logger?.log("fire.submit-exception", { lv: verdict.lv, error: describeError(error) });
@@ -144,7 +148,7 @@ export async function runFireLoop(
       logger?.log("fire.session-changed", { lv: verdict.lv, at: "submit" });
       return { kind: "LOGGED_OUT" };
     }
-    if (!after.ok && after.error.code === "timeout" && after.error.details === "late-start") {
+    if (!after.ok && (after.error.code === "timeout" || after.error.code === "invalid-state") && after.error.details === "late-start") {
       // F5 (OR-N3 §1.6): Frist zwischen Prüfung und Zulassung verstrichen. Sicherer Abbruch vor dem Klick: kein Klick
       // gezählt, kein Unknown; der nächste Versuch folgt dem Takt (hier endet die Schleife an der Frist).
       tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
@@ -182,7 +186,7 @@ export async function runFireLoop(
       break;
     }
     const busyBefore = gate.stats.loads;
-    const loaded = await gate.load(job.target, "fire", deadline);
+    const loaded = await gate.load(job.target, "fire", fireDeadline);
     const started = gate.lastStartedAt;
     firstLoadLate ??= started - job.fireAt;
     logger?.log("fire.load", { dt: clock.now() - started, ok: loaded.ok, kind: loaded.ok ? loaded.value.kind : loaded.error.code });
@@ -199,8 +203,12 @@ export async function runFireLoop(
     }
     const context: DocumentContext = gate.lastSettledBusy ? "after-busy" : "initial";
     if (gate.stats.loads === busyBefore) {
+      // Auch die kleinere Gate-Frist beendet die Schleife bei belegtem Nichtstart.
+      if (!loaded.ok && loaded.error.code === "timeout" && loaded.error.details === "late-start") break;
       // Das Gate hat nicht geladen (belegt); nicht in eine Schleife ohne Pause laufen.
-      await clock.sleepUntil(clock.now() + engineConfig.minRetryPause);
+      const now = clock.now();
+      if (now >= deadline) break;
+      await clock.sleepUntil(Math.min(deadline, now + engineConfig.minRetryPause));
       continue;
     }
     if (loaded.ok) {

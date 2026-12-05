@@ -1,3 +1,10 @@
+import { engineConfig } from "../core/config.js";
+
+/** PR-28 G8 (P-004): Grenze je Öffnung aus der zentralen Konfiguration, nicht als feste Zahl im Text. */
+const perOpening = engineConfig.maxJobsPerOpening;
+/** OR-HOST §4: Höchstzahl gleichzeitiger Aufträge, ebenfalls aus der Konfiguration. */
+const parallelJobs = engineConfig.maxParallelJobs;
+
 export const texts = {
   title: "Platzhirsch",
   clock: {
@@ -31,7 +38,7 @@ export const texts = {
     "job.started-too-late": "Der Auftrag wurde zu kurz vor der Öffnung gestartet und lädt nicht mehr. Ab der Öffnung kannst du ‚Jetzt anmelden‘ wählen.",
     "job.unclear-start": "Platzhirsch kann nicht sicher sagen, ob eine Seite geladen wurde. Der Auftrag ist angehalten; bitte in LPIS nachsehen.",
     "job.clock-measure-truncated": "Die Uhrmessung vor der Öffnung dauerte zu lange. Platzhirsch rechnet mit den bisherigen Messwerten weiter und löst rechtzeitig aus; die Auslösung kann etwas ungenauer sein.",
-    "job.opening-full": "Für diese Öffnung laufen schon 5 Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.",
+    "job.opening-full": `Für diese Öffnung laufen schon ${perOpening} Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.`,
     "opening.window-widened": "Die Uhrmessung hat sich verschoben. Platzhirsch zählt die Seitenaufrufe um die Öffnung vorsichtshalber über ein längeres Fenster.",
     "opening.anchor-estimated": "Die Öffnungszeit ist nur geschätzt, weil keine frische Uhrmessung vorlag. Der Auftrag läuft weiter.",
     "job.attention.load-brake": "Platzhirsch hat die Anmeldungen dieser Öffnung angehalten, weil ungewöhnlich viele Seitenaufrufe entstanden sind. Bitte selbst in LPIS nachsehen.",
@@ -43,7 +50,7 @@ export const texts = {
     "job.outcome.NEVER_OPENED": "Die Anmeldung hat sich nicht geöffnet. Bitte die Öffnungszeit in LPIS prüfen.",
     "job.outcome.GAVE_UP": "Kein Platz erhalten. Platzhirsch hat nach der Höchstdauer aufgehört.",
     "job.outcome.UNCLEAR": "Das Ergebnis ist unklar. Bitte selbst in LPIS nachsehen.",
-    "job.stopped-by-user": "Du hast den Auftrag während der Anmeldung gestoppt.",
+    "job.stopped-by-user": "Du hast den Auftrag gestoppt. Platzhirsch sendet für ihn nichts mehr an LPIS.",
     "job.rearmed-after-restart": "Nach dem Neustart wieder scharf.",
     "job.missed": "Die Öffnung ist verpasst. Du kannst jetzt selbst „Jetzt anmelden“ wählen.",
     "job.interrupted-while-firing": "Platzhirsch wurde während der Anmeldung beendet. Bitte in LPIS prüfen, ob die Anmeldung geklappt hat.",
@@ -56,6 +63,8 @@ export const texts = {
     "job.click-synthetic-signature": "Platzhirsch kennt diesen Anmeldebutton bisher nur aus dem Testsystem. Bitte melde dich selbst in LPIS an.",
     "fire.late-join": "Dieser Auftrag kam zu spät zum gemeinsamen Startpunkt der Öffnung und startet einzeln. Die Reihenfolge der Aufträge ist dadurch nicht garantiert.",
     "fire.gate-error": "Der gemeinsame Startpunkt der Öffnung ist fehlgeschlagen. Dieser Auftrag hat nichts gesendet. Bitte selbst in LPIS nachsehen.",
+    "job.final-sync-unchecked": "Die letzte Prüfung vor der Öffnung kam nicht rechtzeitig zurück. Der Auftrag bleibt scharf und prüft die Seite beim ersten Laden zur Öffnung.",
+    "job.too-late-for-login": "Die LPIS-Anmeldung hätte erst nach dem Ende des Anmeldefensters stattfinden können. Der Auftrag wurde aufgegeben.",
     "job.recovery-deadline": "Das Anmeldefenster ist abgelaufen, während die LPIS-Anmeldung erneuert wurde. Es ist kein Klick erfolgt.",
     "job.click-outcome-unknown": "Nach dem Klick kam keine sichere Antwort (z. B. Absturz, Verbindungsfehler oder Abmeldung). Bitte in LPIS prüfen, ob du angemeldet bist.",
     "session.expired": "Die LPIS-Anmeldung ist abgelaufen.",
@@ -65,13 +74,30 @@ export const texts = {
     "session.hide-login-window": "Angemeldet. Der Auftrag läuft weiter.",
     "session.data-cleared": "Die gespeicherten Anmeldedaten wurden gelöscht.",
     "session.invalid-transition": "Interner Ablauffehler bei der LPIS-Anmeldung.",
+    // D-197 (OR-POST §2): gesperrtes Absenden in einem Kurs-Tab; in FIRING meldet der Host zusätzlich „Klick verhindert“.
+    "session.submit-blocked": "Platzhirsch hat ein Absenden in LPIS gesperrt, das nicht von einem freigegebenen Klick kam. Es wurde nichts gesendet.",
   },
   /** Auftragsliste (LB-40c-A): Anzeige der Wartelistenposition und Hinweise beim Anlegen bzw. Starten. */
   jobList: {
     waitlistPosition: (position: number, total: number) => `Warteliste Platz ${position} von ${total}`,
     waitlist: "Warteliste",
     tooClose: "Die Öffnung ist weniger als 60 Sekunden entfernt. Das ist zu knapp, lieber mehrere Minuten vorher starten.",
-    openingFull: "Für diese Öffnung sind schon 5 Aufträge angelegt. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.",
+    openingFull: `Für diese Öffnung sind schon ${perOpening} Aufträge angelegt. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.`,
+    /** OR-HOST §4 (LB-40c-A-N4): Ablehnungen beim Anlegen bzw. Starten, nach Fehlercode des Hosts. */
+    errors: {
+      "opening-running": "Die Aufträge für diese Öffnung laufen schon. Ein neuer Auftrag kann jetzt nicht mehr dazukommen. Lege ihn für eine spätere Öffnung an oder melde dich selbst in LPIS an.",
+      "opening-passed": "Diese Öffnung ist schon vorbei. Möglich ist nur noch „Jetzt anmelden“.",
+      "too-many-jobs": `Es laufen schon ${parallelJobs} Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sicher auslösen.`,
+    },
+  },
+  /** Sichtbares Login-Fenster der App (UI-3-H2 §4 Punkt 3); ohne Adressen und ohne Session-Pfad. */
+  login: {
+    title: "Platzhirsch · Bei LPIS anmelden",
+    halted: "Anmeldung angehalten",
+    blocked: "Die Anmeldung wollte auf eine Seite außerhalb von WU und Microsoft-Login wechseln. Platzhirsch hat das gestoppt. Bitte schließe das Fenster und versuche es noch einmal.",
+    idle: "Im Login-Fenster ist lange nichts passiert. Platzhirsch hat die Anmeldung angehalten. Bitte schließe das Fenster und starte die Anmeldung neu.",
+    ok: "OK",
+    failed: "Platzhirsch · Login-Seite konnte nicht geladen werden",
   },
   greeting: "Hallo, Platzhirsch!",
   exploration: {

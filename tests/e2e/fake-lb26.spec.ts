@@ -1,3 +1,4 @@
+import { engineConfig } from "../../src/core/config.js";
 import { chromium, expect, test } from "./riegel.js";
 import { loadScenario, type Scenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
@@ -91,7 +92,8 @@ async function runBusyRefresh() {
     ...base, opensInSec: 4, openingAlignment: "exact",
     faults: { ...base.faults, busyPageSec, busyPageRefreshSec: 2 },
   };
-  const { report, events, requests } = await run(scenario, { preflightBefore: 3, keepaliveEvery: 35, finalSyncBefore: 1 });
+  // OR-FS §4 F6 (Testpflege aus PR-30): FINAL_SYNC mit dem Standardwert, Erwartung „≥ 2 BUSY-GETs“ unverändert (Regel 6).
+  const { report, events, requests } = await run(scenario, { preflightBefore: 3, keepaliveEvery: 35, finalSyncBefore: engineConfig.finalSyncBefore });
   // Zeitunabhängig über die Reihenfolge der Timeline (Engine- und Server-Uhr laufen hier nicht synchron).
   const gate = events.filter(({ event }) => event.startsWith("gate."));
   const firstSelf = gate.findIndex(({ event }) => event === "gate.self-navigation");

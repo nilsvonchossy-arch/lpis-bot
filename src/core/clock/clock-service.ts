@@ -1,11 +1,24 @@
 import { clockConfig } from "../config.js";
 import { describeError } from "../engine/describe-error.js";
-import type { Clock, EngineEventSink, HttpDateSample, Logger, NtpSample, TimeTransport } from "../ports.js";
+import {
+  deadlineAt, expired, operationLimit, type Clock, type Deadline, type EngineEventSink, type HttpDateSample,
+  type Logger, type NtpSample, type OperationLimit, type Result,
+} from "../ports.js";
 import {
   clockNeedsAlarm, combineClockSamples, driftExceeded, fireAt, httpDateBounds, visibleClockWarnings, type ClockSync, type ClockWarning,
 } from "./clock-math.js";
 import type { Opening } from "../lpis/opening.js";
 import { originMatches, type ClockProbe } from "./clock-probe.js";
+
+/** Kürzere Messfenster werden für die Auswertung reserviert, statt noch eine Stichprobe zu beginnen. */
+const minimumSampleBudgetMs = 50;
+const openMeasurement = deadlineAt(Number.POSITIVE_INFINITY, "measure");
+
+/** Der Transport beendet die Stichprobe spätestens nach dem kleineren seiner Zeitgrenze und `limit.budgetMs`. */
+export interface ClockTransport {
+  measureHttpDate(probe: ClockProbe, limit: OperationLimit): Promise<Result<HttpDateSample>>;
+  measureNtp(server: string, limit: OperationLimit): Promise<Result<NtpSample>>;
+}
 
 export interface MeasuredSync extends ClockSync {
   /** Zeitpunkt der Messung auf der Engine-Uhr. */
@@ -20,6 +33,8 @@ export interface MeasuredSync extends ClockSync {
    * Stichproben bzw. (ohne HTTP-Stichprobe) mit der letzten gültigen Messung. Fehlt bei vollständiger Messung.
    */
   readonly truncated?: true;
+  /** Bei `truncated`: gerechnet mit den bisherigen Stichproben (`samples`) oder mit der letzten Messung (`last`). */
+  readonly fallback?: "samples" | "last";
 }
 
 /**
@@ -31,7 +46,7 @@ export class ClockService {
 
   constructor(
     private readonly clock: Clock,
-    private readonly transport: TimeTransport,
+    private readonly transport: ClockTransport,
     /** Messziel; `fireAt` verlangt eine Kurs-URL mit demselben Ursprung (D-037 Auflage 2). */
     readonly probe: ClockProbe,
     private readonly ntpServers: readonly string[] = [],
@@ -45,45 +60,66 @@ export class ClockService {
   }
 
   /** Letzte Messung, wenn sie jünger als `maxSyncAge` ist, sonst eine neue. */
-  async current(): Promise<MeasuredSync> {
+  async current(signal?: AbortSignal): Promise<MeasuredSync> {
     const last = this.last;
     if (last && this.clock.now() - last.measuredAt < clockConfig.maxSyncAge) {
       return last;
     }
-    return this.measure();
+    return this.measure(openMeasurement, signal);
   }
 
   /**
-   * `deadline` (Engine-Uhr, PR-26 I1): Ab der Frist startet keine neue Stichprobe mehr; eine laufende endet über die
-   * Zeitgrenze des Transports. Dann wird mit den bisherigen Stichproben gerechnet, ohne HTTP-Stichprobe mit der letzten
-   * gültigen Messung (`truncated`). Ohne Frist misst der Dienst wie bisher vollständig.
+   * LB-CLK1 (D-207): Die Stichprobe erhält das Restbudget. Ihre Annahme wird auf der Engine-Uhr geprüft,
+   * auch wenn der Transport eine gültige Antwort liefert. Bei Fristablauf laut mit bisherigen Werten weiter.
+   * Wenn alle Aufträge gestoppt sind, endet die laufende Stichprobe normal. Es wird nichts gespeichert oder gemeldet.
    */
-  async measure(deadline = Number.POSITIVE_INFINITY): Promise<MeasuredSync> {
+  measure(deadline: Deadline, signal?: AbortSignal): Promise<MeasuredSync>;
+  /** Übergang für die Aufrufer auf c1800f1. Neue Aufrufe übergeben einen Deadline-Wert. */
+  measure(deadline?: number, signal?: AbortSignal): Promise<MeasuredSync>;
+  async measure(deadlineOrSeconds: Deadline | number = openMeasurement, signal?: AbortSignal): Promise<MeasuredSync> {
+    const deadline = typeof deadlineOrSeconds === "number" ? deadlineAt(deadlineOrSeconds, "measure") : deadlineOrSeconds;
     let truncated = false;
-    /** Darf eine Stichprobe, die erst um `at` beginnt, noch starten? Sonst ist die Messung abgeschnitten. */
-    const within = (at: number): boolean => {
-      if (at < deadline && this.clock.now() < deadline) {
-        return true;
-      }
-      truncated = true;
-      return false;
-    };
+    let lastSampleAt: number | undefined;
     const httpSamples: HttpDateSample[] = [];
-    const take = async () => {
-      const result = await this.transport.measureHttpDate(this.probe);
-      if (result.ok) {
-        httpSamples.push(result.value);
+    const ntpSamples: NtpSample[] = [];
+
+    const sampleLimit = (at: number): OperationLimit | null => {
+      const limit = operationLimit(deadline, at);
+      if (signal?.aborted || limit.budgetMs <= minimumSampleBudgetMs) {
+        truncated = true;
+        return null;
       }
+      return limit;
     };
+    const take = async <Sample>(
+      samples: Sample[], send: (limit: OperationLimit) => Promise<Result<Sample>>, at?: number,
+    ): Promise<number | null> => {
+      if (at !== undefined) {
+        if (sampleLimit(Math.max(at, this.clock.now())) === null) return null;
+        await this.clock.sleepUntil(at);
+      }
+      const startedAt = this.clock.now();
+      const limit = sampleLimit(startedAt);
+      if (limit === null) return null;
+      const result = await send(limit);
+      const acceptedAt = this.clock.now();
+      if (expired(deadline, acceptedAt) || signal?.aborted) {
+        truncated = true;
+        return null;
+      }
+      if (result.ok) {
+        samples.push(result.value);
+        lastSampleAt = acceptedAt;
+      }
+      return startedAt;
+    };
+    const measureHttp = (at: number) => take(httpSamples, (limit) => this.transport.measureHttpDate(this.probe, limit), at);
 
     let next = this.clock.now();
     for (let index = 0; index < clockConfig.httpSamples; index++) {
-      if (!within(next)) {
-        break;
-      }
-      await this.clock.sleepUntil(next);
-      next = this.clock.now() + clockConfig.httpSpacing;
-      await take();
+      const startedAt = await measureHttp(next);
+      if (startedAt === null) break;
+      next = startedAt + clockConfig.httpSpacing;
     }
 
     for (let index = 0; index < clockConfig.edgeSamples && !truncated; index++) {
@@ -96,27 +132,31 @@ export class ClockService {
       const halfTrip = median(httpSamples.map(({ t0, t1 }) => t1 - t0)) / 2;
       const earliest = this.clock.now() + halfTrip + clockConfig.edgeLead;
       const edge = Math.ceil(earliest + center);
-      if (!within(edge - center - halfTrip)) {
-        break;
-      }
-      await this.clock.sleepUntil(edge - center - halfTrip);
-      await take();
+      await measureHttp(edge - center - halfTrip);
     }
 
-    const ntpSamples: NtpSample[] = [];
-    for (let attempt = 0; attempt < clockConfig.ntpAttempts && this.ntpServers.length > 0 && !truncated && within(this.clock.now()); attempt++) {
+    for (let attempt = 0; attempt < clockConfig.ntpAttempts && this.ntpServers.length > 0 && !truncated; attempt++) {
       const server = this.ntpServers[attempt % this.ntpServers.length];
-      const result = server === undefined ? null : await this.transport.measureNtp(server);
-      if (result?.ok) {
-        ntpSamples.push(result.value);
+      if (server !== undefined) {
+        await take(ntpSamples, (limit) => this.transport.measureNtp(server, limit));
       }
     }
 
+    const finishedAt = this.clock.now();
+    truncated ||= expired(deadline, finishedAt);
     const previous = this.last;
+    if (signal?.aborted === true) {
+      // Niemand wartet mehr: nichts speichern, nichts melden (keine halbe Messung als „letzte gültige“).
+      this.logger?.log("clock.measure-stopped", { httpSamples: httpSamples.length, ntpSamples: ntpSamples.length });
+      const partial = combineClockSamples(httpSamples, ntpSamples);
+      return previous !== null
+        ? { ...previous, truncated: true, fallback: "last" }
+        : { ...partial, measuredAt: lastSampleAt ?? finishedAt, tripOrigin: null, truncated: true, fallback: "samples" };
+    }
     if (truncated && httpSamples.length === 0 && previous !== null) {
       // Ohne neue HTTP-Stichprobe: mit der letzten gültigen Messung weiter (sie bleibt die gespeicherte Messung).
       this.logger?.log("clock.measure-truncated", { httpSamples: 0, ntpSamples: ntpSamples.length, fallback: "last" });
-      return { ...previous, truncated: true };
+      return { ...previous, truncated: true, fallback: "last" };
     }
     const sync = combineClockSamples(httpSamples, ntpSamples);
     const drift = previous !== null && driftExceeded(previous, sync);
@@ -126,14 +166,15 @@ export class ClockService {
     const measured: MeasuredSync = {
       ...sync,
       warnings: [...sync.warnings, ...extra],
-      measuredAt: this.clock.now(),
+      measuredAt: truncated ? lastSampleAt ?? finishedAt : finishedAt,
       tripOrigin: tripMeasured ? this.probe.origin : null,
-      ...(truncated ? { truncated: true as const } : {}),
+      ...(truncated ? { truncated: true as const, fallback: "samples" as const } : {}),
     };
     if (truncated) {
       this.logger?.log("clock.measure-truncated", { httpSamples: httpSamples.length, ntpSamples: ntpSamples.length, fallback: "samples" });
     }
-    this.last = measured;
+    // Ein Rückfall darf `current()` nicht als frischer Abgleich übergeben werden.
+    if (!truncated) this.last = measured;
     this.logger?.log("clock.measured", {
       offset: measured.offset,
       uncertainty: measured.uncertainty,

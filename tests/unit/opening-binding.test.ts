@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { OpeningBinding, OpeningRegister, countWindowAround } from "../../src/core/engine/opening-binding.js";
+import { engineConfig } from "../../src/core/config.js";
 import { openingKey } from "../../src/core/engine/session-brake.js";
 import { exactInstant } from "../../src/core/lpis/opening.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
@@ -89,5 +90,20 @@ describe("LB-40c-A A1 (Punkt 15, PR-24 H5): Öffnungs-Hinweise auch an den Nutze
     quiet.open(key, 1000);
     quiet.fix(key, 1000);
     expect(list).toEqual([]);
+  });
+});
+
+describe("PR-41 G-2: latestFireDeadline ohne Anker", () => {
+  test("breites Z (Schätzung später verschoben) → späteste mögliche Öffnung max(Z.start, Z.end − openingWindow) + giveUpAfter", () => {
+    const binding = new OpeningBinding(new OpeningRegister(new JumpClock(900, 0)), key, 1000);
+    binding.refine(1030);
+    const window = binding.window()!;
+    expect(window.end - engineConfig.openingWindow).toBeGreaterThan(window.start);
+    expect(binding.anchor()).toBeNull();
+    expect(binding.latestFireDeadline()).toBe(window.end - engineConfig.openingWindow + engineConfig.giveUpAfter);
+  });
+
+  test("ohne Bindung → keine Frist (Infinity)", () => {
+    expect(new OpeningBinding(new OpeningRegister(new JumpClock(900, 0))).latestFireDeadline()).toBe(Number.POSITIVE_INFINITY);
   });
 });

@@ -7,6 +7,7 @@ import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { rowControl } from "../gemeinsam/row-control.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
 import { boundGate, course } from "../gemeinsam/gate.js";
+import { OPEN, until } from "../gemeinsam/frist.js";
 
 /** AC-08 / L3, feste Sollwerte (nie aus der Konfiguration, L3.3). */
 const acLoadLimit = 15;
@@ -50,13 +51,13 @@ describe("RequestGate: ein Budget für Laden und Absenden (L3.1, AC-08)", () => 
     const clock = new JumpClock(1000, 0);
     const { page, log } = tab(clock, { duration: 0, click: () => ({ ok: true, value: open(13) }) });
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    for (let n = 0; n < 12; n++) expect((await gate.load(course(), "fire")).ok).toBe(true);
+    for (let n = 0; n < 12; n++) expect((await gate.load(course(), "fire", OPEN)).ok).toBe(true);
     const target = { snapshotId: 12, lv: "9001", action: "register" } as const;
     expect(clock.time).toBeLessThan(1002);
-    expect(await gate.submit(target, 0)).toEqual({ ok: false, error: { code: "invalid-state", details: "budget" } });
+    expect(await gate.submit(target, 0, OPEN, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "budget" } });
     expect(gate.stats.inWindow).toBe(12);
     clock.time = 1002;
-    expect((await gate.submit(target, 0)).ok).toBe(true);
+    expect((await gate.submit(target, 0, OPEN, OPEN)).ok).toBe(true);
     expect(log.clicks).toEqual([1002]);
   });
 
@@ -67,9 +68,9 @@ describe("RequestGate: ein Budget für Laden und Absenden (L3.1, AC-08)", () => 
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
     const refusals: string[] = [];
     while (clock.time < 1000 + acWindow) {
-      const loaded = await gate.load(course(), "fire");
+      const loaded = await gate.load(course(), "fire", OPEN);
       if (loaded.ok && loaded.value.kind === "GROUPS") {
-        const sent = await gate.submit({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" }, 0);
+        const sent = await gate.submit({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" }, 0, OPEN, OPEN);
         if (!sent.ok && sent.error.code === "invalid-state" && sent.error.details === "budget") refusals.push("budget");
       }
     }
@@ -82,7 +83,7 @@ describe("RequestGate: ein Budget für Laden und Absenden (L3.1, AC-08)", () => 
     const clock = new JumpClock(1000, 0);
     const { page, log } = tab(clock, { duration: 0 });
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    while (clock.time < 1030) await gate.load(course(), "fire");
+    while (clock.time < 1030) await gate.load(course(), "fire", OPEN);
     for (let i = 1; i < log.loads.length; i++) {
       const since = (log.loads[i - 1] ?? 0) - 1000;
       const gap = (log.loads[i] ?? 0) - (log.loads[i - 1] ?? 0);
@@ -97,8 +98,8 @@ describe("RequestGate: ein Budget für Laden und Absenden (L3.1, AC-08)", () => 
     const clock = new JumpClock(1000, 0);
     const { page, log } = tab(clock, { duration: 0 });
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    for (let i = 0; i < 10; i++) await gate.load(course(), "fire");
-        while (clock.time < 1000 + acWindow) await gate.load(course(), "fire");
+    for (let i = 0; i < 10; i++) await gate.load(course(), "fire", OPEN);
+        while (clock.time < 1000 + acWindow) await gate.load(course(), "fire", OPEN);
     expect(inWindow(log.loads, 1000)).toBeLessThanOrEqual(acLoadLimit);
   });
 
@@ -106,7 +107,7 @@ describe("RequestGate: ein Budget für Laden und Absenden (L3.1, AC-08)", () => 
     const clock = new JumpClock(1000, 0);
     const { page, log } = tab(clock);
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    const [first, second] = await Promise.all([gate.load(course(), "fire"), gate.load(course(), "fire")]);
+    const [first, second] = await Promise.all([gate.load(course(), "fire", OPEN), gate.load(course(), "fire", OPEN)]);
     expect(first.ok).toBe(true);
     expect(second).toEqual({ ok: false, error: { code: "busy" } });
     expect(log.loads).toHaveLength(1);
@@ -122,9 +123,9 @@ describe("RequestGate: Warteseite ohne neues Laden (L3.2, S12)", () => {
       scan: (index) => (clock.time < busyUntil ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: { ...open(50 + index), rowsByLv: { "9001": { lv: "9001", free: 2, button: rowControl("unregister") } } } }),
     });
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    const loaded = await gate.load(course(), "fire");
+    const loaded = await gate.load(course(), "fire", OPEN);
     expect(loaded.ok).toBe(true);
-    const result = await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0);
+    const result = await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN);
     expect(result.ok && result.value.kind).toBe("GROUPS");
     expect(log.loads).toHaveLength(1);
     expect(log.scans.length).toBeGreaterThan(0);
@@ -161,7 +162,7 @@ describe("RequestGate: Warteseite ohne neues Laden (L3.2, S12)", () => {
     const events: string[] = [];
     const logger: Logger = { log: (event) => events.push(event) };
     const gate = boundGate(page, clock, { fireAt: 1000, logger }).gate;
-    await gate.load(course(), "fire");
+    await gate.load(course(), "fire", OPEN);
     expect(log.loads).toHaveLength(1);
     expect(gate.stats.selfNavigations).toBeGreaterThan(0);
     expect(gate.stats.inWindow).toBe(1);
@@ -179,7 +180,7 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
     const fresh = tab(clock);
     const brake = new SessionBrake();
     const { gate, binding } = boundGate(original.page, clock, { fireAt: 1000, onCrash: () => fresh.page, brake: { brake, jobId: "job" } });
-    for (let n = 0; n < acLoadLimit; n++) expect((await gate.load(course(), "fire")).ok).toBe(true);
+    for (let n = 0; n < acLoadLimit; n++) expect((await gate.load(course(), "fire", OPEN)).ok).toBe(true);
     expect(inWindow([...original.log.loads, ...fresh.log.loads], 1000)).toBe(acLoadLimit);
     // LB-51: Budget in Z erschöpft → Ersatz-Load erst nach Z.end (Z umfasst [A, A + 10 s)).
     expect(fresh.log.loads[0]).toBeGreaterThanOrEqual(binding.window()?.end ?? Number.NaN);
@@ -194,7 +195,7 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
     const gate = boundGate(original.page, clock, { fireAt: 1000, onCrash: () => fresh.page, brake: { brake, jobId: "job" } }).gate;
     // Andere Tabs derselben Öffnung (gleicher Auftrag, also gleiche Grenze 15) haben schon 14 Starts in Z.
     brake.register("job", Symbol("other"), openingKey(1000, "job"), () => Array.from({ length: acLoadLimit - 1 }, (_, n) => 999 + n * 0.1));
-    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(await gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
     expect(fresh.log.loads).toHaveLength(0);
     expect(gate.stats.loads).toBe(1);
   });
@@ -208,10 +209,10 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
       recreated += 1;
       return fresh.page;
     } }).gate;
-    expect((await gate.load(course(), "fire")).ok).toBe(true);
+    expect((await gate.load(course(), "fire", OPEN)).ok).toBe(true);
     expect(gate.stats.loads).toBe(2);
     const other = boundGate(crashed.page, clock, { fireAt: 1000, onCrash: () => fresh.page }).gate;
-    expect(await other.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(await other.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(other.stats.submits).toBe(1);
     expect(fresh.log.clicks).toHaveLength(0);
     expect(recreated).toBe(1);
@@ -227,7 +228,7 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
       scan: async () => ({ ok: true, value: open(2) }),
     };
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(gate.stats).toMatchObject({ submits: 1, inWindow: 1 });
   });
 
@@ -239,7 +240,7 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
     });
     const fresh = tab(clock);
     const gate = boundGate(busy.page, clock, { fireAt: 1000, onCrash: () => fresh.page }).gate;
-    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(gate.stats).toMatchObject({ loads: 0, submits: 1 });
     expect(fresh.log.loads).toHaveLength(0);
     expect(fresh.log.clicks).toHaveLength(0);
@@ -260,7 +261,7 @@ describe("RequestGate: Lesen während einer Selbst-Navigation", () => {
       },
     };
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    const result = await gate.load(course(), "fire");
+    const result = await gate.load(course(), "fire", OPEN);
     expect(result.ok && result.value.kind).toBe("GROUPS");
     expect(gate.stats.loads).toBe(1);
   });
@@ -288,7 +289,7 @@ describe("RequestGate: Kontextverlust während BUSY (LB-31, B1)", () => {
       },
     });
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    const result = await gate.load(course(), "fire");
+    const result = await gate.load(course(), "fire", OPEN);
     expect(result.ok && result.value.kind).toBe("GROUPS");
     expect(log.loads).toHaveLength(1);
     expect(log.scans.length).toBeGreaterThan(2);
@@ -299,7 +300,7 @@ describe("RequestGate: Kontextverlust während BUSY (LB-31, B1)", () => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = tab(clock, { load: () => ({ ok: true, value: { kind: "BUSY" } }), scan: () => navigating });
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    const result = await gate.load(course(), "fire", 1004);
+    const result = await gate.load(course(), "fire", until(1004));
     expect(result).toEqual({ ok: true, value: { kind: "BUSY" } });
     expect(clock.time).toBeGreaterThanOrEqual(1004);
     expect(log.loads).toHaveLength(1);
@@ -310,7 +311,7 @@ describe("RequestGate: Kontextverlust während BUSY (LB-31, B1)", () => {
     const broken: Result<PageSnapshot> = { ok: false, error: { code: "io", details: "Target page, context or browser has been closed" } };
     const { page, log } = tab(clock, { load: () => ({ ok: true, value: { kind: "BUSY" } }), scan: () => broken });
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    expect(await gate.load(course(), "fire")).toEqual(broken);
+    expect(await gate.load(course(), "fire", OPEN)).toEqual(broken);
     expect(log.scans).toHaveLength(1);
     expect(log.loads).toHaveLength(1);
   });
@@ -319,7 +320,7 @@ describe("RequestGate: Kontextverlust während BUSY (LB-31, B1)", () => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = tab(clock, { load: () => navigating });
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    expect(await gate.load(course(), "fire")).toEqual(navigating);
+    expect(await gate.load(course(), "fire", OPEN)).toEqual(navigating);
     expect(gate.lastSettledBusy).toBe(false);
     expect(log.loads).toHaveLength(1);
     expect(log.scans).toHaveLength(0);
@@ -343,7 +344,7 @@ describe("RequestGate: Fehler nach einem möglicherweise ausgelösten Klick (LB-
       recreated += 1;
       return null;
     } }).gate;
-    expect(await gate.submit(target, 0)).toEqual(unknown);
+    expect(await gate.submit(target, 0, OPEN, OPEN)).toEqual(unknown);
     expect(gate.stats.submits).toBe(1);
     expect(recreated).toBe(0);
   });
@@ -354,14 +355,14 @@ describe("RequestGate: Fehler nach einem möglicherweise ausgelösten Klick (LB-
       click: () => ({ ok: true, value: { kind: "BUSY" } }),
       scan: () => ({ ok: false, error: { code: "io", details: "Target page, context or browser has been closed" } }),
     });
-    expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0)).toEqual(unknown);
+    expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0, OPEN, OPEN)).toEqual(unknown);
   });
 
   test("invalid-state und busy vom Adapter (kein Klick ausgelöst) bleiben unverändert", async () => {
     const clock = new JumpClock(1000, 0);
     for (const error of [{ code: "invalid-state", details: "stale-snapshot" }, { code: "invalid-state", details: "synthetic-signature" }, { code: "busy" }] as const) {
       const { page } = tab(clock, { click: () => ({ ok: false, error }) });
-      expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0)).toEqual({ ok: false, error });
+      expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0, OPEN, OPEN)).toEqual({ ok: false, error });
     }
   });
 
@@ -384,7 +385,7 @@ describe("RequestGate: Abwarten nach möglichem Klick ohne Tab-Neuerstellung (LB
     const { page, log } = tab(clock, { click: () => ({ ok: true, value: { kind: "BUSY" } }), scan: () => ({ ok: false, error: { code: "crashed" } }) });
     let recreated = 0;
     const gate = boundGate(page, clock, { fireAt: 1000, onCrash: () => { recreated += 1; throw new Error("kein Tab"); } }).gate;
-    expect(await gate.submit(target, 0)).toEqual(unknown);
+    expect(await gate.submit(target, 0, OPEN, OPEN)).toEqual(unknown);
     expect(recreated).toBe(0);
     expect(log.clicks).toHaveLength(1);
     expect(log.loads).toHaveLength(0);
@@ -395,7 +396,7 @@ describe("RequestGate: Abwarten nach möglichem Klick ohne Tab-Neuerstellung (LB
     let clicked = false;
     const { page } = tab(clock, { click: () => { clicked = true; return { ok: true, value: { kind: "BUSY" } }; } });
     page.takeSelfNavigations = () => { if (clicked) throw new Error("weg"); return 0; };
-    await expect(boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0)).resolves.toEqual(unknown);
+    await expect(boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0, OPEN, OPEN)).resolves.toEqual(unknown);
   });
 
   test("außerhalb eines Klicks erzeugt das Gate bei Absturz während BUSY weiter einen neuen Tab (Laden, AC-29)", async () => {
@@ -404,7 +405,7 @@ describe("RequestGate: Abwarten nach möglichem Klick ohne Tab-Neuerstellung (LB
     let recreated = 0;
     const fresh = tab(clock);
     const gate = boundGate(page, clock, { fireAt: 1000, onCrash: () => { recreated += 1; return fresh.page; } }).gate;
-    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "io", details: "tab-recreated" } });
+    expect(await gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: { code: "io", details: "tab-recreated" } });
     expect(recreated).toBe(1);
   });
 });
@@ -433,7 +434,7 @@ describe("RequestGate: BUSY nach dem Submit, danach busy/invalid-state beim Lese
   test.each(scanErrors)("scan → %s nach BUSY: click-outcome-unknown (Schritt 3), nicht „nicht geklickt“", async (_name, error) => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = tab(clock, { click: () => ({ ok: true, value: { kind: "BUSY" } }), scan: () => ({ ok: false, error }) });
-    expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0))
+    expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN))
       .toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(log.clicks).toHaveLength(1);
   });
@@ -476,9 +477,9 @@ describe("LB-51: Zählung aus der Historie, Zweck, Epoche (OR-N3 §1.3–1.5)", 
     const { page, navigations } = delayed(clock, () => { if (late) clock.time = 997.2; });
     const { gate, binding } = boundGate(page, clock, { fireAt: 1000, anchor: false, key });
     expect(binding.window()).toEqual({ start: 997, end: 1013 });
-    expect((await gate.load(course(), "prep")).ok).toBe(true);
+    expect((await gate.load(course(), "prep", OPEN)).ok).toBe(true);
     late = true;
-    expect(await gate.load(course(), "prep")).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
+    expect(await gate.load(course(), "prep", OPEN)).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
     expect(navigations).toEqual([990]);
     expect(gate.stats).toMatchObject({ loads: 1, inWindow: 0 });
   });
@@ -488,7 +489,7 @@ describe("LB-51: Zählung aus der Historie, Zweck, Epoche (OR-N3 §1.3–1.5)", 
     const events: string[] = [];
     const { page, navigations } = delayed(clock);
     const { gate, binding } = boundGate(page, clock, { fireAt: 1000, anchor: false, key, logger: { log: (event) => events.push(event) } });
-    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "no-anchor" } });
+    expect(await gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "no-anchor" } });
     expect(navigations).toHaveLength(0);
     clock.time = 997;
     expect(binding.anchor()?.start).toBe(1000);
@@ -500,7 +501,7 @@ describe("LB-51: Zählung aus der Historie, Zweck, Epoche (OR-N3 §1.3–1.5)", 
     const events: string[] = [];
     const { page } = delayed(clock);
     const { gate, binding } = boundGate(page, clock, { fireAt: 1000, anchor: false, key, logger: { log: (event) => events.push(event) } });
-    await gate.load(course(), "prep");
+    await gate.load(course(), "prep", OPEN);
     expect(gate.stats.inWindow).toBe(0);
     binding.refine(992); // neue Messung: Öffnung 8 s früher
     expect(binding.window()).toEqual({ start: 989, end: 1013 });
@@ -515,7 +516,7 @@ describe("LB-51: Zählung aus der Historie, Zweck, Epoche (OR-N3 §1.3–1.5)", 
     let epoch = 0;
     const { page, navigations } = delayed(clock, () => { epoch = 1; });
     const { gate } = boundGate(page, clock, { fireAt: 1000, session: { isCurrent: (value) => value === epoch } });
-    expect(await gate.load(course("alt", 0), "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-changed" } });
+    expect(await gate.load(course("alt", 0), "fire", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "session-changed" } });
     expect(navigations).toHaveLength(0);
     expect(gate.stats).toMatchObject({ loads: 0, inWindow: 0 });
   });
@@ -527,12 +528,12 @@ describe("LB-51: Zählung aus der Historie, Zweck, Epoche (OR-N3 §1.3–1.5)", 
     const first = boundGate(delayed(clock).page, clock, { fireAt: 1000, key, register, brake: { brake, jobId: "job-1" } }).gate;
     const second = delayed(clock);
     const other = boundGate(second.page, clock, { fireAt: 1000, key, register, brake: { brake, jobId: "job-1" } });
-    for (let n = 0; n < acLoadLimit; n++) expect((await first.load(course(), "fire")).ok).toBe(true);
+    for (let n = 0; n < acLoadLimit; n++) expect((await first.load(course(), "fire", OPEN)).ok).toBe(true);
     // Gleicher Auftrag (Grenze 15): Die 15 Starts des ersten Tabs zählen für den zweiten mit.
-    expect(await other.gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(await other.gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
     expect(brake.count(key, other.binding.window() ?? { start: 0, end: 0 })).toBe(acLoadLimit);
     clock.time = 1020;
-    expect(await other.gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(await other.gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
     expect(second.navigations).toHaveLength(0);
   });
 
@@ -546,12 +547,12 @@ describe("LB-51: Zählung aus der Historie, Zweck, Epoche (OR-N3 §1.3–1.5)", 
       clickAndWait: (_target, admit) => viaAdmission(admit, () => ({ ok: false, error: { code: "invalid-state", details: "button-changed" } }), "click"),
     };
     const { gate, binding } = boundGate(page, clock, { fireAt: 1000, key, brake: { brake, jobId: "job-1" } });
-    await gate.load(course(), "fire");
+    await gate.load(course(), "fire", OPEN);
     const window = binding.window() ?? { start: 0, end: 0 };
     expect([gate.stats.inWindow, brake.count(key, window)]).toEqual([1, 1]);
     expect(gate.lastStartedAt).toBe(1012.99);
     clock.time = 1001;
-    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0))
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN))
       .toEqual({ ok: false, error: { code: "invalid-state", details: "button-changed" } });
     expect([gate.stats.inWindow, brake.count(key, window), gate.stats.submits]).toEqual([1, 1, 0]);
   });
@@ -572,9 +573,9 @@ describe("LB-51 Z7 (F4): Zulassungsvertrag mit drei Zuständen (OR-N3 §1.6)", (
     };
     const gate = gateWith(clock, page, events);
     // Frist vor jetzt: die Zulassung lehnt ab (late-start), der Adapter lädt trotzdem.
-    await expect(gate.load(course(), "fire", 1000.2)).rejects.toThrow(/Port-Vertrag/);
+    await expect(gate.load(course(), "fire", until(1000.2))).rejects.toThrow(/Port-Vertrag/);
     expect(gate.stats).toMatchObject({ loads: 1, inWindow: 1 });
-    expect(await gate.submit(target, 0, 1000.2)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(await gate.submit(target, 0, until(1000.2), OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(gate.stats.submits).toBe(1);
     expect(events.filter((event) => event === "gate.admission-missing")).toHaveLength(2);
   });
@@ -588,9 +589,9 @@ describe("LB-51 Z7 (F4): Zulassungsvertrag mit drei Zuständen (OR-N3 §1.6)", (
       clickAndWait: async () => ({ ok: true, value: open(3) }),
     };
     const gate = gateWith(clock, page, events);
-    await expect(gate.load(course(), "fire")).rejects.toThrow(/Port-Vertrag/);
+    await expect(gate.load(course(), "fire", OPEN)).rejects.toThrow(/Port-Vertrag/);
     expect(gate.stats.loads).toBe(1);
-    expect(await gate.submit(target, 0)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(await gate.submit(target, 0, OPEN, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(gate.stats.submits).toBe(1);
   });
 
@@ -610,7 +611,7 @@ describe("LB-51 Z7 (F4): Zulassungsvertrag mit drei Zuständen (OR-N3 §1.6)", (
     };
     const gate = gateWith(clock, page, events);
     // GP11 R1 (LB-51-N3): ein möglicherweise gestarteter GET ohne Zulassung wird als eigener Fehler weitergereicht.
-    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: booked === 1 ? { code: "invalid-state", details: "unclear-start" } : error });
+    expect(await gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: booked === 1 ? { code: "invalid-state", details: "unclear-start" } : error });
     expect(gate.stats).toMatchObject({ loads: booked, inWindow: booked });
     expect(events.includes("gate.admission-missing")).toBe(booked === 1);
   });
@@ -623,7 +624,7 @@ describe("LB-51 Z7 (F4): Zulassungsvertrag mit drei Zuständen (OR-N3 §1.6)", (
       clickAndWait: async () => ({ ok: false, error: { code: "invalid-state", details: "x" } }),
     };
     const gate = gateWith(clock, page, []);
-    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "timeout", details: "not-started" } });
+    expect(await gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: { code: "timeout", details: "not-started" } });
     expect(gate.stats).toMatchObject({ loads: 0, inWindow: 0 });
     expect(gate.starts).toHaveLength(0);
   });
@@ -636,7 +637,7 @@ describe("LB-51 Z7 (F4): Zulassungsvertrag mit drei Zuständen (OR-N3 §1.6)", (
       clickAndWait: async () => ({ ok: false, error: { code: "invalid-state", details: "x" } }),
     };
     const gate = gateWith(clock, page, []);
-    await gate.load(course(), "fire");
+    await gate.load(course(), "fire", OPEN);
     expect(gate.starts).toEqual([1000.5]);
     expect(gate.stats.loads).toBe(1);
   });
@@ -650,7 +651,7 @@ describe("LB-51 Z7 (F4): Zulassungsvertrag mit drei Zuständen (OR-N3 §1.6)", (
       clickAndWait: (_target, admit) => viaAdmission(admit, () => { clicks.push(clock.time); return { ok: true, value: open(3) }; }, "click"),
     };
     const gate = gateWith(clock, page, []);
-    expect(await gate.submit(target, 0, 1000.4)).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
+    expect(await gate.submit(target, 0, until(1000.4), OPEN)).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
     expect(clicks).toHaveLength(0);
     expect(gate.stats).toMatchObject({ submits: 0, inWindow: 0 });
   });
@@ -672,7 +673,7 @@ describe("LB-51: Randfälle der Zulassung", () => {
       clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
     };
     const { gate } = boundGate(page, clock, { fireAt: 1000 });
-    await expect(gate.load(course(), "fire")).rejects.toThrow(/Port-Vertrag/);
+    await expect(gate.load(course(), "fire", OPEN)).rejects.toThrow(/Port-Vertrag/);
     expect(refusals).toEqual(["admission-reused"]);
     expect(gate.starts).toHaveLength(1);
   });
@@ -691,7 +692,7 @@ describe("LB-51: Randfälle der Zulassung", () => {
       clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
     };
     const { gate } = boundGate(page, clock, { fireAt: 1000 });
-    expect((await gate.load(course(), "fire")).ok).toBe(true);
+    expect((await gate.load(course(), "fire", OPEN)).ok).toBe(true);
     expect(calls).toBe(2);
     expect(clock.time).toBeGreaterThan(1000.5);
   });
@@ -700,7 +701,7 @@ describe("LB-51: Randfälle der Zulassung", () => {
     const clock = new JumpClock(1000.5, 0);
     const crashed = tab(clock, { load: () => ({ ok: false, error: { code: "crashed" } }) });
     const { gate } = boundGate(crashed.page, clock, { fireAt: 1000, onCrash: () => null });
-    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "crashed" } });
+    expect(await gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: { code: "crashed" } });
     expect(crashed.log.loads).toHaveLength(1);
   });
 
@@ -708,7 +709,7 @@ describe("LB-51: Randfälle der Zulassung", () => {
     const clock = new JumpClock(1000.5, 0);
     const { page, log } = tab(clock);
     const { gate } = boundGate(page, clock, { fireAt: 1000 });
-    expect((await gate.observe()).ok).toBe(true);
+    expect((await gate.observe(OPEN)).ok).toBe(true);
     expect(log.loads).toHaveLength(0);
     expect(gate.stats).toMatchObject({ loads: 0, inWindow: 0 });
   });
@@ -721,9 +722,9 @@ describe("LB-51-N2 (GP10): Historie, Vertragsbruch und Logger", () => {
     const key = openingKey(1000, "job-1");
     const { page, log } = tab(clock, { duration: 0 });
     const { gate, binding } = boundGate(page, clock, { fireAt: 1000, anchor: false, key, brake: { brake, jobId: "job-1" } });
-    expect((await gate.load(course(), "prep")).ok).toBe(true); // Initial-GET
+    expect((await gate.load(course(), "prep", OPEN)).ok).toBe(true); // Initial-GET
     clock.time = 991;
-    expect((await gate.load(course(), "prep")).ok).toBe(true); // Login-Rücksprung
+    expect((await gate.load(course(), "prep", OPEN)).ok).toBe(true); // Login-Rücksprung
     expect(log.loads).toEqual([990, 991]);
     binding.refine(989.5);
     const window = binding.window() ?? { start: 0, end: 0 };
@@ -743,7 +744,7 @@ describe("LB-51-N2 (GP10): Historie, Vertragsbruch und Logger", () => {
       clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
     };
     const { gate } = boundGate(page, clock, { fireAt: 1000, logger: { log: (event) => events.push(event) } });
-    await expect(gate.load(course(), "fire")).rejects.toThrow("goto abgebrochen");
+    await expect(gate.load(course(), "fire", OPEN)).rejects.toThrow("goto abgebrochen");
     expect(gate.stats).toMatchObject({ loads: 1, inWindow: 1 });
     expect(events).toContain("gate.admission-missing");
   });
@@ -756,7 +757,7 @@ describe("LB-51-N2 (GP10): Historie, Vertragsbruch und Logger", () => {
       clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
     };
     const { gate } = boundGate(page, clock, { fireAt: 1000 });
-    await expect(gate.load(course(), "fire")).rejects.toThrow("weg");
+    await expect(gate.load(course(), "fire", OPEN)).rejects.toThrow("weg");
     expect(gate.starts).toEqual([1000.5]);
     expect(gate.stats.loads).toBe(1);
   });
@@ -774,7 +775,7 @@ describe("LB-51-N2 (GP10): Historie, Vertragsbruch und Logger", () => {
     };
     const { gate } = boundGate(page, clock, { fireAt: 1000, logger: { log: (event) => events.push(event) } });
     // Frist 1000,2 liegt vor jetzt: Die Zulassung lehnt ab (late-start), der Adapter navigiert trotzdem.
-    await expect(gate.load(course(), "fire", 1000.2)).rejects.toThrow(/Port-Vertrag/);
+    await expect(gate.load(course(), "fire", until(1000.2))).rejects.toThrow(/Port-Vertrag/);
     expect(gate.stats.loads).toBe(1);
     expect(events).toContain("gate.admission-missing");
   });
@@ -803,7 +804,7 @@ describe("LB-51-N2 (GP10): Historie, Vertragsbruch und Logger", () => {
       },
     };
     const { gate } = boundGate(page, clock, { fireAt: 1000, logger, session: { isCurrent: (value) => value === epoch } });
-    expect((await gate.load(course("u", 0), "fire")).ok).toBe(true);
+    expect((await gate.load(course("u", 0), "fire", OPEN)).ok).toBe(true);
     expect(order).toEqual(["navigate@1009.99 epoch=0", "log"]);
     // Start (Zulassung) vor der Fensterkante A + 10 s, nicht um die Logger-Blockade verschoben.
     expect(gate.lastStartedAt).toBeLessThan(1010);
@@ -828,7 +829,7 @@ describe("LB-51-N3 (GP11 R1): ungeklärter GET-Start ist ein eigener Fehler, gez
     const clock = new JumpClock(1000.5, 0);
     const events: string[] = [];
     const { gate } = boundGate(unasked(clock, 0.2, error), clock, { fireAt: 1000, logger: { log: (event) => events.push(event) } });
-    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "unclear-start" } });
+    expect(await gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "unclear-start" } });
     expect(gate.stats.loads).toBe(1);
     expect(events).toContain("gate.admission-missing");
   });
@@ -836,7 +837,7 @@ describe("LB-51-N3 (GP11 R1): ungeklärter GET-Start ist ein eigener Fehler, gez
   test("not-started ohne admit bleibt ein gewöhnlicher Fehler und wird nicht gebucht", async () => {
     const clock = new JumpClock(1000.5, 0);
     const { gate } = boundGate(unasked(clock, 0.2, { code: "io", details: "not-started" }), clock, { fireAt: 1000 });
-    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "io", details: "not-started" } });
+    expect(await gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: { code: "io", details: "not-started" } });
     expect(gate.stats.loads).toBe(0);
   });
 
@@ -850,7 +851,7 @@ describe("LB-51-N3 (GP11 R1): ungeklärter GET-Start ist ein eigener Fehler, gez
     const { gate, binding } = boundGate(unasked(clock, takes, { code: "timeout" }), clock, { fireAt: 1000, key, brake: { brake, jobId: "job-1" } });
     const window = binding.window() ?? { start: 0, end: 0 };
     expect(window).toEqual({ start: 997, end: 1013 });
-    expect((await gate.load(course(), invoke < window.start ? "prep" : "fire")).ok).toBe(false);
+    expect((await gate.load(course(), invoke < window.start ? "prep" : "fire", OPEN)).ok).toBe(false);
     expect(clock.time).toBeGreaterThan(invoke);
     expect(gate.stats.inWindow).toBe(1);
     expect(brake.count(key, window)).toBe(1);
@@ -873,7 +874,7 @@ describe("LB-40c-A H3 (PR-24): Reservierung vor start() zählt in der Bremse all
         const admitted = admit();
         if (!admitted.ok) return { ok: false, error: admitted.error };
         // Zwischen Zulassung und start(): B fragt an. A ist nur reserviert.
-        duringA = await b.load(course(), "fire");
+        duringA = await b.load(course(), "fire", OPEN);
         admitted.value.start();
         return { ok: true, value: open(1) };
       },
@@ -881,9 +882,90 @@ describe("LB-40c-A H3 (PR-24): Reservierung vor start() zählt in der Bremse all
       clickAndWait: async () => ({ ok: false, error: { code: "invalid-state", details: "x" } }),
     };
     const a = boundGate(pageA, clock, { fireAt: 1000, key, register, brake: { brake, jobId: "job-1" } });
-    expect((await a.gate.load(course(), "fire")).ok).toBe(true);
+    expect((await a.gate.load(course(), "fire", OPEN)).ok).toBe(true);
     expect(duringA).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
     expect(second.log.loads).toHaveLength(0);
     expect(brake.count(key, a.binding.window() ?? { start: 0, end: 0 })).toBe(acLoadLimit);
   });
+});
+
+describe("OR-FS §3.2 (LB-40c-A-N4-FS): Gate reicht die Frist der Navigation als Adapter-Budget weiter", () => {
+  test("prep: Budget bis zur Frist des Aufrufers (Z.start ist nur Startgrenze, LB-40c-A-N5); fire: bis zur Feuerfrist", async () => {
+    const clock = new JumpClock(900, 0);
+    const limits: (number | undefined)[] = [];
+    const page: PageAdapter = {
+      loadAndScan: (_url, admit, limit) => { limits.push(limit?.budgetMs); return viaAdmission(admit, () => ({ ok: true, value: open(1) })); },
+      clickAndWait: (_target, admit) => viaAdmission(admit, () => ({ ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }), "click"),
+      scan: () => Promise.resolve({ ok: true, value: open(2) }),
+    };
+    const { gate, binding } = boundGate(page, clock, { fireAt: 1000 });
+    const zoneStart = binding.window()!.start;
+    await gate.load(course(), "prep", until(950));
+    expect(limits.at(-1)).toBeCloseTo(50_000, 0);
+    await gate.load(course(), "prep", OPEN);
+    expect(limits.at(-1)).toBe(Infinity);
+    expect(zoneStart).toBeGreaterThan(clock.time);
+    clock.time = 1000;
+    await gate.load(course(), "fire", OPEN);
+    expect(limits.at(-1)).toBeCloseTo((binding.anchor()!.fireDeadline - 1000) * 1000, 0);
+  });
+});
+
+describe("LB-40c-A-N8 F2: wirksame Frist bei BUSY", () => {
+  const busy = { ok: true, value: { kind: "BUSY" } } as const;
+  const late = { ok: false, error: { code: "timeout", details: "deadline" } };
+
+  test("verspäteter Wecker nach BUSY startet keinen Scan", async () => {
+    const clock = new JumpClock(1000, 0);
+    const sleep = clock.sleepUntil.bind(clock);
+    clock.sleepUntil = (at) => sleep(at > 1000 ? at + 1 : at);
+    const { page, log } = tab(clock, { duration: 0, load: () => busy });
+    const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
+    expect(await gate.load(course(), "fire", until(1000.5))).toEqual(late);
+    expect(log.scans).toHaveLength(0);
+    expect(log.loads).toEqual([1000]);
+  });
+
+  test.each(["caller", "anchor"] as const)("Scan vor %s-Frist gestartet, danach geliefert: Ergebnis verwerfen", async (source) => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, { duration: 0, load: () => busy });
+    const { gate, binding } = boundGate(page, clock, { fireAt: 1000 });
+    const anchorDeadline = binding.anchor()!.fireDeadline;
+    const deadline = source === "anchor" ? anchorDeadline : 1000.5;
+    if (source === "anchor") clock.time = anchorDeadline - 0.5;
+    let budget = 0;
+    const scan = page.scan.bind(page);
+    page.scan = (limit) => {
+      budget = limit.budgetMs;
+      const pending = scan(limit);
+      clock.time = deadline + 1;
+      return pending;
+    };
+    expect(await gate.load(course(), "fire", source === "anchor" ? OPEN : until(deadline))).toEqual(late);
+    expect(log.scans).toHaveLength(1);
+    expect(budget).toBeCloseTo((deadline - log.scans[0]!) * 1000, 6);
+    expect(log.loads).toHaveLength(1);
+  });
+});
+
+test("LB-40c-A-N8 F5: Budget-Backoff endet an der Frist ohne weiteren Adapteraufruf", async () => {
+  const clock = new JumpClock(1000, 0);
+  const { page, log } = tab(clock, { duration: 0 });
+  const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
+  let attempts = 0;
+  const load = page.loadAndScan.bind(page);
+  page.loadAndScan = (...args) => { attempts += 1; return load(...args); };
+  for (let index = 0; index < 12; index += 1) {
+    expect((await gate.load(course(), "fire", OPEN)).ok).toBe(true);
+  }
+  // Eine alte Taktprobe lässt den Adapter am Burst-Budget ankommen. Die Zulassung entscheidet mit der Historie.
+  const nextAt = gate.nextAt.bind(gate);
+  gate.nextAt = () => {
+    gate.nextAt = nextAt;
+    return 1001.8;
+  };
+  expect(await gate.load(course(), "fire", until(1001.9))).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
+  expect(clock.time).toBe(1001.9);
+  expect(attempts).toBe(13);
+  expect(log.loads).toHaveLength(12);
 });

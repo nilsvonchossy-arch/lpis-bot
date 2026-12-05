@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { engineConfig } from "../../src/core/config.js";
 import { expect, test } from "vitest";
 import {
   attentionCode, attentionReasons, initialJobState, jobOutcomes, jobPhases, restoreJob, transitionJob, type JobEvent, type JobState,
@@ -66,4 +68,31 @@ test("LB-40c-A: neue Texte vorhanden und vom NEEDS_ATTENTION-Text verschieden", 
   expect(texts.notify["job.network-warning"]).not.toBe(texts.notify["job.attention.network"]);
   expect(texts.notify["job.network-warning"]).toContain("bleibt scharf");
   expect(texts.notify["job.network-alarm"]).toContain("bleibt scharf");
+});
+
+/** PR-28 G8 (P-004): Die Grenze je Öffnung steht nur in der Konfiguration; die Texte nennen ihren Wert. */
+test("G8: Texte zur Grenze je Öffnung aus maxJobsPerOpening", () => {
+  const limit = String(engineConfig.maxJobsPerOpening);
+  expect(texts.notify["job.opening-full"]).toContain(` ${limit} Aufträge`);
+  expect(texts.jobList.openingFull).toContain(` ${limit} Aufträge`);
+  const source = readFileSync("src/renderer/texte.ts", "utf8");
+  expect(source).not.toMatch(/schon \d+ Aufträge/);
+});
+
+/** LB-40c-A-N4-TEXTE (UI-3-H2 §4 Punkt 3, OR-POST §2): Login-Fenster und gesperrtes Absenden, ohne Adresse. */
+test("Login-Texte und session.submit-blocked: vollständig, ohne Adresse oder Session-Pfad", () => {
+  const login = texts.login;
+  expect(Object.keys(login).sort()).toEqual(["blocked", "failed", "halted", "idle", "ok", "title"]);
+  const all = [...Object.values(login), texts.notify["session.submit-blocked"]];
+  for (const text of all) {
+    expect(text.trim().length, text).toBeGreaterThan(0);
+    expect(text, text).not.toMatch(/https?:|www\.|\.at\b|\/kdcs|\/lpis|@/i);
+  }
+});
+
+/** OR-HOST §4: Ablehnungen des Hosts haben eigene Texte; die Höchstzahl kommt aus der Konfiguration. */
+test("Host-Fehler opening-running, opening-passed, too-many-jobs", () => {
+  expect(Object.keys(texts.jobList.errors).sort()).toEqual(["opening-passed", "opening-running", "too-many-jobs"]);
+  expect(texts.jobList.errors["too-many-jobs"]).toContain(` ${String(engineConfig.maxParallelJobs)} Aufträge`);
+  expect(readFileSync("src/renderer/texte.ts", "utf8")).not.toMatch(/schon \d+ Aufträge/);
 });

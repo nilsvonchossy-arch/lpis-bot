@@ -59,7 +59,13 @@ export const engineConfig = {
   preflightBefore: 600,
   sessionHealthcheckBefore: 1800,
   keepaliveEvery: 120,
-  finalSyncBefore: 45,
+  /**
+   * OR-FS §3.1 (D-192): finalSyncBefore ≥ finalSyncMeasureBudgetMs/1000 + navTimeout + openingUncertainty = 12 + 60 + 3,
+   * damit Messung und FINAL_SYNC-Reload vor Z.start fertig sind (Test in tests/unit/config.test.ts).
+   */
+  finalSyncBefore: 75,
+  /** OR-FS §3.2: Reserve vor Z.start für den Tab-Ersatz nach einem abgebrochenen FINAL_SYNC-Reload (Sekunden). */
+  tabReplaceReserve: 2,
   navTimeout: 60,
   settleTimeout: 5,
   busyTimeout: 90,

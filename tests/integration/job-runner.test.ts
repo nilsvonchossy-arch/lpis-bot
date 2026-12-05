@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { loadScenario, type MatrixScenario } from "../../fakelpis/scenario.js";
 import { runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
+import { OPEN_LIMIT, OPEN, ANY_TIME } from "../gemeinsam/frist.js";
 
 /** AC-08: höchstens 15 Seitenaufrufe je Auftrag in den ersten 10 s (Sanftheitszähler des Fake-LPIS). */
 const acLoadLimit = 15;
@@ -197,12 +198,12 @@ describe("LB-40c-A-N1 F4 (GP15): Keepalive-Markierung nach Neuauflösung der URL
           renewed = true;
           // Ein anderer Auftrag erneuert die Session: die alte Kurs-URL wird abgelehnt (session-changed).
           h.session.reportExpired();
-          await h.session.ensure("job-x");
+          await h.session.ensure("job-x", OPEN, ANY_TIME);
         }
-        return real.loadAndScan(url, admit);
+        return real.loadAndScan(url, admit, OPEN_LIMIT);
       },
-      scan: () => real.scan(),
-      clickAndWait: (target: Parameters<typeof real.clickAndWait>[0], admit: Parameters<typeof real.clickAndWait>[1]) => real.clickAndWait(target, admit),
+      scan: () => real.scan(OPEN_LIMIT),
+      clickAndWait: (target: Parameters<typeof real.clickAndWait>[0], admit: Parameters<typeof real.clickAndWait>[1]) => real.clickAndWait(target, admit, OPEN_LIMIT),
     };
     const report = await runJob({ id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" }, {
       clock: h.clock, page, session: h.session, clockService: h.clockService, sink: h.sink, logger: h.logger,

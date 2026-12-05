@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { EngineNotice, Result, SessionPort, SessionStatus } from "../../src/core/ports.js";
 import type { SessionState } from "../../src/core/engine/session-machine.js";
+import { OPEN, ANY_TIME } from "../gemeinsam/frist.js";
 
 function port(results: (() => Promise<Result<SessionStatus>>)[]) {
   let calls = 0;
@@ -22,28 +23,28 @@ describe("SessionManager: einziges Login-Tor (04 §3.1, L2/L4/L5)", () => {
   test("gleichzeitige Anforderungen → genau ein stiller Login, alle bekommen denselben Pfad", async () => {
     const p = port([loggedIn("https://lpis.fake.test/kdcs/i/a/")]);
     const manager = new SessionManager(p);
-    const results = await Promise.all([manager.ensure("job-1"), manager.ensure("job-2"), manager.ensure("job-1")]);
+    const results = await Promise.all([manager.ensure("job-1", OPEN, ANY_TIME), manager.ensure("job-2", OPEN, ANY_TIME), manager.ensure("job-1", OPEN, ANY_TIME)]);
     expect(p.calls()).toBe(1);
     expect(results).toEqual(Array(3).fill({ ok: true, value: "https://lpis.fake.test/kdcs/i/a/" }));
-    expect(await manager.ensure("job-3")).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/a/" });
+    expect(await manager.ensure("job-3", OPEN, ANY_TIME)).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/a/" });
     expect(p.calls()).toBe(1);
   });
 
   test("abgelaufen → nächster ensure löst genau einen neuen Login aus", async () => {
     const p = port([loggedIn("https://lpis.fake.test/kdcs/i/a/"), loggedIn("https://lpis.fake.test/kdcs/i/b/")]);
     const manager = new SessionManager(p);
-    await manager.ensure("job-1");
+    await manager.ensure("job-1", OPEN, ANY_TIME);
     manager.reportExpired();
     manager.reportExpired();
-    expect(await manager.ensure("job-1")).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/b/" });
+    expect(await manager.ensure("job-1", OPEN, ANY_TIME)).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/b/" });
     expect(p.calls()).toBe(2);
   });
 
   test("interaktiv nötig → Alarm und Login-Fenster; nach Nutzer-Login sind alle Wartenden bedient", async () => {
     const notices: EngineNotice[] = [];
     const manager = new SessionManager(port([async () => ({ ok: true, value: { kind: "INTERACTIVE_REQUIRED" } })]), { report: (n) => notices.push(n) });
-    const first = manager.ensure("job-1");
-    const second = manager.ensure("job-2");
+    const first = manager.ensure("job-1", OPEN, ANY_TIME);
+    const second = manager.ensure("job-2", OPEN, ANY_TIME);
     await new Promise((resolve) => setImmediate(resolve));
     expect(manager.current.phase).toBe("INTERACTIVE_REQUIRED");
     manager.userLoggedIn("https://lpis.fake.test/kdcs/i/u/", 5);
@@ -60,7 +61,7 @@ describe("SessionManager: einziges Login-Tor (04 §3.1, L2/L4/L5)", () => {
   ] as const)("%s → laut, Wartende bekommen einen Fehler", async (_name, result, code) => {
     const notices: EngineNotice[] = [];
     const manager = new SessionManager(port([result]), { report: (n) => notices.push(n) });
-    expect(await manager.ensure("job-1")).toMatchObject({ ok: false, error: { code } });
+    expect(await manager.ensure("job-1", OPEN, ANY_TIME)).toMatchObject({ ok: false, error: { code } });
     expect(manager.current.phase).toBe("LOGGED_OUT");
     expect(notices).toContainEqual(expect.objectContaining({ level: "alarm", code: "session.login-failed" }));
   });
@@ -97,11 +98,11 @@ describe("LB-40c-A H4 (PR-24): zweite Netze einzeln geprüft", () => {
     };
     const events: string[] = [];
     const manager = new SessionManager(p, undefined, { log: (event) => void events.push(event) });
-    expect(await manager.ensure("job-1")).toEqual({ ok: false, error: { code: "io", details: "synchron kaputt" } });
+    expect(await manager.ensure("job-1", OPEN, ANY_TIME)).toEqual({ ok: false, error: { code: "io", details: "synchron kaputt" } });
     // Der Wrapper macht den Wurf zum normalen Ergebnis: kein Ausnahmeweg, Phase nicht LOGGING_IN.
     expect(events).not.toContain("session.login-exception");
     expect(manager.current.phase).toBe("LOGGED_OUT");
-    expect(await manager.ensure("job-2")).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/b/" });
+    expect(await manager.ensure("job-2", OPEN, ANY_TIME)).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/b/" });
   });
 
   test("äußeres Catch (F7): Ablauf scheitert nach dem Port → Wartende bekommen einen Fehler, LOGGING_IN endet", async () => {
@@ -109,16 +110,16 @@ describe("LB-40c-A H4 (PR-24): zweite Netze einzeln geprüft", () => {
     const p = port([async () => broken, loggedIn("https://lpis.fake.test/kdcs/i/b/")]);
     const events: string[] = [];
     const manager = new SessionManager(p, undefined, { log: (event) => void events.push(event) });
-    const first = await Promise.race([manager.ensure("job-1"), new Promise((resolve) => setTimeout(() => resolve("hängt"), 200))]);
+    const first = await Promise.race([manager.ensure("job-1", OPEN, ANY_TIME), new Promise((resolve) => setTimeout(() => resolve("hängt"), 200))]);
     expect(first).toMatchObject({ ok: false, error: { code: "io", details: "Ergebnis unlesbar" } });
     expect(events).toContain("session.login-exception");
     expect(manager.current.phase).not.toBe("LOGGING_IN");
-    expect(await manager.ensure("job-2")).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/b/" });
+    expect(await manager.ensure("job-2", OPEN, ANY_TIME)).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/b/" });
   });
 
   test("isCurrent (F3): Phasenprüfung allein – gleiche Epoche, Pfad gesetzt, Phase nicht LOGGED_IN → nicht aktuell", async () => {
     const manager = new SessionManager(port([loggedIn("https://lpis.fake.test/kdcs/i/a/")]));
-    await manager.ensure("job-1");
+    await manager.ensure("job-1", OPEN, ANY_TIME);
     const { epoch } = manager.snapshot();
     expect(manager.isCurrent(epoch)).toBe(true);
     // Zweites Netz isoliert: Der Automat leert den Pfad beim Verlassen von LOGGED_IN; hier bleibt er künstlich gesetzt,

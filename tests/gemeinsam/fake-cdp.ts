@@ -36,6 +36,7 @@ export class FakeCdp {
   autoLoad = true;
   /** Nach einem Klick (submit.clicks steigt) neues Dokument laden. */
   navigateOnClick = true;
+  nowMs = () => performance.now();
   closed = false;
   closeCalls = 0;
   /** Abgemeldete Handler werden gezählt (Invariante: nichts bleibt angemeldet). */
@@ -110,7 +111,7 @@ export class FakeCdp {
       throw new Error("Protocol error (Runtime.evaluate): Cannot find context with specified id");
     }
     const clicks = this.dom.submit.clicks;
-    const value: unknown = Function("document", `return (${String(params.expression)});`)(this.dom.document);
+    const value: unknown = Function("document", "performance", `return (${String(params.expression)});`)(this.dom.document, { now: this.nowMs });
     if (this.navigateOnClick && this.dom.submit.clicks > clicks) {
       // Wie ein echter Submit: neues Dokument nach der Antwort.
       setTimeout(() => {

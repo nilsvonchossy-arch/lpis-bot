@@ -7,7 +7,8 @@ import { JumpClock } from "../gemeinsam/jump-clock.js";
 import type { Logger, NavigationAdmission, Result } from "../../src/core/ports.js";
 import { fixtureAdmission } from "../gemeinsam/admission.js";
 import { boundGate, course } from "../gemeinsam/gate.js";
-import { courseUrl as url, FakeCdp, fakePage, fakeTabs } from "../gemeinsam/fake-cdp.js";
+import { courseUrl as url, FakeCdp, fakePage, fakeTabs, groupsDocument } from "../gemeinsam/fake-cdp.js";
+import { OPEN, until } from "../gemeinsam/frist.js";
 
 /**
  * Adapter auf dem Vorgangsmodell (LB-40e, OR-40d): Fake-CDP statt Playwright-Seite. Fehlerinjektion und Invarianten
@@ -107,20 +108,34 @@ test("R3 (LB-40b): Gate lässt kurz vor der Frist zu, Tab erst nach der Frist be
     clickAndWait: (target: Parameters<typeof inner.clickAndWait>[0], admit: NavigationAdmission) => inner.clickAndWait(target, admit),
   };
   const gate = boundGate(lazy, clock, { fireAt: 1000 }).gate;
-  expect(await gate.load(course(url), "fire", 1001)).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
+  expect(await gate.load(course(url), "fire", until(1001))).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
   expect(fake().calls).not.toContain("Page.navigate");
   expect(gate.stats).toMatchObject({ loads: 0, inWindow: 0 });
 });
 
-test("R3 (LB-40b): fristgerecht gestartete Navigation darf später liefern", async () => {
+test("R3 (LB-40b), neu nach OR-GP18 §2.2 c (LB-40c-A-N5): fristgerecht gestartete Navigation liefert nach der Feuerfrist → gestartet und gebucht, Ergebnis verworfen", async () => {
   const clock = new JumpClock(1000, 0);
   const sent: number[] = [];
   const { adapter } = adapterWith((fake) => {
     fake.behave["Page.navigate"] = (params, self) => { sent.push(clock.time); clock.advance(5); return self.standard("Page.navigate", params); };
   });
   const gate = boundGate(adapter, clock, { fireAt: 1000 }).gate;
-  const result = await gate.load(course(url), "fire", 1001);
+  const result = await gate.load(course(url), "fire", until(1001));
   expect(sent).toEqual([1000]);
+  // Früher: angenommen. Jetzt: Annahme gegen die Uhr, nach der Frist nie Erfolg (still und weiter, gezählt).
+  expect(result).toEqual({ ok: false, error: { code: "timeout", details: "deadline" } });
+  expect(gate.stats.loads).toBe(1);
+});
+
+test("R3 (LB-40b) bleibt für Vorbereitungs-Loads: vor Z.start gestartet, Seite kommt in Z an → angenommen (Z.start ist nur Startgrenze)", async () => {
+  const clock = new JumpClock(990, 0);
+  const sent: number[] = [];
+  const { adapter } = adapterWith((fake) => {
+    fake.behave["Page.navigate"] = (params, self) => { sent.push(clock.time); clock.advance(15); return self.standard("Page.navigate", params); };
+  });
+  const gate = boundGate(adapter, clock, { fireAt: 1000 }).gate;
+  const result = await gate.load(course(url), "prep", OPEN);
+  expect(sent).toEqual([990]);
   expect(result.ok).toBe(true);
 });
 
@@ -146,7 +161,7 @@ describe("LB-40d / LB-40e: Laden über Page.navigate", () => {
   ] as const)("Antwort %s → io (laut, gebucht)", async (_name, response, details) => {
     const { adapter } = adapterWith((fake) => { fake.behave["Page.navigate"] = () => response; });
     const gate = boundGate(adapter, new JumpClock(1000.5), { fireAt: 1000 }).gate;
-    expect(await gate.load(course(url), "fire")).toEqual({ ok: false, error: { code: "io", details } });
+    expect(await gate.load(course(url), "fire", OPEN)).toEqual({ ok: false, error: { code: "io", details } });
     expect(gate.stats).toMatchObject({ loads: 1, inWindow: 1 });
   });
 
@@ -169,7 +184,7 @@ describe("LB-40d / LB-40e: Laden über Page.navigate", () => {
     });
     const gate = boundGate(adapter, new JumpClock(1000.5), { fireAt: 1000 }).gate;
     let settled: Result<PageSnapshot> | null = null;
-    void gate.load(course(url), "fire").then((result) => { settled = result; });
+    void gate.load(course(url), "fire", OPEN).then((result) => { settled = result; });
     await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 - 1);
     expect(settled).toBeNull();
     await vi.advanceTimersByTimeAsync(2);
@@ -216,10 +231,10 @@ describe("LB-40d / LB-40e: Laden über Page.navigate", () => {
     });
     const clock = new JumpClock(1000.5);
     const gate = boundGate(adapter, clock, { fireAt: 1000 }).gate;
-    expect(await gate.load(course(url), "fire")).toEqual(unclear);
+    expect(await gate.load(course(url), "fire", OPEN)).toEqual(unclear);
     expect(gate.stats.loads).toBe(1);
     clock.time = 1001;
-    expect((await gate.load(course(url), "fire")).ok).toBe(true);
+    expect((await gate.load(course(url), "fire", OPEN)).ok).toBe(true);
     expect(tabs).toHaveLength(2);
     expect(adapter.state.replacements).toBe(1);
   });
@@ -236,10 +251,10 @@ describe("LB-40d / LB-40e: Laden über Page.navigate", () => {
     });
     const clock = new JumpClock(1000.5);
     const gate = boundGate(adapter, clock, { fireAt: 1000 }).gate;
-    expect((await gate.load(course(url), "fire")).ok).toBe(true);
+    expect((await gate.load(course(url), "fire", OPEN)).ok).toBe(true);
     sessions[0]!.emit("Inspector.detached", {});
     clock.time = 1001;
-    expect((await gate.load(course(url), "fire")).ok).toBe(true);
+    expect((await gate.load(course(url), "fire", OPEN)).ok).toBe(true);
     expect(sessions).toHaveLength(2);
     expect(sessions[0]!.calls.filter((call) => call === "Page.navigate")).toHaveLength(1);
     expect(sessions[0]!.closeCalls).toBe(1);
@@ -292,7 +307,7 @@ describe("LB-40d / LB-40e: Laden über Page.navigate", () => {
       };
     });
     const gate = boundGate(adapter, new JumpClock(1000.5), { fireAt: 1000 }).gate;
-    const pending = gate.load(course(url), "fire");
+    const pending = gate.load(course(url), "fire", OPEN);
     for (let tick = 0; tick < 20; tick++) await Promise.resolve();
     fake().loaded();
     if (when === "before") fake().commit(url);
@@ -322,7 +337,7 @@ describe("LB-40d / LB-40e: Laden über Page.navigate", () => {
     });
     const gate = boundGate(adapter, new JumpClock(1000.5), { fireAt: 1000 }).gate;
     let settled: Result<PageSnapshot> | null = null;
-    void gate.load(course(url), "fire").then((result) => { settled = result; });
+    void gate.load(course(url), "fire", OPEN).then((result) => { settled = result; });
     await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
     expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "scan" } });
     expect(gate.stats.loads).toBe(1);
@@ -389,5 +404,207 @@ describe("scan() und Klick im bestätigten Dokument", () => {
     expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "click-budget" } });
     expect(booked).toBe(1);
     expect(adapter.state.poisoned).toBe(true);
+  });
+});
+
+describe("PR-32 Hinweise A (LB-40e-MERGE)", () => {
+  test("A-G1: Klick ausgelöst, kein Folgedokument → timeout/click-budget im Budget, gebucht, Tab ersetzt", async () => {
+    vi.useFakeTimers();
+    const { adapter, tabs } = adapterWith((tab, index) => { if (index === 0) tab.navigateOnClick = false; });
+    const scanned = await adapter.loadAndScan(url, fixtureAdmission);
+    if (!scanned.ok || scanned.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+    let booked = 0;
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.clickAndWait({ snapshotId: scanned.value.snapshotId, lv: "9001", action: "register" }, () => ({ ok: true, value: { start: () => { booked += 1; } } }))
+      .then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 - 1);
+    expect(settled).toBeNull();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "click-budget" } });
+    expect(booked).toBe(1);
+    expect(tabs[0]!.fake.clicks).toBe(1);
+    expect(adapter.state.poisoned).toBe(true);
+    expect(adapter.lastOperation?.openResources()).toBe(0);
+    // A-G2: auch nach dem Abbruch keine Tab-Hooks (Warten auf das Folgedokument wurde abgemeldet).
+    expect(adapter.openTabHooks).toBe(0);
+    vi.useRealTimers();
+    expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+    expect(adapter.state).toEqual({ poisoned: false, replacements: 1 });
+    expect(tabs).toHaveLength(2);
+  });
+
+  test("A-G2: nach jedem Vorgang (Laden, scan, Klick, Abbruch) sind keine Tab-Hooks mehr angemeldet", async () => {
+    const { adapter } = adapterWith();
+    const loaded = await adapter.loadAndScan(url, fixtureAdmission);
+    expect(adapter.openTabHooks).toBe(0);
+    if (!loaded.ok || loaded.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+    expect((await adapter.scan()).ok).toBe(true);
+    expect(adapter.openTabHooks).toBe(0);
+    for (let keepalive = 0; keepalive < 5; keepalive++) expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+    expect(adapter.openTabHooks).toBe(0);
+    const again = await adapter.scan();
+    if (!again.ok || again.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+    expect((await adapter.clickAndWait({ snapshotId: again.value.snapshotId, lv: "9001", action: "register" }, fixtureAdmission)).ok).toBe(true);
+    expect(adapter.openTabHooks).toBe(0);
+    expect(await adapter.loadAndScan(url, () => ({ ok: false, error: { code: "timeout", details: "late-start" } }))).toMatchObject({ ok: false });
+    expect(adapter.openTabHooks).toBe(0);
+  });
+
+  test("A-G3: CDP-Session erst nach dem Budget geliefert → not-started, danach sofort geschlossen", async () => {
+    vi.useFakeTimers();
+    const fake = new FakeCdp();
+    const { page } = fakePage();
+    const adapter = new PlaywrightPageAdapter(page, undefined, "fake", {
+      transportFor: () => new Promise((resolve) => { setTimeout(() => resolve(fake.transport()), engineConfig.navTimeout * 1000 + 500); }),
+    });
+    let asked = 0;
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.loadAndScan(url, () => { asked += 1; return { ok: true, value: { start: () => undefined } }; }).then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+    expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "not-started" } });
+    expect(asked).toBe(0);
+    expect(fake.closeCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(fake.closeCalls).toBe(1);
+    expect(fake.calls).not.toContain("Page.navigate");
+    vi.useRealTimers();
+  });
+
+  test("A-G4: scan() auf frisch ersetztem Tab (about:blank) → kein Dokument, nicht LOGGED_OUT; nach eigenem Laden wieder normal", async () => {
+    vi.useFakeTimers();
+    const { adapter } = adapterWith((tab, index) => {
+      if (index === 0) tab.autoLoad = false;
+      if (index === 1) tab.url = "about:blank";
+    });
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.loadAndScan(url, fixtureAdmission).then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+    expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "domcontentloaded" } });
+    vi.useRealTimers();
+    expect(await adapter.scan()).toEqual({ ok: false, error: { code: "invalid-state", details: "no-document" } });
+    expect(adapter.state).toEqual({ poisoned: false, replacements: 1 });
+    // Eine abgelehnte Zulassung lädt nichts: weiter kein Dokument.
+    await adapter.loadAndScan(url, () => ({ ok: false, error: { code: "timeout", details: "late-start" } }));
+    expect(await adapter.scan()).toEqual({ ok: false, error: { code: "invalid-state", details: "no-document" } });
+    expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+    expect((await adapter.scan()).ok).toBe(true);
+  });
+
+  test("A-G5: Selbst-Navigation vor der Antwort auf Page.navigate → sofort document-changed (nicht erst nach dem Budget), gebucht, Tab bleibt (Selbst-Navigation)", async () => {
+    vi.useFakeTimers();
+    let booked = 0;
+    const { adapter } = adapterWith((tab, index) => {
+      if (index !== 0) return;
+      tab.behave["Page.navigate"] = (params, self) => {
+        // Die alte Seite navigiert selbst weiter, bevor die Antwort kommt; das eigene Dokument lädt nie.
+        self.commit(`${url}#selbst`);
+        self.autoLoad = false;
+        const own = self.standard("Page.navigate", params) as { loaderId: string };
+        self.loaderId = "fremd";
+        self.emit("Page.frameNavigated", { frame: { id: "f", loaderId: "fremd", url } });
+        return own;
+      };
+    });
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.loadAndScan(url, () => ({ ok: true, value: { start: () => { booked += 1; } } })).then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(5);
+    expect(settled).toEqual({ ok: false, error: { code: "io", details: "document-changed" } });
+    expect(booked).toBe(1);
+    // Wie der Dokumentwechsel nach der Antwort (OR-40d §1.4): Selbst-Navigation ist kein Defekt des Tabs.
+    expect(adapter.state.poisoned).toBe(false);
+    expect(adapter.lastOperation?.openResources()).toBe(0);
+    vi.useRealTimers();
+  });
+});
+
+describe("OR-FS §3.2 (LB-40c-A-N4-FS): Aufrufer-Frist im Ladevorgang", () => {
+  test("Frist 2 s, Dokument lädt nie → timeout/domcontentloaded nach 2 s (nicht nach navTimeout), gebucht, Tab ersetzt", async () => {
+    vi.useFakeTimers();
+    const { adapter, tabs } = adapterWith((tab, index) => { if (index === 0) tab.autoLoad = false; });
+    let booked = 0;
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.loadAndScan(url, () => ({ ok: true, value: { start: () => { booked += 1; } } }), { budgetMs: 2000, reason: "caller" }).then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(settled).toBeNull();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "domcontentloaded" } });
+    expect(booked).toBe(1);
+    expect(adapter.state.poisoned).toBe(true);
+    expect(adapter.lastOperation?.openResources()).toBe(0);
+    vi.useRealTimers();
+    expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+    expect(tabs).toHaveLength(2);
+  });
+
+  test("Frist größer als navTimeout verlängert das Budget nicht", async () => {
+    vi.useFakeTimers();
+    const { adapter } = adapterWith((tab) => { tab.autoLoad = false; });
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.loadAndScan(url, fixtureAdmission, { budgetMs: engineConfig.navTimeout * 1000 * 10, reason: "caller" }).then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+    expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "domcontentloaded" } });
+    vi.useRealTimers();
+  });
+});
+
+describe("LB-40c-A-N8 F4: Klickfrist im Renderer", () => {
+  const target = { snapshotId: 1, lv: "9001", action: "register" } as const;
+
+  test("nach rechtzeitiger Zulassung im Renderer verspätet: kein DOM-Klick und keine Buchung", async () => {
+    const clock = new JumpClock(1000, 0);
+    let atDispatch = 0;
+    const { adapter, fake } = adapterWith((cdp) => {
+      cdp.nowMs = () => 10 + (clock.time - 1000) * 1000;
+      cdp.behave["Runtime.evaluate"] = (params, self) => {
+        if (String(params.expression).includes(".click(document,")) {
+          atDispatch = clock.now();
+          clock.advance(2);
+        }
+        return self.evaluate(params);
+      };
+    });
+    const gate = boundGate(adapter, clock, { fireAt: 1000 }).gate;
+    expect((await gate.load(course(url), "fire", OPEN)).ok).toBe(true);
+    const result = await gate.submit(target, 0, until(1001), OPEN);
+    expect(atDispatch).toBe(1000);
+    expect(fake().clicks).toBe(0);
+    expect(result).toEqual({ ok: false, error: { code: "invalid-state", details: "late-start" } });
+    expect(gate.stats).toMatchObject({ loads: 1, submits: 0, inWindow: 1 });
+    expect(adapter.openTabHooks).toBe(0);
+  });
+
+  test("Antwort nach alter Frist ab Kommando, aber innerhalb navTimeout ab DOM-Klick", async () => {
+    vi.useFakeTimers();
+    const clock = new JumpClock(1000, 0);
+    const { adapter, fake } = adapterWith((cdp) => {
+      cdp.nowMs = () => 500 + (clock.time - 1000) * 1000;
+      cdp.navigateOnClick = false;
+      cdp.behave["Runtime.evaluate"] = (params, self) => {
+        if (!String(params.expression).includes(".click(document,")) return self.evaluate(params);
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            clock.advance(10);
+            const result = self.evaluate(params);
+            setTimeout(() => {
+              clock.advance(engineConfig.navTimeout - 5);
+              resolve(result);
+              setTimeout(() => {
+                const loader = self.commit(url);
+                self.dom = groupsDocument({ prefix: "LVDEL", label: "abmelden" });
+                self.loaded(loader);
+              }, 0);
+            }, (engineConfig.navTimeout - 5) * 1000);
+          }, 10_000);
+        });
+      };
+    });
+    const gate = boundGate(adapter, clock, { fireAt: 1000 }).gate;
+    const pending = runFireLoop({ target: course(url), groups: ["9001"], fireAt: 1000, waitlist: "none" }, gate, clock);
+    await vi.advanceTimersByTimeAsync((engineConfig.navTimeout + 6) * 1000);
+    const report = await pending;
+    expect(fake().clicks).toBe(1);
+    expect(report.result).toMatchObject({ kind: "REGISTERED" });
+    expect(gate.stats.submits).toBe(1);
+    expect(adapter.openTabHooks).toBe(0);
   });
 });

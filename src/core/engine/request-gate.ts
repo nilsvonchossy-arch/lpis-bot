@@ -2,7 +2,7 @@ import { safeLogger } from "./safe-logger.js";
 import { describeError } from "./describe-error.js";
 import { engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
-import type { Clock, Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../ports.js";
+import { deadlineAt, earlier, operationLimit, type ClickTiming, type Clock, type Deadline, type Logger, type NavigationAdmission, type OperationLimit, type PageAdapter, type PortError, type Result } from "../ports.js";
 import type { OpeningBinding } from "./opening-binding.js";
 import { overlaps, type OpeningKey, type SessionBrake, type StartSpan } from "./session-brake.js";
 
@@ -77,6 +77,11 @@ export interface GateOptions {
   readonly brake?: { readonly brake: SessionBrake; readonly jobId: string };
   /** Session-Epoche (OR-N3 §1.5); jede Zulassung prüft sie. */
   readonly session: SessionView;
+  /**
+   * LB-40c-A-N4 (OR-HOST §3, D-191): Auftrag entschärft bzw. gestoppt. Die Zulassung lehnt dann jede Navigation ab
+   * (`invalid-state/stopped`, nichts gestartet, nicht gebucht, still: die Karte zeigt „entschärft“).
+   */
+  readonly stopped?: () => boolean;
 }
 
 /** Ausgang einer Zulassung (OR-N3 §1.6). */
@@ -175,15 +180,25 @@ export class RequestGate {
     return Math.max(now, paced, full && window ? window.end : Number.NEGATIVE_INFINITY);
   }
 
-  /** Lädt die Seite frisch, frühestens zu `nextAt()`; eine Warteseite wird ohne neues Laden abgewartet. */
-  async load(target: CourseTarget, purpose: NavigationPurpose, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
+  /**
+   * Lädt die Seite frisch, frühestens zu `nextAt()`; eine Warteseite wird ohne neues Laden abgewartet. `deadline`
+   * (OR-GP18 §2, Pflicht): späteste Zeit für Start, Adaptervorgang, Warteseite und Annahme des Ergebnisses; nach Zweck
+   * weiter verkürzt (prep: Z.start, fire: Feuerfrist).
+   */
+  async load(target: CourseTarget, purpose: NavigationPurpose, deadline: Deadline): Promise<Result<PageSnapshot>> {
+    const busyUntil = deadline.at;
     return this.exclusive(async () => {
       let result = await this.loadOnce(target, busyUntil, purpose);
       if (this.crashed(result)) {
         result = await this.loadOnce(target, busyUntil, purpose);
       }
-      return this.settleBusy(result, busyUntil);
+      return this.settleBusy(result, purpose === "fire" ? this.deadlineOf(busyUntil, purpose) : busyUntil);
     });
+  }
+
+  /** Restbudget für den Adapter bis `finishBy` (Engine-Uhr), am Aufruf berechnet. */
+  private limitOf(finishBy: number, purpose: NavigationPurpose): OperationLimit {
+    return operationLimit(deadlineAt(finishBy, purpose === "prep" ? "caller" : "fire-deadline"), this.clock.now());
   }
 
   /** Späteste Startzeit einer Navigation (am Navigationspunkt gelesen): prep bis Z.start, fire bis zur Feuerfrist. */
@@ -195,15 +210,25 @@ export class RequestGate {
   }
 
   private async loadOnce(target: CourseTarget, deadline: number, purpose: NavigationPurpose): Promise<Result<PageSnapshot>> {
+    let backoffUntil: number | undefined;
     for (;;) {
       // Nicht über die Frist hinaus warten; ob sie schon verstrichen ist, entscheidet die Zulassung am Navigationspunkt.
       const until = this.deadlineOf(deadline, purpose);
-      await this.clock.sleepUntil(Number.isFinite(until) ? Math.min(this.nextAt(), until) : this.nextAt());
+      // OR-GP18 §2.2: Ende des Vorgangs und Annahme gelten bis zur Frist des Aufrufers (fire: Feuerfrist). Z.start ist für
+      // Vorbereitungs-Loads nur Startgrenze (OR-N3 §1.4); eine vorher gestartete Seite darf in Z ankommen (LB-51).
+      const finishBy = purpose === "fire" ? until : deadline;
+      const next = Math.max(this.nextAt(), backoffUntil ?? Number.NEGATIVE_INFINITY);
+      await this.clock.sleepUntil(until === Number.NEGATIVE_INFINITY ? next : Math.min(next, until));
+      if (backoffUntil !== undefined && this.clock.now() >= this.deadlineOf(deadline, purpose)) {
+        return { ok: false, error: { code: "timeout", details: "late-start" } };
+      }
       // D-128: Zulassung und Buchung am Navigationsaufruf im Adapter (nach Tab-Bereitstellung), nie vorher.
       const admission = this.admission("load", target.epoch, deadline, purpose);
       let result: Result<PageSnapshot>;
       try {
-        result = await this.page.loadAndScan(target.url, admission.admit);
+        // OR-FS §3.2, OR-GP18 §2.2: Der Vorgang endet spätestens an der Frist dieser Navigation (prep: Z.start bzw.
+        // enger, fire: Feuerfrist); das Restbudget wird am Aufruf berechnet.
+        result = await this.page.loadAndScan(target.url, admission.admit, this.limitOf(finishBy, purpose));
       } catch (error) {
         // F4 (GP10): Auch eine abgelehnte Promise wird nach dem Drei-Zustandsvertrag abgerechnet (möglicherweise
         // gestartet → gebucht und laut); die Ausnahme bleibt.
@@ -212,9 +237,15 @@ export class RequestGate {
       }
       result = admission.settle(result);
       this.recordSelfNavigations();
+      // OR-GP18 §2.2 (c): Annahme gegen die Uhr, nicht gegen den Timer. Eine Seite nach der Frist gilt nie als Erfolg:
+      // gestartet und gebucht, Ergebnis verworfen (still und weiter, `timeout/deadline`).
+      if (result.ok && this.clock.now() > finishBy) {
+        this.logger?.log("gate.late-result", { purpose, over: this.clock.now() - finishBy, kind: result.value.kind });
+        return { ok: false, error: { code: "timeout", details: "deadline" } };
+      }
       if (!result.ok && result.error.code === "invalid-state" && result.error.details === "budget") {
-        // Budget erschöpft (still und weiter): nächster getakteter Versuch, nicht ohne Pause.
-        await this.clock.sleepUntil(Math.max(this.nextAt(), this.clock.now() + engineConfig.minRetryPause));
+        // F5: Budget erschöpft (still und weiter). Kein Warten oder neuer Adapteraufruf über die Startfrist.
+        backoffUntil = this.clock.now() + engineConfig.minRetryPause;
         continue;
       }
       return result;
@@ -253,6 +284,7 @@ export class RequestGate {
     readonly admit: NavigationAdmission;
     readonly settle: (result: Result<PageSnapshot>, thrown?: boolean) => Result<PageSnapshot>;
     readonly refusal: () => PortError | null;
+    readonly admittedAt: () => number | null;
   } {
     let outcome: AdmissionState = { state: "not-asked" };
     let entry: Start | null = null;
@@ -299,6 +331,10 @@ export class RequestGate {
       if (outcome.state !== "not-asked") {
         // Eine Zulassung gilt für genau einen Navigationsaufruf.
         return refuse({ code: "invalid-state", details: "admission-reused" });
+      }
+      if (this.options.stopped?.()) {
+        this.logger?.log("gate.stopped", { kind, purpose });
+        return refuse({ code: "invalid-state", details: "stopped" });
       }
       const now = this.clock.now();
       if (purpose === "fire" && !this.binding.anchor()) {
@@ -410,7 +446,11 @@ export class RequestGate {
         }
       }
     };
-    return { admit, settle, refusal: () => (outcome.state === "refused" ? outcome.error : null) };
+    return {
+      admit, settle,
+      refusal: () => (outcome.state === "refused" ? outcome.error : null),
+      admittedAt: () => (outcome.state === "admitted" ? outcome.at : null),
+    };
   }
 
   private brakeRefusal(brake: SessionBrake, key: OpeningKey, window: { readonly start: number; readonly end: number } | null): PortError {
@@ -419,15 +459,42 @@ export class RequestGate {
   }
 
   /** Echter Klick über den Adapter (dort `checkClick` und frisches Urteil); zählt ins Budget (L3.1). */
-  async submit(target: ClickTarget, epoch: number, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
+  /**
+   * `deadline`: Feuerfrist (Start des Klicks, Zulassung). Erst ein ausgelöster Klick startet die Antwortfrist
+   * (Klickstart + navTimeout), ggf. verkürzt durch `cap`. Danach sind nur Warten und lokales Lesen erlaubt.
+   */
+  async submit(target: ClickTarget, epoch: number, deadline: Deadline, cap?: Deadline): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
       // D-128: Zulassung im Adapter direkt vor dem Klick; ein sicher abgelehnter Klick gibt seine Reservierung frei.
-      const admission = this.admission("submit", epoch, busyUntil, "fire");
+      const admission = this.admission("submit", epoch, deadline.at, "fire");
+      const invokedAt = this.clock.now();
+      const dispatchLimit = deadlineAt(invokedAt + engineConfig.navTimeout, "caller");
+      const watchdog = cap ? earlier(cap, dispatchLimit) : dispatchLimit;
+      const startBy = earlier(deadlineAt(this.deadlineOf(deadline.at, "fire"), "fire-deadline"), watchdog);
+      const outcomeBy = (at?: number) => {
+        const admittedAt = admission.admittedAt() ?? invokedAt;
+        const limit = deadlineAt(Math.max(admittedAt, at ?? admittedAt) + engineConfig.navTimeout, "click-outcome");
+        return cap ? earlier(cap, limit) : limit;
+      };
+      let clickAt: number | undefined;
+      const latestConfirmation = deadlineAt(startBy.at + engineConfig.navTimeout, "caller");
+      const timing: ClickTiming = {
+        startBy,
+        now: () => this.clock.now(),
+        // Solange CDP noch keinen Ausführungszeitpunkt meldet, gilt höchstens die Antwortzeit
+        // ab dem spätesten erlaubten Start. Der ermittelte Klickzeitpunkt verkürzt sie danach.
+        awaitingConfirmation: () => operationLimit(cap ? earlier(cap, latestConfirmation) : latestConfirmation, this.clock.now()),
+        clicked: (at) => {
+          clickAt = at;
+          return operationLimit(outcomeBy(at), this.clock.now());
+        },
+      };
       // LB-INT3: B10 (worker-3) und N1 (worker-2) vereinigt. Eine Ausnahme, jeder Lesefehler nach einer BUSY-Antwort
       // und jeder Fehler außer invalid-state/busy (Adapter hat sicher nicht geklickt) gelten als unklarer Klickausgang.
       let result: Result<PageSnapshot>;
       try {
-        result = await this.page.clickAndWait(target, admission.admit);
+        // Der Wächter begrenzt die CDP-Zustellung, auch wenn unklar bleibt, ob das Skript geklickt hat.
+        result = await this.page.clickAndWait(target, admission.admit, operationLimit(watchdog, this.clock.now()), timing);
         admission.settle(result);
       } catch (error) {
         try {
@@ -443,13 +510,27 @@ export class RequestGate {
       if (refusal && !result.ok && sameError(result.error, refusal)) {
         return result;
       }
+      if (!result.ok && result.error.code === "invalid-state" && result.error.details === "late-start") {
+        return result;
+      }
+      // Adapter mit synchronem Klick am admit melden keine separate Renderer-Zeit.
+      const outcome = outcomeBy(clickAt);
+      if (this.clock.now() > outcome.at) {
+        this.logger?.log("gate.click-outcome-unknown", { code: "deadline", details: "click-outcome", over: this.clock.now() - outcome.at });
+        return unknownClick;
+      }
       // GP2 (LB-42): Das gesamte Abwarten nach einem möglichen Klick steht unter der Unknown-Regel. Es liest nur noch
       // lokal und erzeugt keinen neuen Tab (ein neuer Tab brächte keine Klarheit und könnte laden); auch eine Ausnahme
       // aus diesem Pfad ergibt einen unklaren Klickausgang statt eines allgemeinen Fehlers.
       let settled: Result<PageSnapshot>;
       try {
         this.recordSelfNavigations();
-        settled = await this.settleBusy(result, busyUntil, false);
+        // Warteseite nach dem Klick: lokal lesen bis `outcome` (kein Request); danach unklar.
+        settled = await this.settleBusy(result, outcome.at, false);
+        if (this.clock.now() > outcome.at) {
+          this.logger?.log("gate.click-outcome-unknown", { code: "deadline", details: "click-outcome-busy" });
+          return unknownClick;
+        }
       } catch (error) {
         this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: describeError(error) });
         return unknownClick;
@@ -476,20 +557,29 @@ export class RequestGate {
     return unknownClick;
   }
 
-  /** Liest das aktuelle Dokument erneut, ohne Netz (kein Budget). */
-  async observe(): Promise<Result<PageSnapshot>> {
-    return this.exclusive(async () => this.observeNow());
+  /** Liest das aktuelle Dokument erneut, ohne Netz (kein Budget); der Lesevorgang endet spätestens an `deadline`. */
+  async observe(deadline: Deadline): Promise<Result<PageSnapshot>> {
+    return this.exclusive(async () => this.observeNow(true, deadline.at));
   }
 
   /** Lokales Lesen; `recreate`: ein abgestürzter Tab wird über `onCrash` ersetzt (nie nach einem möglichen Klick, GP2). */
-  private async observeNow(recreate = true): Promise<Result<PageSnapshot>> {
+  private async observeNow(recreate: boolean, until: number): Promise<Result<PageSnapshot>> {
+    // F2: Der Wecker kann verspätet laufen. Auch ein rechtzeitig gestarteter Scan kann zu spät antworten.
+    const now = this.clock.now();
+    const late: Result<never> = { ok: false, error: { code: "timeout", details: "deadline" } };
+    if (now >= until) {
+      return late;
+    }
     let result: Result<PageSnapshot>;
     try {
-      result = await this.page.scan();
+      result = await this.page.scan(operationLimit(deadlineAt(until, recreate ? "caller" : "click-outcome"), now));
     } catch (error) {
       // Lesen genau während einer Selbst-Navigation des Browsers (meta refresh): kein Abbruch, später erneut lesen.
       this.logger?.log("gate.observe-failed", { error: describeError(error) });
-      return { ok: false, error: { code: "io", details: "observe-failed" } };
+      result = { ok: false, error: { code: "io", details: "observe-failed" } };
+    }
+    if (this.clock.now() > until) {
+      return late;
     }
     if (recreate && this.crashed(result)) {
       return { ok: false, error: { code: "io", details: "tab-recreated" } };
@@ -507,10 +597,16 @@ export class RequestGate {
     let current: Result<PageSnapshot> = first;
     while (current.ok && current.value.kind === "BUSY" && this.clock.now() < until) {
       await this.clock.sleepUntil(Math.min(this.clock.now() + engineConfig.busyPoll, until));
-      const observed = await this.observeNow(recreate);
+      if (this.clock.now() >= until) {
+        break;
+      }
+      const observed = await this.observeNow(recreate, until);
       // Lesen während einer Selbst-Navigation (observe-failed, navigation-in-progress): bis zur Frist erneut lesen (B1).
       current = !observed.ok && TRANSIENT_DURING_BUSY.has(observed.error.details ?? "") ? first : observed;
       this.recordSelfNavigations();
+    }
+    if (current.ok && current.value.kind === "BUSY" && this.clock.now() > busyUntil) {
+      current = { ok: false, error: { code: "timeout", details: "deadline" } };
     }
     this.logger?.log("gate.busy-ended", { kind: current.ok ? current.value.kind : current.error.code, loads: this.counts.loads });
     return current;

@@ -233,6 +233,19 @@ export class OpeningBinding {
   anchor(): OpeningAnchor | null {
     return this.current === null ? null : this.register.anchor(this.current);
   }
+  /**
+   * OR-GP18 §2.3 (LB-40c-A-N5): späteste Feuerfrist der Bindung auf der Engine-Uhr. Mit Anker dessen Feuerfrist; vorher
+   * die späteste mögliche (A liegt so, dass [A, A + openingWindow) ⊆ Z, also A ≤ Z.end − openingWindow). Ohne Bindung
+   * (Auftrag ohne Öffnung vor der ersten Seite) noch keine Frist.
+   */
+  latestFireDeadline(): number {
+    const anchor = this.anchor();
+    if (anchor !== null) {
+      return anchor.fireDeadline;
+    }
+    const window = this.window();
+    return window === null ? Number.POSITIVE_INFINITY : Math.max(window.start, window.end - engineConfig.openingWindow) + engineConfig.giveUpAfter;
+  }
 
   /** Seite in Z schon offen: Anker max(Schätzung, jetzt), in Z (OR-N3 §1.1). */
   fixOpen(now: number): OpeningAnchor | null {

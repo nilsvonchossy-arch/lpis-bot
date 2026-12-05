@@ -17,7 +17,8 @@ export interface FireRelease {
 
 /** Schmale Sicht eines Auftrags auf die Wartepunkte seiner Session (für job-runner, LB-40b). */
 export interface FireGateHandle {
-  join(opensAt: Opening, fireAt: number): Promise<FireRelease>;
+  /** `signal` (OR-HOST §3): Stopp des Auftrags; er verlässt den Wartepunkt sofort (Ablehnung mit `signal.reason`). */
+  join(opensAt: Opening, fireAt: number, signal?: AbortSignal): Promise<FireRelease>;
 }
 
 export interface FireGateDeps {
@@ -71,11 +72,11 @@ class OpeningGate {
    * gemeinsame, die kleinere) schon erreicht, die Fortsetzung des Schlafs aber noch nicht zugestellt, gilt der
    * Beitritt als verspätet: Er verschiebt keine gemeinsame Frist und feuert einzeln (`fire.late-join`).
    */
-  admit(rank: number, fireAt: number): Promise<FireRelease> | null {
+  admit(rank: number, fireAt: number, signal?: AbortSignal): Promise<FireRelease> | null {
     if (this.closed || this.deps.clock.now() >= Math.min(this.deadline, fireAt) - clockConfig.spinLead) {
       return null;
     }
-    const release = this.enqueue(rank, false);
+    const release = this.enqueue(rank, false, signal);
     if (fireAt < this.deadline) {
       // Kleinere Frist: Schlaf neu ansetzen (der laufende Schlaf wird über `wake` abgebrochen).
       this.deadline = fireAt;
@@ -89,17 +90,32 @@ class OpeningGate {
    * rechtzeitigen (kein zweiter Spin, er überholt keinen rechtzeitigen Teilnehmer), aber als verspätet gemeldet; er verschiebt
    * keine Frist. Null nach der Freigabe (dann einzeln).
    */
-  attachLate(rank: number): Promise<FireRelease> | null {
-    return this.released ? null : this.enqueue(rank, true);
+  attachLate(rank: number, signal?: AbortSignal): Promise<FireRelease> | null {
+    return this.released ? null : this.enqueue(rank, true, signal);
   }
 
   /** D-128 Punkt 6: rechtzeitige vor spät Beigetretenen, innerhalb beider Gruppen in Platzreihenfolge (`add`). */
-  private enqueue(rank: number, late: boolean): Promise<FireRelease> {
+  private enqueue(rank: number, late: boolean, signal?: AbortSignal): Promise<FireRelease> {
     return new Promise<FireRelease>((resolve, reject) => {
       const after = (waiter: Waiter) => (late ? waiter.late && waiter.rank > rank : waiter.late || waiter.rank > rank);
       const at = this.waiters.findIndex(after);
-      this.waiters.splice(at < 0 ? this.waiters.length : at, 0, { rank, late, resolve, reject });
+      const waiter: Waiter = { rank, late, resolve, reject };
+      this.waiters.splice(at < 0 ? this.waiters.length : at, 0, waiter);
+      // OR-HOST §3: Ein gestoppter Auftrag verlässt den Wartepunkt sofort (kein Mitglied mehr; ohne Mitglieder kein Spin).
+      signal?.addEventListener("abort", () => {
+        const index = this.waiters.indexOf(waiter);
+        if (index >= 0 && !this.released) {
+          this.waiters.splice(index, 1);
+          this.logger?.log("fire.gate-left", { opensAt: this.opensAt, rank, remaining: this.waiters.length });
+          reject(signal.reason);
+        }
+      }, { once: true });
     });
+  }
+
+  /** Anzahl der Wartenden (Tests, Diagnose). */
+  get members(): number {
+    return this.waiters.length;
   }
 
   private async run(): Promise<void> {
@@ -157,7 +173,12 @@ export class FireGates {
 
   /** Sicht eines Auftrags mit festem Platz `rank` (Reihenfolge von `add`). */
   forJob(rank: number): FireGateHandle {
-    return { join: (opensAt, fireAt) => this.join(rank, opensAt, fireAt) };
+    return { join: (opensAt, fireAt, signal) => this.join(rank, opensAt, fireAt, signal) };
+  }
+
+  /** Wartende einer Öffnung (OR-HOST §3 T5: ein gestoppter Auftrag ist kein Mitglied mehr). */
+  members(opensAt: Opening): number {
+    return this.gates.get(opensAt)?.members ?? 0;
   }
 
   /** Anzahl der Wartepunkte (Öffnungen), die in dieser Session entstanden sind. */
@@ -165,7 +186,10 @@ export class FireGates {
     return this.gates.size;
   }
 
-  async join(rank: number, opensAt: Opening, fireAt: number): Promise<FireRelease> {
+  async join(rank: number, opensAt: Opening, fireAt: number, signal?: AbortSignal): Promise<FireRelease> {
+    if (signal?.aborted) {
+      throw signal.reason;
+    }
     if (!Number.isFinite(fireAt)) {
       throw new RangeError("Invalid fireAt");
     }
@@ -174,14 +198,14 @@ export class FireGates {
       gate = new OpeningGate(this.deps, opensAt, fireAt);
       this.gates.set(opensAt, gate);
     }
-    const admitted = gate.admit(rank, fireAt);
+    const admitted = gate.admit(rank, fireAt, signal);
     gate.start();
     if (admitted) {
       return admitted;
     }
     // N6: Diagnosedaten vor dem Einreihen lesen (eine werfende Uhr hinterlässt keine unbeobachtete Promise).
     const now = this.deps.clock.now();
-    const attached = gate.attachLate(rank);
+    const attached = gate.attachLate(rank, signal);
     this.logger?.log("fire.late-join", { opensAt, rank, fireAt, now, attached: attached !== null });
     if (attached) {
       return attached;

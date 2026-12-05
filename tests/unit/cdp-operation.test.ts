@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { classifyLoadAbort, describeFailure, Operation, OperationAborted } from "../../src/adapters/cdp-operation.js";
+import { classifyLoadAbort, Operation, OperationAborted } from "../../src/adapters/cdp-operation.js";
+import { describeError } from "../../src/core/engine/describe-error.js";
 import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapter.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import type { NavigationAdmission, Result } from "../../src/core/ports.js";
@@ -47,9 +48,10 @@ describe("Operation", () => {
     await expect(op.race(Promise.resolve(1))).rejects.toBeInstanceOf(OperationAborted);
   });
 
-  test("describeFailure ist ausnahmefrei", () => {
-    expect(describeFailure(new Error("x"))).toBe("x");
-    expect(describeFailure({ toString() { throw new Error("nein"); } })).toBe("unbeschreibbarer Fehler");
+  test("describeError (statt describeFailure, nach LB-40e-MERGE) ist ausnahmefrei", () => {
+    expect(describeError(new Error("x"))).toBe("x");
+    expect(describeError({ toString() { throw new Error("nein"); } })).toBe("unbeschreibbarer Fehler");
+    expect(readFileSync("src/adapters/cdp-operation.ts", "utf8")).not.toContain("describeFailure");
   });
 
   test("Einstufungstabelle (OR-40d §1.2)", () => {
@@ -70,6 +72,17 @@ describe("Operation", () => {
       const unguarded = source.split("\n").filter((line) => /await\s+(this\.)?(transport|page|old|session)\b|await\s+[\w.]*\.send\(/.test(line));
       expect(unguarded, file).toEqual([]);
     }
+  });
+
+  test("Statik (PR-32 A-G1): jedes await in cdp-operation.ts ist `await op.race(…)`, Ausnahme nur Operation.run", () => {
+    const code = readFileSync("src/adapters/cdp-operation.ts", "utf8").split("\n")
+      .map((line, index) => ({ line: line.replace(/\/\/.*$/, ""), index: index + 1 }))
+      .filter(({ line }) => !/^\s*(\*|\/\*\*?)/.test(line));
+    const awaits = code.filter(({ line }) => /\bawait\b/.test(line));
+    const unguarded = awaits.filter(({ line }) => !/\bawait op\.race\(/.test(line) && !/^\s*return await body\(this\);$/.test(line));
+    expect(unguarded.map(({ index, line }) => `${index}: ${line.trim()}`)).toEqual([]);
+    expect(awaits.filter(({ line }) => /return await body\(this\)/.test(line))).toHaveLength(1);
+    expect(awaits.length).toBeGreaterThan(5);
   });
 });
 

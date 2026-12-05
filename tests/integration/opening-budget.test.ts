@@ -17,8 +17,8 @@ const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist
 function setup(id: string, delay: number) {
   const h = engineHarness({ ...loadScenario(id), latency } as MatrixScenario);
   let measures = 0;
-  // FINAL_SYNC-Uhrmessung dauert rund 53 s (länger als finalSyncBefore 45 s): der letzte Reload fällt etwa 7 s in die
-  // Öffnung, also noch ins 10-s-Fenster (LB-INT3 §3).
+  // FINAL_SYNC-Uhrmessung dauert länger als finalSyncBefore: der letzte Reload fiele etwa 7 bzw. 15 s in die Öffnung
+  // (LB-INT3 §3). Die Verzögerung folgt dem Standardwert (OR-FS: 75 s statt 45 s, Testpflege LB-40c-A-N4-FS).
   const clockService: JobClock = {
     measure: async () => {
       const sync = await h.clockService.measure();
@@ -79,12 +79,13 @@ function setup(id: string, delay: number) {
 
 describe("T2 (D-128): FINAL_SYNC-Uhrmessung kehrt erst nach dem Anker zurück", () => {
   test.each([
-    ["im Fenster (≈ 7 s nach der Öffnung)", 52],
-    ["nach dem Fensterende (≈ 15 s nach der Öffnung)", 60],
+    ["im Fenster (≈ 7 s nach der Öffnung)", engineConfig.finalSyncBefore + 7],
+    ["nach dem Fensterende (≈ 15 s nach der Öffnung)", engineConfig.finalSyncBefore + 15],
   ])("%s → kein FINAL_SYNC-Load, erster Fire-Load ersetzt ihn; Absturz + Ersatz-Load: Server = Gate ≤ 15", async (_name, delay) => {
     const env = setup("S01", delay);
     const report = await env.run();
-    expect(env.h.events).toContain("job.prep-suppressed");
+    // OR-FS §3.2: Messung über die Frist → kein Reload gestartet, laut (`job.final-sync-unchecked`).
+    expect(env.h.events).toContain("job.final-sync-unchecked");
     // Die erste Navigation nach der Messung ist der Fire-Load (Absturz) und sofort danach der Ersatz-Load; davor keine.
     expect(env.navigations().filter((at) => at >= env.measuredAt()).length).toBeGreaterThanOrEqual(2);
     expect(env.crashed()).toBe(1);

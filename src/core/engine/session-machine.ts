@@ -26,6 +26,7 @@ export type SessionEvent =
   /** Session abgelaufen oder Redirect auf die Login-Kette erkannt. */
   | { readonly type: "expired" }
   | { readonly type: "loginRequested"; readonly by: string }
+  | { readonly type: "loginSkipped" }
   /** Ergebnis des stillen Logins. */
   | {
     readonly type: "loginResult";
@@ -59,7 +60,7 @@ export const sessionTransitionTable: Readonly<Record<SessionPhase, Partial<Recor
   UNKNOWN: { checked: "LOGGED_IN | LOGGED_OUT", loginRequested: "LOGGING_IN", clearData: "LOGGED_OUT" },
   LOGGED_IN: { checked: "LOGGED_IN | LOGGED_OUT", expired: "LOGGED_OUT", loginRequested: "LOGGED_IN (sofort bereit)", clearData: "LOGGED_OUT" },
   LOGGED_OUT: { checked: "LOGGED_IN | LOGGED_OUT", loginRequested: "LOGGING_IN", clearData: "LOGGED_OUT" },
-  LOGGING_IN: { loginRequested: "LOGGING_IN (zusammengefasst)", loginResult: "LOGGED_IN | INTERACTIVE_REQUIRED | LOGGED_OUT", clearData: "LOGGED_OUT" },
+  LOGGING_IN: { loginRequested: "LOGGING_IN (zusammengefasst)", loginSkipped: "LOGGED_OUT", loginResult: "LOGGED_IN | INTERACTIVE_REQUIRED | LOGGED_OUT", clearData: "LOGGED_OUT" },
   INTERACTIVE_REQUIRED: { loginRequested: "INTERACTIVE_REQUIRED (zusammengefasst)", userLoggedIn: "LOGGED_IN", clearData: "LOGGED_OUT" },
 };
 
@@ -99,6 +100,8 @@ export function transitionSession(state: SessionState, event: SessionEvent): Ses
       }
       return ok({ phase: "LOGGING_IN", baseUrl: null, since: null, waiting }, [{ type: "silent-login" }]);
     }
+    case "loginSkipped":
+      return ok(loggedOut, []);
     case "loginResult": {
       const { result } = event;
       if (result.kind === "LOGGED_IN") {
