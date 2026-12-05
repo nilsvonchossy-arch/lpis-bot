@@ -398,7 +398,9 @@ export class SessionManager {
         }
         this.machineLease = lease;
       }
-      this.pendingReason = { reason, evidenceEpoch: reason === "logout-observed" ? this.outCause.epoch : null };
+      // Protokoll: der vorgelegte Beleg (bzw. der im Zustand), damit Invariante c ihn gegen die aktuelle Abmeldung prüft.
+      const presented = request?.reason === "logout-observed" ? request.evidence.epoch : this.outCause.epoch;
+      this.pendingReason = { reason, evidenceEpoch: reason === "logout-observed" ? presented : null };
     }
     return new Promise((resolve) => {
       let wake: ReturnType<typeof setTimeout> | null = null;

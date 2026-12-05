@@ -255,6 +255,8 @@ interface PortCall {
   readonly reason: string;
   readonly evidenceEpoch: number | null;
   readonly everLoggedIn: boolean;
+  /** Beleg der aktuellen Abmeldung (Epoche der letzten angenommenen Abmeldung seit dem letzten LOGGED_IN). */
+  readonly outage: number | null;
   end: number | null;
   aborted: boolean;
 }
@@ -283,6 +285,8 @@ async function scenario(seed: number) {
   let lastStart: { reason: string; owner: string | null; evidenceEpoch: number | null; lease: number | null } | null = null;
   let phase = "UNKNOWN";
   let lastExpiredEvidenceOk = false;
+  let pendingEvidence: number | null = null;
+  let outage: number | null = null;
   const honorDeadline = random() < 0.7;
 
   const port: SessionPort = {
@@ -293,7 +297,7 @@ async function scenario(seed: number) {
       if (start === null) violations.push(`Port ohne login-start bei ${now}`);
       const call: PortCall = {
         id: calls.length + 1, start: now, notAfter: notAfter.at, planned: signal !== undefined, owner: start?.owner ?? null,
-        reason: start?.reason ?? "?", evidenceEpoch: start?.evidenceEpoch ?? null, everLoggedIn, end: null, aborted: false,
+        reason: start?.reason ?? "?", evidenceEpoch: start?.evidenceEpoch ?? null, everLoggedIn, outage, end: null, aborted: false,
       };
       calls.push(call);
       if ((start?.lease !== null) !== call.planned) violations.push(`Lease und Signal passen nicht (Aufruf ${call.id})`);
@@ -325,6 +329,16 @@ async function scenario(seed: number) {
           if (result.ok && result.value.kind === "LOGGED_IN") bases.set(result.value.baseUrl, call);
           finish(result);
         });
+        // „Im selben Tick“ (S2 im Großen): ein fremder Sofortauftrag betritt sein Fenster genau zur Antwort des Ports,
+        // nach zufällig vielen Mikroschritten, also vor, zwischen oder nach Prüfung und Übernahme.
+        if (call.planned && random() < 0.5) {
+          const job = `job-tick-${call.id}`;
+          windows.push({ job, enter: deliver, release: deliver + 10 });
+          at(deliver, () => void hops().then(() => {
+            const leave = manager.enterProtection(job, now);
+            at(deliver + 10, () => leave());
+          }));
+        }
       });
     },
   };
@@ -344,7 +358,11 @@ async function scenario(seed: number) {
         if (phase === "LOGGED_IN" && next !== "LOGGED_IN" && !(data?.event === "expired" && lastExpiredEvidenceOk)) {
           violations.push(`(d) LOGGED_IN verlassen durch ${String(data?.event)} bei ${now}`);
         }
-        if (next === "LOGGED_IN") everLoggedIn = true;
+        if (phase === "LOGGED_IN" && data?.event === "expired") outage = pendingEvidence;
+        if (next === "LOGGED_IN") {
+          everLoggedIn = true;
+          outage = null;
+        }
         phase = next;
       }
     },
@@ -356,8 +374,10 @@ async function scenario(seed: number) {
     const fresh = manager.current.phase === "LOGGED_IN" && epoch === manager.epoch;
     if (fresh) accepted.add(epoch);
     lastExpiredEvidenceOk = fresh;
+    pendingEvidence = epoch;
     quiet(manager.ensure(job, deadlineAt(now + 20 + random() * 100, "fire-deadline"), clock, evidence(epoch)));
     lastExpiredEvidenceOk = false;
+    pendingEvidence = null;
   };
 
   quiet(manager.ensure("init", deadlineAt(1e6, "caller"), clock, { reason: "initial" }));
@@ -440,8 +460,8 @@ async function scenario(seed: number) {
     }
     // (c): jeder Start hat einen Grund; logout-observed nur mit Beleg der aktuellen Epoche; initial nur ohne frühere Session.
     if (!["initial", "user-visible", "logout-observed", "planned"].includes(call.reason)) violations.push(`(c) Aufruf ${call.id} ohne Grund`);
-    if (call.reason === "logout-observed" && (call.evidenceEpoch === null || !accepted.has(call.evidenceEpoch))) {
-      violations.push(`(c) Aufruf ${call.id} logout-observed mit Beleg ${call.evidenceEpoch}, angenommen ${[...accepted].join(",")}`);
+    if (call.reason === "logout-observed" && (call.evidenceEpoch === null || !accepted.has(call.evidenceEpoch) || call.evidenceEpoch !== call.outage)) {
+      violations.push(`(c) Aufruf ${call.id} logout-observed mit Beleg ${call.evidenceEpoch}, aktuelle Abmeldung ${call.outage}`);
     }
     if (call.reason === "initial" && call.everLoggedIn) violations.push(`(c) Aufruf ${call.id} initial nach früherer Session`);
     if ((call.reason === "planned") !== call.planned) violations.push(`(c) Aufruf ${call.id}: Grund ${call.reason}, Lease ${call.planned}`);
