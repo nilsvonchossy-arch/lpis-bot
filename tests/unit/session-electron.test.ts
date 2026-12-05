@@ -525,6 +525,15 @@ describe("Gemeinsame Permitter-Schnittstelle, GET widerruft (D-198, PR-33-ERG M1
     expect(post()).toBe(true);
   });
 
+  test("PR-32 C-G2: Unterressourcen-, Unterrahmen- und XHR-GET widerrufen nicht; der Formular-POST bleibt erlaubt", async () => {
+    const session = await setup();
+    session.permitSubmit(tab, clockMs + 60_000);
+    for (const resourceType of ["script", "stylesheet", "image", "font", "xhr", "subFrame"]) expect(get(resourceType)).toBe(true);
+    expect(logs.filter((entry) => entry.event === "session.permit-revoked")).toEqual([]);
+    expect(post()).toBe(true);
+    expect(submitEvents).toEqual([]);
+  });
+
   test("ein Hauptrahmen-GET eines anderen Tabs widerruft nicht", async () => {
     const session = await setup();
     session.permitSubmit(tab, clockMs + 60_000);
