@@ -3,7 +3,7 @@ import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
 import type { PageSnapshot } from "../lpis/model.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
-import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
+import type { Clock, EngineEventSink, Logger, PageAdapter, PortError, Result } from "../ports.js";
 import { evaluateDocument } from "./evaluate-document.js";
 import type { FireGateHandle, FireRelease } from "./fire-gate.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
@@ -208,6 +208,18 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   const isError = (loaded: Result<PageSnapshot>, code: string, details: string): boolean =>
     !loaded.ok && loaded.error.code === code && loaded.error.details === details;
   const changed = (loaded: Result<PageSnapshot>): boolean => isError(loaded, "invalid-state", "session-changed");
+  /**
+   * Reiner Netzfehler (D-113): Laden scheiterte am Netz bzw. Tab, nicht am Inhalt oder an einer Zulassungsregel.
+   * Inhaltsbefunde (Layout, LV fehlt, Öffnung geändert), Session-Wechsel und Bremse sind keine Netzfehler.
+   */
+  const isNetworkError = (loaded: Result<PageSnapshot>): loaded is { ok: false; error: PortError } =>
+    !loaded.ok && (loaded.error.code === "io" || loaded.error.code === "timeout" || loaded.error.code === "unavailable" ||
+      loaded.error.code === "crashed");
+  /** Laut, aber kein Stopp (D-113): erste Störung Warnung, ab der zweiten in Folge Alarm; der Auftrag bleibt scharf. */
+  const networkWarning = (at: "keepalive" | "final-sync", loaded: { ok: false; error: PortError }, count: number) => {
+    logger?.log("job.network-error", { at, code: loaded.error.code, details: loaded.error.details ?? "", count });
+    notify(count >= 2 ? "alarm" : "info", "job.attention.network");
+  };
   /**
    * Vorbereitungs-Load (Preflight, Keepalive, FINAL_SYNC; OR-N3 §1.4): startet nur vor Z.start, was das Gate erst am
    * Navigationspunkt prüft. Nur diese Ablehnung (`timeout/late-start`) heißt „unterdrückt“ (still und weiter, der erste
@@ -504,9 +516,22 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle, Wunsch-LV, Öffnungszeit und Netz prüfen (04 §9, N-2).
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
       // N5: Das Raster folgt dem tatsächlichen letzten Start (auch nach Erholung, verspätetem Keepalive oder Ersatz-Load).
-      for (let next = gate.lastStartedAt + timeline.keepaliveEvery; next < finalSyncAt(); next = gate.lastStartedAt + timeline.keepaliveEvery) {
+      // D-113 (GP10 F6): Ein reiner Netzfehler stoppt nicht. Erster Fehler Warnung, ab dem zweiten in Folge Alarm; der
+      // nächste Versuch kommt mit dem regulären Takt (ab dem letzten Versuch, auch wenn er nicht gebucht wurde, L3).
+      let networkFailures = 0;
+      let lastAttempt = Number.NEGATIVE_INFINITY;
+      const nextKeepalive = () => Math.max(gate.lastStartedAt, lastAttempt) + timeline.keepaliveEvery;
+      for (let next = nextKeepalive(); next < finalSyncAt(); next = nextKeepalive()) {
         await clock.sleepUntil(next);
-        const kept = checkPage(await prepLoad(), opensAt);
+        lastAttempt = clock.now();
+        const loaded = await prepLoad();
+        if (loaded !== "suppressed" && isNetworkError(loaded)) {
+          networkFailures += 1;
+          networkWarning("keepalive", loaded, networkFailures);
+          continue;
+        }
+        networkFailures = 0;
+        const kept = checkPage(loaded, opensAt);
         if (kept === null) {
           return;
         }
@@ -543,7 +568,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       anchor = binding.fix(fireAt + (deps.fireOffset ?? 0));
       // Letzter Reload mit derselben Prüfung wie Preflight und Keepalive (N-2), nur vor dem Anker (sonst ersetzt ihn der
       // erste Fire-Load).
-      const last = checkPage(await prepLoad(), opensAt);
+      const finalLoad = await prepLoad();
+      // D-113: Netzfehler im FINAL_SYNC-Reload → Warnung, weiter in die Feuer-Schleife (der erste Fire-Load ersetzt ihn).
+      const finalNetwork = finalLoad !== "suppressed" && isNetworkError(finalLoad);
+      if (finalNetwork) {
+        networkWarning("final-sync", finalLoad, 1);
+      }
+      const last = finalNetwork ? "suppressed" : checkPage(finalLoad, opensAt);
       if (last === null) {
         return;
       }

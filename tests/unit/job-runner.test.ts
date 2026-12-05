@@ -155,8 +155,8 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     ["opening-changed", "Öffnung verschoben", { ok: true, value: groups(0, "register", false, opensAt + 60) }],
     ["layout", "Tabelle weg", { ok: true, value: { kind: "NO_TABLE" } }],
     ["lv-missing", "Wunsch-LV fehlt", { ok: true, value: { ...groups(0, null, false, opensAt), rowsByLv: {} } }],
-    ["network", "Netzfehler", { ok: false, error: { code: "io" } }],
   ] as const;
+  // D-113 (LB-51-N2, GP10 F6): ein reiner Netzfehler in HOLDING/FINAL_SYNC stoppt nicht mehr (N-2 präzisiert: laut).
   test.each([
     ...holdingFailures.map(([reason, name, page]) => ["HOLDING", reason, name, page] as const),
     ...holdingFailures.map(([reason, name, page]) => ["FINAL_SYNC", reason, name, page] as const),
@@ -182,6 +182,24 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     expect(env.urls).toHaveLength((failedAt ?? 0) + 1);
     expect(clicks).toBe(0);
     expect(report.fire).toBeNull();
+  });
+
+  test.each(["HOLDING", "FINAL_SYNC"] as const)("D-113: %s-Reload mit Netzfehler (dauerhaft) → laut (Warnung, dann Alarm), kein NEEDS_ATTENTION, weiter in FIRING", async (phase) => {
+    const env = setup({
+      load: (index, _url, now) => {
+        const failing = phase === "HOLDING" ? index >= 2 && now < opensAt - 45 : now >= opensAt - 45 && now < opensAt - 1;
+        return failing ? { ok: false, error: { code: "io" } } : { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) };
+      },
+      click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt) }),
+    });
+    const report = await run(env);
+    expect(report.phases).not.toContain("NEEDS_ATTENTION");
+    expect(report.phases).toContain("FIRING");
+    expect(env.codes()).toContain("job.attention.network");
+    if (phase === "HOLDING") {
+      // Zweiter Fehler in Folge → Alarm (der Takt ist in bindung-zaehlfenster Z9 geprüft).
+      expect(env.notices.filter((notice) => notice.kind === "notify" && notice.code === "job.attention.network").map((notice) => notice.kind === "notify" ? notice.level : "")).toContain("alarm");
+    }
   });
 
   test("Preflight bleibt trotz Erholung ausgeloggt → NEEDS_ATTENTION login", async () => {

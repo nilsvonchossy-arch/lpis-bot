@@ -64,7 +64,7 @@ function environment() {
   const session = new SessionManager(port, sink, logger);
   const clockService = new ClockService(clock, transport, clockProbeFor(`${site}/`), [], logger, sink);
   /** Fake-Tab: jede Navigation geht in den Server-Zähler; `hold` darf vor der Zulassung warten (Tab-Bereitstellung). */
-  const page = (job: string, lv: string, hold?: (index: number) => Promise<void>): PageAdapter => {
+  const page = (job: string, lv: string, hold?: (index: number) => Promise<void>, loggedOut?: (index: number) => boolean): PageAdapter => {
     let loads = 0;
     return {
       loadAndScan: async (url, admit) => {
@@ -73,6 +73,7 @@ function environment() {
         return viaAdmission(admit, () => {
           server.push({ job, at: clock.time, kind: "load", url });
           clock.advance(0.03);
+          if (loggedOut?.(index)) return { ok: true, value: { kind: "LOGGED_OUT" } } as Result<PageSnapshot>;
           return { ok: true, value: locked(index + 1, lv) } as Result<PageSnapshot>;
         });
       },
@@ -156,7 +157,7 @@ describe("LB-51 Z1 (F1): später erster Anker, vorgezogener Adapterstart", () =>
     for (const job of ["job-a", "job-b"]) {
       const times = new Set(env.server.filter((entry) => entry.job === job).map((entry) => entry.at));
       const counted = env.events
-        .filter(({ event, at }) => event === "gate.navigate" && times.has(at))
+        .filter(({ event, at, fields }) => event === "gate.navigate" && times.has(typeof fields.at === "number" ? fields.at : at))
         .reduce((max, { fields }) => Math.max(max, typeof fields.inWindow === "number" ? fields.inWindow : 0), 0);
       expect(inBudget(job).length, job).toBeLessThanOrEqual(counted);
     }
@@ -164,12 +165,13 @@ describe("LB-51 Z1 (F1): später erster Anker, vorgezogener Adapterstart", () =>
 });
 
 /** Uhrmessung ohne Zeitverbrauch nach der ersten echten (die springende Uhr verschiebt sonst jede Messung um Sekunden). */
-function cachedClock(env: ReturnType<typeof environment>, before?: () => Promise<void> | void): JobClock {
+function cachedClock(env: ReturnType<typeof environment>, before?: () => Promise<void> | void, shift = 0): JobClock {
   let measured: ReturnType<JobClock["measure"]> | null = null;
   return {
     measure: async () => {
       await before?.();
-      measured ??= env.clockService.measure();
+      // `shift`: Uhrsprung der Messung gegenüber der Bindungsschätzung (Offset größer → Öffnung früher auf der Engine-Uhr).
+      measured ??= env.clockService.measure().then((sync) => ({ ...sync, offset: sync.offset + shift }));
       return measured;
     },
     current: () => env.clockService.current(),
@@ -433,20 +435,22 @@ describe("LB-51 Z8 (F5): Frist verstreicht zwischen Prüfung und Zulassung des K
   });
 });
 
-describe("LB-51 Z9 (F6): Vorbereitungs-Load mit Timeout nach der Zulassung", () => {
-  test("Keepalive: Adapter-Timeout nach Zulassung ist ein Netzfehler (nicht unterdrückt)", async () => {
+describe("LB-51 Z9 (F6) + N2 (GP10, D-113): Netzfehler in der Vorbereitung", () => {
+  /** Auftrag, dessen Loads mit den Nummern in `failing` nach der Zulassung mit einem Timeout enden (oder `page` liefern). */
+  async function runWith(failing: ReadonlySet<number>, replace?: (index: number) => Result<PageSnapshot> | null) {
     const env = environment();
     let loads = 0;
     const real = env.page("job-a", "9001");
     const page: PageAdapter = {
       loadAndScan: async (url, admit) => {
         loads += 1;
-        if (loads !== 3) return real.loadAndScan(url, admit);
+        const custom = replace?.(loads) ?? null;
+        if (!failing.has(loads) && custom === null) return real.loadAndScan(url, admit);
         const admitted = admit();
         if (!admitted.ok) return { ok: false, error: admitted.error };
         admitted.value.start();
         env.server.push({ job: "job-a", at: env.clock.time, kind: "load", url });
-        return { ok: false, error: { code: "timeout", details: "Timeout 60000ms exceeded" } };
+        return custom ?? { ok: false, error: { code: "timeout", details: "Timeout 60000ms exceeded" } };
       },
       scan: () => real.scan(),
       clickAndWait: (target, admit) => real.clickAndWait(target, admit),
@@ -454,9 +458,46 @@ describe("LB-51 Z9 (F6): Vorbereitungs-Load mit Timeout nach der Zulassung", () 
     const report = await runJob(specOf("job-a", "9001"), {
       clock: env.clock, page, session: env.session, clockService: cachedClock(env), sink: env.sink, logger: env.logger,
     });
+    const network = env.notices.flatMap((notice) => (notice.kind === "notify" && notice.code === "job.attention.network" ? [notice.level] : []));
+    const errors = env.events.filter(({ event }) => event === "job.network-error").map(({ fields }) => fields.at);
+    return { env, report, network, errors, loads: () => loads };
+  }
+
+  test("Keepalive: Adapter-Timeout nach Zulassung ist ein Netzfehler (nicht unterdrückt): Warnung, im Takt weiter, kein Stopp", async () => {
+    const { env, report, network, errors } = await runWith(new Set([3]));
     expect(env.events.map(({ event }) => event)).not.toContain("job.prep-suppressed");
-    // Netzpfad wie bisher (D-113 „laut, kein Stopp“ folgt mit LB-40b): Problem `network`, kein stilles Weiter.
-    expect(report.state.attention).toMatchObject({ reason: "network", details: "timeout" });
+    expect(errors).toEqual(["keepalive"]);
+    expect(network).toEqual(["info"]);
+    expect(report.phases).not.toContain("NEEDS_ATTENTION");
+    expect(report.phases).toContain("FIRING");
+    // Im Takt: der nächste Keepalive kommt frühestens `keepaliveEvery` nach dem gescheiterten Versuch.
+    const loadsAt = env.server.filter((entry) => entry.kind === "load").map((entry) => entry.at);
+    expect((loadsAt[3] ?? 0) - (loadsAt[2] ?? 0)).toBeGreaterThanOrEqual(30 - 1e-6);
+  });
+
+  test("zwei Netzfehler in Folge → Warnung, dann Alarm; der Auftrag bleibt scharf; Zähler nach Erfolg zurück", async () => {
+    const { report, network, errors } = await runWith(new Set([3, 4, 6]));
+    expect(errors).toEqual(["keepalive", "keepalive", "keepalive"]);
+    expect(network).toEqual(["info", "alarm", "info"]);
+    expect(report.phases).not.toContain("NEEDS_ATTENTION");
+    expect(report.phases).toContain("FIRING");
+  });
+
+  test("Netzfehler im FINAL_SYNC-Reload → Warnung, weiter in die Feuer-Schleife", async () => {
+    const probe = await runWith(new Set());
+    // Anzahl der Vorbereitungs-Loads bis FINAL_SYNC aus einem ungestörten Lauf: der letzte vor dem ersten Fire-Load.
+    const prep = probe.env.events.filter(({ event, fields }) => event === "gate.navigate" && fields.purpose === "prep").length;
+    const { report, errors, network } = await runWith(new Set([prep]));
+    expect(errors).toEqual(["final-sync"]);
+    expect(network).toEqual(["info"]);
+    expect(report.phases).toContain("FIRING");
+    expect(report.phases).not.toContain("NEEDS_ATTENTION");
+  });
+
+  test("Inhaltsbefund im Keepalive stoppt weiter sofort (layout → NEEDS_ATTENTION)", async () => {
+    const { report, errors } = await runWith(new Set(), (index) => (index === 3 ? { ok: true, value: { kind: "NO_TABLE" } } : null));
+    expect(errors).toEqual([]);
+    expect(report.state.attention).toMatchObject({ reason: "layout" });
   });
 });
 
@@ -606,8 +647,19 @@ describe("LB-51 Z13: Eigenschaftstest über zufällige Reihenfolgen (fester Seed
   const runs = 30;
   test(`${runs} Läufe, Seed ${seed}: kein Engine-Start in Z fehlt in der Historie, je Auftrag ≤ 15 Starts in Z`, async () => {
     const next = random(seed);
+    // LB-51-N2 (GP10 H1): eigener Strom für „zwei frühe Starts, dann refine nach links“, die übrigen Läufe bleiben gleich.
+    const left = random(seed + 1);
+    let leftRuns = 0;
+    let leftCovered = 0;
     for (let run = 0; run < runs; run++) {
       const env = environment();
+      // Frühe Starts kurz vor Z (Initial-GET und Login-Rücksprung), danach Messung mit Öffnung 18–22 s früher (> ε).
+      const leftward = left() < 0.4;
+      const shift = leftward ? 18 + left() * 4 : 0;
+      if (leftward) {
+        leftRuns += 1;
+        env.clock.time = opensAt - 20;
+      }
       const jobs = ["job-a", "job-b", "job-c", "job-d"].slice(0, 2 + Math.floor(next() * 3));
       // Zufällige Tab-Bereitstellung je Load (0–6 s, gelegentlich bis über die Öffnung), Messdauer und Login-Wechsel.
       const holds = new Map(jobs.map((job) => [job, Array.from({ length: 6 }, () => ({ index: Math.floor(next() * 40), by: next() * 6, toOpening: next() < 0.3 }))]));
@@ -615,8 +667,8 @@ describe("LB-51 Z13: Eigenschaftstest über zufällige Reihenfolgen (fester Seed
       const expireAt = next() < 0.6 ? opensAt - 60 + next() * 80 : Number.POSITIVE_INFINITY;
       let expired = false;
       const clockService = cachedClock(env, () => {
-        if (env.clock.time >= opensAt - 50 && env.clock.time < opensAt) env.clock.advance(measureDelay);
-      });
+        if (!leftward && env.clock.time >= opensAt - 50 && env.clock.time < opensAt) env.clock.advance(measureDelay);
+      }, shift);
       const scheduler = new Scheduler({
         clock: env.clock, session: env.session, clockService, sink: env.sink, logger: env.logger,
         createPage: (id) => env.page(id, "9001", async (index) => {
@@ -629,7 +681,7 @@ describe("LB-51 Z13: Eigenschaftstest über zufällige Reihenfolgen (fester Seed
             env.session.reportExpired();
           }
           await Promise.resolve();
-        }),
+        }, (index) => leftward && index === 0),
       });
       for (const job of jobs) expect(scheduler.add(specOf(job, "9001")).ok).toBe(true);
       const result = scheduler.run();
@@ -638,11 +690,17 @@ describe("LB-51 Z13: Eigenschaftstest über zufällige Reihenfolgen (fester Seed
       const window = result.openings.window(key);
       if (window === null) throw new Error(`Lauf ${run}: kein Zählfenster`);
       const inZ = env.server.filter((entry) => entry.at >= window.start && entry.at < window.end);
-      const context = `Lauf ${run} (Aufträge ${jobs.length}, Messung +${measureDelay.toFixed(1)} s, Ablauf ${Number.isFinite(expireAt) ? (expireAt - opensAt).toFixed(1) : "nie"})`;
+      // Geprüfter Fall aus GP10: Z wurde links erweitert und umfasst die beiden frühen Starts eines Auftrags.
+      const early = env.server.filter((entry) => entry.at < opensAt - 15);
+      if (leftward && early.length >= 2 && early.every((entry) => entry.at >= window.start)) leftCovered += 1;
+      const context = `Lauf ${run}${leftward ? ` (links +${shift.toFixed(1)} s)` : ""} (Aufträge ${jobs.length}, Messung +${measureDelay.toFixed(1)} s, Ablauf ${Number.isFinite(expireAt) ? (expireAt - opensAt).toFixed(1) : "nie"})`;
       expect(result.brake.count(key, window), context).toBe(inZ.length);
       for (const job of jobs) expect(startsIn(env.server, job, window), `${context} ${job}`).toBeLessThanOrEqual(15);
       // Jede Navigation ist auch im Gate gebucht (Server = Summe der Gate-Starts).
       expect(env.events.filter(({ event }) => event === "gate.navigate"), context).toHaveLength(env.server.length);
     }
+    // Der Strom erzeugt den GP10-Ablauf tatsächlich (sonst prüft der Test ihn nicht).
+    expect(leftRuns).toBeGreaterThan(5);
+    expect(leftCovered).toBeGreaterThan(0);
   }, 120_000);
 });
