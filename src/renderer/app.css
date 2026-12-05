@@ -1,7 +1,7 @@
 /*
- * Klickdummy UI-1 (T3-Entwurf). Tokens an einer Stelle; hell und dunkel gleichwertig (Design-Grundlage §2–§3).
- * Welt „Stoppuhr/Startblock“, Akzent Blau. Zustandsfarben nur mit Symbol und Wort, Bernstein = „wartet auf dich“.
- * Nach der Sichtabnahme wandern die Tokens nach theme.css (UI-4).
+ * Oberfläche (UI-1 Entwurf, UI-4 Bau nach Sichtabnahme E-033). Tokens an einer Stelle; hell und dunkel gleichwertig
+ * (Design-Grundlage §2–§3). Welt „Stoppuhr/Startblock“, Akzent Blau. Zustandsfarben nur mit Symbol und Wort,
+ * Bernstein = „wartet auf dich“, Grün nur für Erfolg. Wird nur im App-Modus geladen (start.tsx, entwurf.tsx).
  */
 :root {
   color-scheme: light;
@@ -441,13 +441,31 @@ p {
   font-size: var(--step--1);
 }
 
-.notice.level-alarm {
-  color: var(--danger);
-  font-weight: 600;
+/* Textton einer Meldung folgt dem Zustand (E-033: „Kein Platz“ nie grün). */
+.tone-text-neutral { color: var(--muted); }
+.tone-text-accent { color: var(--accent); }
+.tone-text-success { color: var(--success); }
+.tone-text-attention { color: var(--attention); }
+.tone-text-danger { color: var(--danger); font-weight: 600; }
+
+.notice-box {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-small);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
 }
 
-.notice.level-result {
-  color: var(--success);
+.notice-box[role="alert"],
+.tone-box-danger {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.tone-box-success {
+  border-color: var(--success);
+  background: var(--success-soft);
 }
 
 .hint {
@@ -631,6 +649,7 @@ p {
 }
 
 .timeline-origin {
+  left: 0;
   background: var(--text);
 }
 
@@ -721,5 +740,162 @@ p {
   .topbar,
   .content {
     padding-inline: var(--space-5);
+  }
+}
+
+/* ---- UI-4 ---------------------------------------------------------------------------------------------------- */
+
+html.platzhirsch-app body {
+  display: block;
+  min-height: 100vh;
+  place-items: normal;
+  text-align: start;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: 0 var(--space-6);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+  transition: color var(--duration) var(--ease-out), border-color var(--duration) var(--ease-out);
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab[aria-current="page"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.tab-count {
+  min-width: 1.5rem;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--attention-soft);
+  color: var(--attention);
+  font-size: var(--step--1);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.section-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.section-head {
+  flex-wrap: wrap;
+}
+
+.plan-status {
+  margin-top: var(--space-1);
+  font-size: var(--step--1);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-screen-heading]:focus {
+  outline: none;
+}
+
+[data-screen-heading]:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.history-list,
+.protocol {
+  display: grid;
+  gap: 0;
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.history-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+}
+
+.history-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
+.history-meta,
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.protocol-row {
+  display: grid;
+  grid-template-columns: 6rem 5.5rem minmax(0, 12rem) minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+  font-size: var(--step--1);
+}
+
+.protocol-job {
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+}
+
+.progress {
+  width: 100%;
+  max-width: 28rem;
+  height: 8px;
+  accent-color: var(--accent);
+}
+
+@media (max-width: 1100px) {
+  .tabs {
+    padding-inline: var(--space-5);
+  }
+
+  .history-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .protocol-row {
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab {
+    transition: none;
   }
 }

@@ -83,7 +83,3 @@ const notifyTexts: Readonly<Record<string, string>> = { ...texts.notify, ...entw
 export function noticeText(code: string): string {
   return notifyTexts[code] ?? `Unbekannte Meldung (${code})`;
 }
-
-export function attentionCode(reason: string): string {
-  return reason === "unclear-start" || reason === "started-too-late" ? `job.${reason}` : `job.attention.${reason}`;
-}
