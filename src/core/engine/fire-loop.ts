@@ -4,7 +4,7 @@ import type { ClockWarning } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
 import type { Classification } from "../lpis/classify.js";
 import type { PageSnapshot } from "../lpis/model.js";
-import { deadlineAt, type Clock, type Logger, type Result } from "../ports.js";
+import { deadlineAt, isNetworkError, type Clock, type FireLastAnswer, type Logger, type Result } from "../ports.js";
 import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
 import { isUnclearStart, nextLoadAt, retryPause, type CourseTarget, type RequestGate } from "./request-gate.js";
 
@@ -47,6 +47,7 @@ export interface FireReport {
   readonly clockWarnings: readonly ClockWarning[];
   /** Letztes gelesenes Gruppen-Dokument und ob es die Antwort auf einen Klick war (für classify, AC-09, LB-15). */
   readonly last: { readonly snapshot: Groups; readonly afterClick: boolean } | null;
+  readonly lastAnswer?: FireLastAnswer;
 }
 
 type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
@@ -79,10 +80,14 @@ export async function runFireLoop(
    */
   let firstLockedAt: number | null = null;
   let last: FireReport["last"] = null;
+  let lastAnswer: FireLastAnswer = "none";
   const report = (result: FireResult): FireReport => {
     const loads = gate.stats.loads - loadsBefore;
     logger?.log("fire.finished", { kind: result.kind, loads, clicks });
-    return { result, loads, clicks, firstLoadLate, clockWarnings: job.clockWarnings ?? [], last };
+    return {
+      result, loads, clicks, firstLoadLate, clockWarnings: job.clockWarnings ?? [], last,
+      ...(result.kind === "GAVE_UP" ? { lastAnswer } : {}),
+    };
   };
 
   /**
@@ -92,6 +97,13 @@ export async function runFireLoop(
   async function handle(snapshot: PageSnapshot, context: DocumentContext): Promise<FireResult | null> {
     if (snapshot.kind === "GROUPS") {
       last = { snapshot, afterClick: context === "click-response" };
+      // Nur eine explizite Null für jede Wunschgruppe belegt „voll“. Ein neuer Klickkandidat kann bis zum
+      // nächsten zulässigen Klick weiter an einem ausgetauschten Button scheitern (Budgetablehnung zählt nicht).
+      if (job.groups.length > 0 && job.groups.every((lv) => snapshot.rowsByLv[lv]?.free === 0)) {
+        lastAnswer = "full";
+      } else if (lastAnswer !== "button-changed" || context === "click-response") {
+        lastAnswer = "none";
+      }
     }
     const verdict = evaluateDocument(snapshot, job, tries, context, clickedEarlier || clicks > 0);
     logger?.log("fire.verdict", { context, kind: verdict.kind });
@@ -101,6 +113,7 @@ export async function runFireLoop(
       case "layout":
         return { kind: "LAYOUT" };
       case "busy":
+        lastAnswer = "none";
         return null;
       case "settled":
         return { kind: verdict.row, lv: verdict.lv, classification: verdict.classification };
@@ -109,6 +122,7 @@ export async function runFireLoop(
         logger?.log("fire.refused", { lv: verdict.lv, reason: verdict.reason });
         return { kind: "CLICK_REFUSED", lv: verdict.lv, reason: verdict.reason };
       case "none": {
+        if (lastAnswer === "button-changed") lastAnswer = "none";
         if (!verdict.allLocked) {
           return null;
         }
@@ -160,6 +174,9 @@ export async function runFireLoop(
       // Bei Änderung von Dokument oder Knoten (B2/B9) und bei erschöpftem Budget geht der nächste Load über das Gate.
       // In diesen Fällen wurde kein Klick ausgelöst.
       tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
+      if (after.error.details !== "budget") {
+        lastAnswer = after.error.details === "button-changed" ? "button-changed" : "none";
+      }
       logger?.log("fire.click-skipped", { lv: verdict.lv, reason: after.error.details });
       return null;
     }
@@ -216,6 +233,8 @@ export async function runFireLoop(
       if (result) {
         return report(result);
       }
+    } else {
+      lastAnswer = isNetworkError(loaded) ? "network" : "none";
     }
   }
   return report({ kind: "GAVE_UP" });

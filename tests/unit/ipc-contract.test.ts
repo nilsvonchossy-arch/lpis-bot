@@ -124,6 +124,16 @@ test("Ereignisse: jedes Ereignis ist bekannt, zusätzliche Felder und ein Sessio
   expect(validateEvent({ type: "job.removed", id: "job-1", [Symbol("x")]: 1 })).toEqual({ ok: false, error: "invalid-payload" });
 });
 
+test("LB-FIRE-REASON: IPC prüft den letzten Feuergrund als geschlossenen Wert", () => {
+  const event = (lastAnswer: string) => ({
+    type: "job.finished", result: { jobId: "job-1", outcome: "GAVE_UP", lv: null, alert: null, clockWarnings: [], lastAnswer },
+  });
+  for (const reason of ["full", "network", "button-changed", "none"]) {
+    expect(validateEvent(event(reason)).ok).toBe(true);
+  }
+  expect(validateEvent(event("unbekannter Grund"))).toEqual({ ok: false, error: "invalid-payload" });
+});
+
 test("UI-5b: Ton- und Strom-Ereignisse tragen nur geschlossene Werte", () => {
   expect(validateCommand({ type: "alarm.acknowledge", payload: { jobId: null } }).ok).toBe(true);
   expect(validateCommand({ type: "alarm.acknowledge", payload: {} })).toEqual({ ok: false, error: "invalid-payload" });

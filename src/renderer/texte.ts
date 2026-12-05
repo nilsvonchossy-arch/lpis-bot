@@ -33,7 +33,9 @@ const notify = {
   "job.outcome.WAITLISTED": "Auf der Warteliste eingetragen.",
   "job.outcome.ALREADY_REGISTERED": "Du warst bereits angemeldet.",
   "job.outcome.NEVER_OPENED": "Die Anmeldung hat sich nicht geöffnet. Bitte die Öffnungszeit in LPIS prüfen.",
-  "job.outcome.GAVE_UP": "Kein Platz erhalten. Platzhirsch hat nach der Höchstdauer aufgehört.",
+  "job.outcome.GAVE_UP": "Der Auftrag ist ohne Anmeldung beendet. Bitte prüfe das Ergebnis.",
+  "job.fire.network": "Die Kursseite konnte zuletzt nicht geladen werden. Bitte prüfe deine Verbindung zu LPIS.",
+  "job.fire.button-changed": "Die Schaltfläche für die Anmeldung hat sich vor dem Klick geändert. Bitte prüfe die Kursseite in LPIS.",
   "job.outcome.UNCLEAR": "Das Ergebnis ist unklar. Bitte selbst in LPIS nachsehen.",
   "job.stopped-by-user": "Du hast den Auftrag gestoppt. Platzhirsch sendet für ihn nichts mehr an LPIS.",
   "job.rearmed-after-restart": "Nach dem Neustart wieder scharf.",
@@ -259,11 +261,13 @@ export const texts = {
     /** PR-44 M2: GAVE_UP ohne Platzantwort (Abzeichen und Grund auf Karte, Ergebnis, Verlauf, Alarm). */
     notRegistered: {
       label: "Nicht angemeldet",
-      // Grund = Wortlaut der Kernmeldung (eine Quelle); nur „other“ hat keinen Kerntext.
+      // Grund = Wortlaut der Kernmeldung, soweit ein bestimmter Grund vorliegt.
       reasons: {
         stopped: `Grund: ${notify["job.stopped-by-user"]}`,
         "recovery-deadline": `Grund: ${notify["job.recovery-deadline"]}`,
         "too-late-for-login": `Grund: ${notify["job.too-late-for-login"]}`,
+        network: `Grund: ${notify["job.fire.network"]}`,
+        "button-changed": `Grund: ${notify["job.fire.button-changed"]}`,
         other: "Grund: Platzhirsch hat ohne Platzantwort von LPIS aufgehört. Bitte selbst in LPIS nachsehen.",
       },
     },

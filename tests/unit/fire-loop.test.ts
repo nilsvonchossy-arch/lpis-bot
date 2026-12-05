@@ -157,6 +157,31 @@ describe("Feuer-Schleife", () => {
     expect(log.maxActive).toBe(1);
   });
 
+  test("LB-FIRE-REASON / LB-28 2b: Dauertausch, 0 Klicks, gleicher Takt und dieselbe Frist", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
+      () => ({ ok: false, error: { code: "invalid-state", details: "button-changed" } }));
+    let clicks = 0;
+    const report = await runFireLoop({ ...job, onClick: () => { clicks += 1; } }, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
+    expect(report).toMatchObject({ result: { kind: "GAVE_UP" }, clicks: 0, lastAnswer: "button-changed" });
+    expect(log.clicks.length).toBeGreaterThan(0);
+    expect(clicks).toBe(0);
+    expectGentle(log.loadTimes, job.fireAt);
+    expect(log.maxActive).toBe(1);
+    expect(Math.max(...log.loadTimes)).toBeLessThan(job.fireAt + acGiveUpAfter);
+    expect(clock.time).toBe(job.fireAt + acGiveUpAfter);
+  });
+
+  test("LB-FIRE-REASON: eine frühe Vollmeldung wird durch spätere Netzfehler ersetzt", async () => {
+    const clock = new JumpClock(1000, 0);
+    const { page } = adapter(clock, (i) => i === 0
+      ? { ok: true, value: groups(1, { "9001": ["register", true, 0], "9002": ["register", true, 0] }) }
+      : { ok: false, error: { code: "io" } },
+    () => { throw new Error("kein Klick erwartet"); });
+    const report = await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
+    expect(report).toMatchObject({ result: { kind: "GAVE_UP" }, clicks: 0, lastAnswer: "network" });
+  });
+
   test("D-043: abwechselnd stale und gesperrte Gruppe → dieselben Grenzen, 0 Klicks", async () => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = adapter(clock,

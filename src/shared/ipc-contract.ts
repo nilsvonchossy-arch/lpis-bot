@@ -6,7 +6,7 @@
  */
 import { clockWarningLevels, type ClockWarning } from "../core/clock/clock-math.js";
 import { attentionReasons, jobOutcomes, jobPhases } from "../core/engine/job-machine.js";
-import type { Result } from "../core/ports.js";
+import { fireLastAnswers, type Result } from "../core/ports.js";
 import {
   alarmSounds, appCommandTypes, appEventTypes, endReasons, powerCodes, type AppCommands, type AppCommandType, type AppEvent,
 } from "./app-bridge.js";
@@ -156,7 +156,7 @@ const snapshot = shape({ jobs: list(jobView), session: sessionView, clock: clock
 const notifyPayload = shape({ source: oneOf("job", "session", "opening"), jobId: nullable(id), level, code: id });
 const finishedPayload = shape({
   jobId: id, outcome, lv: nullable(lv), alert: nullable(shortText), clockWarnings: list(clockWarning),
-}, { position: nullable(position) });
+}, { position: nullable(position), lastAnswer: oneOf(...fireLastAnswers) });
 
 const events = {
   "job.changed": shape({ job: jobView }),

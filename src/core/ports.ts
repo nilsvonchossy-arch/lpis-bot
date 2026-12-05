@@ -15,6 +15,12 @@ export interface PortError {
   readonly details?: string;
 }
 
+/** Ladefehler am Netz oder Tab. Inhaltsbefunde und Zulassungsfehler gehören nicht dazu (D-113). */
+export function isNetworkError<T>(result: Result<T>): result is { readonly ok: false; readonly error: PortError } {
+  return !result.ok && (result.error.code === "io" || result.error.code === "timeout" ||
+    result.error.code === "unavailable" || result.error.code === "crashed");
+}
+
 /** Alle Zeitpunkte sind Unix-Sekunden auf der monotonen Engine-Uhr. */
 export interface Clock {
   now(): number;
@@ -179,6 +185,10 @@ export interface Logger {
   ): void;
 }
 
+/** Letzte belastbare Beobachtung beim Ende der Feuerphase (PR-44b M2). */
+export const fireLastAnswers = ["full", "network", "button-changed", "none"] as const;
+export type FireLastAnswer = (typeof fireLastAnswers)[number];
+
 /**
  * Ereignisse der Engine nach außen (B8, D-023 Auflage b). Die UI (T2) zeigt `visible` an und alarmiert bei `alarm`;
  * `warnings` enthält alle Codes einschließlich der nur protokollierten. Jede Uhrmessung meldet sich, auch ohne
@@ -210,6 +220,8 @@ export type EngineNotice =
     readonly alert: string | null;
     /** Wartelistenposition (LB-41, D-114); `null`, wenn LPIS keine anzeigt oder der Auftrag nicht auf der Warteliste ist. */
     readonly position?: { readonly position: number; readonly total: number } | null;
+    /** Bei GAVE_UP: letzte Beobachtung. Sonstige Ergebnisse brauchen keinen Feuergrund. */
+    readonly lastAnswer?: FireLastAnswer;
     readonly clockWarnings: readonly ClockWarning[];
   };
 

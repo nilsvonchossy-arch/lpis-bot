@@ -97,6 +97,31 @@ function run(env: ReturnType<typeof setup>, overrides: Partial<Parameters<typeof
 
 const opensAt = 1_000_000 + 920;
 
+describe("LB-FIRE-REASON: Grund im Ergebnis der Feuerphase", () => {
+  test.each(["full", "network", "button-changed", "none"] as const)("GAVE_UP meldet %s im job-finished", async (lastAnswer) => {
+    const env = setup({
+      load: (index, _url, now) => {
+        if (now >= opensAt && lastAnswer === "network") {
+          return { ok: false, error: { code: index % 2 === 0 ? "io" : "timeout" } };
+        }
+        const snapshot = groups(index + 1, "register", now >= opensAt, opensAt);
+        if (lastAnswer === "full" || lastAnswer === "none") {
+          const free = lastAnswer === "full" ? 0 : null;
+          return { ok: true, value: { ...snapshot, rowsByLv: { "9001": { ...snapshot.rowsByLv["9001"]!, free } } } };
+        }
+        return { ok: true, value: snapshot };
+      },
+      click: (target) => lastAnswer === "button-changed"
+        ? { ok: false, error: { code: "invalid-state", details: "button-changed" } }
+        : { ok: true, value: groups(target.snapshotId, "register", true, opensAt) },
+    });
+    const report = await run(env, {}, { ...spec, waitlist: "none" });
+    expect(report.state.phase).toBe("GAVE_UP");
+    expect(env.notices.filter((notice) => notice.kind === "job-finished")).toMatchObject([{ outcome: "GAVE_UP", lastAnswer }]);
+    if (lastAnswer !== "none") expect(report.state.clicksByGroup).toEqual({});
+  });
+});
+
 describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
   test("keine Session möglich → Alarm, kein Übergang", async () => {
     const env = setup({ load: () => ({ ok: true, value: groups(1, "register", false, opensAt) }), login: () => ({ ok: false, error: { code: "io" } }) });

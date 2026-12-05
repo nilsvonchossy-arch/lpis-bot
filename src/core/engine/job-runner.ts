@@ -3,7 +3,7 @@ import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig, maxSessionTtl } from "../config.js";
 import type { PageSnapshot } from "../lpis/model.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
-import { deadlineAt, earlier, expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PageAdapter, type PortError, type Result } from "../ports.js";
+import { deadlineAt, earlier, expired, isNetworkError, type Clock, type Deadline, type EngineEventSink, type FireLastAnswer, type Logger, type PageAdapter, type PortError, type Result } from "../ports.js";
 import { evaluateDocument } from "./evaluate-document.js";
 import type { FireGateHandle, FireRelease } from "./fire-gate.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
@@ -380,6 +380,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       try {
         deps.sink?.report({
           kind: "job-finished", jobId: spec.id, outcome: state.phase, lv: null, alert: null, position: null,
+          ...(state.phase === "GAVE_UP" ? { lastAnswer: "none" } : {}),
           clockWarnings: clockService.latest?.warnings ?? [],
         });
       } catch (error) {
@@ -428,13 +429,6 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     step({ type: "problem", reason: "unclear-start" });
     return true;
   };
-  /**
-   * Reiner Netzfehler (D-113): Laden scheiterte am Netz bzw. Tab, nicht am Inhalt oder an einer Zulassungsregel.
-   * Inhaltsbefunde (Layout, LV fehlt, Öffnung geändert), Session-Wechsel und Bremse sind keine Netzfehler.
-   */
-  const isNetworkError = (loaded: Result<PageSnapshot>): loaded is { ok: false; error: PortError } =>
-    !loaded.ok && (loaded.error.code === "io" || loaded.error.code === "timeout" || loaded.error.code === "unavailable" ||
-      loaded.error.code === "crashed");
   /**
    * Laut, aber kein Stopp (D-113, D-173): erste Störung Warnung, ab der zweiten in Folge Alarm; der Auftrag bleibt
    * scharf. Eigene Texte (1a): `job.attention.network` bleibt den echten NEEDS_ATTENTION-Fällen vorbehalten.
@@ -510,10 +504,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   };
   /** Endzustand setzen und melden (Feuer-Schleife oder Mini-Vorprüfung). */
   const finish = (outcome: JobOutcome, lv: string | null, alert: string | null, clockWarnings: FireReport["clockWarnings"],
-    position: WaitlistPosition | null = null): void => {
+    position: WaitlistPosition | null = null, lastAnswer: FireLastAnswer = "none"): void => {
     step({ type: "finished", outcome, lv, alert, position });
     try {
-      deps.sink?.report({ kind: "job-finished", jobId: spec.id, outcome, lv, alert, position, clockWarnings });
+      deps.sink?.report({
+        kind: "job-finished", jobId: spec.id, outcome, lv, alert, position, clockWarnings,
+        ...(outcome === "GAVE_UP" ? { lastAnswer } : {}),
+      });
     } catch (error) {
       logger?.log("job.sink-failed", { error: describeError(error) });
     }
@@ -1103,7 +1100,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
     }
     const { outcome, lv, alert, position } = outcomeOf(fire);
-    finish(outcome, lv, alert, fire.clockWarnings, position ?? null);
+    finish(outcome, lv, alert, fire.clockWarnings, position ?? null, fire.lastAnswer);
   };
 
   try {
