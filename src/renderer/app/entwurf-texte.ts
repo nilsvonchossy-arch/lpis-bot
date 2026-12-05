@@ -2,12 +2,27 @@
  * Entwurfstexte des Klickdummys (UI-1, OR-UI1 §3 „Texte im Entwurf“). Befristete Ausnahme von P-004 nur für den
  * Entwurfszweig: UI-4 überführt diese Texte nach `src/renderer/texte.ts` und löscht die Datei. Vorhandene Schlüssel
  * aus `texte.ts` werden dort gelesen, nicht hier wiederholt.
+ * UI-4: neue Texte des Baus stehen bis zum Merge von LB-40c-A-N4-TEXTE weiter hier; die Überführung ist ein eigener
+ * letzter Commit nach Freigabe durch den Taskmanager.
  */
 export const entwurfTexte = {
   brand: "Platzhirsch",
-  draftBadge: "Entwurf · Demo-Daten",
+  draftBadge: "Demo-Daten",
   theme: { label: "Darstellung", system: "System", light: "Hell", dark: "Dunkel" },
-  nav: { overview: "Übersicht", newJob: "Neuer Auftrag", back: "Zurück zur Übersicht" },
+  nav: {
+    label: "Hauptnavigation", overview: "Übersicht", history: "Verlauf", settings: "Einstellungen",
+    newJob: "Neuer Auftrag", back: "Zurück zur Übersicht",
+  },
+  plan: {
+    load: "Studienplan laden",
+    reload: "Studienplan neu laden",
+    loading: "Studienplan wird geladen …",
+    loaded: (count: number, at: string) => `Studienplan: ${count === 1 ? "1 Planpunkt" : `${count} Planpunkte`} · geladen ${at}`,
+    none: "Studienplan noch nicht geladen",
+    neededTitle: "Zuerst den Studienplan laden",
+    neededText: "Platzhirsch liest deine Planpunkte und Gruppen aus LPIS. Dafür musst du bei der WU angemeldet sein.",
+    hasJob: "hat schon einen Auftrag",
+  },
   session: {
     LOGGED_IN: (since: string) => `Bei der WU angemeldet seit ${since}`,
     LOGGED_OUT: "Nicht bei der WU angemeldet",
@@ -36,6 +51,7 @@ export const entwurfTexte = {
   attention: {
     title: (count: number) => count === 1 ? "1 Auftrag braucht dich" : `${count} Aufträge brauchen dich`,
     show: "Ansehen",
+    details: "Details",
   },
   jobs: {
     title: "Aufträge",
@@ -54,6 +70,12 @@ export const entwurfTexte = {
     hints: {
       "too-close": "Weniger als 60 Sekunden bis zur Öffnung. Das ist knapp, lieber mehrere Minuten vorher starten.",
       "opening-full": "Diese Öffnung hat schon 5 scharfe Aufträge. Dieser Auftrag kann nicht scharf werden.",
+    },
+    removeConfirm: {
+      label: "Löschen bestätigen",
+      question: "Auftrag wirklich löschen?",
+      yes: "Ja, löschen",
+      no: "Behalten",
     },
     actions: {
       edit: "Bearbeiten",
@@ -130,9 +152,40 @@ export const entwurfTexte = {
     timelineNote: "Zeiten in LPIS-Zeit, relativ zur Öffnung.",
     opening: "Öffnung",
     check: "In LPIS gegenprüfen",
-    checkNote: "Im Entwurf ohne Funktion.",
+    checkNote: "Öffne LPIS selbst im Browser und sieh unter „Anmeldungen“ nach.",
     unclearAction: "Bitte jetzt selbst in LPIS prüfen, ob du angemeldet bist.",
     noTimeline: "Für diesen Auftrag gibt es keinen Zeitstrahl.",
+    timelineMissing: "Den Zeitstrahl liefert Platzhirsch nach dem Anschluss an die Anmelde-Engine. Die Meldungen stehen im Verlauf.",
+    notFinished: "Dieser Auftrag ist noch nicht abgeschlossen.",
+  },
+  history: {
+    title: "Verlauf",
+    results: "Abgeschlossene Aufträge",
+    noResults: "Noch kein Auftrag abgeschlossen.",
+    protocol: "Protokoll dieser Sitzung",
+    protocolHint: "Alle Meldungen seit dem Start von Platzhirsch, neueste zuerst. Nach einem Neustart beginnt das Protokoll neu.",
+    noProtocol: "Noch keine Meldungen.",
+    general: "Allgemein",
+    levels: { info: "Info", result: "Ergebnis", alarm: "Alarm" },
+  },
+  settings: {
+    title: "Einstellungen",
+    appearance: "Darstellung",
+    appearanceHint: "Folgt sonst der Einstellung deines Systems. Die Wahl wird gemerkt.",
+    dryRun: {
+      title: "Trockenlauf mit Messexport",
+      text: "Übt den kompletten Ablauf mit 5 erfundenen Aufträgen gegen einen Übungs-LPIS auf deinem eigenen Rechner (127.0.0.1). Es geht nichts an die WU. Platzhirsch misst 20 Läufe und speichert die Messdaten als Datei.",
+      start: "Trockenlauf starten",
+      running: (run: number, runs: number) => `Lauf ${run} von ${runs} …`,
+      busy: "Ein Trockenlauf läuft schon.",
+      unavailable: "Erst nach dem Anschluss an die Anmelde-Engine verfügbar. Bis dahin startet der Test die Messung (Anleitung „Messung S18“).",
+      failed: "Der Trockenlauf ist abgebrochen. Es wurde nichts an LPIS gesendet. Bitte erneut starten.",
+      passed: (within: number, runs: number) => `Bestanden: ${within} von ${runs} Läufen innerhalb von 10 ms.`,
+      missed: (within: number, runs: number) => `Nicht bestanden: nur ${within} von ${runs} Läufen innerhalb von 10 ms.`,
+      numbers: (median: string, max: string) => `Median ${median} · größter Wert ${max}`,
+      saved: (file: string) => `Messdaten gespeichert als ${file}. Schick diese Datei an das Team.`,
+      demoNote: "Im Klickdummy sind die Werte erfunden.",
+    },
   },
   alarm: {
     title: "Platzhirsch braucht dich",
