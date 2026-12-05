@@ -1,10 +1,12 @@
 import { describe, expect, test } from "vitest";
 import { loadScenario, type MatrixScenario } from "../../fakelpis/scenario.js";
-import type { JobSpec } from "../../src/core/engine/job-runner.js";
+import type { JobClock, JobSpec } from "../../src/core/engine/job-runner.js";
 import type { JobPhase } from "../../src/core/engine/job-machine.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
-import type { Clock, NavigationAdmission, PageAdapter, PageSnapshot } from "../../src/core/ports.js";
+import type { Clock, NavigationAdmission, PageAdapter } from "../../src/core/ports.js";
+import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
+import { exactInstant } from "../../src/core/lpis/opening.js";
 import { boundGate, course } from "../gemeinsam/gate.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
@@ -16,6 +18,8 @@ import type { Result } from "../../src/core/ports.js";
  */
 const latency = { normalMs: [20, 20], atOpeningMs: [20, 20], spikeSec: 0 };
 const s18 = (): MatrixScenario => ({ ...loadScenario("S18"), latency });
+/** Öffnung in 15 min: Preflight, Keepalives (alle 120 s), FINAL_SYNC und Feuern in einem Lauf. */
+const long = (): MatrixScenario => ({ ...loadScenario("S18"), opensInSec: 900, latency });
 const jobsFor = (count: number): JobSpec[] => Array.from({ length: count }, (_, index) => ({
   id: `job-${index + 1}`, sppId: `90000${index + 1}`, groups: [`900${index + 1}`], waitlist: "firstChoice",
 }));
@@ -81,10 +85,11 @@ function plan(h: Harness, count: number, options: {
   readonly onEvent?: (event: string, fields: Readonly<Record<string, unknown>>) => void;
   readonly onPhase?: (jobId: string, phase: JobPhase) => void;
   readonly page?: (jobId: string, inner: PageAdapter) => PageAdapter;
+  readonly clockService?: JobClock;
 } = {}) {
   const trace: Trace[] = [];
   const scheduler = new Scheduler({
-    clock: options.clock ?? h.clock, session: h.session, clockService: h.clockService, sink: h.sink,
+    clock: options.clock ?? h.clock, session: h.session, clockService: options.clockService ?? h.clockService, sink: h.sink,
     logger: { log: (event, fields) => { h.logger.log(event, fields); trace.push({ event, fields: fields ?? {} }); options.onEvent?.(event, fields ?? {}); } },
     createPage: (id) => (options.page ? options.page(id, h.newPage(id)) : h.newPage(id)),
     ...(options.onPhase ? { onPhase: options.onPhase } : {}),
@@ -96,6 +101,9 @@ function plan(h: Harness, count: number, options: {
 const courseRequests = (h: Harness, jobId?: string) => h.fake.getRequests()
   .filter((entry) => entry.path.includes("DLVO") && (jobId === undefined || entry.jobId === jobId));
 const noticesOf = (h: Harness, jobId: string) => h.notices.flatMap((notice) => (notice.kind === "notify" && notice.jobId === jobId ? [notice] : []));
+/** Alarme außer dem Signaturhinweis des Testsystems (synthetische Klicksignatur im Modus live, unabhängig vom Stopp). */
+const alarmsOf = (h: Harness, jobId: string) => noticesOf(h, jobId)
+  .filter((notice) => notice.level === "alarm" && !notice.code.includes("signature"));
 const realTick = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 describe("LB-40c-A-N4: früher Stopp (OR-HOST §3)", () => {
@@ -120,53 +128,46 @@ describe("LB-40c-A-N4: früher Stopp (OR-HOST §3)", () => {
     expect(endedAt - stoppedAt).toBeLessThanOrEqual(0.05);
     expect(h.fake.getRequests().length).toBe(before);
     expect(noticesOf(h, "job-1")).toContainEqual(expect.objectContaining({ code: "job.stopped-by-user", level: "info" }));
-    expect(noticesOf(h, "job-1").filter((notice) => notice.level === "alarm")).toEqual([]);
+    expect(alarmsOf(h, "job-1")).toEqual([]);
   });
 
   test("T2: Stopp während eines laufenden Keepalive-Loads → der Load endet normal, danach keine Anfrage mehr", async () => {
-    const h = engineHarness(s18());
+    const h = engineHarness(long());
     let keepaliveDue = false;
-    let stopAfterStart = false;
-    let startsAfterStop = 0;
     let stopped = false;
+    let startsAfterStop = 0;
+    let requestsAtStop = -1;
     let inFlight: Result<PageSnapshot> | null = null;
-    let requestsAtSettle = -1;
-    const { scheduler } = plan(h, 1, {
-      onEvent: (event) => { if (event === "job.keepalive") keepaliveDue = true; },
+    let scheduler: Scheduler | null = null;
+    const planned = plan(h, 1, {
+      onEvent: (event) => { if (event === "job.keepalive" && !stopped) keepaliveDue = true; },
       page: (_id, inner) => observedPage(inner, {
         onStart: () => {
-          if (stopped) startsAfterStop += 1;
-          if (keepaliveDue && !stopped) {
-            keepaliveDue = false;
-            stopAfterStart = true;
+          if (stopped) {
+            startsAfterStop += 1;
+            return;
+          }
+          if (keepaliveDue) {
+            // Die Keepalive-Anfrage ist zugelassen und gebucht, aber noch nicht beim Server: Stopp jetzt.
+            stopped = true;
+            requestsAtStop = h.fake.getRequests().length;
+            scheduler?.stop("job-1");
           }
         },
-        onSettled: (result) => {
-          if (stopAfterStart && inFlight === null) {
-            inFlight = result;
-            requestsAtSettle = h.fake.getRequests().length;
-          }
-        },
+        onSettled: (result) => { if (stopped && inFlight === null) inFlight = result; },
       }),
     });
-    // Stopp unmittelbar nach dem Start des Keepalive-Loads (die Anfrage ist unterwegs).
-    const original = scheduler.stop.bind(scheduler);
-    const running = scheduler.run();
-    const poll = setInterval(() => {
-      if (stopAfterStart && !stopped) {
-        stopped = true;
-        original("job-1");
-      }
-    }, 0);
-    const report = await running.each.get("job-1")!;
-    clearInterval(poll);
+    scheduler = planned.scheduler;
+    const report = await scheduler.run().each.get("job-1")!;
     await realTick();
     expect(stopped).toBe(true);
     expect(inFlight).toMatchObject({ ok: true });
     expect(startsAfterStop).toBe(0);
-    expect(h.fake.getRequests().length).toBe(requestsAtSettle);
+    const after = h.fake.getRequests().slice(requestsAtStop);
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ jobId: "job-1", method: "GET" });
     expect(report.state.phase).toBe("GAVE_UP");
-    expect(noticesOf(h, "job-1").filter((notice) => notice.level === "alarm")).toEqual([]);
+    expect(alarmsOf(h, "job-1")).toEqual([]);
   });
 
   test("T3: admit für einen gestoppten Auftrag → abgelehnt (stopped), nicht gestartet, nicht gebucht, Zähler unverändert", async () => {
@@ -254,7 +255,8 @@ describe("LB-40c-A-N4: früher Stopp (OR-HOST §3)", () => {
     expect(withStop.job2).toBe(0);
     expect(withStop.post).toBeDefined();
     expect(withStop.post!.relativeToOpeningMs).toBeLessThanOrEqual(60);
-    expect(withStop.post!.relativeToOpeningMs).toBeCloseTo(alone.post!.relativeToOpeningMs, 0);
+    // Unverändert: nicht später als ohne den Stopp (ohne den zweiten Auftrag eher früher), gleiche Phasenfolge.
+    expect(withStop.post!.relativeToOpeningMs).toBeLessThanOrEqual(alone.post!.relativeToOpeningMs + 1);
     expect(withStop.results.get("job-1")?.phases).toEqual(alone.results.get("job-1")?.phases);
   });
 
@@ -293,6 +295,61 @@ describe("LB-40c-A-N4: früher Stopp (OR-HOST §3)", () => {
   });
 });
 
+describe("LB-40c-A-N4: Stopp während der Uhrmessung", () => {
+  test("T8b: Stopp direkt nach dem Start der Messung → die laufende Stichprobe endet, danach keine weitere", async () => {
+    const h = engineHarness(long());
+    let scheduler: Scheduler | null = null;
+    let requestsAtStop = -1;
+    const clockService: JobClock = {
+      measure: (deadline, signal) => {
+        const measuring = h.clockService.measure(deadline, signal);
+        if (requestsAtStop < 0) {
+          // Die erste Stichprobe ist gesendet; jetzt entschärft Nils.
+          requestsAtStop = h.fake.getRequests().length;
+          scheduler?.stop("job-1");
+        }
+        return measuring;
+      },
+      current: (signal) => h.clockService.current(signal),
+      fireAt: (opensAt, sync, fireUrl) => h.clockService.fireAt(opensAt, sync, fireUrl),
+      waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
+      get latest() { return h.clockService.latest; },
+    };
+    const planned = plan(h, 1, { clockService });
+    scheduler = planned.scheduler;
+    const report = await scheduler.run().each.get("job-1")!;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(report.state.phase).toBe("GAVE_UP");
+    expect(requestsAtStop).toBeGreaterThanOrEqual(0);
+    expect(h.fake.getRequests().length - requestsAtStop).toBeLessThanOrEqual(1);
+    expect(planned.trace.map(({ event }) => event)).toContain("clock.shared-stopped");
+  });
+});
+
+describe("PR-35 G-1: vor run() gestoppter Auftrag startet nicht", () => {
+  test("Probe des Prüfers: 5 Aufträge einer Öffnung, stop(job-3) vor run(), zwei Nachrücker → job-3 ohne Tab, ohne Request, ohne opening-full", async () => {
+    const h = engineHarness(s18());
+    const opened: string[] = [];
+    const scheduler = new Scheduler({
+      clock: h.clock, session: h.session, clockService: h.clockService, sink: h.sink, logger: h.logger,
+      createPage: (id) => { opened.push(id); return h.newPage(id); },
+    });
+    const opensAt = exactInstant(h.fake.opensAtMs / 1000);
+    for (const spec of jobsFor(5)) expect(scheduler.add({ ...spec, opensAt }).ok).toBe(true);
+    scheduler.stop("job-3");
+    // Nachrücker auf dem Planpunkt des gestoppten Auftrags; ein zweiter ist über der Grenze.
+    expect(scheduler.add({ ...jobsFor(3)[2]!, id: "job-6", opensAt }).ok).toBe(true);
+    expect(scheduler.add({ ...jobsFor(3)[2]!, id: "job-7", opensAt }).ok).toBe(false);
+    const results = await scheduler.run().all;
+    expect(results.get("job-3")?.state.phase).toBe("GAVE_UP");
+    expect(opened).not.toContain("job-3");
+    expect(h.fake.getRequests().filter((entry) => entry.jobId === "job-3")).toEqual([]);
+    expect(noticesOf(h, "job-3").map((notice) => `${notice.level}:${notice.code}`)).toEqual(["info:job.stopped-by-user"]);
+    for (const id of ["job-1", "job-2", "job-4", "job-5", "job-6"]) expect(results.get(id)?.state.phase, id).toBe("REGISTERED");
+    expect(h.notices.filter((notice) => notice.kind === "notify" && notice.code === "job.opening-full").map((notice) => notice.kind === "notify" ? notice.jobId : "")).toEqual(["job-7"]);
+  });
+});
+
 describe("LB-40c-A-N4 T8: Eigenschaftstest über zufällige Stoppzeitpunkte", () => {
   /** Deterministischer Zufall (mulberry32), damit ein roter Lauf nachvollziehbar ist. */
   const random = (seed: number) => () => {
@@ -304,16 +361,26 @@ describe("LB-40c-A-N4 T8: Eigenschaftstest über zufällige Stoppzeitpunkte", ()
   const runs = 200;
 
   test(`nach dem Stopp keine neue Anfrage, kein Login, Lauf endet (${runs} Läufe, Seed 4711)`, async () => {
-    // Länge eines vollständigen Laufs in Logger-Ereignissen (Stopp-Kandidaten).
-    const reference = plan(engineHarness(s18()), 1);
-    await reference.scheduler.run().all;
-    const total = reference.trace.length;
-    expect(total).toBeGreaterThan(20);
+    /** Stopp-Kandidaten: jedes Logger-Ereignis, jeder Schlaf (Stopp im Schlaf), jeder Navigationsstart (Anfrage unterwegs). */
+    const instrumented = (h: Harness, point: () => void) => {
+      const clock: Clock = { now: () => h.clock.now(), sleepUntil: (deadline) => { point(); return h.clock.sleepUntil(deadline); } };
+      return { clock, onEvent: () => point() };
+    };
+    let total = 0;
+    {
+      const h = engineHarness(long());
+      const probe = instrumented(h, () => { total += 1; });
+      const reference = plan(h, 1, { clock: probe.clock, onEvent: probe.onEvent, page: (_id, inner) => observedPage(inner, { onStart: () => { total += 1; } }) });
+      const report = await reference.scheduler.run().each.get("job-1")!;
+      expect(report.state.phase).toBe("REGISTERED");
+    }
+    expect(total).toBeGreaterThan(40);
     const next = random(4711);
     const failures: string[] = [];
+    const phasesAtStop = new Set<string>();
     for (let run = 0; run < runs; run++) {
       const k = 1 + Math.floor(next() * total);
-      const h = engineHarness(s18());
+      const h = engineHarness(long());
       let count = 0;
       let stopped = false;
       let startsAfterStop = 0;
@@ -322,35 +389,61 @@ describe("LB-40c-A-N4 T8: Eigenschaftstest über zufällige Stoppzeitpunkte", ()
       let loggingInAtStop = false;
       let requestsAtStop = 0;
       let eventsAtStop = 0;
+      let phase: JobPhase = "DRAFT";
+      let measuring = 0;
+      let measuringAtStop = false;
       let scheduler: Scheduler | null = null;
+      // Laufende Uhrmessung zählen: eine schon gesendete Stichprobe darf zu Ende laufen.
+      const counted = <T>(promise: Promise<T>) => { measuring += 1; return promise.finally(() => { measuring -= 1; }); };
+      const clockService: JobClock = {
+        measure: (deadline, signal) => counted(h.clockService.measure(deadline, signal)),
+        current: (signal) => counted(h.clockService.current(signal)),
+        fireAt: (opensAt, sync, fireUrl) => h.clockService.fireAt(opensAt, sync, fireUrl),
+        waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
+        get latest() { return h.clockService.latest; },
+      };
+      const point = () => {
+        count += 1;
+        if (count === k && !stopped) {
+          stopped = true;
+          inFlightAtStop = inFlight;
+          measuringAtStop = measuring > 0;
+          loggingInAtStop = h.session.current.phase === "LOGGING_IN";
+          requestsAtStop = h.fake.getRequests().length;
+          eventsAtStop = h.events.length;
+          phasesAtStop.add(phase);
+          scheduler?.stop("job-1");
+        }
+      };
+      const probe = instrumented(h, point);
       const planned = plan(h, 1, {
-        onEvent: () => {
-          count += 1;
-          if (count === k && !stopped) {
-            stopped = true;
-            inFlightAtStop = inFlight;
-            loggingInAtStop = h.session.current.phase === "LOGGING_IN";
-            requestsAtStop = h.fake.getRequests().length;
-            eventsAtStop = h.events.length;
-            scheduler?.stop("job-1");
-          }
-        },
+        clock: probe.clock,
+        clockService,
+        onEvent: probe.onEvent,
+        onPhase: (_id, next) => { phase = next; },
         page: (_id, inner) => observedPage(inner, {
-          onStart: () => { inFlight += 1; if (stopped) startsAfterStop += 1; },
+          onStart: () => {
+            if (stopped) startsAfterStop += 1;
+            inFlight += 1;
+            point();
+          },
           onSettled: () => { inFlight = Math.max(0, inFlight - 1); },
         }),
       });
       scheduler = planned.scheduler;
       const report = await scheduler.run().each.get("job-1")!;
       await new Promise((resolve) => setTimeout(resolve, 0));
-      const newRequests = h.fake.getRequests().length - requestsAtStop;
+      const newRequests = h.fake.getRequests().slice(requestsAtStop);
       const newLogins = h.events.slice(eventsAtStop).filter((event) => event === "session.transition").length;
-      const finished = ["GAVE_UP", "UNCLEAR", "REGISTERED", "WAITLISTED", "ALREADY_REGISTERED", "NEVER_OPENED"].includes(report.state.phase);
-      const allowedInFlight = inFlightAtStop > 0 || loggingInAtStop;
-      if (!stopped || startsAfterStop > 0 || (!allowedInFlight && newRequests > 0) || (!loggingInAtStop && newLogins > 0) || !finished) {
-        failures.push(`Lauf ${run} (k=${k}/${total}): starts=${startsAfterStop} neu=${newRequests} inFlight=${inFlightAtStop} logins=${newLogins} phase=${report.state.phase}`);
+      const terminal = ["GAVE_UP", "UNCLEAR", "REGISTERED", "WAITLISTED", "ALREADY_REGISTERED", "NEVER_OPENED"].includes(report.state.phase);
+      // Erlaubt ist nur, was beim Stopp schon unterwegs war: höchstens eine Anfrage dieses Tabs bzw. ein laufender Login.
+      const allowed = (inFlightAtStop > 0 ? 1 : 0) + (measuringAtStop ? 1 : 0) + (loggingInAtStop ? 10 : 0);
+      if (!stopped || startsAfterStop > 0 || newRequests.length > allowed || (!loggingInAtStop && newLogins > 0) || !terminal) {
+        failures.push(`Lauf ${run} (k=${k}/${total}, Phase ${[...phasesAtStop].at(-1)}): starts=${startsAfterStop} neu=${newRequests.length} inFlight=${inFlightAtStop} messung=${measuringAtStop} logins=${newLogins} Ende=${report.state.phase}`);
       }
     }
     expect(failures).toEqual([]);
+    // Die Stoppzeitpunkte decken die Phasen ab (vor dem Lauf bis zum Feuern).
+    expect([...phasesAtStop]).toEqual(expect.arrayContaining(["ARMED", "PREFLIGHT", "HOLDING", "FINAL_SYNC", "FIRING"]));
   }, 600_000);
 });

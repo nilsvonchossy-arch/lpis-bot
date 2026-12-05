@@ -1,7 +1,7 @@
 import type { MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
-import { initialJobState, planPointConflicts, type JobPhase } from "./job-machine.js";
+import { initialJobState, planPointConflicts, transitionJob, type JobPhase } from "./job-machine.js";
 import { FireGates } from "./fire-gate.js";
 import { OpeningRegister, openingUncertaintyProblems } from "./opening-binding.js";
 import { runJob, type JobClock, type JobRunnerDeps, type JobRunReport, type JobSpec, type JobTimeline } from "./job-runner.js";
@@ -37,27 +37,60 @@ export interface SchedulerDeps {
  * Aufrufer mit Frist höchstens bis zu ihr und rechnet dann laut (`truncated`, `fallback: "last"`) mit der letzten
  * abgeschlossenen Messung weiter; die laufende Messung bleibt gemeinsam (keine parallelen Stichproben). Ohne
  * abgeschlossene Messung wartet er weiter (es gibt nichts, womit er rechnen könnte) und protokolliert das.
+ *
+ * LB-40c-A-N4 (OR-HOST §3): Jeder Aufrufer kann sein Stopp-Signal mitgeben. Sind alle Aufrufer einer laufenden Messung
+ * gestoppt, wird sie abgebrochen (keine weitere Stichprobe); ein Aufrufer ohne Signal hält sie am Leben.
  */
 export function sharedClock(inner: JobClock, clock?: Pick<Clock, "now" | "sleepUntil">, logger?: Logger): JobClock {
   let pending: Promise<MeasuredSync> | null = null;
   let pendingDeadline = Number.POSITIVE_INFINITY;
   let latest: MeasuredSync | null = null;
-  const once = (start: () => Promise<MeasuredSync>, deadline = Number.POSITIVE_INFINITY) => {
+  /** Teilnehmer der laufenden Messung: ihr Stopp-Signal (null = ohne Signal, hält die Messung am Leben). */
+  let participants: (AbortSignal | null)[] = [];
+  let control: AbortController | null = null;
+  const join = (signal: AbortSignal | undefined) => {
+    const entry = signal ?? null;
+    participants.push(entry);
+    const current = control;
+    const check = () => {
+      if (current === control && current !== null && !current.signal.aborted && participants.every((participant) => participant?.aborted === true)) {
+        logger?.log("clock.shared-stopped", { participants: participants.length });
+        current.abort();
+      }
+    };
+    if (entry?.aborted) {
+      check();
+    } else {
+      entry?.addEventListener("abort", check, { once: true });
+    }
+  };
+  const once = (start: (signal: AbortSignal) => Promise<MeasuredSync>, signal: AbortSignal | undefined, deadline = Number.POSITIVE_INFINITY) => {
     if (pending === null) {
       pendingDeadline = deadline;
-      pending = start().then((result) => {
-        latest = result;
+      participants = [];
+      const own = new AbortController();
+      control = own;
+      join(signal);
+      pending = start(own.signal).then((result) => {
+        if (!own.signal.aborted) {
+          latest = result;
+        }
         return result;
       }).finally(() => {
         pending = null;
+        if (control === own) {
+          control = null;
+        }
       });
+    } else {
+      join(signal);
     }
     return pending;
   };
-  const measure = async (deadline?: number): Promise<MeasuredSync> => {
+  const measure = async (deadline?: number, signal?: AbortSignal): Promise<MeasuredSync> => {
     const own = deadline ?? Number.POSITIVE_INFINITY;
     const joining = pending !== null;
-    const shared = once(() => inner.measure(deadline), own);
+    const shared = once((stop) => inner.measure(deadline, stop), signal, own);
     if (!joining || clock === undefined || !(own < pendingDeadline)) {
       return shared;
     }
@@ -82,7 +115,7 @@ export function sharedClock(inner: JobClock, clock?: Pick<Clock, "now" | "sleepU
   };
   return {
     measure,
-    current: () => once(() => inner.current()),
+    current: (signal?: AbortSignal) => once((stop) => inner.current(stop), signal),
     fireAt: (opensAt, sync, fireUrl) => inner.fireAt(opensAt, sync, fireUrl),
     waitPrecisely: (deadline) => inner.waitPrecisely(deadline),
   };
@@ -122,6 +155,33 @@ export class Scheduler {
     if (!this.running.has(jobId)) {
       this.release(jobId);
     }
+  }
+
+  /** PR-35 G-1: Ergebnis eines vor `run()` gestoppten Auftrags, ohne ihn zu starten. */
+  private skipStopped(job: { spec: JobSpec; phase: JobPhase }, logger: Logger | undefined): JobRunReport {
+    const { spec } = job;
+    logger?.log("scheduler.job-skipped", { job: spec.id, reason: "stopped" });
+    this.release(spec.id);
+    const stopped = transitionJob({ ...initialJobState, phase: job.phase }, { type: "stop" });
+    if (!stopped.ok) {
+      return { state: { ...initialJobState, phase: job.phase }, phases: [], fire: null };
+    }
+    job.phase = stopped.state.phase;
+    try {
+      this.deps.onPhase?.(spec.id, job.phase);
+    } catch (error) {
+      logger?.log("scheduler.on-phase-failed", { job: spec.id, phase: job.phase, error: describeError(error) });
+    }
+    for (const effect of stopped.effects) {
+      if (effect.type === "notify") {
+        try {
+          this.deps.sink?.report({ kind: "notify", source: "job", jobId: spec.id, level: effect.level, code: effect.code });
+        } catch {
+          // Der Empfänger darf andere Aufträge nicht stören.
+        }
+      }
+    }
+    return { state: stopped.state, phases: [stopped.state.phase], fire: null };
   }
 
   /** PR-28 G3: Plätze des Auftrags in allen Öffnungen freigeben (gestoppt bzw. beendet). */
@@ -215,6 +275,12 @@ export class Scheduler {
     });
     this.jobs.forEach((job, index) => {
       const { spec } = job;
+      if (this.stopped.has(spec.id)) {
+        // PR-35 G-1 (OR-HOST §3): vor dem Lauf gestoppt → nicht starten (kein Tab, kein Request, kein Platz, kein
+        // `job.opening-full`). Endzustand über die Zustandsmaschine (stop → GAVE_UP, Info `job.stopped-by-user`).
+        each.set(spec.id, Promise.resolve(this.skipStopped(job, logger)));
+        return;
+      }
       // In einer eigenen Task gestartet, damit auch ein synchroner Fehler (z. B. in createPage) nur diesen Auftrag trifft.
       this.running.add(spec.id);
       const abort = new AbortController();

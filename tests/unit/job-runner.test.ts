@@ -1148,3 +1148,74 @@ describe("LB-40c-A-N3 (GP17 F3-Rest, PR-28 G4/G5): Feuerfrist vor jedem Login-Ei
     expect(report.state.phase).toBe("REGISTERED");
   });
 });
+
+describe("PR-35 G-2/G-3 (LB-40c-A-N4-G): Messfrist ab FINAL_SYNC, Rückfallart im Log", () => {
+  const fireOk = (index: number, _url: string, now: number): Result<PageSnapshot> => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) });
+  const registered = (): Result<PageSnapshot> => ({ ok: true, value: groups(99, "unregister", true, opensAt) });
+
+  test("G-2 (I1b): Session-Erneuerung in FINAL_SYNC dauert 8 s → die Messung bekommt nur noch die Restfrist (~4 s)", async () => {
+    let slowLogin: (() => void) | null = null;
+    const env = setup({
+      load: fireOk,
+      click: registered,
+      login: (index) => {
+        slowLogin?.();
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: 0 } };
+      },
+    });
+    slowLogin = () => { if (env.clock.time >= opensAt - timeline.finalSyncBefore) env.clock.advance(8); };
+    const calls: { deadline: number; now: number }[] = [];
+    const inner = env.clockService;
+    const clockService = {
+      measure: (deadline?: number) => {
+        if (deadline !== undefined && Number.isFinite(deadline)) calls.push({ deadline, now: env.clock.time });
+        return inner.measure(deadline);
+      },
+      current: () => inner.current(),
+      fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
+      waitPrecisely: (deadline: number) => inner.waitPrecisely(deadline),
+    };
+    // Session älter als TTL − Marge → Erneuerung bei FINAL_SYNC (D-048).
+    const report = await run(env, { clockService, timeline: { ...timeline, sessionTtl: engineConfig.sessionRenewMargin + 1 } });
+    expect(env.events).toContain("job.session-renew");
+    expect(calls).toHaveLength(1);
+    const rest = calls[0]!.deadline - calls[0]!.now;
+    expect(rest).toBeGreaterThan(engineConfig.finalSyncMeasureBudgetMs / 1000 - 8 - 0.5);
+    expect(rest).toBeLessThan(engineConfig.finalSyncMeasureBudgetMs / 1000 - 8 + 0.5);
+    expect(report.state.phase).toBe("REGISTERED");
+  });
+
+  test("G-3 (G7): abgeschnittene Messung mit Rückfall auf die letzte Messung → job.clock-measure-truncated meldet fallback „last“", async () => {
+    const env = setup({ load: fireOk, click: registered });
+    const inner = env.clockService;
+    const clockService = {
+      measure: async (deadline?: number) => {
+        const measured = await inner.measure();
+        return deadline !== undefined && Number.isFinite(deadline) ? { ...measured, truncated: true as const, fallback: "last" as const } : measured;
+      },
+      current: () => inner.current(),
+      fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
+      waitPrecisely: (deadline: number) => inner.waitPrecisely(deadline),
+    };
+    const logged: { event: string; fields: Readonly<Record<string, unknown>> }[] = [];
+    const report = await run(env, { clockService, logger: { log: (event, fields) => logged.push({ event, fields: fields ?? {} }) } });
+    expect(logged.filter(({ event }) => event === "job.clock-measure-truncated").map(({ fields }) => fields.fallback)).toEqual(["last"]);
+    expect(env.codes()).toContain("job.clock-measure-truncated");
+    expect(report.state.phase).toBe("REGISTERED");
+  });
+});
+
+describe("LB-40c-A-N4 (OR-HOST §3 b): Phasen-Rückruf im Runner", () => {
+  test("werfender onPhase ändert den Ablauf nicht (Fehler nur im Log)", async () => {
+    const fireOk = (index: number, _url: string, now: number): Result<PageSnapshot> => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) });
+    const registered = (): Result<PageSnapshot> => ({ ok: true, value: groups(99, "unregister", true, opensAt) });
+    const seen: string[] = [];
+    const reference = await run(setup({ load: fireOk, click: registered }), { onPhase: (phase) => { seen.push(phase); } });
+    const env = setup({ load: fireOk, click: registered });
+    const report = await run(env, { onPhase: () => { throw new Error("Anzeige kaputt"); } });
+    expect(report.phases).toEqual(reference.phases);
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(seen).toEqual(reference.phases);
+    expect(env.events).toContain("job.on-phase-failed");
+  });
+});

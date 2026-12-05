@@ -317,3 +317,37 @@ describe("LB-40c-A-N3 (GP17 I1b, PR-28 G1/G7): Frist der Messung", () => {
     expect(measured.offset).toBeCloseTo(first.offset, 6);
   });
 });
+
+describe("ClockService.measure mit Stopp-Signal (LB-40c-A-N4)", () => {
+  test("Signal löst während der Messung aus → keine weitere Stichprobe, nichts gespeichert, nichts gemeldet", async () => {
+    const clock = new JumpClock(1000, 0);
+    const http = transport(clock, { offset: 0.3, rtt: 0.02 });
+    const reports: unknown[] = [];
+    const stop = new AbortController();
+    const stopping: TimeTransport = {
+      measureHttpDate: async (target) => {
+        const result = await http.measureHttpDate(target);
+        // Nach der zweiten Stichprobe sind alle wartenden Aufträge gestoppt.
+        if (http.http === 2) stop.abort();
+        return result;
+      },
+      measureNtp: http.measureNtp,
+    };
+    const service = new ClockService(clock, stopping, probe, ["ntp.fake.test"], undefined, { report: (notice) => reports.push(notice) });
+    const result = await service.measure(Number.POSITIVE_INFINITY, stop.signal);
+    expect(http.http).toBe(2);
+    expect(result.truncated).toBe(true);
+    expect(service.latest).toBeNull();
+    expect(reports).toEqual([]);
+  });
+
+  test("ohne Signal unverändert vollständig (Gegenfall)", async () => {
+    const clock = new JumpClock(1000, 0);
+    const http = transport(clock, { offset: 0.3, rtt: 0.02 });
+    const service = new ClockService(clock, http, probe, []);
+    const result = await service.measure();
+    expect(http.http).toBeGreaterThanOrEqual(clockConfig.httpSamples);
+    expect(result.truncated).toBeUndefined();
+    expect(service.latest).toBe(result);
+  });
+});

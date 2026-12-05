@@ -164,12 +164,15 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   const logger = safeLogger(deps.logger);
   const stopSignal = deps.stopSignal;
   const isStopped = (): boolean => stopSignal?.aborted === true || deps.stopRequested?.() === true;
-  /** OR-HOST §3: Jede Wartestelle endet sofort mit dem Stopp (Wurf `JobStopped`, gefangen am Rand von runJob). */
-  const untilStopped = <T>(promise: Promise<T>): Promise<T> => {
+  /**
+   * OR-HOST §3: Jede Wartestelle endet sofort mit dem Stopp (Wurf `JobStopped`, gefangen am Rand von runJob). `start`
+   * wird nach dem Stopp gar nicht erst aufgerufen (keine Messung, kein Login, kein Schlaf mehr).
+   */
+  const untilStopped = <T>(start: () => Promise<T>): Promise<T> => {
     if (isStopped()) {
-      promise.catch(() => undefined);
       return Promise.reject(new JobStopped());
     }
+    const promise = start();
     if (stopSignal === undefined) {
       return promise;
     }
@@ -183,12 +186,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     });
   };
   /** Uhr und Uhrdienst des Laufs mit Stopp-Wirkung; das Gate behält die rohe Uhr (Abwarten nach einem Klick bleibt). */
-  const clock: Clock = { now: () => deps.clock.now(), sleepUntil: (deadline) => untilStopped(deps.clock.sleepUntil(deadline)) };
+  const clock: Clock = { now: () => deps.clock.now(), sleepUntil: (deadline) => untilStopped(() => deps.clock.sleepUntil(deadline)) };
   const clockService: JobClock = {
-    measure: (deadline?: number) => untilStopped(deps.clockService.measure(deadline)),
-    current: () => untilStopped(deps.clockService.current()),
+    measure: (deadline?: number) => untilStopped(() => deps.clockService.measure(deadline, stopSignal)),
+    current: () => untilStopped(() => deps.clockService.current(stopSignal)),
     fireAt: (opensAt, sync, fireUrl) => deps.clockService.fireAt(opensAt, sync, fireUrl),
-    waitPrecisely: (deadline) => untilStopped(deps.clockService.waitPrecisely(deadline)),
+    waitPrecisely: (deadline) => untilStopped(() => deps.clockService.waitPrecisely(deadline)),
     get latest() {
       return deps.clockService.latest ?? null;
     },
@@ -317,7 +320,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    */
   const resolve = async (): Promise<boolean> => {
     stopGuard();
-    const base = await untilStopped(session.ensure(spec.id));
+    const base = await untilStopped(() => session.ensure(spec.id));
     if (base.ok) {
       const now = session.snapshot();
       target = { url: courseUrl(now.baseUrl ?? base.value, spec.sppId), epoch: now.epoch };
@@ -812,9 +815,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     // 5. FIRING. Ein unveränderlicher Anker je Öffnung (D-128): Gate-Fenster, Bremse, `nextLoadAt`, Feuer-Schleife und
     // Erholung benutzen dieselben Werte; die individuelle Wartezeit (`release.deadline`) bestimmt nur das Warten.
     if (deps.fireGate && !openNow && !lateOpen && opensAt !== null) {
+      const gateHandle = deps.fireGate;
       let release: FireRelease;
       try {
-        release = await untilStopped(stopSignal ? deps.fireGate.join(opensAt, anchor.start, stopSignal) : deps.fireGate.join(opensAt, anchor.start));
+        release = await untilStopped(() => (stopSignal ? gateHandle.join(opensAt, anchor.start, stopSignal) : gateHandle.join(opensAt, anchor.start)));
       } catch (error) {
         // OR-HOST §3: gestoppt am Wartepunkt → kein Fehler des Wartepunkts (still, Stopp am Rand von runJob).
         if (error instanceof JobStopped || isStopped()) {

@@ -19,10 +19,12 @@ function harness() {
     sleepUntil: (at: number) => new Promise<void>((resolve) => { sleepers.push({ at, wake: resolve }); }),
   };
   const calls: (number | undefined)[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
   const pending: ((value: MeasuredSync) => void)[] = [];
   const inner: JobClock = {
-    measure: (deadline?: number) => {
+    measure: (deadline?: number, signal?: AbortSignal) => {
       calls.push(deadline);
+      signals.push(signal);
       return new Promise((resolve) => { pending.push(resolve); });
     },
     current: () => Promise.resolve(sync(0, time.now)),
@@ -36,7 +38,7 @@ function harness() {
     time.now = to;
     for (const sleeper of sleepers.filter((entry) => entry.at <= to)) sleeper.wake();
   };
-  return { shared, calls, pending, advance, events };
+  return { shared, calls, signals, pending, advance, events };
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -96,5 +98,50 @@ describe("sharedClock (GP17 I1a)", () => {
     h.pending[0]!(sync(4, 121));
     await flush();
     expect(settled).toMatchObject({ offset: 4 });
+  });
+});
+
+describe("sharedClock: Stopp (LB-40c-A-N4, OR-HOST §3)", () => {
+  test("erst wenn alle Teilnehmer gestoppt sind, wird die gemeinsame Messung abgebrochen", async () => {
+    const h = harness();
+    const a = new AbortController();
+    const b = new AbortController();
+    void h.shared.measure(undefined, a.signal);
+    void h.shared.measure(undefined, b.signal);
+    expect(h.calls).toHaveLength(1);
+    a.abort();
+    expect(h.signals[0]!.aborted).toBe(false);
+    b.abort();
+    expect(h.signals[0]!.aborted).toBe(true);
+    expect(h.events.map(([event]) => event)).toContain("clock.shared-stopped");
+  });
+
+  test("ein Teilnehmer ohne Signal hält die Messung am Leben", () => {
+    const h = harness();
+    const a = new AbortController();
+    void h.shared.measure(undefined, a.signal);
+    void h.shared.measure();
+    a.abort();
+    expect(h.signals[0]!.aborted).toBe(false);
+  });
+
+  test("schon gestoppter Teilnehmer allein → Messung sofort abgebrochen; Ergebnis wird nicht zur letzten Messung", async () => {
+    const h = harness();
+    const first = h.shared.measure();
+    h.pending[0]!(sync(1, 100));
+    await first;
+    const stopped = new AbortController();
+    stopped.abort();
+    const result = h.shared.measure(undefined, stopped.signal);
+    expect(h.signals[1]!.aborted).toBe(true);
+    h.pending[1]!(sync(9, 101));
+    expect((await result).offset).toBe(9);
+    // Ein späterer beitretender Aufrufer mit Frist fällt auf die letzte *vollständige* Messung zurück (Offset 1).
+    void h.shared.measure();
+    let settled: MeasuredSync | null = null;
+    void h.shared.measure(112).then((value) => { settled = value; });
+    h.advance(112);
+    await flush();
+    expect(settled).toMatchObject({ offset: 1, fallback: "last" });
   });
 });

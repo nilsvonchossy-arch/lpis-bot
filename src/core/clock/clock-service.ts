@@ -46,24 +46,27 @@ export class ClockService {
   }
 
   /** Letzte Messung, wenn sie jünger als `maxSyncAge` ist, sonst eine neue. */
-  async current(): Promise<MeasuredSync> {
+  async current(signal?: AbortSignal): Promise<MeasuredSync> {
     const last = this.last;
     if (last && this.clock.now() - last.measuredAt < clockConfig.maxSyncAge) {
       return last;
     }
-    return this.measure();
+    return this.measure(Number.POSITIVE_INFINITY, signal);
   }
 
   /**
    * `deadline` (Engine-Uhr, PR-26 I1): Ab der Frist startet keine neue Stichprobe mehr; eine laufende endet über die
    * Zeitgrenze des Transports. Dann wird mit den bisherigen Stichproben gerechnet, ohne HTTP-Stichprobe mit der letzten
    * gültigen Messung (`truncated`). Ohne Frist misst der Dienst wie bisher vollständig.
+   *
+   * `signal` (LB-40c-A-N4, OR-HOST §3): Alle Aufträge, die auf diese Messung warten, sind gestoppt. Ab dann startet keine
+   * Stichprobe mehr (eine laufende endet normal); das Ergebnis wird weder gespeichert noch gemeldet (`clock.measure-stopped`).
    */
-  async measure(deadline = Number.POSITIVE_INFINITY): Promise<MeasuredSync> {
+  async measure(deadline = Number.POSITIVE_INFINITY, signal?: AbortSignal): Promise<MeasuredSync> {
     let truncated = false;
     /** Darf eine Stichprobe, die erst um `at` beginnt, noch starten? Sonst ist die Messung abgeschnitten. */
     const within = (at: number): boolean => {
-      if (at < deadline && this.clock.now() < deadline) {
+      if (signal?.aborted !== true && at < deadline && this.clock.now() < deadline) {
         return true;
       }
       truncated = true;
@@ -125,6 +128,14 @@ export class ClockService {
       truncated = true;
     }
     const previous = this.last;
+    if (signal?.aborted === true) {
+      // Niemand wartet mehr: nichts speichern, nichts melden (keine halbe Messung als „letzte gültige“).
+      this.logger?.log("clock.measure-stopped", { httpSamples: httpSamples.length, ntpSamples: ntpSamples.length });
+      const partial = combineClockSamples(httpSamples, ntpSamples);
+      return previous !== null
+        ? { ...previous, truncated: true, fallback: "last" }
+        : { ...partial, measuredAt: this.clock.now(), tripOrigin: null, truncated: true, fallback: "samples" };
+    }
     if (truncated && httpSamples.length === 0 && previous !== null) {
       // Ohne neue HTTP-Stichprobe: mit der letzten gültigen Messung weiter (sie bleibt die gespeicherte Messung).
       this.logger?.log("clock.measure-truncated", { httpSamples: 0, ntpSamples: ntpSamples.length, fallback: "last" });
