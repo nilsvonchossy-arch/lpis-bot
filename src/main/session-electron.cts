@@ -530,7 +530,11 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
   return {
     port: {
       check: () => navigateHidden("check"),
-      silentLogin: () => navigateHidden("silent"),
+      // LB-INT10 (OR-GP18 §2, Port `silentLogin(notAfter, clock)`): unmittelbar vor dem tatsächlichen Login-Start gegen
+      // die übergebene monotone Engine-Uhr prüfen; ab `notAfter` öffnet kein Fenster und es gibt keine Anfrage.
+      silentLogin: (notAfter, clock) => clock.now() >= notAfter.at
+        ? Promise.resolve(err("timeout", `too-late:${notAfter.reason}`))
+        : navigateHidden("silent"),
     },
     permitSubmit,
     revokeSubmit,

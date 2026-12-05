@@ -10,6 +10,7 @@ import type { Result } from "../../src/core/ports.js";
 import type { SubmitPermitter } from "../../src/shared/submit-permit.js";
 import * as exploration from "../../src/main/exploration-policy.js";
 import * as policy from "../../src/main/login-policy.js";
+import { ANY_TIME, OPEN } from "../gemeinsam/frist.js";
 
 /**
  * UI-3-H2 (OR-SHELL §2): Session der App mit Fake-Electron (Electron nur in CI, P-008). Das Modul wird wie die Erkundung
@@ -207,7 +208,7 @@ describe("SessionPort im versteckten Fenster", () => {
 
   test("silentLogin: SSO über Keycloak und Microsoft mit OIDC-Rückleitung → LOGGED_IN; code/state nie im Protokoll", async () => {
     const session = await setup();
-    const pending = session.port.silentLogin();
+    const pending = session.port.silentLogin(OPEN, ANY_TIME);
     const contents = lastWindow().webContents;
     for (const url of [
       `${lpis}/lpis`,
@@ -224,7 +225,7 @@ describe("SessionPort im versteckten Fenster", () => {
 
   test("silentLogin: Login-Seite wartet auf Eingabe → nach der Ruhefrist INTERACTIVE_REQUIRED; ein neuer Schritt setzt die Frist zurück", async () => {
     const session = await setup();
-    const pending = session.port.silentLogin();
+    const pending = session.port.silentLogin(OPEN, ANY_TIME);
     const contents = lastWindow().webContents;
     step(contents, `${lpis}/lpis`);
     step(contents, "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?x=1", 200);
@@ -244,7 +245,7 @@ describe("SessionPort im versteckten Fenster", () => {
 
   test("gesperrte Weiterleitung → laut (unavailable, blocked-redirect), gezählt nur als Klasse, ohne Adresse", async () => {
     const session = await setup();
-    const pending = session.port.silentLogin();
+    const pending = session.port.silentLogin(OPEN, ANY_TIME);
     const contents = lastWindow().webContents;
     step(contents, `${lpis}/lpis`);
     expect(step(contents, `https://evil.example/steal?code=${marker}`)).toBe(false);
@@ -256,7 +257,7 @@ describe("SessionPort im versteckten Fenster", () => {
 
   test("Navigations-Guard (will-redirect) sperrt ebenfalls und beendet laut", async () => {
     const session = await setup();
-    const pending = session.port.silentLogin();
+    const pending = session.port.silentLogin(OPEN, ANY_TIME);
     const contents = lastWindow().webContents;
     const event = { url: "https://evil.example/", isMainFrame: true, preventDefault: vi.fn() };
     contents.emit("will-redirect", event);
@@ -267,7 +268,7 @@ describe("SessionPort im versteckten Fenster", () => {
 
   test("höchstens 12 Hauptschritte, dann laut abgebrochen", async () => {
     const session = await setup();
-    const pending = session.port.silentLogin();
+    const pending = session.port.silentLogin(OPEN, ANY_TIME);
     const contents = lastWindow().webContents;
     for (let index = 0; index < policy.appSession.maxSteps; index++) {
       expect(step(contents, `https://bach-id.wu.ac.at/realms/wu/step${index}`)).toBe(true);
@@ -279,7 +280,7 @@ describe("SessionPort im versteckten Fenster", () => {
   test("Zeitgrenze → timeout; ein zweiter Aufruf während eines laufenden → busy", async () => {
     const session = await setup();
     const pending = session.port.check();
-    await expect(session.port.silentLogin()).resolves.toEqual({ ok: false, error: { code: "busy", details: "session-busy" } });
+    await expect(session.port.silentLogin(OPEN, ANY_TIME)).resolves.toEqual({ ok: false, error: { code: "busy", details: "session-busy" } });
     vi.advanceTimersByTime(policy.appSession.hiddenTimeoutMs);
     await expect(pending).resolves.toEqual({ ok: false, error: { code: "timeout", details: "hidden-timeout" } });
     expect(lastWindow().destroyed).toBe(true);
@@ -715,7 +716,7 @@ describe("LB-ERK3-INT: OIDC-Rückleitung auf /kdcs/ (OR-ERK3 §2, D-211, N1/N2/E
   /** Versteckter silentLogin bis zur bach-id-Anfrage; liefert Ergebnis und Fenster-Inhalt. */
   async function hidden() {
     const session = await setup();
-    const pending = session.port.silentLogin();
+    const pending = session.port.silentLogin(OPEN, ANY_TIME);
     const contents = lastWindow().webContents;
     step(contents, `${lpis}/lpis`);
     step(contents, bach);
@@ -782,7 +783,7 @@ describe("LB-ERK3-INT: OIDC-Rückleitung auf /kdcs/ (OR-ERK3 §2, D-211, N1/N2/E
 
   test("E6: Weiterleitung von einer lpis-Anfrage (nicht bach-id) → gesperrt", async () => {
     const session = await setup();
-    const pending = session.port.silentLogin();
+    const pending = session.port.silentLogin(OPEN, ANY_TIME);
     const contents = lastWindow().webContents;
     step(contents, `${lpis}/lpis`);
     expect(redirect(contents, `${root}start?${oidc}`)[0]).toBe(false);
@@ -829,7 +830,7 @@ describe("LB-ERK3-INT: OIDC-Rückleitung auf /kdcs/ (OR-ERK3 §2, D-211, N1/N2/E
 
   test("F3 (N2): jüngere bach-id-Anfrage bestätigt nicht die Weiterleitung einer älteren lpis-Anfrage", async () => {
     const session = await setup();
-    const pending = session.port.silentLogin();
+    const pending = session.port.silentLogin(OPEN, ANY_TIME);
     const contents = lastWindow().webContents;
     step(contents, `${lpis}/lpis`, 302, 7001);
     step(contents, bach, 302, 7002);
@@ -883,7 +884,7 @@ describe("LB-ERK3-INT-N1 (GP23 G1/G2)", () => {
 
   test("G2: vorzeitiges Schließen des versteckten Fensters → sofort beendet, Bestätigung und Fensterzustand leer", async () => {
     const session = await setup();
-    const pending = session.port.silentLogin();
+    const pending = session.port.silentLogin(OPEN, ANY_TIME);
     const window = lastWindow();
     const contents = window.webContents;
     step(contents, bach);
@@ -909,7 +910,7 @@ describe("LB-ERK4-INT: LPIS-Weiterleitung nach der Rückleitung (OR-ERK4 §1) in
   const other = root.replace(/\/[^/]+\/$/, "/OTHER/");
   async function hidden() {
     const session = await setup();
-    const pending = session.port.silentLogin();
+    const pending = session.port.silentLogin(OPEN, ANY_TIME);
     const contents = lastWindow().webContents;
     step(contents, `${lpis}/lpis`);
     step(contents, bach);

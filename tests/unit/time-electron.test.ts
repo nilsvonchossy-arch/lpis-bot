@@ -4,6 +4,7 @@ import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import { createElectronTimeTransport, type ElectronClockHttp } from "../../src/adapters/time-electron.js";
 import { clockProbeFor, type ClockProbe } from "../../src/core/clock/clock-probe.js";
 import { clockConfig } from "../../src/core/config.js";
+import { OPEN_LIMIT } from "../gemeinsam/frist.js";
 
 const timeouts = { httpTimeoutMs: 200, ntpTimeoutMs: 300 };
 const course = "http://127.0.0.1:8123/kdcs/i/test/DLVO?SPP=1";
@@ -79,7 +80,7 @@ describe("HTTP-Date", () => {
   test("HEAD gegen den Kurs-Ursprung über die Kurs-Session, t0 vor end und t1 bei den Headern", async () => {
     const h = harness();
     h.fromPartition.mockImplementation(() => { h.advance(4); return h.courseSession; });
-    const sample = h.transport.measureHttpDate(clockProbeFor(course));
+    const sample = h.transport.measureHttpDate(clockProbeFor(course), OPEN_LIMIT);
     h.advance(0.125);
     const response = new FakeResponse(200, { date: [date] });
     h.head.emit("response", response);
@@ -96,7 +97,7 @@ describe("HTTP-Date", () => {
 
   test("nutzt Date der ursprünglichen Weiterleitung ohne Request zum Ziel", async () => {
     const h = harness();
-    const sample = h.transport.measureHttpDate(clockProbeFor(course));
+    const sample = h.transport.measureHttpDate(clockProbeFor(course), OPEN_LIMIT);
     h.advance(0.25);
     h.head.emit("redirect", 302, "HEAD", "https://login.example.invalid/", { date: [date] });
     h.head.emit("close");
@@ -112,21 +113,21 @@ describe("HTTP-Date", () => {
     [503, { date }],
   ])("verwirft unbrauchbare Date-Antworten (Status %i)", async (status, headers) => {
     const h = harness();
-    const sample = h.transport.measureHttpDate(clockProbeFor(course));
+    const sample = h.transport.measureHttpDate(clockProbeFor(course), OPEN_LIMIT);
     h.head.emit("response", new FakeResponse(status, headers));
     expect(await sample).toMatchObject({ ok: false, error: { code: "unavailable" } });
   });
 
   test("ungültiger Messursprung startet keine Anfrage", async () => {
     const h = harness();
-    const sample = await h.transport.measureHttpDate({ origin: "http://127.0.0.1/extra", method: "HEAD", path: "/" });
+    const sample = await h.transport.measureHttpDate({ origin: "http://127.0.0.1/extra", method: "HEAD", path: "/" }, OPEN_LIMIT);
     expect(sample).toMatchObject({ ok: false, error: { code: "invalid-state" } });
     expect(h.request).not.toHaveBeenCalled();
   });
 
   test("verwirft eine Date-Stichprobe, wenn der Header-Zeitpunkt vor dem Versand liegt", async () => {
     const h = harness();
-    const sample = h.transport.measureHttpDate(clockProbeFor(course));
+    const sample = h.transport.measureHttpDate(clockProbeFor(course), OPEN_LIMIT);
     h.advance(-0.125);
     h.head.emit("response", new FakeResponse(200, { date }));
 
@@ -140,7 +141,7 @@ describe("HTTP-Date", () => {
       const h = harness();
       h.head.end.mockImplementation(() => { h.head.emit("response", new FakeResponse(200, { date })); });
       // Simuliert eine ungültige Laufzeiteingabe jenseits der ClockProbe-Typgrenze.
-      const sample = await h.transport.measureHttpDate(invalid as ClockProbe);
+      const sample = await h.transport.measureHttpDate(invalid as ClockProbe, OPEN_LIMIT);
       expect(sample, `${invalid.method} ${invalid.path}`).toEqual({
         ok: false, error: { code: "invalid-state", details: "http-date-probe" },
       });
@@ -151,7 +152,7 @@ describe("HTTP-Date", () => {
   test("bricht einen Timeout ab und beobachtet späte Fehler", async () => {
     vi.useFakeTimers();
     const h = harness();
-    const sample = h.transport.measureHttpDate(clockProbeFor(course));
+    const sample = h.transport.measureHttpDate(clockProbeFor(course), OPEN_LIMIT);
     await vi.advanceTimersByTimeAsync(timeouts.httpTimeoutMs);
     h.head.emit("error", new Error("nach Abbruch"));
 
@@ -161,12 +162,12 @@ describe("HTTP-Date", () => {
 
   test("Netzfehler und Proxy-Authentifizierung liefern Fehler ohne Zugangsdaten", async () => {
     const first = harness();
-    const failed = first.transport.measureHttpDate(clockProbeFor(course));
+    const failed = first.transport.measureHttpDate(clockProbeFor(course), OPEN_LIMIT);
     first.head.emit("error", new Error("Verbindung fehlgeschlagen"));
     expect(await failed).toMatchObject({ ok: false, error: { code: "io" } });
 
     const second = harness();
-    const requiresLogin = second.transport.measureHttpDate(clockProbeFor(course));
+    const requiresLogin = second.transport.measureHttpDate(clockProbeFor(course), OPEN_LIMIT);
     const cancel = vi.fn();
     second.head.emit("login", {}, cancel);
     expect(await requiresLogin).toMatchObject({ ok: false, error: { code: "io" } });
@@ -177,7 +178,7 @@ describe("HTTP-Date", () => {
 describe("SNTP", () => {
   test("verbindet UDP zu Port 123 und misst zwischen Absenden und Datagramm-Empfang", async () => {
     const h = harness();
-    const sample = h.transport.measureNtp("127.0.0.1");
+    const sample = h.transport.measureNtp("127.0.0.1", OPEN_LIMIT);
     expect(h.openSocket).toHaveBeenCalledExactlyOnceWith("udp4");
     expect(h.socket.connect).toHaveBeenCalledExactlyOnceWith(123, "127.0.0.1", expect.any(Function));
     h.advance(3);
@@ -195,7 +196,7 @@ describe("SNTP", () => {
     [{ kiss: true }, "kiss-o-death"],
   ] as const)("weist eine unbrauchbare SNTP-Antwort ab (%s)", async (response, details) => {
     const h = harness();
-    const sample = h.transport.measureNtp("::1");
+    const sample = h.transport.measureNtp("::1", OPEN_LIMIT);
     expect(h.openSocket).toHaveBeenCalledExactlyOnceWith("udp6");
     h.socket.ready();
     h.advance(1);
@@ -207,7 +208,7 @@ describe("SNTP", () => {
   test("UDP-Timeout umfasst auch DNS bzw. connect und verhindert einen späten Versand", async () => {
     vi.useFakeTimers();
     const h = harness();
-    const sample = h.transport.measureNtp("127.0.0.1");
+    const sample = h.transport.measureNtp("127.0.0.1", OPEN_LIMIT);
     await vi.advanceTimersByTimeAsync(timeouts.ntpTimeoutMs);
     h.socket.ready();
     h.socket.emit("error", new Error("nach Timeout"));
@@ -220,7 +221,7 @@ describe("SNTP", () => {
   test("gesendete SNTP-Anfrage ohne Antwort endet mit Timeout und schließt den Socket", async () => {
     vi.useFakeTimers();
     const h = harness();
-    const sample = h.transport.measureNtp("127.0.0.1");
+    const sample = h.transport.measureNtp("127.0.0.1", OPEN_LIMIT);
     h.socket.ready();
     expect(h.socket.send).toHaveBeenCalledTimes(1);
 
@@ -232,7 +233,7 @@ describe("SNTP", () => {
 
   test("UDP-Sendefehler liefert io und schließt genau einmal", async () => {
     const h = harness();
-    const sample = h.transport.measureNtp("127.0.0.1");
+    const sample = h.transport.measureNtp("127.0.0.1", OPEN_LIMIT);
     h.socket.ready();
     h.socket.send.mock.lastCall?.[1](new Error("Sendung fehlgeschlagen"));
     expect(await sample).toEqual({ ok: false, error: { code: "io", details: "ntp-socket" } });

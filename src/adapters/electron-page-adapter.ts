@@ -8,7 +8,7 @@ import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
 import { unclearStart } from "../core/engine/request-gate.js";
 import { describeError } from "../core/engine/describe-error.js";
 import { safeLogger } from "../core/engine/safe-logger.js";
-import type { Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
+import type { ClickTiming, Logger, NavigationAdmission, OperationLimit, PageAdapter, PortError, Result } from "../core/ports.js";
 import type { SubmitPermitter } from "../shared/submit-permit.js";
 import {
   CdpTab, classifyLoadAbort, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers,
@@ -176,6 +176,8 @@ export class ElectronPageAdapter implements PageAdapter {
   private tab: CdpTab | null = null;
   private dialogWatch: (() => void) | null = null;
   private poisoned = false;
+  /** PR-32 A-G4: frisch ersetzter Tab ohne eigenes Dokument; erst ein eigenes Laden setzt das zurück. */
+  private blank = false;
   private replacements = 0;
   /** Zuletzt beendeter Vorgang (nur für Tests). */
   lastOperation: Operation | null = null;
@@ -197,7 +199,7 @@ export class ElectronPageAdapter implements PageAdapter {
     return { poisoned: this.poisoned, replacements: this.replacements };
   }
 
-  loadAndScan(url: string, admit: NavigationAdmission): Promise<Result<PageSnapshot>> {
+  loadAndScan(url: string, admit: NavigationAdmission, limit?: OperationLimit): Promise<Result<PageSnapshot>> {
     return this.exclusive("load", async (op) => {
       let tab: CdpTab;
       try {
@@ -220,6 +222,7 @@ export class ElectronPageAdapter implements PageAdapter {
         admitted.value.start();
         this.base = sessionBaseOf(url);
         this.ownNavigations += 1;
+        this.blank = false;
         return true;
       });
       if (outcome.kind === "refused") {
@@ -229,22 +232,26 @@ export class ElectronPageAdapter implements PageAdapter {
         return { ok: false, error: { code: "io", details: outcome.details } };
       }
       return this.read(op, tab, outcome.document);
-    });
+    }, limit);
   }
 
-  scan(): Promise<Result<PageSnapshot>> {
+  scan(limit?: OperationLimit): Promise<Result<PageSnapshot>> {
     return this.exclusive("scan", async (op) => {
       const tab = await this.ready(op);
+      // PR-32 A-G4 (wie Playwright-Adapter): frisch ersetzter Tab ohne eigenes Dokument → kein Dokument, nie LOGGED_OUT.
+      if (this.blank) {
+        return { ok: false, error: { code: "invalid-state", details: "no-document" } };
+      }
       const document = tab.activeDocument;
       if (document === null) {
         return { ok: false, error: { code: "io", details: "navigation-in-progress" } };
       }
       op.phase = "loaded";
       return this.read(op, tab, document);
-    });
+    }, limit);
   }
 
-  clickAndWait(target: ClickTarget, admit: NavigationAdmission): Promise<Result<PageSnapshot>> {
+  clickAndWait(target: ClickTarget, admit: NavigationAdmission, limit?: OperationLimit, timing?: ClickTiming): Promise<Result<PageSnapshot>> {
     return this.exclusive("click", async (op) => {
       const allowed = checkClick(this.current, this.lastClicked, target);
       if (!allowed.ok) {
@@ -271,7 +278,10 @@ export class ElectronPageAdapter implements PageAdapter {
           }
         }
       };
-      const script = courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode);
+      // F4 (LB-40c-A-N8): Der Renderer prüft direkt vor dem DOM-Klick gegen `notAfterMs`; zusätzlich begrenzt der
+      // SubmitPermitter den POST mit `untilMonoMs` auf die Feuerfrist (D-198).
+      const script = (notAfterMs?: number) =>
+        courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode, notAfterMs);
       const clicked = await tab.click<ClickOutcome>(op, document, script, () => {
         const admitted = admit();
         if (!admitted.ok) {
@@ -282,7 +292,7 @@ export class ElectronPageAdapter implements PageAdapter {
         // unmittelbar vor dem Klickskript. Abgelehnt oder Fehler → kein Klick, nichts gebucht, laut.
         let permit: Result<void>;
         try {
-          permit = this.submit.permitter.permitSubmit(this.contents.id, this.submit.untilMonoMs());
+          permit = this.submit.permitter.permitSubmit(this.contents.id, this.permitUntil(timing));
         } catch (error) {
           permit = { ok: false, error: { code: "io", details: describeError(error) } };
         }
@@ -295,7 +305,7 @@ export class ElectronPageAdapter implements PageAdapter {
         booking.start = admitted.value.start;
         this.lastClicked = target.snapshotId;
         return true;
-      }).catch((error: unknown) => {
+      }, timing).catch((error: unknown) => {
         // Klickskript gesendet, danach jeder Abbruch: Ausgang unklar, Klick gebucht (D-122, B10).
         booking.start?.();
         throw error;
@@ -309,7 +319,7 @@ export class ElectronPageAdapter implements PageAdapter {
       if (clicked.kind === "refused") {
         return { ok: false, error: booking.refusal ?? { code: "invalid-state", details: "refused" } };
       }
-      const { outcome, diff } = clicked.value;
+      const { outcome, diff, clickedAtMs } = clicked.value;
       if (diff.length > 0) {
         this.logger?.log("adapter.click-facts-diff", { lv: target.lv, outcome, changed: diff.join(",") });
       }
@@ -326,14 +336,32 @@ export class ElectronPageAdapter implements PageAdapter {
           "changed": "button-changed",
           "refused": "click-refused-in-page",
           "synthetic-signature": "synthetic-signature",
+          "late-start": "late-start",
         }[outcome];
         return { ok: false, error: { code: "invalid-state", details } };
       }
       booking.start?.();
       this.ownNavigations += 1;
+      if (timing) {
+        if (clickedAtMs === undefined || !Number.isFinite(clickedAtMs) || !clicked.engineTime) {
+          throw new Error("Klick bestätigt ohne monotone Startzeit");
+        }
+        const outcomeLimit = timing.clicked(clicked.engineTime(clickedAtMs));
+        op.setBudget(Math.min(this.budgetMs, outcomeLimit.budgetMs));
+      }
       const next = await tab.nextDocument(op, document);
       return this.read(op, tab, next);
-    });
+    }, limit);
+  }
+
+  /**
+   * D-198: Erlaubnis höchstens bis zur Feuerfrist (Engine-Uhr in ms). Der Host liefert die Feuerfrist der Bindung; mit
+   * Klick-Zeitvertrag des Gates gilt zusätzlich dessen `startBy` – die Frist wird nur verkürzt, nie verlängert.
+   */
+  private permitUntil(timing?: ClickTiming): number {
+    const host = this.submit.untilMonoMs();
+    const gate = timing !== undefined && Number.isFinite(timing.startBy.at) ? timing.startBy.at * 1000 : Number.POSITIVE_INFINITY;
+    return Math.min(host, gate);
   }
 
   /** Navigationen, die der Browser selbst ausgelöst hat (meta refresh, Seiten-JS), seit dem letzten Aufruf. */
@@ -375,6 +403,7 @@ export class ElectronPageAdapter implements PageAdapter {
       this.watchContents(fresh);
       this.didCrash = false;
       this.poisoned = false;
+      this.blank = true;
       this.replacements += 1;
       this.current = null;
       this.currentToken = null;
@@ -456,7 +485,7 @@ export class ElectronPageAdapter implements PageAdapter {
     return { ok: true, value: snapshot };
   }
 
-  private async exclusive(kind: CallKind, run: (op: Operation) => Promise<Result<PageSnapshot>>): Promise<Result<PageSnapshot>> {
+  private async exclusive(kind: CallKind, run: (op: Operation) => Promise<Result<PageSnapshot>>, limit?: OperationLimit): Promise<Result<PageSnapshot>> {
     if (this.busy) {
       return { ok: false, error: { code: "busy" } };
     }
@@ -465,7 +494,9 @@ export class ElectronPageAdapter implements PageAdapter {
       if (this.didCrash) {
         return this.crashed();
       }
-      const op = new Operation(this.budgetMs, this.options.timers);
+      // OR-FS §3.2, OR-GP18 §2.2: Aufrufer-Frist verkürzt das Budget, nie verlängert (über den Port Pflicht).
+      const budget = limit !== undefined ? Math.min(this.budgetMs, Math.max(0, limit.budgetMs)) : this.budgetMs;
+      const op = new Operation(budget, this.options.timers);
       this.lastOperation = op;
       return await op.run(async () => {
         try {

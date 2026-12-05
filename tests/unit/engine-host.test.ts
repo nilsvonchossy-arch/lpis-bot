@@ -7,6 +7,7 @@ import type { AppEvent } from "../../src/shared/app-bridge.js";
 import { validateEvent } from "../../src/shared/ipc-contract.js";
 import type { JobsFile, StoredJob } from "../../src/main/store-app.js";
 import { FakeClock } from "../gemeinsam/fake-clock.js";
+import { ANY_TIME, OPEN } from "../gemeinsam/frist.js";
 
 /**
  * UI-3-H4: Engine-Host mit Fakes (Electron nur in CI, P-008). Der JobRunner ist eine Attrappe: Sie hält jeden Lauf offen,
@@ -262,7 +263,7 @@ describe("Engine-Ereignisse", () => {
 
   test("Session-Wechsel wird gemeldet, ohne Session-Pfad", async () => {
     const { host, events } = setup();
-    await expect(host.session.ensure("job-x")).resolves.toMatchObject({ ok: true });
+    await expect(host.session.ensure("job-x", OPEN, ANY_TIME)).resolves.toMatchObject({ ok: true });
     await tick();
     const sessions = events.filter((event) => event.type === "session.changed");
     expect(sessions.at(-1)).toMatchObject({ session: { phase: "LOGGED_IN" } });
