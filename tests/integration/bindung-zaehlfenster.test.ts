@@ -292,7 +292,7 @@ describe("LB-51 Z4 (F3): Session-Epoche", () => {
         expiredAt = env.clock.time;
         // LB-34-AUDIT-N6 (OR-SESSION-C §2): Ein Verlust nur aus dem Zustand ist kein Beleg; ein anderer Auftrag sieht die
         // Logout-Seite und erholt sich mit Beleg der aktuellen Epoche.
-        void env.session.ensure("job-x", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: env.session.epoch, evidence: "logout-document" } });
+        void userRelogin(env.session, "job-x");
       }
     });
     const report = await runJob(specOf("job-a", "9001"), {
@@ -592,8 +592,8 @@ describe("LB-51-N1 Testnachtrag PR-23 (H1, H2, H4)", () => {
       const result = await ensure(job, OPEN, ANY_TIME);
       if (!raced && result.ok) {
         raced = true;
-        // LB-34-AUDIT-N5 (D-260): Erholung des anderen Auftrags mit Logout-Beleg der aktuellen Epoche.
-        expect((await ensure("job-x", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: env.session.epoch, evidence: "logout-document" } })).ok).toBe(true);
+        // D-272: Im fremden Schutzfenster startet ein Beleg keinen Login; der Wechsel kommt vom sichtbaren Login (Nutzeraktion).
+        expect((await (env.session.reportExpired(env.session.epoch), ensure("job-x", OPEN, ANY_TIME, { reason: "user-visible" }))).ok).toBe(true);
       }
       return result;
     };
@@ -639,8 +639,8 @@ describe("LB-51-N1 Testnachtrag PR-23 (H1, H2, H4)", () => {
       clickAndWait: async (_target, admit) => {
         if (!renewed) {
           renewed = true;
-          // LB-34-AUDIT-N5 (D-260): Erholung des anderen Auftrags mit Logout-Beleg der aktuellen Epoche.
-          expect((await env.session.ensure("job-x", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: env.session.epoch, evidence: "logout-document" } })).ok).toBe(true);
+          // D-272: Im fremden Schutzfenster startet ein Beleg keinen Login; der Wechsel kommt vom sichtbaren Login (Nutzeraktion).
+          expect((await userRelogin(env.session, "job-x")).ok).toBe(true);
         }
         return viaAdmission(admit, () => {
           clicks.push({ at: env.clock.time, url: current });
@@ -740,3 +740,9 @@ describe("LB-51 Z13: Eigenschaftstest über zufällige Reihenfolgen (fester Seed
     expect(leftCovered).toBeGreaterThan(0);
   }, 120_000);
 });
+
+/** D-272: Session-Wechsel während eines fremden Schutzfensters nur über den sichtbaren Login (Nutzeraktion, Grund `user-visible`). */
+function userRelogin(session: SessionManager, job: string): Promise<Result<string>> {
+  session.reportExpired(session.epoch);
+  return session.ensure(job, OPEN, ANY_TIME, { reason: "user-visible" });
+}

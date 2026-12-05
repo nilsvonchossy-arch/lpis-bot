@@ -2,6 +2,7 @@ import { safeLogger } from "./safe-logger.js";
 import { describeError } from "./describe-error.js";
 import { engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
+import { sessionSuspect } from "../lpis/session-evidence.js";
 import { deadlineAt, earlier, operationLimit, type ClickTiming, type Clock, type Deadline, type Logger, type NavigationAdmission, type OperationLimit, type PageAdapter, type PortError, type Result } from "../ports.js";
 import type { OpeningBinding } from "./opening-binding.js";
 import { overlaps, type OpeningKey, type SessionBrake, type StartSpan } from "./session-brake.js";
@@ -87,6 +88,11 @@ export interface GateOptions {
    * Beobachtung aber mit der Epoche der Anfrage weitergereicht (Aufzeichnen ist an keine Frist gebunden).
    */
   readonly onLateLogout?: (page: PageSnapshot, requestEpoch: number) => void;
+  /**
+   * D-272: Darf ein Logout-Dokument als Beleg dienen? Nein, solange ein fremdes Schutzfenster aktiv oder angekündigt
+   * ist: dann liefert das Gate statt `LOGGED_OUT` `session-suspect` (Erholung nur über die Lease, Folgezähler D-113).
+   */
+  readonly evidenceUsable?: () => boolean;
 }
 
 /** Ausgang einer Zulassung (OR-N3 §1.6). */
@@ -651,9 +657,24 @@ export class RequestGate {
     }
     this.active = true;
     try {
-      return await run();
+      return this.withoutBlockedEvidence(await run());
     } finally {
       this.active = false;
     }
+  }
+
+  /** D-272: eine Stelle für alle Ergebnisse (Load, Warteseite, Klickantwort, Nachlesen). */
+  private withoutBlockedEvidence(result: Result<PageSnapshot>): Result<PageSnapshot> {
+    if (!result.ok || result.value.kind !== "LOGGED_OUT" || this.options.evidenceUsable === undefined) return result;
+    let usable = true;
+    try {
+      usable = this.options.evidenceUsable();
+    } catch (error) {
+      usable = false;
+      this.logger?.log("gate.evidence-check-failed", { error: describeError(error) });
+    }
+    if (usable) return result;
+    this.logger?.log("gate.evidence-deferred", { evidence: result.value.evidence });
+    return { ok: true, value: sessionSuspect };
   }
 }

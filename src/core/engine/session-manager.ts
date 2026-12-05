@@ -182,6 +182,14 @@ export class SessionManager {
     }
   }
 
+  /**
+   * D-272 (D-271 Folgeregel): Ein fremdes Schutzfenster ist aktiv oder angekündigt. Dann gibt es keinen Ausnahme-Login
+   * aus `logout-observed`; ein Beleg zählt wie `session-suspect` (Erholung nur planmäßig über die Lease).
+   */
+  foreignProtection(jobId: string): boolean {
+    return this.foreignBoundary(jobId) < Number.POSITIVE_INFINITY;
+  }
+
   /** Früheste angekündigte bzw. aktive Schutzgrenze **anderer** Aufträge (eine Sperre ohne Besitzer gilt als fremd). */
   private foreignBoundary(owner: string): number {
     const foreign = [...this.renewalBarriers.values()].filter((barrier) => barrier.owner === undefined || barrier.owner !== owner);
@@ -375,10 +383,11 @@ export class SessionManager {
    * Abbruch des Vorgangs). Gilt nur für die aktuelle Epoche einer bestehenden Session; der Login folgt über `ensure` mit
    * demselben Beleg (Regeln von Lease und Ausnahme unverändert). `true`, wenn der Beleg angenommen wurde.
    */
-  reportEvidence(evidence: LogoutEvidence): boolean {
-    const accepted = this.state.phase === "LOGGED_IN" && evidence.epoch === this.epochCount;
-    this.logger?.log("session.evidence-reported", { epoch: evidence.epoch, evidence: evidence.evidence, accepted });
-    this.acceptEvidence(evidence);
+  reportEvidence(evidence: LogoutEvidence, jobId: string): boolean {
+    const blocked = this.foreignProtection(jobId);
+    const accepted = !blocked && this.state.phase === "LOGGED_IN" && evidence.epoch === this.epochCount;
+    this.logger?.log("session.evidence-reported", { epoch: evidence.epoch, evidence: evidence.evidence, accepted, blocked });
+    if (accepted) this.acceptEvidence(evidence);
     return accepted;
   }
 
@@ -396,6 +405,12 @@ export class SessionManager {
     if (expired(notAfter, clock.now())) {
       this.logger?.log("session.entry-refused", { job: jobId, deadline: notAfter.at, reason: notAfter.reason, over: clock.now() - notAfter.at });
       return Promise.resolve(tooLate());
+    }
+    if (request?.reason === "logout-observed" && this.foreignProtection(jobId)) {
+      // D-272: kein Ausnahme-Login bei fremdem Schutzfenster; der Beleg entwertet nichts und gilt als planmäßiger Grund
+      // (Lease: Start nur, wenn sie vor dem fremden Fenster endet).
+      this.logger?.log("session.evidence-deferred", { job: jobId, epoch: request.evidence.epoch });
+      request = { reason: "planned" };
     }
     if (request?.reason === "logout-observed") {
       this.acceptEvidence(request.evidence);

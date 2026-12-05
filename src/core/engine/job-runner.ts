@@ -330,9 +330,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     session,
     // OR-SESSION-E (R2-Rest): Beleg nach Fristablauf wird aufgezeichnet (synchron, fristunabhängig); der Login folgt mit
     // demselben Beleg beim nächsten Session-Einstieg dieses Auftrags.
+    evidenceUsable: () => !session.foreignProtection(spec.id),
     onLateLogout: (page, requestEpoch) => {
       const evidence = logoutEvidence(page, requestEpoch);
-      if (evidence !== null && session.reportEvidence(evidence)) {
+      if (evidence !== null && session.reportEvidence(evidence, spec.id)) {
         lateEvidence = evidence;
       }
     },

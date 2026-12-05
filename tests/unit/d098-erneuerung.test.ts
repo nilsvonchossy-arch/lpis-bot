@@ -631,9 +631,12 @@ describe("LB-34-AUDIT-N6 (OR-SESSION-C §4): unerwartete Seite im Ablauf", () =>
       start: T - 920, opensFor: () => T, openFrom: () => T + 20,
       login: (index, now) => (index === 2 ? { ok: false, error: { code: "io" } } : loggedIn(now, index)),
     });
-    void env.clock.sleepUntil(T + 2).then(() => env.session.ensure("job-x", deadlineAt(T + 100, "caller"), env.clock, {
-      reason: "logout-observed", evidence: { epoch: env.session.epoch, evidence: "logout-document" },
-    }));
+    // D-272: Im Schutzfenster von A startet der Beleg eines anderen Auftrags keinen Login mehr; der Verlust mit
+    // scheiterndem Login kommt deshalb vom sichtbaren Login (Nutzeraktion). Geprüft wird weiter nur A's Verhalten.
+    void env.clock.sleepUntil(T + 2).then(() => {
+      env.session.reportExpired(env.session.epoch);
+      return env.session.ensure("job-x", deadlineAt(T + 100, "caller"), env.clock, { reason: "user-visible" });
+    });
     await drive(env.clock, env.run(specA, T));
     const starts = env.events.filter((entry) => entry.event === "session.login-start").map((entry) => entry.data?.job ?? null);
     expect(starts).toHaveLength(2);

@@ -1699,3 +1699,91 @@ describe("OR-SESSION-E: session-suspect → planmäßige Erneuerung über die Le
     expect(report.state.phase).toBe("REGISTERED");
   });
 });
+
+describe("D-272 (D-271 Folgeregel): kein Ausnahme-Login bei fremdem Schutzfenster", () => {
+  const registered = () => ({ ok: true as const, value: groups(99, "unregister", true, opensAt, "Testanmeldung erfolgreich.") });
+
+  test("F1 (GP47): Klickantwort ist eine Abmeldeseite (z. B. Formularnavigation konkurriert mit dem Klick), fremdes Fenster aktiv → kein Login, session-suspect", async () => {
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: () => ({ ok: true, value: { kind: "LOGGED_OUT", evidence: "logout-document" } }),
+    });
+    env.session.enterProtection("job-a", 0);
+    const report = await run(env);
+    expect(env.logins()).toBe(1);
+    expect(env.events).toContain("gate.evidence-deferred");
+    expect(env.events).not.toContain("session.expired");
+    expect(env.session.current.phase).toBe("LOGGED_IN");
+    expect(report.state.phase).not.toBe("REGISTERED");
+  });
+
+  test("Keepalive sieht eine Abmeldeseite, B's Fenster ist nur angekündigt (fern) → kein Ausnahme-Login, planmäßige Erneuerung über die Lease, REGISTERED", async () => {
+    let seen = false;
+    const env = setup({
+      load: (index, _url, now) => {
+        if (!seen && index >= 1 && now < opensAt - timeline.finalSyncBefore - 60) {
+          seen = true;
+          return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
+        }
+        return { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) };
+      },
+      click: registered,
+    });
+    env.session.protectRenewalFrom(opensAt + 3600, "job-b");
+    const report = await run(env);
+    expect(seen).toBe(true);
+    expect(env.events).toContain("gate.evidence-deferred");
+    expect(env.events).toContain("session.scheduled-renewal");
+    expect(env.logins()).toBe(2);
+    expect(report.state.phase).toBe("REGISTERED");
+  });
+
+  test("ohne fremdes Fenster bleibt der Beleg ein Beleg (Einzelauftrag, AC-11 wie N11)", async () => {
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: index === 1 ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: registered,
+    });
+    const report = await run(env);
+    expect(env.events).not.toContain("gate.evidence-deferred");
+    expect(env.events).not.toContain("session.evidence-deferred");
+    expect(env.logins()).toBe(2);
+    expect(report.state.phase).toBe("REGISTERED");
+  });
+
+  test("Eigenschaft: zufällige Abläufe (Load, Klick, Abbruch, Selbstnavigation) – kein Login-Start und keine Lease im aktiven fremden Schutzfenster", async () => {
+    let seed = 272;
+    const random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+    const pick = <T,>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+    const violations: string[] = [];
+    let loginsWithoutWindow = 0;
+    for (let round = 0; round < 40; round++) {
+      const window = pick(["active", "announced", "none", "late"] as const);
+      const answers: Result<PageSnapshot>[] = [
+        { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } },
+        { ok: true, value: { kind: "LOGGED_OUT", evidence: "logout-document" } },
+        { ok: true, value: { kind: "UNEXPECTED_PAGE", pageClass: "session-suspect" } },
+        { ok: false, error: { code: "io", details: "Page.navigate: net::ERR_ABORTED" } },
+      ];
+      // Beginn des fremden Fensters (aktiv ab 0, angekündigt kurz vor bzw. lange nach der Öffnung, oder keines).
+      const windowAt = window === "active" ? 0 : window === "announced" ? opensAt - timeline.finalSyncBefore - 10 : window === "late" ? opensAt + 600 : Number.POSITIVE_INFINITY;
+      let env: ReturnType<typeof setup> | null = null;
+      env = setup({
+        load: (index, _url, now) => (index > 0 && random() < 0.3 ? pick(answers) : { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
+        click: () => (random() < 0.5 ? pick(answers) : registered()),
+        login: (index) => {
+          const current = env!;
+          // Login-Start nach dem Erst-Login: weder im fremden Fenster noch mit einer Lease, die in es hineinreicht.
+          if (index > 1 && current.clock.now() + engineConfig.loginMaxDuration > windowAt) violations.push(`Runde ${round} (${window}): Login ${index} bei t=${current.clock.now()}`);
+          if (index > 1 && window === "none") loginsWithoutWindow += 1;
+          return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: current.clock.now() } };
+        },
+      });
+      if (window === "active") env.session.enterProtection("job-a", 0);
+      if (window === "announced" || window === "late") env.session.protectRenewalFrom(windowAt, "job-a");
+      await run(env);
+    }
+    expect(violations).toEqual([]);
+    // Der Generator erreicht den Login überhaupt (ohne fremdes Fenster startet die Erholung).
+    expect(loginsWithoutWindow).toBeGreaterThan(0);
+  });
+});

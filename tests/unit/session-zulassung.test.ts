@@ -133,14 +133,23 @@ describe("LB-34-AUDIT-N3 (OR-SESSION §4): Lease, Grund, transaktionale Erneueru
     expect(manager.epoch).toBe(epoch);
   });
 
-  test("S5: Logout-Seite der aktuellen Epoche in A's FIRING → Login sofort (AC-11), trotz fremder Fenster", async () => {
-    const { manager, clock, control } = await loggedInManager();
-    // A ist im Schutzfenster (aktiv seit jetzt), B's Fenster beginnt in 5 s (beide über die Ankündigung, die es schon
-    // vor N3 gab: S5 ist der unveränderte AC-11-Weg).
+  test("S5 (D-272): Logout-Seite der aktuellen Epoche in A's FIRING, B's Fenster angekündigt → kein Login, nichts entwertet; ohne fremdes Fenster Login sofort (AC-11)", async () => {
+    const { manager, clock, control, events } = await loggedInManager();
+    // A ist im Schutzfenster (aktiv seit jetzt), B's Fenster beginnt in 5 s: fremdes Fenster angekündigt.
     manager.protectRenewalFrom(clock.now(), "job-a");
-    manager.protectRenewalFrom(clock.now() + 5, "job-b");
+    const releaseB = manager.protectRenewalFrom(clock.now() + 5, "job-b");
     const epoch = manager.epoch;
-    manager.reportExpired(epoch);
+    expect(manager.foreignProtection("job-a")).toBe(true);
+    expect(await manager.ensure("job-a", far(1200), clock, evidence(epoch))).toEqual({ ok: true, value: base(1) });
+    expect(manager.reportEvidence({ epoch, evidence: "logout-document" }, "job-a")).toBe(false);
+    await flush();
+    expect(control.calls).toHaveLength(1);
+    expect(manager.epoch).toBe(epoch);
+    expect(manager.current).toMatchObject({ phase: "LOGGED_IN", baseUrl: base(1) });
+    expect(events.map((entry) => entry.event)).toContain("session.evidence-deferred");
+    // B ist fertig: nur noch A's eigenes Fenster, das zählt nicht als fremd → unveränderter AC-11-Weg.
+    releaseB();
+    expect(manager.foreignProtection("job-a")).toBe(false);
     const recovering = manager.ensure("job-a", far(1200), clock, evidence(epoch));
     await flush();
     expect(control.calls).toHaveLength(2);
@@ -149,7 +158,7 @@ describe("LB-34-AUDIT-N3 (OR-SESSION §4): Lease, Grund, transaktionale Erneueru
     expect(await recovering).toEqual({ ok: true, value: base(2) });
   });
 
-  test("S6: Logout-Beleg einer alten Epoche → planmäßig, im Schutzfenster verschoben; der Beleg der aktuellen Epoche dagegen startet sofort", async () => {
+  test("S6: Logout-Beleg einer alten Epoche → planmäßig, im Schutzfenster verschoben; der Beleg der aktuellen Epoche startet nur für den Fensterinhaber sofort (D-272)", async () => {
     const { manager, clock, control, events } = await loggedInManager();
     // Epoche 1 abgemeldet und erneuert (s2), dann Epoche 3 abgemeldet, Erholung scheitert: LOGGED_OUT mit Beleg 3.
     // Ablauf wie im Runner vor N3 (Meldung, dann Einstieg), damit die Gegenprobe denselben Weg geht.
@@ -171,7 +180,12 @@ describe("LB-34-AUDIT-N3 (OR-SESSION §4): Lease, Grund, transaktionale Erneueru
     expect(control.calls).toHaveLength(3);
     expect(manager.loggedOutCause).toBe("logout-observed");
     expect(events.filter((entry) => entry.event === "session.scheduled-renewal-deferred").map((entry) => entry.data?.kind)).toEqual(["login"]);
-    const recovering = manager.ensure("job-c", far(1200), clock, evidence(current));
+    // D-272: auch der Beleg der aktuellen Epoche startet für einen anderen Auftrag im fremden Fenster keinen Login.
+    expect(await settled(manager.ensure("job-c", far(1200), clock, evidence(current)))).toEqual({ ok: false, error: { code: "unavailable", details: "login-deferred" } });
+    await flush();
+    expect(control.calls).toHaveLength(3);
+    // A (Inhaber des einzigen Fensters) erholt sich sofort mit dem Beleg (AC-11).
+    const recovering = manager.ensure("job-a", far(1200), clock, evidence(current));
     await flush();
     expect(control.calls).toHaveLength(4);
     control.calls[3]!.finish(ok(3, clock.now()));
