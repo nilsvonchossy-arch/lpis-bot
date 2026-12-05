@@ -623,11 +623,12 @@ test("T4/T6 Ende zu Ende: Landung auf dem Session-Pfad mit OIDC-Query (200, ohne
   expect(read[0]).toBe(root);
   expect(read.every((url) => !url.includes("MARKER"))).toBe(true);
   expect(states[0].result).toBeUndefined();
-  expect(exported.schemaVersion).toBe(4);
+  expect(exported.schemaVersion).toBe(5); // LB-ERK3: Schema v5
   expect(exported.login.outcome).toBe("session");
   expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
   expect(exported.blocked).toEqual([
-    { hostClass: "other", resource: "xhr", method: "POST", lpisPath: "n-a", query: "n-a", otherKind: "ms-family", count: 1 },
+    // LB-ERK3 (v5): Quelle filter, Vorschritt microsoft-login.
+    { hostClass: "other", resource: "xhr", method: "POST", source: "filter", lpisPath: "n-a", kdcsShape: "n-a", query: "n-a", otherKind: "ms-family", after: "microsoft-login", count: 1 },
   ]);
   expect(exported.login.trail.at(-1)).toEqual({ hostClass: "lpis", allowed: true });
   // Nebenanfrage gesperrt → still und weiter (kein Hinweis).
@@ -662,7 +663,8 @@ test("T3: OIDC-Fehlerantwort wird geladen, schließt aber nicht als Session", as
   expect(prevented).toEqual([]);
   expect(read).toEqual([]);
   expect(states[0].result).toBe("login-closed");
-  expect(exported.login.outcome).toBe("closed-by-user");
+  // LB-ERK3 E10 (OR-ERK3 §2 Bedingung 9): eine geladene Fehlerantwort endet laut als oidc-error statt closed-by-user.
+  expect(exported.login.outcome).toBe("oidc-error");
   expectNoMarkers(surfaces);
 });
 
@@ -684,7 +686,8 @@ test("T5/T6: gesperrte Rückleitung (fremder Schlüssel) → sofort sichtbarer H
   expect(exported.login.outcome).toBe("blocked-redirect");
   expect(exported.login.trail.at(-1)).toEqual({ hostClass: "lpis", allowed: false });
   expect(exported.blocked).toEqual(expect.arrayContaining([
-    { hostClass: "lpis", resource: "mainFrame", method: "other", lpisPath: "lpispd", query: "oidc-plus-other", otherKind: "n-a", count: 1 },
+    // LB-ERK3 E13: Guard-Sperre → method unknown, source guard (statt des Messartefakts other).
+    { hostClass: "lpis", resource: "mainFrame", method: "unknown", source: "guard", lpisPath: "lpispd", kdcsShape: "n-a", query: "oidc-plus-other", otherKind: "n-a", after: "wu-auth", count: 1 },
   ]));
   expect(exported.network).toContainEqual({ hostClass: "lpis", allowed: false, count: 1 });
   expect(exported.structures).toEqual([]);
@@ -933,7 +936,7 @@ describe("LB-46-N2/OR-ERK2: Lese-Transport und Probe mit Keycloak-Rückleitung",
       expect(exported.probes.silent?.result).toBe("unavailable");
       expect(seen.map(([url]) => url)).not.toContain(back);
       expect(exported.blocked).toEqual([
-        { hostClass: "lpis", resource: "other", method: "GET", lpisPath: "lpis", query: "oidc-only", otherKind: "n-a", count: 1 },
+        { hostClass: "lpis", resource: "other", method: "GET", source: "filter", lpisPath: "lpis", kdcsShape: "n-a", query: "oidc-only", otherKind: "n-a", after: "none", count: 1 },
       ]);
       expect(json).not.toMatch(/MARKER|code=|state=/);
     } finally {
@@ -1049,12 +1052,190 @@ describe("LB-46-N3 (GP7): Login-Endzustand, Lese-Schranke, Diagnose ohne Adresse
     const { transport } = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], refused);
     await expect(transport.request({ url: "https://lpis.wu.ac.at/lpis", method: "GET", redirect: "manual" })).resolves.toEqual({ status: 302, location: foreign });
     expect(refused.mock.calls).toEqual([[
-      { hostClass: "other", resource: "other", method: "GET", lpisPath: "n-a", query: "n-a", otherKind: "none" },
+      { hostClass: "other", resource: "other", method: "GET", source: "filter", lpisPath: "n-a", kdcsShape: "n-a", query: "n-a", otherKind: "none", after: "none" },
     ]]);
     const failure = await transport.request({ url: root, method: "GET", redirect: "manual" }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toBe("Exploration redirect invalid");
     expect(JSON.stringify(failure, Object.getOwnPropertyNames(failure as object)) + String(failure)).not.toContain("MARKER");
     expect(JSON.stringify(refused.mock.calls)).not.toMatch(/MARKER|evil/);
+  });
+});
+
+describe("LB-ERK3 (OR-ERK3 §2–§4): OIDC-Rückleitung auf /kdcs/ und feinere Diagnose", () => {
+  const base = root.slice(0, -1); // https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION
+  const kdcsBlocked = (entries: readonly BlockedRequest[]) => entries.filter((entry) => entry.lpisPath === "kdcs-other");
+  type BlockedRequest = ExplorationExportV3["blocked"][number];
+
+  test("E1: /kdcs/a/b?code&state (ohne Schrägstrich) direkt nach bach-id → Guard und Filter lassen GET durch, Landung → Rundgang", async () => {
+    const back = `${base}?${oidcQuery}`;
+    const outcomes: boolean[] = [];
+    const { exported, prevented, read, surfaces } = await loginChain(({ send, navigate, contents }) => {
+      outcomes.push(navigate(back), send(back, "GET", "mainFrame"));
+      contents.emit("did-navigate", {}, back, 200);
+    });
+    expect(outcomes).toEqual([true, true]);
+    expect(prevented).toEqual([]);
+    expect(read[0]).toBe(root);
+    expect(exported.login.outcome).toBe("session");
+    expect(exported.login.returns).toEqual({ count: 1, shapes: ["session-no-slash"] });
+    expect(foreignWords(exported)).toEqual([]);
+    expectNoMarkers(surfaces);
+  });
+
+  test("E2/E12: /kdcs/a/b/start?code&state&session_state&iss → zugelassen; 200-Landung schließt, Wurzel /kdcs/a/b/; keine Marker", async () => {
+    const back = `${root}start?${oidcQuery}`;
+    const { states, exported, prevented, read, surfaces } = await loginChain(({ send, navigate, contents }) => {
+      if (navigate(back)) send(back, "GET", "mainFrame");
+      contents.emit("did-navigate", {}, back, 200);
+    });
+    expect(prevented).toEqual([]);
+    expect(read[0]).toBe(root);
+    expect(read.every((url) => !url.includes("MARKER") && !url.includes("start"))).toBe(true);
+    expect(states[0].result).toBeUndefined();
+    expect(exported.login).toMatchObject({ outcome: "session", returns: { count: 1, shapes: ["one-extra"] } });
+    expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
+    expectNoMarkers(surfaces);
+    for (const surface of surfaces) expect(surface).not.toContain("MARKER-SESSION-STATE");
+  });
+
+  test("E3/E12: Verbotsmuster WLDEL, LVDEL, abmelden, Logout → gesperrt, kdcsShape forbidden-token, laut, keine Marker", async () => {
+    const urls = ["WLDEL", "LVDEL", "abmelden", "Logout"].map((segment) => `${root}${segment}?${oidcQuery}`);
+    let outcomes: boolean[] = [];
+    const { exported, surfaces } = await loginChain(({ navigate, close }) => {
+      outcomes = urls.map((url) => navigate(url));
+      close();
+    });
+    expect(outcomes).toEqual([false, false, false, false]);
+    expect(exported.login.outcome).toBe("blocked-redirect");
+    const shapes = kdcsBlocked(exported.blocked);
+    expect(new Set(shapes.map((entry) => entry.kdcsShape))).toEqual(new Set(["forbidden-token"]));
+    expect(shapes.reduce((sum, entry) => sum + entry.count, 0)).toBe(4);
+    expect(shapes[0]).toMatchObject({ method: "unknown", source: "guard", query: "oidc-only", after: "wu-auth" });
+    expect(exported.login.returns.count).toBe(0);
+    expectNoMarkers(surfaces);
+  });
+
+  test.each([
+    ["E4 tiefer", `${root}c/d?${oidcQuery}`, "deeper"],
+    ["E11 Segment ..", `https://lpis.wu.ac.at/kdcs/../PRIVATE-SESSION/x?${oidcQuery}`, null],
+    ["E11 Zeichen außerhalb S", `https://lpis.wu.ac.at/kdcs/PRIVATE!I/PRIVATE-SESSION/?${oidcQuery}`, "bad-chars"],
+    ["E11 Länge 129", `https://lpis.wu.ac.at/kdcs/${"a".repeat(129)}/PRIVATE-SESSION/?${oidcQuery}`, "bad-chars"],
+  ] as const)("%s → gesperrt im Guard, kdcsShape passend", async (_name, url, shape) => {
+    let allowed = true;
+    const { exported } = await loginChain(({ navigate, close }) => {
+      allowed = navigate(url);
+      close();
+    });
+    expect(allowed).toBe(false);
+    expect(exported.login.outcome).toBe("blocked-redirect");
+    // `..` normalisiert die URL-Auflösung weg (Pfad nicht mehr unter /kdcs/a/b); gesperrt bleibt sie trotzdem.
+    if (shape) expect(kdcsBlocked(exported.blocked).map((entry) => entry.kdcsShape)).toEqual([shape]);
+  });
+
+  test("E5: gleiche Adresse als POST im Netzfilter → gesperrt, method POST, source filter", async () => {
+    const back = `${root}start?${oidcQuery}`;
+    let allowed = true;
+    const { exported } = await loginChain(({ send, close }) => {
+      allowed = send(back, "POST", "mainFrame");
+      close();
+    });
+    expect(allowed).toBe(false);
+    expect(kdcsBlocked(exported.blocked)).toEqual([
+      { hostClass: "lpis", resource: "mainFrame", method: "POST", source: "filter", lpisPath: "kdcs-other", kdcsShape: "one-extra", query: "oidc-only", otherKind: "n-a", after: "wu-auth", count: 1 },
+    ]);
+    expect(exported.login.returns.count).toBe(0);
+  });
+
+  test.each([
+    ["lpis", "https://lpis.wu.ac.at/lpis"],
+    ["wu-entry", "https://short.wu.ac.at/lpis"],
+  ] as const)("E6: Rückleitung nach einem %s-Schritt → gesperrt, after korrekt", async (after, step) => {
+    const back = `${root}start?${oidcQuery}`;
+    let allowed = true;
+    const { exported } = await loginChain(({ send, navigate, close }) => {
+      send(step, "GET", "mainFrame");
+      allowed = navigate(back);
+      close();
+    });
+    expect(allowed).toBe(false);
+    expect(kdcsBlocked(exported.blocked)).toEqual([expect.objectContaining({ source: "guard", method: "unknown", after })]);
+    expect(exported.login.outcome).toBe("blocked-redirect");
+  });
+
+  test("E7: dritte Rückleitung im selben Login → gesperrt, blocked-redirect; die ersten zwei gezählt", async () => {
+    const back = `${root}start?${oidcQuery}`;
+    const keycloak = "https://bach-id.wu.ac.at/realms/PRIVATE-REALM/protocol/openid-connect/auth?client_id=lpis";
+    const outcomes: boolean[] = [];
+    const { exported } = await loginChain(({ send, navigate, close }) => {
+      outcomes.push(navigate(back) && send(back, "GET", "mainFrame"));
+      send(keycloak, "GET", "mainFrame");
+      outcomes.push(navigate(back) && send(back, "GET", "mainFrame"));
+      send(keycloak, "GET", "mainFrame");
+      outcomes.push(navigate(back));
+      close();
+    });
+    expect(outcomes).toEqual([true, true, false]);
+    expect(exported.login).toMatchObject({ outcome: "blocked-redirect", returns: { count: 2, shapes: ["one-extra", "one-extra"] } });
+  });
+
+  test("E8: subFrame, anderes Fenster (Kurs-Tab) → gesperrt; die Rückleitung zählt nicht", async () => {
+    const back = `${root}start?${oidcQuery}`;
+    let outcomes: boolean[] = [];
+    const { exported } = await loginChain(({ send, navigate, close }) => {
+      outcomes = [navigate(back, false), send(back, "GET", "subFrame"), send(back, "GET", "mainFrame", 99)];
+      close();
+    });
+    expect(outcomes).toEqual([false, false, false]);
+    expect(exported.login.returns.count).toBe(0);
+  });
+
+  test.each([
+    ["oidc-plus-other", `${base}?${oidcQuery}&SPP=1`],
+    ["keine Query", base],
+  ] as const)("E9: %s auf /kdcs/a/b → gesperrt", async (_name, url) => {
+    let allowed = true;
+    await loginChain(({ navigate, close }) => {
+      allowed = navigate(url);
+      close();
+    });
+    expect(allowed).toBe(false);
+  });
+
+  test("E10: oidc-error auf zulässigem Rückleitungspfad → geladen, Hinweis, login.outcome oidc-error, keine Marker", async () => {
+    const error = `${root}start?error=login_required&error_description=MARKER-STATE&state=MARKER-STATE`;
+    let allowed: boolean[] = [];
+    const { states, exported, read, surfaces } = await loginChain(({ send, navigate, contents, close }) => {
+      allowed = [navigate(error), send(error, "GET", "mainFrame")];
+      contents.emit("did-navigate", {}, error, 200);
+      close();
+    });
+    expect(allowed).toEqual([true, true]);
+    expect(read).toEqual([]);
+    expect(states[0].result).toBe("login-closed");
+    expect(electron.showMessageBox.mock.calls.at(-1)?.[1]).toMatchObject({ message: texts.exploration.loginOidcError });
+    expect(exported.login.outcome).toBe("oidc-error");
+    expectNoMarkers(surfaces);
+  });
+
+  test("E13: Guard-Sperre ergibt method unknown, source guard (Regression zum Messartefakt other)", async () => {
+    const { exported } = await loginChain(({ navigate, close }) => {
+      navigate(`${root}c/d?${oidcQuery}`);
+      close();
+    });
+    expect(kdcsBlocked(exported.blocked)).toEqual([expect.objectContaining({ method: "unknown", source: "guard" })]);
+    expect(exported.blocked.some((entry) => entry.method === "other" && entry.source === "guard")).toBe(false);
+  });
+
+  test("Landung auf einer Wurzel außerhalb des strengen Session-Musters → session-root-failed, laut, kein Lesen", async () => {
+    const back = `https://lpis.wu.ac.at/kdcs/PRIVATE.INSTANCE/PRIVATE-SESSION/start?${oidcQuery}`;
+    const { states, exported, read, surfaces } = await loginChain(({ send, navigate, contents }) => {
+      if (navigate(back)) send(back, "GET", "mainFrame");
+      contents.emit("did-navigate", {}, back, 200);
+    });
+    expect(read).toEqual([]);
+    expect(states[0].result).toBe("error");
+    expect(exported.login.outcome).toBe("session-root-failed");
+    expectNoMarkers(surfaces);
   });
 });

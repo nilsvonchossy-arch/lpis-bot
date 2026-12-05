@@ -61,6 +61,7 @@ export const texts = {
     loginHalted: "Login angehalten",
     loginBlocked: "Die Weiterleitung wurde blockiert. Schließe dieses Fenster und wähle danach „Bericht speichern“. Der Bericht zeigt, wo der Login hing.",
     loginIdle: "Hier geht es seit einigen Minuten nicht weiter. Musst du nichts mehr eingeben, schließe dieses Fenster und wähle danach „Bericht speichern“.",
+    loginOidcError: "Der WU-Login hat eine Fehlermeldung zurückgegeben. Schließe dieses Fenster und wähle danach „Bericht speichern“.",
     loginHintOk: "Verstanden",
     // F5 (LB-45b): Testnetzriegel aktiv (PLATZHIRSCH_TESTNETZ=sperren), im Fenstertitel.
     testNetworkActive: "TESTNETZ AKTIV – keine Verbindung zu LPIS möglich",

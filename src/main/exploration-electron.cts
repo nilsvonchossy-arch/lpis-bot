@@ -9,12 +9,13 @@ import { structureScript, type CollectedPage } from "../core/lpis/exploration-st
 import { texts } from "../renderer/texte.js";
 import type { ExplorationCommand, ExplorationState, Probe, ProbeResult } from "../shared/exploration.js";
 import {
-  emptyExport, limits, parseExport, saturate, type BlockedRequest, type ExplorationExportV3, type HostClass,
+  emptyExport, limits, parseExport, parseExportV5, saturate, upgradeV4, type BlockedRequest, type ExplorationExportV3,
+  type HostClass, type ReturnShapeClass,
 } from "../shared/exploration-schema.js";
-import { blockedDiagnosis, hostClass, observeProbe } from "./exploration-anonymizer.js";
+import { blockedDiagnosis, hostClass, observeProbe, type BlockedContext } from "./exploration-anonymizer.js";
 import {
-  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, isOidcErrorReturn, isOidcReturn, isReadableLpisUrl, lpisEntry,
-  loginLandingRoot,
+  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLpisReturnPath, isOidcErrorReturn, isOidcReturn,
+  isReadableLpisUrl, lpisEntry, loginLandingRoot,
 } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -71,7 +72,8 @@ async function loadCheckpoint(filename: string): Promise<LoadedCheckpoint> {
   }
   return {
     discarded: false,
-    report: report.value,
+    // LB-ERK3: ein v4-Zwischenstand (Runde 2) bleibt lesbar und wird in v5 überführt.
+    report: report.value.schemaVersion === 4 ? upgradeV4(report.value) : report.value,
     loginAtMs: nonnegative(stored.loginAtMs) ? stored.loginAtMs : undefined,
     lastPathDigest: typeof stored.lastPathDigest === "string" && /^[a-f\d]{64}$/.test(stored.lastPathDigest)
       ? stored.lastPathDigest : undefined,
@@ -80,7 +82,7 @@ async function loadCheckpoint(filename: string): Promise<LoadedCheckpoint> {
 
 /** Schreibt Export oder Zwischenstand nur nach erfolgreicher Prüfung und nur die geprüfte Kopie (A2). */
 export async function saveJson(filename: string, value: ExplorationExportV3 | Checkpoint): Promise<void> {
-  const report = parseExport("schemaVersion" in value ? value : value.report);
+  const report = parseExportV5("schemaVersion" in value ? value : value.report);
   if (!report.ok) throw new ExportRejected();
   const content: ExplorationExportV3 | Checkpoint = "schemaVersion" in value
     ? report.value
@@ -209,7 +211,7 @@ export function createReadTransport(
         if (!target) throw new Error("Exploration redirect invalid");
         // Eine OIDC-Location von Keycloak entscheidet die Probe (folgen oder manual-required); alles andere zählt hier.
         if (!canNavigateLogin(target) && !isKeycloakReturn(url, target)) {
-          const diagnosis = blockedDiagnosis(target, "GET", "other");
+          const diagnosis = blockedDiagnosis(target, "GET", "other", { source: "filter", after: "none" });
           if (diagnosis) refused(diagnosis);
         }
         return { status: reply.status, location: target };
@@ -274,6 +276,11 @@ export function attachExploration(window: BrowserWindow): void {
   const blocked = new Map<string, BlockedRequest>();
   let blockedTruncated = false;
   let loginOutcome: ExplorationExportV3["login"]["outcome"];
+  // OR-ERK3 §2/§3: Hostklasse des vorigen Hauptschritts im Login-Fenster und die zugelassenen Rückleitungen je Login.
+  let previousMain: BlockedContext["after"] = "none";
+  let loginReturns: { count: number; shapes: ReturnShapeClass[] } = { count: 0, shapes: [] };
+  /** Bedingungen 6 und 7: direkt nach einem bach-id-Schritt und höchstens zweimal je Login-Vorgang. */
+  const returnAllowed = () => previousMain === "wu-auth" && loginReturns.count < limits.loginReturns;
   // Nur während ein Login-Fenster offen ist: meldet gesperrte bzw. erlaubte Hauptschritte an das Fenster (L5).
   let onMainStep: ((allowed: boolean) => void) | undefined;
 
@@ -313,11 +320,18 @@ export function attachExploration(window: BrowserWindow): void {
     blocked.set(key, { ...entry, count: Math.min((previous?.count ?? 0) + count, limits.count) });
   }
 
-  /** Gesperrte Anfrage: Hostklasse wie bisher zählen, dazu die Diagnose ohne Inhalte (OR-ERK1 §4). */
-  function recordBlocked(value: string, method: string, resourceType: string): void {
+  /** Gesperrte Anfrage: Hostklasse wie bisher zählen, dazu die Diagnose ohne Inhalte (OR-ERK1 §4, OR-ERK3 §3). */
+  function recordBlocked(value: string, method: string, resourceType: string, context: BlockedContext): void {
     recordHost(value, false);
-    const diagnosis = blockedDiagnosis(value, method, resourceType);
+    const diagnosis = blockedDiagnosis(value, method, resourceType, context);
     if (diagnosis) rememberBlocked({ ...diagnosis, count: 1 });
+  }
+
+  /** Hauptschritt des Login-Fensters: Spur und Hostklasse für `after` bzw. Bedingung 6 (OR-ERK3 §2). */
+  function recordLoginStep(value: string, allowed: boolean): void {
+    recordMainStep(value, allowed);
+    const hostname = URL.parse(value)?.hostname;
+    previousMain = hostname ? hostClass(hostname) : "none";
   }
 
   function recordHost(value: string, allowed: boolean): void {
@@ -340,15 +354,25 @@ export function attachExploration(window: BrowserWindow): void {
   }, decide: (result: { cancel: boolean }) => void) => {
     const read = isRead(details);
     const loginRequest = loginContentsId !== undefined && details.webContentsId === loginContentsId;
-    const stoppedMain = loginStopped && details.resourceType === "mainFrame";
-    const login = loginRequest && !stoppedMain && canLoadLoginRequest(details.url, details.method, details.resourceType);
+    const mainFrame = details.resourceType === "mainFrame";
+    const stoppedMain = loginStopped && mainFrame;
+    const base = loginRequest && !stoppedMain && canLoadLoginRequest(details.url, details.method, details.resourceType);
+    // OR-ERK3 §2 Bedingungen 5–8: Rückleitung auf /kdcs/ nur im Hauptrahmen des Login-Fensters, als GET, direkt nach
+    // bach-id, höchstens zweimal; gezählt wird nur, was erst durch diese Regel zugelassen wird.
+    const viaReturn = !base && loginRequest && !stoppedMain && returnAllowed() &&
+      canLoadLoginRequest(details.url, details.method, details.resourceType, true);
+    const login = base || viaReturn;
+    if (viaReturn) {
+      const shape = isLpisReturnPath(details.url);
+      if (shape) loginReturns = { count: loginReturns.count + 1, shapes: [...loginReturns.shapes, shape] };
+    }
     if (read || login) {
       recordHost(details.url, true);
     } else {
-      recordBlocked(details.url, details.method, details.resourceType);
+      recordBlocked(details.url, details.method, details.resourceType, { source: "filter", after: loginRequest ? previousMain : "none" });
     }
-    if (loginRequest && details.resourceType === "mainFrame") {
-      recordMainStep(details.url, login);
+    if (loginRequest && mainFrame) {
+      recordLoginStep(details.url, login);
       onMainStep?.(login);
     }
     decide({ cancel: !read && !login });
@@ -359,7 +383,8 @@ export function attachExploration(window: BrowserWindow): void {
     if (checkpoint.report) {
       report = checkpoint.report;
       for (const { hostClass: kind, allowed, count } of checkpoint.report.network) rememberHost(kind, allowed, count);
-      const { steps, trail, truncated, outcome } = checkpoint.report.login;
+      const { steps, trail, truncated, outcome, returns } = checkpoint.report.login;
+      loginReturns = { count: returns.count, shapes: [...returns.shapes] };
       loginSteps = steps;
       trailHead.push(...trail.slice(0, limits.trailHead));
       trailTail.push(...trail.slice(limits.trailHead));
@@ -375,11 +400,12 @@ export function attachExploration(window: BrowserWindow): void {
 
   function reportForExport(): ExplorationExportV3 {
     return {
-      schemaVersion: 4, pages: report.pages, structures: report.structures, rejectedStructures: report.rejectedStructures,
+      schemaVersion: 5, pages: report.pages, structures: report.structures, rejectedStructures: report.rejectedStructures,
       probes: report.probes, network: [...network.values()],
       login: {
         steps: loginSteps, trail: [...trailHead, ...trailTail], truncated: loginTruncated,
         ...(loginOutcome ? { outcome: loginOutcome } : {}),
+        returns: { count: loginReturns.count, shapes: [...loginReturns.shapes] },
       },
       blocked: [...blocked.values()], blockedTruncated,
     };
@@ -404,8 +430,14 @@ export function attachExploration(window: BrowserWindow): void {
     report = { ...report, probes: { ...report.probes, [probe]: observation } };
   }
 
+  /** OR-ERK3 §2 Landung: Die Wurzel des letzten Logins stammt aus einer Rückleitung außerhalb des Session-Musters. */
+  let landedViaReturn = false;
+
   function openLogin(): Promise<string | undefined> {
     return new Promise((resolve) => {
+      previousMain = "none";
+      loginReturns = { count: 0, shapes: [] };
+      landedViaReturn = false;
       const login = new BrowserWindow({
         parent: window, modal: true, width: 900, height: 720, title: marked(texts.exploration.loginTitle),
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
@@ -427,16 +459,23 @@ export function attachExploration(window: BrowserWindow): void {
 
       // L5 (OR-ERK1 §3): gesperrte Hauptnavigation → sofort laut und angehalten; Ruhe-Zeitlimit → derselbe Hinweis.
       // Kein automatisches Schließen. Der Hinweis nennt nie eine Adresse (OIDC-Werte sind Geheimnisse).
-      let halt: "blocked-redirect" | "idle-timeout" | undefined;
+      let halt: "blocked-redirect" | "idle-timeout" | "oidc-error" | undefined;
       let idleTimer: ReturnType<typeof setTimeout> | undefined;
-      const warn = (kind: "blocked-redirect" | "idle-timeout") => {
+      /** OR-ERK3 §2 Bedingung 9: eine geladene OIDC-Fehlerantwort endet laut als `oidc-error`. */
+      let oidcError = false;
+      const messages = {
+        "blocked-redirect": texts.exploration.loginBlocked,
+        "idle-timeout": texts.exploration.loginIdle,
+        "oidc-error": texts.exploration.loginOidcError,
+      } as const;
+      const warn = (kind: "blocked-redirect" | "idle-timeout" | "oidc-error") => {
         if (halt === "blocked-redirect" || halt === kind || login.isDestroyed()) return;
         halt = kind;
         loginStopped ||= kind === "blocked-redirect";
         login.setTitle(marked(`${texts.exploration.loginTitle} · ${texts.exploration.loginHalted}`));
         void dialog.showMessageBox(login, {
           type: "warning", title: texts.exploration.loginHalted,
-          message: kind === "blocked-redirect" ? texts.exploration.loginBlocked : texts.exploration.loginIdle,
+          message: messages[kind],
           buttons: [texts.exploration.loginHintOk],
         }).catch(() => undefined);
       };
@@ -456,19 +495,20 @@ export function attachExploration(window: BrowserWindow): void {
 
       const guard = (event: GuardEvent) => {
         const mainFrame = event.isMainFrame === true;
-        if (!canNavigateLogin(event.url, mainFrame) || (mainFrame && loginStopped)) {
-          // Methode ist bei Navigationsereignissen nicht bekannt → `other`.
-          recordBlocked(event.url, "other", mainFrame ? "mainFrame" : "subFrame");
+        const allowed = canNavigateLogin(event.url, mainFrame) || canNavigateLogin(event.url, mainFrame, returnAllowed());
+        if (!allowed || (mainFrame && loginStopped)) {
+          // OR-ERK3 §3 (E13): Die Methode ist bei Navigationsereignissen nicht bekannt → `unknown`, Quelle `guard`.
+          recordBlocked(event.url, "unknown", mainFrame ? "mainFrame" : "subFrame", { source: "guard", after: previousMain });
           event.preventDefault();
           if (mainFrame) {
-            recordMainStep(event.url, false);
+            recordLoginStep(event.url, false);
             onMainStep?.(false);
           }
         }
       };
       contents.setWindowOpenHandler(({ url }: { url: string }) => {
-        recordBlocked(url, "other", "other");
-        recordMainStep(url, false);
+        recordBlocked(url, "unknown", "other", { source: "window-open", after: previousMain });
+        recordLoginStep(url, false);
         onMainStep?.(false);
         return { action: "deny" };
       });
@@ -483,14 +523,22 @@ export function attachExploration(window: BrowserWindow): void {
         // OR-ERK1 §2: auch die Landung mit reiner OIDC-Query schließt; der Rundgang startet mit der sauberen Wurzel.
         root = status === 200 && !loginStopped ? loginLandingRoot(url) : undefined;
         if (root) {
+          // OR-ERK3 §2: Wurzel aus einer Rückleitung außerhalb des Session-Musters (ohne Schrägstrich, ein Segment mehr).
+          landedViaReturn = getSessionRoot(url.split("?")[0] ?? "") === undefined;
           login.close();
+          return;
+        }
+        // OR-ERK3 §2 Bedingung 9 (E10): geladene OIDC-Fehlerantwort → laut, Ergebnis `oidc-error`; nie die Adresse.
+        if (status === 200 && !loginStopped && isOidcErrorReturn(url)) {
+          oidcError = true;
+          warn("oidc-error");
         }
       });
       login.on("closed", () => {
         loginContentsId = undefined;
         onMainStep = undefined;
         clearTimeout(idleTimer);
-        loginOutcome = loginStopped ? "blocked-redirect" : root ? "session" : halt ?? "closed-by-user";
+        loginOutcome = loginStopped ? "blocked-redirect" : root ? "session" : oidcError ? "oidc-error" : halt ?? "closed-by-user";
         if (loginStopped) root = undefined;
         if (!contents.isDestroyed()) {
           contents.close();
@@ -536,10 +584,28 @@ export function attachExploration(window: BrowserWindow): void {
         switch (command.action) {
           case "login": {
             sessionRoot = await openLogin();
+            if (sessionRoot && landedViaReturn && getSessionRoot(sessionRoot) === undefined) {
+              // OR-ERK3 §2 Landung: Wurzel taugt nicht für den strengen Rundgang → laut `session-root-failed`, kein Lesen.
+              loginOutcome = "session-root-failed";
+              sessionRoot = undefined;
+              idleStart = null;
+              result = "error";
+              break;
+            }
             if (sessionRoot) {
               loginAtMs = performance.timeOrigin + performance.now();
               lastPathDigest = pathDigest(sessionRoot);
-              await collectTour(sessionRoot);
+              try {
+                await collectTour(sessionRoot);
+              } catch (error) {
+                if (!landedViaReturn) throw error;
+                loginOutcome = "session-root-failed";
+              }
+              if (landedViaReturn && report.pages[0]?.result !== "captured") {
+                // Die frisch geladene Wurzel lieferte keinen Studienplan → Rundgang endet laut.
+                loginOutcome = "session-root-failed";
+                result = "error";
+              }
               discardedCheckpoint = false;
               canProbeRestart = false;
               idleStart = performance.now();

@@ -80,6 +80,8 @@ Zeigt das Anmeldefenster **Login angehalten**, oder hängt es ohne Meldung läng
 
 Ab hier gilt [erkundung.md](erkundung.md) ab Schritt 2 (**Login öffnen und Rundgang starten**) unverändert: Rundgang, Neustart, 35-Minuten-Prüfung, Bericht speichern, kurz drüberschauen und in `evidence/` ablegen. Die Variante B nutzt denselben Datenordner wie die installierte App (`%APPDATA%\Platzhirsch`). Ein Hinweis auf einen verworfenen alten Zwischenstand ist deshalb möglich und gewollt.
 
+**Runde 3 (LB-ERK3):** Der Ablauf ist derselbe wie in Runde 2; die App lässt jetzt zusätzlich die Rückleitung des WU-Logins auf eine LPIS-Adresse unter `/kdcs/` zu, aber nur direkt nach dem WU-Login und höchstens zweimal. Endet der Login wieder mit `blocked-redirect`, stehen die Antworten für Runde 4 im Bericht unter `blocked` in den Feldern `kdcsShape` (Form der Adresse), `source` (wer gesperrt hat) und `method`. Neu sind außerdem die Ergebnisse `oidc-error` (der WU-Login meldet einen Fehler) und `session-root-failed` (Login gelungen, aber die Startseite ließ sich nicht lesen); in beiden Fällen Fenster schließen und den Bericht speichern.
+
 ## Anhang · macOS (Apple Silicon)
 
 Gleicher Ablauf mit `electron-v42.11.18-darwin-arm64.zip`. Die Prüfsumme prüfst du mit `shasum -a 256 electron-v42.11.18-darwin-arm64.zip` und vergleichst sie mit der Zeile in `SHASUMS256.txt`. Das Bündel prüfst du in seinem Ordner mit `shasum -a 256 -c SHA256SUMS.txt`. Gestartet wird mit:
