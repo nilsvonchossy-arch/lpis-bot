@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, net, Notification, powerMonitor, powerSaveBlocker, session } from "electron";
 import { attachExploration } from "./exploration-electron.cjs";
-import { bootSequence, checkoutMarker, startMode, testHooksEntry } from "./start-modus.js";
+import { checkoutMarker, createBoot, startMode, testHooksEntry } from "./start-modus.js";
 import { installTestNetwork, testNetworkVariable } from "./test-netz.js";
 
 // Netzriegel nur für Tests (LB-CI2, D-077): wirkt nur mit PLATZHIRSCH_TESTNETZ=sperren und nicht gepackter App.
@@ -101,10 +101,13 @@ function openWindow(): BrowserWindow {
   return window;
 }
 
-/** Oberfläche laden (GP33 N1: erst nach dem Verdrahten, siehe `bootSequence`). */
+/** Oberfläche laden (GP33/GP36 N1: erst nach dem Verdrahten, nur über `boot`). */
 function loadRenderer(window: BrowserWindow): Promise<void> {
   return window.loadFile(join(__dirname, "../renderer/index.html"));
 }
+
+// GP36 N1: eine Bereitschaftsschranke für Start und Wiederöffnen; geschlossene Fenster werden nicht mehr geladen.
+const boot = createBoot(mode, { openWindow, wire, load: loadRenderer, alive: (window: BrowserWindow) => !window.isDestroyed() });
 
 const fail = (event: string) => (error: unknown) => {
   logLine(event, { mode, error: error instanceof Error ? error.name : "unknown" });
@@ -127,8 +130,8 @@ if (debugRequested && !underTest) {
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      // Host und IPC sind schon verdrahtet (einmal je Prozess); nur Fenster und Oberfläche neu.
-      loadRenderer(openWindow()).catch(fail("app.load-failed"));
+      // GP36 N1: dieselbe Schranke wie der Start; lädt erst, wenn Host und IPC bereit sind (auch während des Imports).
+      boot.reopen().catch(fail("app.load-failed"));
     }
   });
 
@@ -153,7 +156,7 @@ if (debugRequested && !underTest) {
     session.defaultSession.on("will-download", (event) => event.preventDefault());
     // GP33 N1: Fenster → Host/Haken samt IPC-Handlern → Oberfläche laden. Nie im Erkundungsmodus verdrahtet. Ein
     // Fehler beim Verdrahten oder Laden scheitert laut (L5) und beendet die App.
-    bootSequence(mode, { openWindow, wire, load: loadRenderer }).catch(fail("app.boot-failed"));
+    boot.start().catch(fail("app.boot-failed"));
   });
 } else {
   app.quit();

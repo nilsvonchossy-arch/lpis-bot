@@ -184,7 +184,11 @@ describe("Riegel D-191 (Nachfolger D-069): Engine nur über main.cts → src/hos
     // GP33 N1: die Oberfläche lädt nur über loadRenderer, und der Start läuft über bootSequence (Fenster → wire → laden).
     expect(main.match(/\.loadFile\(/g)).toHaveLength(1);
     expect(main).toMatch(/function loadRenderer\(window: BrowserWindow\): Promise<void> \{\s*return window\.loadFile\(/);
-    expect(main).toMatch(/bootSequence\(mode, \{ openWindow, wire, load: loadRenderer \}\)/);
+    expect(main).toMatch(/createBoot\(mode, \{ openWindow, wire, load: loadRenderer, alive: /);
+    // GP36 N1: Start und macOS-activate laufen beide über dieselbe Schranke; loadRenderer wird nie direkt aufgerufen.
+    expect(main).toMatch(/boot\.start\(\)/);
+    expect(main).toMatch(/app\.on\("activate"[\s\S]*?boot\.reopen\(\)/);
+    expect(main.match(/loadRenderer\(/g)).toHaveLength(1);
     expect(main).not.toMatch(/\bwire\(\)\.catch/);
   });
 

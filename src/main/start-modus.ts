@@ -27,14 +27,36 @@ export function startMode(argv: readonly string[], underTest: boolean, checkout:
  * IPC-Handlern bereitstellen und erst danach die Oberfläche laden. So fragt der Renderer `app.snapshot` nie vor dem
  * Handler. Ein Fehler beim Verdrahten lädt die Oberfläche nicht (laut scheitern, L5; der Aufrufer beendet die App).
  */
-export async function bootSequence<W>(mode: StartMode, steps: {
+export interface BootSteps<W> {
   readonly openWindow: () => W;
   readonly wire: () => Promise<void>;
   readonly load: (window: W) => Promise<void>;
-}): Promise<void> {
-  const window = steps.openWindow();
-  if (mode !== "exploration") await steps.wire();
-  await steps.load(window);
+  /** GP36 N1: Fenster noch offen? Ein inzwischen geschlossenes Fenster wird nicht mehr geladen. */
+  readonly alive?: (window: W) => boolean;
+}
+
+export async function bootSequence<W>(mode: StartMode, steps: BootSteps<W>): Promise<void> {
+  await createBoot(mode, steps).start();
+}
+
+/**
+ * GP36 N1: eine gemeinsame Bereitschaftsschranke für den Start und jedes Wiederöffnen (macOS `activate`). Verdrahtet
+ * wird genau einmal; jedes Fenster lädt die Oberfläche erst danach und nur, wenn es dann noch offen ist.
+ */
+export function createBoot<W>(mode: StartMode, steps: BootSteps<W>) {
+  let ready: Promise<void> | null = null;
+  const wired = () => (ready ??= mode === "exploration" ? Promise.resolve() : steps.wire());
+  const loadWhenReady = async (window: W) => {
+    await wired();
+    if (steps.alive && !steps.alive(window)) return;
+    await steps.load(window);
+  };
+  return {
+    /** Erstes Fenster sofort erzeugen, Oberfläche nach dem Verdrahten laden. */
+    start: () => loadWhenReady(steps.openWindow()),
+    /** Wiederöffnen (macOS `activate`): neues Fenster, dieselbe Schranke. */
+    reopen: () => loadWhenReady(steps.openWindow()),
+  };
 }
 
 /**

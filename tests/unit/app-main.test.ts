@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { bootSequence, checkoutMarker, startMode, testHooksEntry } from "../../src/main/start-modus.js";
+import { bootSequence, checkoutMarker, createBoot, startMode, testHooksEntry } from "../../src/main/start-modus.js";
 import { installTestHooks, testPartition, testTabs, type TestHookElectron } from "../../src/testhaken/test-hooks-electron.js";
 import { fakeContents } from "../gemeinsam/fake-electron.js";
 
@@ -193,5 +193,44 @@ describe("GP33 G1: ungültige Zieladresse erzeugt keinen Tab", () => {
       await expect(call).rejects.toThrow("Loopback-Gegenstelle");
       expect(created).toEqual([]);
     }
+  });
+});
+
+describe("GP36 N1: Wiederöffnen (macOS activate) während des Host-Imports wartet auf dieselbe Bereitschaft", () => {
+  test("activate während wire aussteht: kein Laden vor dem Verdrahten; geschlossenes Erstfenster wird nicht geladen; wire nur einmal", async () => {
+    const steps: string[] = [];
+    let finishWire: () => void = () => undefined;
+    let windows = 0;
+    const closed = new Set<string>();
+    const boot = createBoot("host", {
+      openWindow: () => { const name = `fenster-${++windows}`; steps.push(`open:${name}`); return name; },
+      wire: () => new Promise<void>((resolve) => { steps.push("wire-start"); finishWire = () => { steps.push("wire-done"); resolve(); }; }),
+      load: async (window) => { steps.push(`load:${window}`); },
+      alive: (window) => !closed.has(window),
+    });
+    const started = boot.start();
+    closed.add("fenster-1");
+    const reopened = boot.reopen();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(steps).toEqual(["open:fenster-1", "wire-start", "open:fenster-2"]);
+    finishWire();
+    await Promise.all([started, reopened]);
+    expect(steps).toEqual(["open:fenster-1", "wire-start", "open:fenster-2", "wire-done", "load:fenster-2"]);
+    // Nach der Bereitschaft lädt ein weiteres activate sofort, ohne erneut zu verdrahten.
+    await boot.reopen();
+    expect(steps.filter((step) => step === "wire-start")).toHaveLength(1);
+    expect(steps.at(-1)).toBe("load:fenster-3");
+  });
+
+  test("Verdrahten scheitert → auch das Wiederöffnen lädt nichts (laut)", async () => {
+    const loads: string[] = [];
+    const boot = createBoot("host", {
+      openWindow: () => "fenster",
+      wire: () => Promise.reject(new Error("Laden fehlgeschlagen")),
+      load: async (window) => { loads.push(window); },
+    });
+    await expect(boot.start()).rejects.toThrow("Laden fehlgeschlagen");
+    await expect(boot.reopen()).rejects.toThrow("Laden fehlgeschlagen");
+    expect(loads).toEqual([]);
   });
 });
