@@ -76,6 +76,11 @@ export interface EngineHostDeps {
    * löscht der Host direkt (Tests, Klickdummy).
    */
   readonly confirmDelete?: (title: string) => Promise<boolean>;
+  /**
+   * D-250 (OR-ANSCHLUSS F5): Bestätigung „synthetische Signatur“ aus dem Hauptprozess (nativer Dialog, Standard
+   * Abbrechen). Nur `true` heißt bestätigt. Fehlt sie, wird ein Auftrag mit synthetischer Signatur nie scharf.
+   */
+  readonly confirmSynthetic?: (title: string) => Promise<boolean>;
   /** T5 (UI-5b): Alarm-Treiber (`alarm-electron.ts`) für Bestätigung und Testalarm; ohne ihn `unavailable`. */
   readonly alarms?: { acknowledge(jobId: string | null): void; test(): void };
 }
@@ -131,14 +136,7 @@ export class EngineHost {
   private readonly lastSent = new Map<string, string>();
   /** GP32 F3: Fassung je Auftrag; jede Änderung zählt hoch. Löschen gilt nur für die bestätigte Fassung. */
   private readonly revisions = new Map<string, number>();
-  /** GP32 F5 (D-191): Hinweis „synthetische Signatur“ in dieser Sitzung einmal bestätigt. */
-  private syntheticConfirmed = false;
-  /**
-   * GP33 F5: vom Host angeforderte Rückfragen, je Auftrag ein Einmal-Token für genau die Fassung der Anforderung. Nur
-   * mit diesem Token gilt `confirmSynthetic`; ein Aufruf ohne vorherige Anforderung, mit fremdem Token oder nach einer
-   * Änderung des Auftrags wird abgelehnt (neue Rückfrage).
-   */
-  private readonly syntheticRequests = new Map<string, { readonly token: string; readonly revision: number }>();
+
   private readonly logger: Logger | undefined;
   private sessionView: SessionView = { phase: "UNKNOWN", since: null };
   private clockView: ClockView = { measuredAt: null, warnings: [], visible: [], alarm: false, serverOffset: null };
@@ -276,7 +274,7 @@ export class EngineHost {
       case "job.delete":
         return this.remove(payload.id as string);
       case "job.arm":
-        return this.arm(payload.id as string, (payload as AppCommands["job.arm"]["payload"]).confirmSynthetic ?? null);
+        return this.arm(payload.id as string, (payload as AppCommands["job.arm"]["payload"]).revision ?? null);
       case "job.disarm":
       case "job.stop":
         return this.disarm(payload.id as string, type === "job.stop");
@@ -435,7 +433,38 @@ export class EngineHost {
     return actions.some((action) => liveSignatureWarning(mode, action, clickSignatures) !== null);
   }
 
-  private arm(id: string, confirmSynthetic: string | null = null): Result<JobView, Failure["error"]> {
+  /**
+   * Scharf schalten. `revision`: die Fassung, die die Oberfläche zeigt (optional); weicht sie ab → `stale`. Mit
+   * synthetischer Signatur im Live-Modus fragt der Hauptprozess je Scharfschalten nach (D-250); danach werden Fassung
+   * und alle Vorbedingungen erneut geprüft. Abbruch oder geänderte Fassung → nicht scharf, Meldung `job.arm-cancelled`.
+   */
+  private async arm(id: string, revision: number | null = null): Promise<Result<JobView, Failure["error"]>> {
+    const asked = this.armable(id, revision);
+    if ("ok" in asked) return asked;
+    if (this.syntheticSignature(asked)) {
+      const seen = this.revisions.get(id) ?? 0;
+      const confirmed = this.deps.confirmSynthetic ? (await this.deps.confirmSynthetic(asked.title)) === true : false;
+      if (!confirmed) {
+        this.logger?.log("host.arm-cancelled", { job: id, reason: "not-confirmed" });
+        this.notifyJob(asked, "info", "job.arm-cancelled");
+        return fail({ code: "cancelled" });
+      }
+      // Während des Dialogs geändert, gelöscht, gestartet oder geplant: neu prüfen, sonst nicht scharf.
+      const again = this.armable(id, seen);
+      if ("ok" in again) {
+        this.logger?.log("host.arm-cancelled", { job: id, reason: "changed" });
+        const still = this.jobs.get(id);
+        if (still) this.notifyJob(still, "info", "job.arm-cancelled");
+        return again;
+      }
+      this.logger?.log("host.synthetic-confirmed", { job: id });
+      return this.doArm(again);
+    }
+    return this.doArm(asked);
+  }
+
+  /** Alle Vorbedingungen fürs Scharfschalten; liefert den Auftrag oder den Fehler. */
+  private armable(id: string, revision: number | null): HostJob | Failure {
     const job = this.idle(id);
     if ("ok" in job) return job;
     if (job.phase !== "DRAFT" && job.phase !== "READY" && job.phase !== "NEEDS_ATTENTION") {
@@ -453,20 +482,13 @@ export class EngineHost {
     }
     const refused = this.admissible(job, job.opensAt);
     if (refused) return refused;
-    // GP32 F5: erst nach der Bestätigung planen (einmal je Sitzung, danach dauerhafter Hinweis auf der Karte).
-    if (this.syntheticSignature(job) && !this.syntheticConfirmed) {
-      const requested = this.syntheticRequests.get(id);
-      this.syntheticRequests.delete(id);
-      const revision = this.revisions.get(id) ?? 0;
-      if (confirmSynthetic === null || !requested || requested.token !== confirmSynthetic || requested.revision !== revision) {
-        if (confirmSynthetic !== null) this.logger?.log("host.synthetic-confirm-rejected", { job: id });
-        const token = randomUUID();
-        this.syntheticRequests.set(id, { token, revision });
-        return fail({ code: "confirm-required", reason: "synthetic-signature", token });
-      }
-      this.syntheticConfirmed = true;
-      this.logger?.log("host.synthetic-confirmed", { job: id });
-    }
+    if (revision !== null && revision !== (this.revisions.get(id) ?? 0)) return fail({ code: "stale" });
+    return job;
+  }
+
+  private doArm(job: HostJob): Result<JobView, Failure["error"]> {
+    const id = job.id;
+    if (job.opensAt === null) return fail({ code: "guard-failed", problems: ["no-opening"] });
     this.touch(id);
     Object.assign(job, { phase: "ARMED", armedAt: this.lpisNow(), immediate: false, attention: null, outcome: null, reasonNotice: null });
     this.schedule(job, job.opensAt);
@@ -838,7 +860,7 @@ export class EngineHost {
     return {
       id: job.id, sppId: job.sppId, title: job.title, groups: job.groups, waitlist: job.waitlist, opensAt: job.opensAt,
       opensAtSource: job.opensAtSource, phase: job.phase, immediate: job.immediate, attention: job.attention,
-      outcome: job.outcome, lastNotice: job.lastNotice, hints,
+      outcome: job.outcome, lastNotice: job.lastNotice, hints, revision: this.revisions.get(job.id) ?? 0,
     };
   }
 

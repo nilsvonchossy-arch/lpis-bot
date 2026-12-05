@@ -33,7 +33,7 @@ Renderer ───── invoke(type, payload) → Result ─►
 | `job.create` | `{ draft }` | `JobView` | `JobSpec` + `validate` |
 | `job.update` | `{ id, draft }` | `JobView` | `edit` + `validate` |
 | `job.delete` | `{ id }` | `{ id }` | `archive` (nicht in aktiven Zuständen) |
-| `job.arm` | `{ id }` | `JobView` | `arm`; Fünfergrenze (D-172) |
+| `job.arm` | `{ id, revision? }` | `JobView` | `arm`; Fünfergrenze (D-172). Mit synthetischer Signatur im Live-Modus fragt der **Hauptprozess** je Scharfschalten per nativem Dialog nach (D-250, Standard „Abbrechen“); kein Token, kein Bestätigungsfeld im Vertrag. Abbruch → `cancelled` und Meldung `job.arm-cancelled`; Fassung während des Dialogs geändert → `stale` |
 | `job.disarm` | `{ id }` | `JobView` | `disarm` (nicht in FIRING/RECOVERING) |
 | `job.stop` | `{ id }` | `JobView` | `stop` (auch während FIRING) |
 | `job.runNow` | `{ id }` | `JobView` | `fireNow`, „Jetzt anmelden“ (AC-26), nur auf Nutzerwunsch |

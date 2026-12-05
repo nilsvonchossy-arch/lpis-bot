@@ -83,6 +83,8 @@ export interface JobView {
   /** Letzte Meldung zu diesem Auftrag (Text-Schlüssel). */
   readonly lastNotice: { readonly level: NoticeLevel; readonly code: string } | null;
   readonly hints: readonly JobHint[];
+  /** GP32/GP33 F3, D-250: Fassung des Auftrags (jede Änderung, jeder Lauf zählt hoch); `job.arm` schickt sie mit. */
+  readonly revision?: number;
 }
 
 export interface SessionView {
@@ -151,10 +153,10 @@ export interface AppCommands {
   "job.update": { readonly payload: { readonly id: string; readonly draft: JobDraft }; readonly reply: JobView };
   "job.delete": { readonly payload: { readonly id: string }; readonly reply: { readonly id: string } };
   /**
-   * GP32/GP33 F5: `confirmSynthetic` nur nach dem Bestätigungsdialog zur synthetischen Signatur (D-191), mit dem
-   * Einmal-Token aus der Rückfrage des Hosts (`confirm-required`).
+   * D-250 (OR-ANSCHLUSS F5): nur Auftrag und gezeigte Fassung. Die Bestätigung „synthetische Signatur“ holt der
+   * Hauptprozess selbst (nativer Dialog); der Renderer kann nie bestätigen (kein Token, kein Flag).
    */
-  "job.arm": { readonly payload: { readonly id: string; readonly confirmSynthetic?: string }; readonly reply: JobView };
+  "job.arm": { readonly payload: { readonly id: string; readonly revision?: number }; readonly reply: JobView };
   "job.disarm": { readonly payload: { readonly id: string }; readonly reply: JobView };
   /** Stoppt einen laufenden Auftrag (auch während FIRING); Folgezustand bestimmt die Engine. */
   "job.stop": { readonly payload: { readonly id: string }; readonly reply: JobView };
@@ -242,12 +244,7 @@ export type AppCommandError =
   /** GP24 G2: Der Hauptprozess hat nachgefragt, der Nutzer hat „Behalten“ gewählt (nichts geändert). */
   | { readonly code: "cancelled" }
   /** GP32 F3: Der Auftrag wurde während der Rückfrage geändert; die bestätigte Fassung ist nicht mehr aktuell. */
-  | { readonly code: "stale" }
-  /**
-   * GP32 F5 (D-191): Vor dem ersten Scharfschalten im Live-Modus muss der Nutzer bestätigen, dass nur eine synthetische
-   * Klicksignatur bekannt ist. Der Host plant den Auftrag erst danach (`job.arm` mit `confirmSynthetic: true`).
-   */
-  | { readonly code: "confirm-required"; readonly reason: "synthetic-signature"; readonly token: string }
+  | { readonly code: "stale" };
 
 export type AppReply<C extends AppCommandType> = Result<AppCommands[C]["reply"], AppCommandError>;
 

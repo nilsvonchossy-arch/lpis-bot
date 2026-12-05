@@ -107,7 +107,8 @@ const commands = {
   "job.create": shape({ draft: jobDraft }),
   "job.update": shape({ id, draft: jobDraft }),
   "job.delete": byId,
-  "job.arm": shape({ id }, { confirmSynthetic: id }),
+  // D-250: nur ID und gezeigte Fassung; zusätzliche Felder (Token, „confirmed“) lehnt das geschlossene Objekt ab.
+  "job.arm": shape({ id }, { revision: count }),
   "job.disarm": byId,
   "job.stop": byId,
   "job.runNow": byId,
@@ -136,7 +137,7 @@ const jobView = shape({
   )),
   lastNotice: nullable(shape({ level, code: id })),
   hints: list(oneOf("too-close", "opening-full", "synthetic-signature")),
-});
+}, { revision: count });
 const sessionView = shape({ phase: sessionPhase, since: nullable(duration) });
 const clockPayload = shape({
   measuredAt: duration, warnings: list(clockWarning), visible: list(clockWarning), alarm: boolean,

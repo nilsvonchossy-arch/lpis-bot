@@ -48,6 +48,8 @@ const notify = {
   "job.click-refused": "Platzhirsch konnte den Anmeldebutton nicht sicher prüfen. Bitte selbst in LPIS nachsehen.",
   "job.synthetic-signature-live": "Für diese Aktion fehlt eine in LPIS bestätigte Schaltfläche. Der automatische Klick ist gesperrt. Bitte führe die Aktion selbst in LPIS aus.",
   "job.click-synthetic-signature": "Platzhirsch kennt diesen Anmeldebutton bisher nur aus dem Testsystem. Bitte melde dich selbst in LPIS an.",
+  // D-250 F5: Rückfrage im Hauptprozess abgebrochen oder Auftrag inzwischen geändert (Entwurfstext, Übernahme durch worker-3).
+  "job.arm-cancelled": "Nicht scharf geschaltet: Die Rückfrage wurde abgebrochen oder der Auftrag hat sich inzwischen geändert.",
   "fire.late-join": "Dieser Auftrag kam zu spät zum gemeinsamen Startpunkt der Öffnung und startet einzeln. Die Reihenfolge der Aufträge ist dadurch nicht garantiert.",
   "fire.gate-error": "Der gemeinsame Startpunkt der Öffnung ist fehlgeschlagen. Dieser Auftrag hat nichts gesendet. Bitte selbst in LPIS nachsehen.",
   "job.final-sync-unchecked": "Die letzte Prüfung vor der Öffnung kam nicht rechtzeitig zurück. Der Auftrag bleibt scharf und prüft die Seite beim ersten Laden zur Öffnung.",
@@ -229,11 +231,11 @@ export const texts = {
         // D-191 / GP32 F5: dauerhaft auf der Karte statt Vollbild-Alarm; derselbe Wortlaut wie die Meldung des Kerns.
         "synthetic-signature": notify["job.synthetic-signature-live"],
       },
-      // D-191 / GP32 F5: einmal vor dem ersten Scharfschalten im Live-Modus.
+      // D-191 / D-250 F5: nativer Dialog des Hauptprozesses vor jedem Scharfschalten im Live-Modus (Entwurfstext).
       syntheticConfirm: {
         title: "Anmeldebutton noch nicht in LPIS bestätigt",
         body: "Platzhirsch kennt den Anmeldebutton bisher nur aus dem Testsystem. Der automatische Klick bleibt deshalb gesperrt. Platzhirsch wartet trotzdem auf die Öffnung, lädt die Seite und alarmiert dich, damit du dich selbst in LPIS anmeldest.",
-        confirm: "Verstanden, scharf schalten",
+        confirm: "Trotzdem scharf schalten",
         cancel: "Abbrechen",
       },
       position: jobList.waitlistPosition,
@@ -420,9 +422,8 @@ export const texts = {
       // GP24 G2: Rückfrage des Hauptprozesses mit „Behalten“ beantwortet.
       cancelled: "Nichts geändert: Der Auftrag bleibt.",
       // GP32 F3: Während der Rückfrage geändert; gelöscht wird nur die bestätigte Fassung.
-      stale: "Nicht gelöscht: Der Auftrag wurde inzwischen geändert. Bitte prüfe ihn und lösche ihn bei Bedarf erneut.",
-      // GP32 F5: erscheint nur, wenn die Rückfrage nicht angezeigt werden konnte; der Auftrag ist nicht scharf.
-      "confirm-required": "Noch nicht scharf: Bitte zuerst den Hinweis zum Anmeldebutton bestätigen.",
+      // GP32 F3 / D-250: gilt für Löschen und Scharfschalten (Fassung während der Rückfrage geändert).
+      stale: "Nicht ausgeführt: Der Auftrag wurde inzwischen geändert. Bitte prüfe ihn und versuche es bei Bedarf erneut.",
       // Eine Quelle: Ablehnungen des Hosts aus `jobList.errors` (OR-HOST §4).
       ...jobList.errors,
     },

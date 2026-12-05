@@ -5,6 +5,7 @@ import { initialJobState, type JobState } from "../../src/core/engine/job-machin
 import type { EngineNotice, Result } from "../../src/core/ports.js";
 import type { AppEvent } from "../../src/shared/app-bridge.js";
 import { validateEvent } from "../../src/shared/ipc-contract.js";
+import { installIpc, ipcChannels, mainWindowSender, type IpcSenderEvent } from "../../src/main/ipc.js";
 import type { JobsFile, StoredJob } from "../../src/main/store-app.js";
 import { FakeClock } from "../gemeinsam/fake-clock.js";
 import { ANY_TIME, OPEN } from "../gemeinsam/frist.js";
@@ -33,10 +34,10 @@ const draft = (sppId: string, opensAt: number | null = opening) => ({ sppId, gro
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 function setup(stored: readonly StoredJob[] | null = null, start = opening - 3600,
-  mode: { env?: Record<string, string>; lpisBaseUrl?: string; createScheduler?: never; openLogin?: never; loadPlan?: never; alarms?: never } = {},
+  mode: { env?: Record<string, string>; lpisBaseUrl?: string; createScheduler?: never; openLogin?: never; loadPlan?: never; alarms?: never; confirmSynthetic?: never } = {},
   /**
-   * GP32 F5: Im Live-Modus verlangt der Host vor dem ersten Scharfschalten die Bestätigung zur synthetischen Signatur.
-   * Tests, deren Gegenstand das nicht ist, schicken sie mit (wie die Oberfläche nach dem Dialog); die F5-Tests nicht.
+   * D-250 F5: Im Live-Modus fragt der Hauptprozess vor jedem Scharfschalten nach (nativer Dialog). Tests, deren
+   * Gegenstand das nicht ist, bekommen einen Dialog, der bestätigt; die F5-Tests geben ihren eigenen oder keinen.
    */
   autoConfirm = true) {
   const clock = new FakeClock(start);
@@ -70,19 +71,9 @@ function setup(stored: readonly StoredJob[] | null = null, start = opening - 360
     logger: { log: (event, fields) => void logs.push({ event, fields }) },
     newId: () => `job-${++next}`,
     onActiveChange: (value) => active.push(value),
+    ...(autoConfirm ? { confirmSynthetic: async () => true } : {}),
     ...mode,
   });
-  if (autoConfirm) {
-    // Wie die Oberfläche: Rückfrage des Hosts mit dessen Einmal-Token bestätigen (GP33 F5).
-    const invoke = host.invoke.bind(host);
-    host.invoke = (async (type: string, payload: Record<string, unknown>) => {
-      const reply = await invoke(type as never, payload as never) as { ok: boolean; error?: { code: string; token?: string } };
-      if (type === "job.arm" && !reply.ok && reply.error?.code === "confirm-required" && !("confirmSynthetic" in payload)) {
-        return invoke(type as never, { ...payload, confirmSynthetic: reply.error.token } as never);
-      }
-      return reply;
-    }) as typeof host.invoke;
-  }
   const notices = (code: string) => events.filter((event) => event.type === "notify" && event.notice.code === code);
   const phaseOf = (id: string) => host.snapshot().jobs.find((job) => job.id === id)?.phase;
   return { clock, host, events, logs, writes, history, active, notices, phaseOf };
@@ -646,29 +637,26 @@ describe("GP32 (UI-3-ANSCHLUSS-N1): F3 bestätigte Fassung, F4 darstellbare Zeit
     expect(runs).toHaveLength(0);
   });
 
-  test("F5: Live-Modus → erstes Scharfschalten verlangt die Bestätigung, vorher nichts geplant; danach Hinweis auf der Karte, einmal je Sitzung", async () => {
-    const { host, clock, writes } = setup(null, opening - 3600, {}, false);
+  test("F5 (D-250): Live-Modus → jedes Scharfschalten fragt den Hauptprozess; bestätigt → scharf mit dauerhaftem Hinweis, geplant wird nur der bestätigte", async () => {
+    const asked: string[] = [];
+    const { host, clock } = setup(null, opening - 3600, { confirmSynthetic: (async (title: string) => { asked.push(title); return true; }) as never }, false);
     await host.start();
     const first = await created(host, "900001");
     const second = await created(host, "900002");
-    await tick();
-    const before = writes.length;
-    const asked = await host.invoke("job.arm", { id: first });
-    expect(asked).toMatchObject({ ok: false, error: { code: "confirm-required", reason: "synthetic-signature" } });
-    const token = !asked.ok && asked.error.code === "confirm-required" ? asked.error.token : "";
-    expect(token).toMatch(/^[\da-f-]{36}$/);
-    expect(host.snapshot().jobs.find((job) => job.id === first)?.phase).toBe("DRAFT");
-    await tick();
-    expect(writes).toHaveLength(before);
-    const armed = await host.invoke("job.arm", { id: first, confirmSynthetic: token });
+    const armed = await host.invoke("job.arm", { id: first });
     expect(armed.ok && armed.value.phase).toBe("ARMED");
     expect(armed.ok && armed.value.hints).toContain("synthetic-signature");
-    // Einmal je Sitzung: der nächste Auftrag ohne erneute Rückfrage, Hinweis trotzdem dauerhaft.
+    // Je Scharfschalten, nicht je Sitzung: der zweite Auftrag fragt erneut.
     const next = await host.invoke("job.arm", { id: second });
     expect(next.ok && next.value.hints).toContain("synthetic-signature");
+    expect(asked).toHaveLength(2);
     // Entwürfe tragen den Hinweis nicht (er gilt für scharfe Aufträge).
     expect((await host.invoke("job.disarm", { id: second })).ok).toBe(true);
     expect(host.snapshot().jobs.find((job) => job.id === second)?.hints).not.toContain("synthetic-signature");
+    // Erneutes Scharfschalten nach dem Entschärfen fragt wieder.
+    expect((await host.invoke("job.arm", { id: second })).ok).toBe(true);
+    expect(asked).toHaveLength(3);
+    expect((await host.invoke("job.disarm", { id: second })).ok).toBe(true);
     clock.advanceTo(startAt);
     await tick();
     await tick();
@@ -713,7 +701,7 @@ describe("GP32 (UI-3-ANSCHLUSS-N1): F3 bestätigte Fassung, F4 darstellbare Zeit
   });
 });
 
-describe("GP33 (UI-3-ANSCHLUSS-N2): F3 jeder Lauf ist eine neue Fassung, F5 Bestätigung nur mit Einmal-Token", () => {
+describe("GP33 (UI-3-ANSCHLUSS-N2): F3 jeder Lauf ist eine neue Fassung", () => {
   test("F3: Jetzt anmelden läuft und endet während des Löschdialogs → stale, Auftrag samt Ergebnis bleibt", async () => {
     let release: (value: boolean) => void = () => undefined;
     const { host } = setup(null, opening - 3600, {
@@ -734,34 +722,128 @@ describe("GP33 (UI-3-ANSCHLUSS-N2): F3 jeder Lauf ist eine neue Fassung, F5 Best
     expect(await pending).toEqual({ ok: false, error: { code: "stale" } });
     expect(host.snapshot().jobs.map((job) => job.id)).toEqual([id]);
   });
+});
 
-  test("F5: confirmSynthetic ohne vorherige Rückfrage, mit fremdem Token oder nach Änderung → nicht scharf, neue Rückfrage", async () => {
-    const { host, logs } = setup(null, opening - 3600, {}, false);
+describe("D-250 (OR-ANSCHLUSS F5): Bestätigung „synthetische Signatur“ nur aus dem Hauptprozess", () => {
+  const live = (confirm?: (title: string) => Promise<boolean>) =>
+    setup(null, opening - 3600, confirm ? { confirmSynthetic: confirm as never } : {}, false);
+  const fromWindow: IpcSenderEvent = { sender: { id: 7 }, senderFrame: { url: "file:///app/dist/renderer/index.html" } };
+
+  test("A1: Dialog genau einmal je job.arm; ohne Ergebnis „bestätigt“ nie scharf (kein Dialog, Fehler, false, Nicht-Boolean)", async () => {
+    let calls = 0;
+    const { host } = live(async () => { calls += 1; return true; });
     await host.start();
     const id = await created(host, "900001");
-    const other = await created(host, "900002");
-    const direct = await host.invoke("job.arm", { id, confirmSynthetic: "selbst-erklaert" });
-    expect(direct).toMatchObject({ ok: false, error: { code: "confirm-required" } });
-    expect(logs).toContainEqual({ event: "host.synthetic-confirm-rejected", fields: { job: id } });
-    // Token eines anderen Auftrags gilt nicht.
-    const forOther = await host.invoke("job.arm", { id: other });
-    const otherToken = !forOther.ok && forOther.error.code === "confirm-required" ? forOther.error.token : "";
-    const asked = await host.invoke("job.arm", { id });
-    const token = !asked.ok && asked.error.code === "confirm-required" ? asked.error.token : "";
-    expect(token).not.toBe(otherToken);
-    expect(await host.invoke("job.arm", { id, confirmSynthetic: otherToken })).toMatchObject({ ok: false, error: { code: "confirm-required" } });
-    // Das alte Token ist verbraucht (Einmal-Token), auch das eigene.
-    expect(await host.invoke("job.arm", { id, confirmSynthetic: token })).toMatchObject({ ok: false, error: { code: "confirm-required" } });
-    // Nach einer Änderung gilt das Token der alten Fassung nicht.
-    const again = await host.invoke("job.arm", { id });
-    const stale = !again.ok && again.error.code === "confirm-required" ? again.error.token : "";
+    expect((await host.invoke("job.arm", { id })).ok).toBe(true);
+    expect(calls).toBe(1);
+    for (const dialog of [undefined, async () => false, async () => { throw new Error("Dialog"); }, async () => 1 as unknown as boolean]) {
+      runs.length = 0;
+      const { host: other, clock } = live(dialog);
+      await other.start();
+      const job = await created(other, "900001");
+      const reply = await other.invoke("job.arm", { id: job }).catch(() => ({ ok: false }));
+      expect(reply.ok).toBe(false);
+      expect(other.snapshot().jobs[0]?.phase).toBe("DRAFT");
+      clock.advanceTo(startAt);
+      await tick();
+      await tick();
+      expect(runs).toHaveLength(0);
+    }
+  });
+
+  test("A2: job.arm mit zusätzlichem confirmed/Token über IPC → invalid-payload, kein Dialog, nicht scharf", async () => {
+    let calls = 0;
+    const { host } = live(async () => { calls += 1; return true; });
+    await host.start();
+    const id = await created(host, "900001");
+    const handlers = new Map<string, (event: IpcSenderEvent, message: unknown) => Promise<unknown>>();
+    installIpc({ handle: (channel: string, listener: never) => void handlers.set(channel, listener), removeHandler: () => undefined }, {
+      host, trusted: mainWindowSender(() => 7), target: () => null,
+    });
+    const handle = handlers.get(ipcChannels.invoke);
+    if (!handle) throw new Error("kein Handler");
+    for (const extra of [{ confirmed: true }, { confirmSynthetic: true }, { confirmSynthetic: "0b9e6f1c-1d2e-4f3a-9b8c-7d6e5f4a3b2c" }, { token: "0b9e6f1c" }]) {
+      expect(await handle(fromWindow, { type: "job.arm", payload: { id, ...extra } })).toEqual({ ok: false, error: { code: "invalid-payload" } });
+    }
+    expect(calls).toBe(0);
+    expect(host.snapshot().jobs[0]?.phase).toBe("DRAFT");
+    // Ohne Zusatz: der normale Weg mit Dialog.
+    expect(await handle(fromWindow, { type: "job.arm", payload: { id } })).toMatchObject({ ok: true });
+    expect(calls).toBe(1);
+  });
+
+  test("A3: Abbrechen bzw. Dialog geschlossen → nicht scharf, job.arm-cancelled, Antwort cancelled ohne Token", async () => {
+    const { host, notices, logs } = live(async () => false);
+    await host.start();
+    const id = await created(host, "900001");
+    const reply = await host.invoke("job.arm", { id });
+    expect(reply).toEqual({ ok: false, error: { code: "cancelled" } });
+    expect(JSON.stringify(reply)).not.toMatch(/token/i);
+    expect(host.snapshot().jobs[0]?.phase).toBe("DRAFT");
+    expect(notices("job.arm-cancelled")).toHaveLength(1);
+    expect(logs).toContainEqual({ event: "host.arm-cancelled", fields: { job: id, reason: "not-confirmed" } });
+  });
+
+  test("A4: Fassung ändert sich während des offenen Dialogs → nach Bestätigung trotzdem abgelehnt (stale), nicht scharf", async () => {
+    let release: (value: boolean) => void = () => undefined;
+    const { host, notices, clock } = live(() => new Promise<boolean>((resolve) => { release = resolve; }));
+    await host.start();
+    const id = await created(host, "900001");
+    const pending = host.invoke("job.arm", { id });
+    await tick();
     expect((await host.invoke("job.update", { id, draft: { ...draft("900001"), groups: ["9002"] } })).ok).toBe(true);
-    expect(await host.invoke("job.arm", { id, confirmSynthetic: stale })).toMatchObject({ ok: false, error: { code: "confirm-required" } });
-    expect(host.snapshot().jobs.every((job) => job.phase !== "ARMED")).toBe(true);
-    // Mit dem frischen Token der aktuellen Fassung: scharf.
-    const fresh = await host.invoke("job.arm", { id });
-    const good = !fresh.ok && fresh.error.code === "confirm-required" ? fresh.error.token : "";
-    const armed = await host.invoke("job.arm", { id, confirmSynthetic: good });
+    release(true);
+    expect(await pending).toEqual({ ok: false, error: { code: "stale" } });
+    expect(host.snapshot().jobs[0]?.phase).toBe("DRAFT");
+    expect(notices("job.arm-cancelled")).toHaveLength(1);
+    clock.advanceTo(startAt);
+    await tick();
+    await tick();
+    expect(runs).toHaveLength(0);
+  });
+
+  test("A4b: gezeigte Fassung veraltet → stale ohne Dialog; während des Dialogs gelöscht → nicht scharf", async () => {
+    let calls = 0;
+    let release: (value: boolean) => void = () => undefined;
+    const { host } = live(() => { calls += 1; return new Promise<boolean>((resolve) => { release = resolve; }); });
+    await host.start();
+    const id = await created(host, "900001");
+    const shown = host.snapshot().jobs[0]?.revision ?? 0;
+    expect((await host.invoke("job.update", { id, draft: { ...draft("900001"), groups: ["9002"] } })).ok).toBe(true);
+    expect(await host.invoke("job.arm", { id, revision: shown })).toEqual({ ok: false, error: { code: "stale" } });
+    expect(calls).toBe(0);
+    const pending = host.invoke("job.arm", { id });
+    await tick();
+    expect((await host.invoke("job.delete", { id })).ok).toBe(true);
+    release(true);
+    expect((await pending).ok).toBe(false);
+    expect(host.snapshot().jobs).toHaveLength(0);
+  });
+
+  test("A5: erkundete Signatur (Testmodus fake) → kein Dialog, scharf", async () => {
+    let calls = 0;
+    const { host } = setup(null, opening - 3600, {
+      env: { PLATZHIRSCH_TESTNETZ: "sperren" }, lpisBaseUrl: "http://127.0.0.1:4173/",
+      confirmSynthetic: (async () => { calls += 1; return false; }) as never,
+    }, false);
+    const id = await created(host, "900001");
+    const armed = await host.invoke("job.arm", { id });
     expect(armed.ok && armed.value.phase).toBe("ARMED");
+    expect(calls).toBe(0);
+  });
+
+  test("A6: Renderer kann sich nicht selbst bestätigen – zweite Anfrage mit zurückgegebenem Token/Flag schaltet nicht scharf", async () => {
+    let calls = 0;
+    const { host } = live(async () => { calls += 1; return false; });
+    await host.start();
+    const id = await created(host, "900001");
+    const first = await host.invoke("job.arm", { id }) as { ok: boolean; error?: { token?: string } };
+    expect(first.ok).toBe(false);
+    // Stand 4883281: Antwort trug ein Token, das die zweite Anfrage scharf schaltete.
+    const token = first.error?.token ?? "0b9e6f1c-1d2e-4f3a-9b8c-7d6e5f4a3b2c";
+    const second = await host.invoke("job.arm", { id, confirmSynthetic: token } as never);
+    expect(second.ok).toBe(false);
+    expect(host.snapshot().jobs[0]?.phase).toBe("DRAFT");
+    expect(calls).toBe(2);
   });
 });

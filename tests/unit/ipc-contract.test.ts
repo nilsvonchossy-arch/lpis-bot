@@ -1,5 +1,5 @@
-import { expect, test, vi } from "vitest";
-import type { AppCommands, AppCommandType, AppEvent } from "../../src/shared/app-bridge.js";
+import { expect, expectTypeOf, test, vi } from "vitest";
+import type { AppCommandError, AppCommands, AppCommandType, AppEvent } from "../../src/shared/app-bridge.js";
 import { appCommandTypes, appEventTypes } from "../../src/shared/app-bridge.js";
 import { contractMatches, validateCommand, validateEvent, validateReply } from "../../src/shared/ipc-contract.js";
 import { createDemoBridge } from "../../src/renderer/demo-bridge.js";
@@ -197,12 +197,19 @@ test("UI-3-ANSCHLUSS-N1 GP32 F4: opensAt in Entwurf und Karte nur im darstellbar
   expect(validateReply("job.arm", { ...card, opensAt: planLimits.maxInstantSec + 1 })).toBe(false);
 });
 
-test("UI-3-ANSCHLUSS-N1 GP32 F5: job.arm nimmt nur ein Token als confirmSynthetic zusätzlich; Hinweis synthetic-signature ist Teil der Karte", async () => {
+test("D-250 F5: job.arm trägt nur ID und Fassung – kein Token, kein Flag; Hinweis synthetic-signature ist Teil der Karte", async () => {
   expect(validateCommand({ type: "job.arm", payload: { id: "job-1" } }).ok).toBe(true);
-  expect(validateCommand({ type: "job.arm", payload: { id: "job-1", confirmSynthetic: "0b9e6f1c-1d2e-4f3a-9b8c-7d6e5f4a3b2c" } }).ok).toBe(true);
-  for (const confirmSynthetic of [false, true, "", "/kdcs/1/2", 1, null]) {
-    expect(validateCommand({ type: "job.arm", payload: { id: "job-1", confirmSynthetic } })).toEqual({ ok: false, error: "invalid-payload" });
+  expect(validateCommand({ type: "job.arm", payload: { id: "job-1", revision: 3 } }).ok).toBe(true);
+  for (const extra of [
+    { confirmSynthetic: "0b9e6f1c-1d2e-4f3a-9b8c-7d6e5f4a3b2c" }, { confirmSynthetic: true }, { confirmed: true }, { token: "0b9e6f1c" },
+    { revision: -1 }, { revision: "3" }, { revision: 1.5 },
+  ]) {
+    expect(validateCommand({ type: "job.arm", payload: { id: "job-1", ...extra } })).toEqual({ ok: false, error: "invalid-payload" });
   }
+  // Kein Antwort- oder Fehlertyp trägt ein Token oder eine Rückfrage an den Renderer (Typprüfung).
+  expectTypeOf<Extract<AppCommandError, { token: unknown }>>().toBeNever();
+  expectTypeOf<Extract<AppCommandError, { code: "confirm-required" }>>().toBeNever();
+  expectTypeOf<AppCommands["job.arm"]["payload"]>().toEqualTypeOf<{ readonly id: string; readonly revision?: number }>();
   const bridge = createDemoBridge();
   const snapshot = await bridge.invoke("app.snapshot", {});
   if (!snapshot.ok) throw new Error("kein Snapshot");

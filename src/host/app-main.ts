@@ -19,6 +19,7 @@ import { ClockService } from "../core/clock/clock-service.js";
 import { EngineClock } from "../core/clock/engine-clock.js";
 import { appHostConfig } from "../core/config.js";
 import type { Logger, PageAdapter } from "../core/ports.js";
+import { mainDialogs, type DialogLike } from "../main/confirm-dialogs.js";
 import { installIpc, mainWindowSender, type IpcMainLike } from "../main/ipc.js";
 import { appSession, lpisOrigin } from "../main/login-policy.js";
 import { createPowerControl, type PowerMonitorLike, type PowerSaveBlockerLike } from "../main/power.js";
@@ -32,6 +33,14 @@ import { errorKind } from "./details.js";
 import { EngineHost } from "./engine-host.js";
 import { PowerWatch, type PowerSourceLike } from "./power-watch.js";
 
+declare global {
+  /** D-250 F2 (OR-ANSCHLUSS): nur ein Boolean, gesetzt bei der Auswertung dieses Moduls; electron-smoke prüft ihn. */
+  var __platzhirschHostLoaded: boolean | undefined;
+}
+// D-250 F2: Laufzeit-Nachweis, dass der Host geladen wurde. Im Erkundungsstart darf das nie geschehen (R1); die
+// Electron-CI prüft „nicht gesetzt“ nach dem Erkundungsstart und „gesetzt“ im Produktstart.
+globalThis.__platzhirschHostLoaded = true;
+
 /** Die Teile von Electron, die der Host braucht (Fakes in Tests). */
 export interface HostElectron {
   readonly BrowserWindow: new (options: object) => BrowserWindowType;
@@ -41,12 +50,7 @@ export interface HostElectron {
   readonly net: Pick<ElectronClockHttp<ElectronSessionType>, "request"> & { isOnline(): boolean };
   readonly session: { fromPartition(partition: string): ElectronSessionType };
   readonly Notification: (new (options: NotificationOptions) => NotificationLike) & { isSupported(): boolean };
-  readonly dialog: {
-    showMessageBox(window: BrowserWindowType, options: {
-      readonly type: "question"; readonly buttons: string[]; readonly defaultId: number; readonly cancelId: number;
-      readonly title: string; readonly message: string; readonly noLink: true;
-    }): Promise<{ readonly response: number }>;
-  };
+  readonly dialog: DialogLike;
 }
 
 export interface HostOptions {
@@ -160,17 +164,9 @@ export function startHost(options: HostOptions): StartedHost {
     openLogin: async () => {
       await session.openLogin();
     },
-    // GP24 G2: Löschen bestätigt der Hauptprozess selbst (nativer Dialog, „Behalten“ ist Standard).
-    confirmDelete: async (title) => {
-      const window = options.window();
-      if (!window || window.isDestroyed()) return false;
-      const confirm = texts.app.jobs.removeConfirm;
-      const answer = await electron.dialog.showMessageBox(window, {
-        type: "question", buttons: [confirm.no, confirm.yes], defaultId: 0, cancelId: 0, title: confirm.label,
-        message: `${confirm.question}\n${title}`, noLink: true,
-      });
-      return answer.response === 1;
-    },
+    // GP24 G2 und D-250 F5: Löschen und „synthetische Signatur“ bestätigt der Hauptprozess (native Dialoge, sicherer
+    // Knopf ist Standard), src/main/confirm-dialogs.ts.
+    ...mainDialogs(electron.dialog, options.window),
     onActiveChange: (active) => power.onActiveChange(active),
     alarms: { acknowledge: (jobId) => alarm?.acknowledge(jobId), test: () => alarm?.test() },
   });
