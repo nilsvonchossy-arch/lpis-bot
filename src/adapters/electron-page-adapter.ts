@@ -132,6 +132,9 @@ export function debuggerTransport(tab: ElectronTab): CdpTransport {
   };
 }
 
+/** R3: Nach dem Klick lud ein Dokument ohne Zuordnung zum Klick-POST (konkurrierende Navigation). */
+const foreignAnswer = (error: unknown): boolean => error instanceof OperationAborted && error.detail === "click-foreign-document";
+
 /** Klick-Erlaubnis für den Adapter (Typ `SubmitPermitter` aus `src/shared/submit-permit.ts`, D-198): Netzfilter und Feuerfrist der Bindung (Engine-Uhr in ms, vom Host aus dem Runner). */
 export interface SubmitPermission {
   readonly permitter: SubmitPermitter;
@@ -178,6 +181,8 @@ export class ElectronPageAdapter implements PageAdapter {
   private poisoned = false;
   /** PR-32 A-G4: frisch ersetzter Tab ohne eigenes Dokument; erst ein eigenes Laden setzt das zurück. */
   private blank = false;
+  /** OR-GP18 R1: vergifteter Tab ist schon entsorgt; der nächste Aufruf braucht nur den Ersatz. */
+  private retired = false;
   private replacements = 0;
   /** Zuletzt beendeter Vorgang (nur für Tests). */
   lastOperation: Operation | null = null;
@@ -349,7 +354,8 @@ export class ElectronPageAdapter implements PageAdapter {
         const outcomeLimit = timing.clicked(clicked.engineTime(clickedAtMs));
         op.setBudget(Math.min(this.budgetMs, outcomeLimit.budgetMs));
       }
-      const next = await tab.nextDocument(op, document);
+      // R3 (OR-POST, LB-40e-N1): Klickantwort ist nur das Dokument der POST-Navigation, die dieser Klick ausgelöst hat.
+      const next = await tab.nextDocument(op, document, clicked.postMark);
       return this.read(op, tab, next);
     }, limit);
   }
@@ -396,9 +402,18 @@ export class ElectronPageAdapter implements PageAdapter {
   private async ready(op: Operation): Promise<CdpTab> {
     if (this.poisoned) {
       const old = this.contents;
-      this.disposeTab();
-      void this.tabs.close(old).catch((error: unknown) => this.logger?.log("adapter.tab-close-failed", { error: describeError(error) }));
-      const fresh = await op.race(Promise.resolve().then(() => this.tabs.replace(old)));
+      this.retire();
+      const creating = Promise.resolve().then(() => this.tabs.replace(old));
+      let delivered = false;
+      // R1 (wie Playwright-Adapter): Ein erst nach dem Vorgang gelieferter Ersatz-Tab schließt sich selbst.
+      op.defer(() => {
+        if (!delivered) {
+          void creating.then((late) => this.closeContents(late, "late-replacement"), () => undefined);
+        }
+      });
+      const fresh = await op.race(creating);
+      delivered = true;
+      this.retired = false;
       this.contents = fresh;
       this.watchContents(fresh);
       this.didCrash = false;
@@ -498,13 +513,18 @@ export class ElectronPageAdapter implements PageAdapter {
       const budget = limit !== undefined ? Math.min(this.budgetMs, Math.max(0, limit.budgetMs)) : this.budgetMs;
       const op = new Operation(budget, this.options.timers);
       this.lastOperation = op;
-      return await op.run(async () => {
+      const result = await op.run(async () => {
         try {
           return await run(op);
         } catch (error) {
           return this.failure(op, error, kind);
         }
       });
+      // R1 (OR-GP18, LB-40e-N1): Ergebnis steht fest → vergifteten Tab sofort entsorgen (Ersatz erst beim nächsten Aufruf).
+      if (this.poisoned) {
+        this.retire();
+      }
+      return result;
     } finally {
       this.busy = false;
     }
@@ -526,6 +546,44 @@ export class ElectronPageAdapter implements PageAdapter {
     return { ok: false, error: { code: "crashed", details: "not-replaced" } };
   }
 
+  /** R1: vergifteten Tab einmal je Vergiftung entsorgen (CDP-Sitzung abmelden, Fenster schließen). */
+  private retire(): void {
+    if (this.retired) {
+      return;
+    }
+    this.retired = true;
+    // B-G2: Nach einem Renderer-Absturz hat `render-process-gone` Sitzung und Fenster schon geräumt; nicht doppelt schließen.
+    if (this.didCrash) {
+      return;
+    }
+    this.disposeTab();
+    this.closeContents(this.contents, "poisoned");
+  }
+
+  /**
+   * Fenster schließen mit eigener Zeitgrenze (wie `closePage` im Playwright-Adapter, PR-47 H2): nicht bestätigt oder
+   * abgelehnt → laut `tab.close-unconfirmed`, nie still. Synchroner Wurf zählt wie eine Ablehnung.
+   */
+  private closeContents(contents: ElectronTab, reason: string): void {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let closing: Promise<unknown>;
+    try {
+      closing = Promise.resolve(this.tabs.close(contents));
+    } catch (error) {
+      closing = Promise.reject(error);
+    }
+    void Promise.race([
+      closing.then(() => "closed" as const),
+      new Promise<"limit">((resolve) => { timer = setTimeout(() => resolve("limit"), DISPOSE_LIMIT_MS); }),
+    ]).then((outcome) => {
+      clearTimeout(timer);
+      if (outcome === "limit") this.logger?.log("tab.close-unconfirmed", { reason, detail: "limit" });
+    }, (error: unknown) => {
+      clearTimeout(timer);
+      this.logger?.log("tab.close-unconfirmed", { reason, detail: describeError(error) });
+    });
+  }
+
   /** Einstufung nach Phase (OR-40d §1.2), identisch zum Playwright-Adapter; Diagnose erst nach dem Ergebnis. */
   private failure(op: Operation, error: unknown, kind: CallKind): Result<PageSnapshot> {
     const cause = this.didCrash ? "crashed" : error instanceof OperationAborted ? error.cause : op.aborted?.cause ?? "exception";
@@ -536,7 +594,7 @@ export class ElectronPageAdapter implements PageAdapter {
     } else if (kind === "click") {
       result = phase === "before-admit"
         ? { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }
-        : { ok: false, error: { code: cause === "budget" ? "timeout" : "io", details: `click-${cause}` } };
+        : { ok: false, error: { code: cause === "budget" ? "timeout" : "io", details: foreignAnswer(error) ? "click-foreign-document" : `click-${cause}` } };
     } else if (kind === "scan") {
       result = cause === "document-changed" || phase === "before-admit"
         ? { ok: false, error: { code: "io", details: "navigation-in-progress" } }
