@@ -250,24 +250,60 @@ export const appSession = {
   hiddenSettleMs: 3_000,
   /** Ruhe-Zeitlimit im sichtbaren Login-Fenster (OR-ERK1 §3): danach lauter Hinweis, kein Schließen. */
   loginIdleMs: 180_000,
+  /** Einmalige Klick-Erlaubnis für einen Formular-POST (OR-POST §2, D-197): höchstens so lange nach dem Ausstellen. */
+  submitPermitWindowMs: 3_000,
 } as const;
 
 const courseResourceTypes = new Set(["mainFrame", "subFrame", "stylesheet", "script", "image", "font"]);
 const sessionArea = /^\/kdcs\/[a-z\d_-]+\/[a-z\d_-]+\//i;
+/** L2 (OR-POST §2): Verbotsmuster wie die Klickprüfung (`element-facts.ts`); roh und dekodiert geprüft. */
+const forbiddenToken = /abmeld|austrag|wldel|lvdel/i;
+
+/** true, wenn der Text ein Verbotsmuster enthält; nicht dekodierbare %-Folgen gelten als verdächtig (fail closed). */
+export function hasForbiddenAction(text: string): boolean {
+  if (forbiddenToken.test(text)) return true;
+  try {
+    return forbiddenToken.test(decodeURIComponent(text.replace(/\+/g, " ")));
+  } catch {
+    return true;
+  }
+}
+
+/** Gemeinsame Zielprüfung der Kurs-Tabs: LPIS-Ursprung, kein Fragment, keine OIDC-Query, kein Verbotsmuster. */
+function courseTarget(value: string): URL | undefined {
+  const url = httpsUrl(value);
+  if (url?.origin !== lpisOrigin || hasFragment(url)) return undefined;
+  const query = loginReturnQuery(url.search);
+  if (query !== "none" && query !== "other") return undefined;
+  return hasForbiddenAction(url.pathname + url.search) ? undefined : url;
+}
 
 /**
- * Netzfilter der Kurs-Tabs (OR-SHELL §2, AC-17): nur LPIS-Ursprung (https, ohne Port und Zugangsdaten), kein Fragment,
- * keine OIDC-Query, GET für Haupt- und Unterrahmen sowie Ressourcen der LPIS-Seite. `formSubmit` lässt zusätzlich POST
- * eines Haupt- oder Unterrahmens im Session-Bereich zu (Formular nach echtem Klick, L1); Standard aus, siehe Rückgabe.
+ * Netzfilter der Kurs-Tabs ohne Formular-POST (OR-SHELL §2, OR-POST §3, AC-17): nur GET auf das LPIS-Ziel nach
+ * `courseTarget`, für Haupt- und Unterrahmen sowie Ressourcen der Seite; XHR/Fetch nur im Session-Bereich.
+ * POST prüft `courseSubmitCheck` zusammen mit der einmaligen Klick-Erlaubnis (session-electron.cts).
  */
-export function canLoadCourseRequest(value: string, method: string, resourceType: string, formSubmit = false): boolean {
+export function canLoadCourseRequest(value: string, method: string, resourceType: string): boolean {
+  if (method !== "GET") return false;
+  const url = courseTarget(value);
+  if (!url) return false;
+  return courseResourceTypes.has(resourceType) || (resourceType === "xhr" && sessionArea.test(url.pathname));
+}
+
+export type SubmitBlockReason =
+  "resource-type" | "target" | "forbidden" | "body" | "no-permit" | "consumed" | "expired" | "method";
+
+/**
+ * Ziel eines Formular-POST aus einem Kurs-Tab (OR-POST §2): Haupt- oder Unterrahmen, LPIS-Ursprung, Session-Bereich,
+ * ohne OIDC-Query und ohne Verbotsmuster. Ob eine Erlaubnis offen ist, prüft der Aufrufer.
+ */
+export function courseSubmitCheck(value: string, resourceType: string): "ok" | "resource-type" | "target" | "forbidden" {
+  if (resourceType !== "mainFrame" && resourceType !== "subFrame") return "resource-type";
   const url = httpsUrl(value);
-  if (url?.origin !== lpisOrigin || hasFragment(url)) return false;
+  if (url?.origin !== lpisOrigin || hasFragment(url) || !sessionArea.test(url.pathname)) return "target";
   const query = loginReturnQuery(url.search);
-  if (query !== "none" && query !== "other") return false;
-  if (method === "GET") return courseResourceTypes.has(resourceType);
-  return formSubmit && method === "POST" && (resourceType === "mainFrame" || resourceType === "subFrame") &&
-    sessionArea.test(url.pathname);
+  if (query !== "none" && query !== "other") return "target";
+  return hasForbiddenAction(url.pathname + url.search) ? "forbidden" : "ok";
 }
 
 /** PR-26 I2: die Uhr-Stichprobe aus H3 (`HEAD /` auf den LPIS-Ursprung, ohne Fenster) und sonst nichts. */

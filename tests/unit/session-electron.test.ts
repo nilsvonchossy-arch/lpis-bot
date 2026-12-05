@@ -128,10 +128,17 @@ const lastWindow = () => {
 
 let logs: { event: string; fields: unknown }[] = [];
 let now = 1_000;
-async function setup(extra: { allowFormSubmit?: boolean } = {}) {
+let clockMs = 0;
+let submitEvents: { webContentsId: number; reason: string }[] = [];
+async function setup() {
   const create = await load();
   logs = [];
-  return create({ texts, now: () => now, logger: { log: (event, fields) => void logs.push({ event, fields }) }, ...extra });
+  submitEvents = [];
+  clockMs = 10_000;
+  return create({
+    texts, now: () => now, nowMs: () => clockMs, logger: { log: (event, fields) => void logs.push({ event, fields }) },
+    onSubmitBlocked: (event) => void submitEvents.push(event),
+  });
 }
 
 beforeEach(() => {
@@ -316,23 +323,16 @@ describe("Netzfilter der Partition (Kurs-Tabs, Uhr-Stichprobe)", () => {
       expect(request({ url: page, method: "GET", resourceType, webContentsId: tab })).toBe(true);
     }
     for (const details of [
-      { url: page, method: "POST", resourceType: "mainFrame" },
-      { url: page, method: "GET", resourceType: "xhr" },
       { url: page, method: "GET", resourceType: "ping" },
+      { url: `${lpis}/lpis`, method: "GET", resourceType: "xhr" },
       { url: "https://bach-id.wu.ac.at/realms/wu/", method: "GET", resourceType: "mainFrame" },
       { url: "https://evil.example/x.js", method: "GET", resourceType: "script" },
       { url: `${root}?code=${marker}&state=${marker}`, method: "GET", resourceType: "mainFrame" },
       { url: "http://lpis.wu.ac.at/lpis", method: "GET", resourceType: "mainFrame" },
+      { url: `${root}DLVO?WLDEL_123=x`, method: "GET", resourceType: "mainFrame" },
     ]) expect(request({ ...details, webContentsId: tab })).toBe(false);
     expect(session.blocked().reduce((sum, entry) => sum + entry.count, 0)).toBe(7);
     expect(JSON.stringify([session.blocked(), logs])).not.toContain(marker);
-  });
-
-  test("Formular-POST aus dem Kurs-Tab nur mit allowFormSubmit und nur im Session-Bereich", async () => {
-    await setup({ allowFormSubmit: true });
-    expect(request({ url: `${root}DLVO?SPP=123`, method: "POST", resourceType: "mainFrame", webContentsId: 7 })).toBe(true);
-    expect(request({ url: `${lpis}/lpis`, method: "POST", resourceType: "mainFrame", webContentsId: 7 })).toBe(false);
-    expect(request({ url: `${root}DLVO`, method: "POST", resourceType: "xhr", webContentsId: 7 })).toBe(false);
   });
 
   test("PR-26 I2: HEAD genau auf den Probe-Ursprung `/` ohne Fenster, sonst nichts ohne Fenster", async () => {
@@ -358,6 +358,135 @@ describe("Netzfilter der Partition (Kurs-Tabs, Uhr-Stichprobe)", () => {
     const event = { preventDefault: vi.fn() };
     download(event);
     expect(event.preventDefault).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Einmalige Klick-Erlaubnis für Formular-POST (OR-POST §2–§4, D-197)", () => {
+  const tabA = 501;
+  const tabB = 502;
+  const submit = `${root}DLVO?SPP=123`;
+  const form = (text: string) => [{ bytes: new TextEncoder().encode(text) }];
+  const post = (webContentsId: number, extra: Record<string, unknown> = {}) =>
+    request({ url: submit, method: "POST", resourceType: "mainFrame", webContentsId, ...extra } as Details);
+  const total = (session: Awaited<ReturnType<typeof setup>>) => session.blocked().reduce((sum, entry) => sum + entry.count, 0);
+
+  test("P1: Erlaubnis ausgestellt → ein POST mainFrame im Session-Bereich zugelassen; Erlaubnis verbraucht", async () => {
+    const session = await setup();
+    expect(session.permitSubmit(tabA, clockMs + 60_000)).toEqual({ ok: true, value: undefined });
+    expect(post(tabA, { uploadData: form("LVA_1234=1&seedq7=x") })).toBe(true);
+    expect(submitEvents).toEqual([]);
+    expect(total(session)).toBe(0);
+    expect(post(tabA)).toBe(false);
+  });
+
+  test("P2: zweiter POST derselben Erlaubnis → gesperrt, gezählt, session.submit-blocked", async () => {
+    const session = await setup();
+    session.permitSubmit(tabA, clockMs + 60_000);
+    expect(post(tabA)).toBe(true);
+    expect(post(tabA)).toBe(false);
+    expect(submitEvents).toEqual([{ webContentsId: tabA, reason: "consumed" }]);
+    expect(session.blocked()).toEqual([{ target: "lpis", method: "POST", resourceType: "mainFrame", count: 1 }]);
+    expect(logs).toContainEqual({ event: "session.submit-blocked", fields: { reason: "consumed" } });
+  });
+
+  test("P3: POST ohne Erlaubnis → gesperrt und laut (sicherer Ausgangszustand bis H1)", async () => {
+    const session = await setup();
+    expect(post(tabA)).toBe(false);
+    expect(submitEvents).toEqual([{ webContentsId: tabA, reason: "no-permit" }]);
+    expect(total(session)).toBe(1);
+  });
+
+  test("P4: Erlaubnis abgelaufen (3,1 s) → gesperrt; höchstens bis zur Feuerfrist; danach neue Erlaubnis möglich", async () => {
+    const session = await setup();
+    session.permitSubmit(tabA, clockMs + 60_000);
+    clockMs += 3_100;
+    expect(post(tabA)).toBe(false);
+    expect(submitEvents.at(-1)).toEqual({ webContentsId: tabA, reason: "expired" });
+    // Feuerfrist früher als das Fenster: sie begrenzt.
+    session.permitSubmit(tabA, clockMs + 1_000);
+    clockMs += 1_001;
+    expect(post(tabA)).toBe(false);
+    expect(submitEvents.at(-1)?.reason).toBe("expired");
+    expect(session.permitSubmit(tabA, clockMs + 60_000).ok).toBe(true);
+    clockMs += policy.appSession.submitPermitWindowMs;
+    expect(post(tabA)).toBe(true);
+  });
+
+  test("je Tab höchstens eine offene Erlaubnis: eine zweite wird laut abgelehnt; ungültige Frist → abgelehnt", async () => {
+    const session = await setup();
+    expect(session.permitSubmit(tabA, clockMs + 60_000).ok).toBe(true);
+    expect(session.permitSubmit(tabA, clockMs + 60_000)).toEqual({ ok: false, error: { code: "busy", details: "permit-open" } });
+    expect(logs).toContainEqual({ event: "session.permit-refused", fields: { reason: "permit-open" } });
+    expect(session.permitSubmit(tabB, clockMs)).toEqual({ ok: false, error: { code: "unavailable", details: "permit-invalid" } });
+    expect(session.permitSubmit(tabB, Number.NaN).ok).toBe(false);
+  });
+
+  test("P5: Erlaubnis für Tab A, POST aus Tab B → gesperrt; die Erlaubnis von A bleibt offen", async () => {
+    const session = await setup();
+    session.permitSubmit(tabA, clockMs + 60_000);
+    expect(post(tabB)).toBe(false);
+    expect(submitEvents).toEqual([{ webContentsId: tabB, reason: "no-permit" }]);
+    expect(post(tabA)).toBe(true);
+    expect(total(session)).toBe(1);
+  });
+
+  test("P6: POST per XHR/Fetch oder andere Methode mit offener Erlaubnis → gesperrt; Erlaubnis bleibt", async () => {
+    const session = await setup();
+    session.permitSubmit(tabA, clockMs + 60_000);
+    expect(post(tabA, { resourceType: "xhr" })).toBe(false);
+    expect(request({ url: submit, method: "PUT", resourceType: "mainFrame", webContentsId: tabA })).toBe(false);
+    expect(submitEvents.map((event) => event.reason)).toEqual(["resource-type", "method"]);
+    expect(post(tabA)).toBe(true);
+    expect(total(session)).toBe(2);
+  });
+
+  test("P7: Verbotsmuster (WLDEL, LVDEL, abmelden, austragen; auch kodiert oder im Formular) oder OIDC-Query → gesperrt", async () => {
+    const session = await setup();
+    session.permitSubmit(tabA, clockMs + 60_000);
+    for (const url of [
+      `${root}WLDEL?SPP=1`, `${root}DLVO?LVDEL_9001=1`, `${root}abmelden`, `${root}DLVO?x=austragen`, `${root}DLVO?x=%57LDEL`,
+      `${root}?code=${marker}&state=${marker}`, `${lpis}/lpis`, "https://evil.example/kdcs/a/b/DLVO",
+    ]) expect(post(tabA, { url })).toBe(false);
+    expect(post(tabA, { uploadData: form(`WLDEL_9001=1&seed=${marker}`) })).toBe(false);
+    expect(post(tabA, { uploadData: [{ file: "/tmp/x" }] })).toBe(false);
+    expect(submitEvents.map((event) => event.reason)).toEqual([
+      "forbidden", "forbidden", "forbidden", "forbidden", "forbidden", "target", "target", "target", "body", "body",
+    ]);
+    // Keine dieser Sperren hat die Erlaubnis verbraucht.
+    expect(post(tabA)).toBe(true);
+  });
+
+  test("P8: XHR GET im Session-Bereich erlaubt; mit Verbotsmuster oder fremdem Host gesperrt", async () => {
+    const session = await setup();
+    expect(request({ url: `${root}DLVO?SPP=123&part=1`, method: "GET", resourceType: "xhr", webContentsId: tabA })).toBe(true);
+    expect(request({ url: `${root}WLDEL?SPP=1`, method: "GET", resourceType: "xhr", webContentsId: tabA })).toBe(false);
+    expect(request({ url: "https://evil.example/kdcs/a/b/x", method: "GET", resourceType: "xhr", webContentsId: tabA })).toBe(false);
+    expect(total(session)).toBe(2);
+  });
+
+  test("P9: Protokoll, Meldung, Zählung und Dialog ohne Adresse, Formularfelder oder Session-Pfad", async () => {
+    const session = await setup();
+    const secretRoot = `${lpis}/kdcs/${marker}/${marker}/`;
+    session.permitSubmit(tabA, clockMs + 60_000);
+    post(tabA, { url: `${secretRoot}DLVO?SPP=1${marker}`, uploadData: form(`LVA_${marker}=1`) });
+    post(tabA, { url: `${secretRoot}DLVO?SPP=1${marker}`, uploadData: form(`LVA_${marker}=1`) });
+    post(tabB, { url: `${secretRoot}WLDEL?x=${marker}`, uploadData: form(`WLDEL_${marker}=1`) });
+    request({ url: `https://evil.example/${marker}`, method: "GET", resourceType: "xhr", webContentsId: tabA });
+    expect(submitEvents.length).toBe(2);
+    const visible = JSON.stringify([logs, submitEvents, session.blocked(), electron.showMessageBox.mock.calls]);
+    expect(visible).not.toContain(marker);
+    expect(visible).not.toContain("kdcs");
+    expect(visible).not.toContain("DLVO");
+    expect(visible).not.toContain("LVA_");
+  });
+
+  test("P10: POST → 303 → GET auf dem Session-Bereich ist ein normaler GET und zugelassen", async () => {
+    const session = await setup();
+    session.permitSubmit(tabA, clockMs + 60_000);
+    expect(post(tabA)).toBe(true);
+    expect(request({ url: `${root}DLVO?SPP=123`, method: "GET", resourceType: "mainFrame", webContentsId: tabA })).toBe(true);
+    expect(submitEvents).toEqual([]);
+    expect(total(session)).toBe(0);
   });
 });
 

@@ -17,8 +17,8 @@
 import { BrowserWindow, session as electronSession, WebContentsView, dialog, type Session, type WebContents } from "electron";
 import type { Logger, Result, SessionPort, SessionStatus } from "../core/ports.js";
 import {
-  appSession, canLoadCourseRequest, canLoadLoginRequest, canNavigateLogin, chromeUserAgent, isClockProbeRequest,
-  loginLandingRoot, lpisEntry, lpisOrigin, requestClass,
+  appSession, canLoadCourseRequest, canLoadLoginRequest, canNavigateLogin, chromeUserAgent, courseSubmitCheck,
+  hasForbiddenAction, isClockProbeRequest, loginLandingRoot, lpisEntry, lpisOrigin, requestClass, type SubmitBlockReason,
 } from "./login-policy.js";
 
 /** Texte des sichtbaren Login-Fensters; der Aufrufer liefert sie aus `texte.ts`. */
@@ -49,18 +49,32 @@ export interface ElectronSessionOptions {
   readonly logger?: Logger;
   readonly parent?: BrowserWindow;
   /**
-   * Formular-POST aus Kurs-Tabs (Anmeldung nach echtem Klick) zulassen. Standard `false` wie OR-SHELL §2 („nur GET“);
-   * die Entscheidung liegt beim Orchestrator (siehe Rückgabe UI-3-H2).
+   * Gesperrter POST (oder andere Methode außer GET) in einem Kurs-Tab (OR-POST §2): laut an den Host
+   * (`session.submit-blocked`). Nur Tab-Kennung und Grund, nie Adresse oder Formularfelder.
    */
-  readonly allowFormSubmit?: boolean;
+  readonly onSubmitBlocked?: (event: { readonly webContentsId: number; readonly reason: SubmitBlockReason }) => void;
+  /** Monotone Uhr in Millisekunden für die Klick-Erlaubnis (Standard `performance.now()`); `untilMs` gilt auf ihr. */
+  readonly nowMs?: () => number;
   /** Nur Tests: Partition statt `persist:wu`. */
   readonly session?: Session;
 }
 
 export interface ElectronSession {
   readonly port: SessionPort;
+  /**
+   * Einmalige Klick-Erlaubnis (OR-POST §2): nur der Electron-Adapter ruft sie, nach `admit` und positivem click-guard,
+   * unmittelbar vor dem Klickskript. Gültig bis `min(jetzt + submitPermitWindowMs, untilMs)` (Feuerfrist der Bindung)
+   * für genau einen POST dieses Tabs. Je Tab höchstens eine offene Erlaubnis; eine zweite wird laut abgelehnt.
+   */
+  permitSubmit(webContentsId: number, untilMs: number): Result<void>;
   openLogin(): Promise<InteractiveLoginResult>;
   blocked(): readonly BlockedCount[];
+}
+
+interface UploadData {
+  readonly bytes?: Uint8Array;
+  readonly file?: string;
+  readonly blobUUID?: string;
 }
 
 interface RequestDetails {
@@ -68,6 +82,18 @@ interface RequestDetails {
   readonly method: string;
   readonly resourceType: string;
   readonly webContentsId?: number;
+  readonly uploadData?: readonly UploadData[];
+}
+
+/** Formularinhalt nur auf Verbotsmuster prüfen (L2), nie speichern oder ausgeben; Dateien/Blobs → verdächtig. */
+function bodyForbidden(uploadData: readonly UploadData[] | undefined): boolean {
+  if (!uploadData) return false;
+  let text = "";
+  for (const part of uploadData) {
+    if (part.file !== undefined || part.blobUUID !== undefined) return true;
+    if (part.bytes) text += Array.from(part.bytes, (byte) => String.fromCharCode(byte)).join("");
+  }
+  return hasForbiddenAction(text);
 }
 
 interface GuardEvent {
@@ -105,6 +131,51 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
   const loginSteps = new Map<number, MainStep>();
   const stopped = new Set<number>();
   const counts = new Map<string, BlockedCount>();
+  const nowMs = options.nowMs ?? (() => performance.now());
+  /** Offene Klick-Erlaubnis je Kurs-Tab (Ablauf auf `nowMs`) und Tabs, deren Erlaubnis schon verbraucht ist. */
+  const permits = new Map<number, number>();
+  const consumed = new Set<number>();
+
+  function submitBlocked(webContentsId: number, reason: SubmitBlockReason): "block" {
+    log("session.submit-blocked", { reason });
+    try {
+      options.onSubmitBlocked?.({ webContentsId, reason });
+    } catch {
+      // Der Empfänger darf den Filter nicht stören; gesperrt bleibt gesperrt.
+    }
+    return "block";
+  }
+
+  /** OR-POST §2: POST nur mit offener Erlaubnis genau dieses Tabs; die Erlaubnis wird beim ersten passenden POST verbraucht. */
+  function submitVerdict(id: number, details: RequestDetails): "allow" | "block" {
+    if (details.method !== "POST") return submitBlocked(id, "method");
+    const check = courseSubmitCheck(details.url, details.resourceType);
+    if (check !== "ok") return submitBlocked(id, check);
+    if (bodyForbidden(details.uploadData)) return submitBlocked(id, "body");
+    const until = permits.get(id);
+    if (until === undefined) return submitBlocked(id, consumed.has(id) ? "consumed" : "no-permit");
+    permits.delete(id);
+    if (nowMs() > until) return submitBlocked(id, "expired");
+    consumed.add(id);
+    log("session.submit-allowed");
+    return "allow";
+  }
+
+  function permitSubmit(webContentsId: number, untilMs: number): Result<void> {
+    const now = nowMs();
+    const open = permits.get(webContentsId);
+    if (open !== undefined && now <= open) {
+      log("session.permit-refused", { reason: "permit-open" });
+      return err("busy", "permit-open");
+    }
+    if (!Number.isInteger(webContentsId) || !Number.isFinite(untilMs) || untilMs <= now) {
+      log("session.permit-refused", { reason: "invalid" });
+      return err("unavailable", "permit-invalid");
+    }
+    permits.set(webContentsId, Math.min(now + appSession.submitPermitWindowMs, untilMs));
+    consumed.delete(webContentsId);
+    return ok(undefined);
+  }
 
   function count(details: RequestDetails): void {
     const method = knownMethods.has(details.method) ? details.method : "other";
@@ -128,7 +199,8 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       return next === "stop" ? "stop" : verdict(allowed && next === "continue");
     }
     if (id === undefined) return verdict(isClockProbeRequest(details.url, details.method));
-    return verdict(canLoadCourseRequest(details.url, details.method, details.resourceType, options.allowFormSubmit === true));
+    if (details.method !== "GET") return submitVerdict(id, details);
+    return verdict(canLoadCourseRequest(details.url, details.method, details.resourceType));
   }
 
   browser.webRequest.onBeforeRequest((details: RequestDetails, respond: (result: { cancel: boolean }) => void) => {
@@ -322,6 +394,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       check: () => navigateHidden("check"),
       silentLogin: () => navigateHidden("silent"),
     },
+    permitSubmit,
     openLogin,
     blocked: () => [...counts.values()],
   };
