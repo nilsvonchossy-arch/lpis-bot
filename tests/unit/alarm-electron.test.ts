@@ -3,7 +3,9 @@ import { AlarmDriver, observingEmit, type NotificationOptions } from "../../src/
 import { ALARM_REPEAT_MS, alarmTextKeys } from "../../src/main/t5/alarm-policy.js";
 import type { AppEvent } from "../../src/shared/app-bridge.js";
 import { validateEvent } from "../../src/shared/ipc-contract.js";
-import { entwurfTexte } from "../../src/renderer/app/entwurf-texte.js";
+import { texts as appTexts } from "../../src/renderer/texte.js";
+
+const entwurfTexte = appTexts.app;
 
 /** UI-5b: Abbildung der Befehle aus `AlarmPolicy` auf Electron, mit Fakes (P-008). */
 function harness(options: { notifications?: boolean; window?: boolean } = {}) {

@@ -48,7 +48,7 @@ export interface TimerLike {
   clear(handle: unknown): void;
 }
 
-/** Texte der OS-Benachrichtigung (P-004: Wortlaut aus `texte.ts`/`entwurf-texte.ts`, hier nur nachgeschlagen). */
+/** Texte der OS-Benachrichtigung (P-004: Wortlaut aus `texte.ts` `app.osNotification`, hier nur nachgeschlagen). */
 export interface AlarmTexts {
   readonly title: string;
   /** Text zu einem Textschlüssel der Politik; unbekannt → `null` (dann `fallback`, nie der Schlüssel selbst). */

@@ -9,7 +9,6 @@ import type { JobPhase, ValidationProblem } from "../../core/engine/job-machine.
 import type { AppBridge, AppCommandError, AppSnapshot, JobDraft, JobView, PlanPoint, PowerCode } from "../../shared/app-bridge.js";
 import { texts } from "../texte.js";
 import type { TimelineStep } from "./demo-zusatz.js";
-import { entwurfTexte as t } from "./entwurf-texte.js";
 import {
   formatCountdown, formatDateTime, formatOffset, formatRelative, formatTime, formatTimeSeconds, noticeText, phaseLook, spokenCountdown,
 } from "./format.js";
@@ -19,6 +18,9 @@ import {
 } from "./logik.js";
 import { dryRunDefaults, type DryRunPort, type DryRunSummary } from "./trockenlauf.js";
 import { createSoundPlayer, type SoundPlayer } from "./ton.js";
+
+/** Texte der Oberfläche (P-004: eine Quelle, `texte.ts`). */
+const t = texts.app;
 
 export type Screen =
   | { readonly name: "overview" }

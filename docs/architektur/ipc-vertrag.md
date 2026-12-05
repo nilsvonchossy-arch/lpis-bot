@@ -51,7 +51,7 @@ Fehler (`AppCommandError`):
 - `opening-passed` mit `opensAt`: Die Öffnung ist ab Beginn des Zählfensters (`opensAt − openingUncertainty`) verstrichen; möglich ist nur „Jetzt anmelden“ (AC-26);
 - `too-many-jobs` mit `limit`: Höchstzahl gleichzeitiger Aufträge (`engineConfig.maxParallelJobs`, AC-10).
 
-Die Texte zu den drei neuen Fehlern kommen in `texte.ts` (P-004, worker-3, OR-HOST §4); bis dahin stehen sie nur im Klickdummy (`entwurf-texte.ts`).
+Die Texte zu den drei neuen Fehlern stehen in `texte.ts` (`jobList.errors`, P-004, OR-HOST §4); die Oberfläche liest sie über `texts.app.errors` (LB-UI-INT).
 
 ## 3. Ereignisse (Main → Renderer)
 

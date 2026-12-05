@@ -43,7 +43,7 @@ Kurzfassung:
 
 - **Trockenlauf:** In der App ist der Knopf bis zum Anschluss gesperrt und sagt warum. Der Host braucht dafür einen neuen Befehl (Vorschlag in der Rückgabe UI-4).
 - **Zeitstrahl:** Die Zeiten in 05–07 sind Demo-Werte. Echte Zeitstrahlen liefert der Host noch nicht; die App sagt das an der Stelle.
-- **Texte:** Die neuen Texte stehen noch in `src/renderer/app/entwurf-texte.ts` und wandern nach dem Merge von worker-3 nach `texte.ts`.
+- **Texte:** Seit LB-UI-INT stehen alle Texte in `src/renderer/texte.ts` (`texts.app`); `entwurf-texte.ts` ist gelöscht.
 
 ## Selbst geprüft
 
