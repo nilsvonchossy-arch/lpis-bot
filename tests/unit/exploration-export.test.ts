@@ -564,7 +564,11 @@ interface ChainControl {
  * LB-46/OR-ERK1: Fake-Login-Kette wie bei Nils (Keycloak → Microsoft → KMSI → Keycloak → LPIS mit OIDC-Query). `finish`
  * steuert das Ende; `opened` darf nach dem Öffnen weitere Schritte einspielen (z. B. Zeit vorstellen).
  */
-async function loginChain(finish: (control: ChainControl) => void, timers?: Timers) {
+async function loginChain(
+  finish: (control: ChainControl) => void, timers?: Timers,
+  /** LB-ERK6: eigene Uhr und Befehle zwischen Login und Export (z. B. Leerlauf-Probe). */
+  extra: { clock?: Pick<Performance, "now" | "timeOrigin">; after?: (run: (command: ExplorationCommand) => Promise<unknown>, reads: readonly [string, boolean][]) => Promise<void> } = {},
+) {
   const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
   const output = join(directory, "export.json");
   const reportPath = join(directory, "erkundung-zwischenstand.json");
@@ -646,11 +650,12 @@ async function loginChain(finish: (control: ChainControl) => void, timers?: Time
       },
     });
   });
-  const attach = await loadExploration(undefined, timers);
+  const attach = await loadExploration(extra.clock, timers);
   attach({ webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0]);
   const run = (command: ExplorationCommand) => electron.handle.mock.lastCall![1]({ sender: webContents, senderFrame: mainFrame }, command);
   try {
     const states = [await run({ action: "login" })];
+    await extra.after?.(run, readDecisions);
     states.push(await run({ action: "export" }));
     expect(states[1]).toMatchObject({ result: "saved" });
     const json = await readFile(output, "utf8");
@@ -1780,6 +1785,28 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
       LoginWindow.deferClose = false;
     }
     expect(results).toEqual([false, false, false, false, false, false, false]);
+  });
+
+  test("nach Rundgang-Ende keine Lese-GETs mehr unter der Wurzel: die Leerlauf-Probe liest nur über die strenge Schranke", async () => {
+    let now = 1_000;
+    const clock = { now: () => now, timeOrigin: 1_798_000_000_000 };
+    let readsAfterTour = -1;
+    const { exported, readDecisions } = await loginChain((control) => {
+      chain(control);
+      control.contents.emit("did-navigate", {}, step3, 200);
+    }, undefined, {
+      clock,
+      after: async (run, reads) => {
+        readsAfterTour = reads.length;
+        now += 60 * 60_000;
+        await run({ action: "idle" });
+      },
+    });
+    expect(readDecisions.length).toBeGreaterThan(readsAfterTour);
+    expect(readDecisions.at(-1)).toEqual([root, true]);
+    expect(exported.probes.idle).toBeDefined();
+    // `reads` zählt nur die Lese-GETs des Rundgangs, nicht den späteren Probe-Lesezugriff.
+    expect(exported.login.reads).toBe(readsAfterTour);
   });
 
   test("Diagnose: ordnet Chromium den eigenen Lesezugriff einem Fenster zu, bleibt er gesperrt und erscheint als source read", async () => {
