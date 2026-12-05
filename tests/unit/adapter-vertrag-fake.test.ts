@@ -20,7 +20,7 @@ adapterVertragFake("PlaywrightPageAdapter", (setup) => {
 
 adapterVertragFake("ElectronPageAdapter", (setup) => {
   const tabs = electronFakeTabs(setup);
-  const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, undefined, "fake");
+  const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter, undefined, "fake");
   return {
     adapter,
     fake: (index = 0) => tabs.entries[index]!.fake,

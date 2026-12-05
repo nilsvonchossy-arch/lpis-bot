@@ -1,4 +1,4 @@
-import type { ElectronDebugger, ElectronTab, ElectronTabs } from "../../src/adapters/electron-page-adapter.js";
+import type { ElectronDebugger, ElectronTab, ElectronTabs, SubmitPermitter } from "../../src/adapters/electron-page-adapter.js";
 import { FakeCdp } from "./fake-cdp.js";
 
 /**
@@ -59,12 +59,15 @@ export class FakeDebugger implements ElectronDebugger {
   }
 }
 
+let nextContentsId = 1;
+
 /** Fake-WebContents: Debugger, `render-process-gone`, zerstörbar. */
 export function fakeContents(fake = new FakeCdp()) {
   const gone: ((event: unknown, details: { reason: string }) => void)[] = [];
   let destroyed = false;
   const dbg = new FakeDebugger(fake);
   const contents: ElectronTab = {
+    id: nextContentsId++,
     debugger: dbg,
     on: (_event, listener) => { gone.push(listener); return contents; },
     isDestroyed: () => destroyed,
@@ -79,12 +82,13 @@ export function fakeContents(fake = new FakeCdp()) {
 }
 
 /** Fenster je Auftrag als Fakes: Ersatz erzeugt neue WebContents mit neuem FakeCdp. */
-export function electronFakeTabs(setup: (fake: FakeCdp, index: number) => void = () => undefined) {
+export function electronFakeTabs(setup: (fake: FakeCdp, index: number) => void = () => undefined, permitter = new FakePermitter()) {
   const entries: (ReturnType<typeof fakeContents> & { closed: number })[] = [];
   const open = () => {
     const fake = new FakeCdp();
     setup(fake, entries.length);
     const entry = { ...fakeContents(fake), closed: 0 };
+    permitter.watch(fake, entry.contents.id);
     entries.push(entry);
     return entry.contents;
   };
@@ -99,5 +103,44 @@ export function electronFakeTabs(setup: (fake: FakeCdp, index: number) => void =
       }
     },
   };
-  return { first, tabs, entries };
+  return { first, tabs, entries, permitter };
+}
+
+/**
+ * Fake des Netzfilters mit Klick-Erlaubnis (OR-POST §2): je Tab höchstens eine offene Erlaubnis, eine zweite wird
+ * abgelehnt; ein Klick im FakeCdp gilt nur dann als POST am Server, wenn eine gültige Erlaubnis für den Tab offen ist
+ * (sie wird verbraucht), sonst als gesperrt.
+ */
+export class FakePermitter implements SubmitPermitter {
+  readonly calls: { webContentsId: number; untilMs: number }[] = [];
+  private readonly open = new Map<number, number>();
+  posts = 0;
+  blocked = 0;
+  now = 1_000_000;
+
+  permitSubmit(webContentsId: number, untilMs: number): boolean {
+    this.calls.push({ webContentsId, untilMs });
+    if (this.open.has(webContentsId)) return false;
+    this.open.set(webContentsId, untilMs);
+    return true;
+  }
+
+  /** Server-Seite: jeder Klick im Fake wird hier als POST geprüft. */
+  watch(fake: FakeCdp, webContentsId: number): void {
+    const evaluate = fake.evaluate.bind(fake);
+    fake.evaluate = (params) => {
+      const before = fake.clicks;
+      const value = evaluate(params);
+      for (let click = before; click < fake.clicks; click++) {
+        const until = this.open.get(webContentsId);
+        if (until !== undefined && this.now <= until) {
+          this.open.delete(webContentsId);
+          this.posts += 1;
+        } else {
+          this.blocked += 1;
+        }
+      }
+      return value;
+    };
+  }
 }

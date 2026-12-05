@@ -38,6 +38,8 @@ export interface ElectronDebugger {
 
 /** Ausschnitt aus Electrons `WebContents` eines Auftragsfensters. */
 export interface ElectronTab {
+  /** `webContents.id`, Schlüssel der Klick-Erlaubnis im Netzfilter (OR-POST §2). */
+  readonly id: number;
   readonly debugger: ElectronDebugger;
   on(event: "render-process-gone", listener: (event: unknown, details: { readonly reason: string }) => void): unknown;
   isDestroyed(): boolean;
@@ -128,7 +130,21 @@ export function debuggerTransport(tab: ElectronTab): CdpTransport {
   };
 }
 
+/**
+ * Klick-Erlaubnis des Netzfilters (OR-POST §2, D-197; gebaut in `session-electron.cts`, UI-3-H2-N1). Der Filter lässt
+ * einen POST im Kurs-Tab nur mit offener Erlaubnis für genau diesen Tab zu und verbraucht sie. `false` = abgelehnt
+ * (z. B. schon eine offene Erlaubnis): dann kein Klick, laut.
+ */
+export interface SubmitPermitter {
+  permitSubmit(webContentsId: number, untilMs: number): boolean;
+}
+
+/** Gültigkeit einer Klick-Erlaubnis ab dem Erteilen (OR-POST §2: Vorschlag 3 s). */
+export const SUBMIT_PERMIT_WINDOW_MS = 3_000;
+
 export interface ElectronAdapterOptions {
+  /** Wanduhr für `untilMs` der Klick-Erlaubnis (Standard `Date.now`, gleiche Zeitbasis wie der Netzfilter). */
+  readonly now?: () => number;
   /** Transport je Tab (Standard: `debuggerTransport`); Tests setzen einen Fake. */
   readonly transportFor?: (tab: ElectronTab) => Promise<CdpTransport>;
   /** Budget je Vorgang (Standard `navTimeout`); nur Tests verkürzen es. */
@@ -167,6 +183,7 @@ export class ElectronPageAdapter implements PageAdapter {
   constructor(
     private contents: ElectronTab,
     private readonly tabs: ElectronTabs,
+    private readonly permitter: SubmitPermitter,
     logger?: Logger,
     private readonly mode: ClickMode = "live",
     private readonly options: ElectronAdapterOptions = {},
@@ -245,6 +262,19 @@ export class ElectronPageAdapter implements PageAdapter {
         const admitted = admit();
         if (!admitted.ok) {
           booking.refusal = admitted.error;
+          return false;
+        }
+        // OR-POST §2 (D-197): Erlaubnis genau einmal je Klick, nach `admit` und nach positivem click-guard (oben),
+        // unmittelbar vor dem Klickskript. Abgelehnt oder Fehler → kein Klick, nichts gebucht, laut.
+        let permitted = false;
+        try {
+          permitted = this.permitter.permitSubmit(this.contents.id, (this.options.now ?? Date.now)() + SUBMIT_PERMIT_WINDOW_MS);
+        } catch (error) {
+          this.logger?.log("adapter.submit-permit-failed", { error: describeFailure(error) });
+        }
+        if (!permitted) {
+          booking.refusal = { code: "invalid-state", details: "submit-permit-refused" };
+          this.logger?.log("adapter.submit-permit-refused", { lv: target.lv });
           return false;
         }
         booking.start = admitted.value.start;
