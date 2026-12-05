@@ -4,7 +4,7 @@
  * die Marke auf `true`; die Statik `tests/unit/anschluss-status.test.ts` prüft über den Importgraphen, dass Marke und
  * `main.cts` übereinstimmen (sonst rot). So können die Specs nach dem Anschluss nie still übersprungen werden.
  */
-export const hostWired = false as const;
+export const hostWired = true as const;
 
 /** Grund für `test.fixme`, einheitlich in allen Electron-Specs. */
 export const notWiredReason = "Engine-Host noch nicht in main.cts angeschlossen (UI-3-ANSCHLUSS, Marke hostWired, D-204)";

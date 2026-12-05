@@ -1,5 +1,9 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { app, BrowserWindow, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, powerMonitor, powerSaveBlocker, session } from "electron";
+// UI-3-ANSCHLUSS (D-191, D-244): einziger Import aus src/host (Riegel R2); die Erkundung erreicht ihn nie (R1).
+import { consoleLogger, wireApp } from "../host/app-main.js";
 import { attachExploration } from "./exploration-electron.cjs";
 import { installTestNetwork, testNetworkVariable } from "./test-netz.js";
 
@@ -18,6 +22,13 @@ const debugRequested = debugSwitches.some((name) => app.commandLine.hasSwitch(na
 
 const exploration = process.argv.includes("--erkundung");
 
+// Unter dem Testschalter ein frisches Profil je Lauf: kein Store, keine Cookies aus früheren Läufen (Specs, P-003).
+if (underTest) {
+  app.setPath("userData", mkdtempSync(join(tmpdir(), "platzhirsch-test-")));
+}
+
+let mainWindow: BrowserWindow | null = null;
+
 function openWindow(): void {
   const window = new BrowserWindow({
     width: 900,
@@ -34,6 +45,12 @@ function openWindow(): void {
       allowRunningInsecureContent: false,
       additionalArguments: exploration ? ["--platzhirsch-erkundung"] : [],
     },
+  });
+  mainWindow = window;
+  window.on("closed", () => {
+    if (mainWindow === window) {
+      mainWindow = null;
+    }
   });
 
   // Navigations-Allowlist des Hauptfensters: leer. Es zeigt nur die lokale Oberfläche (loadFile), jede weitere Navigation
@@ -91,6 +108,20 @@ if (debugRequested && !underTest) {
     });
     session.defaultSession.on("will-download", (event) => event.preventDefault());
     openWindow();
+    // Engine-Host (UI-3): nicht im Erkundungsmodus. Der Host liest beim Start nur den Store, kein Netz.
+    if (!exploration) {
+      const { wiring } = wireApp({
+        electron: { BrowserWindow, ipcMain, powerSaveBlocker, powerMonitor, net, session, Notification, dialog },
+        testElectron: { BrowserWindow, session, net },
+        window: () => mainWindow,
+        userData: app.getPath("userData"),
+        env: process.env,
+        logger: consoleLogger,
+        argv: process.argv,
+        underTest,
+      });
+      console.log(JSON.stringify({ event: "app.wiring", wiring }));
+    }
   });
 } else {
   app.quit();

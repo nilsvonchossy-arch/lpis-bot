@@ -20,11 +20,18 @@ type ElectronApp = Awaited<ReturnType<typeof launch>>;
 const blockedIn = (application: ElectronApp) =>
   application.evaluate(() => (globalThis.__platzhirschTestnetz ? [...globalThis.__platzhirschTestnetz.blocked] : null));
 
-test("Platzhirsch öffnet das Startfenster", async ({}, testInfo) => {
+/**
+ * UI-3-ANSCHLUSS (D-244): Mit angeschlossenem Host liefert `app.snapshot` den Startzustand, die Oberfläche (UI-4)
+ * ersetzt den Startbildschirm „Hallo, Platzhirsch!“ (Erwartung bewusst geändert, Regel 6; der Startbildschirm ohne Host
+ * bleibt in `ui-app.spec.ts` belegt). Frisches Testprofil → keine Aufträge; kein Netz außer Loopback (Riegel).
+ */
+test("Platzhirsch öffnet das Startfenster mit angeschlossenem Host (Übersicht, keine Aufträge)", async ({}, testInfo) => {
   const application = await launch(["."]);
   try {
     const window = await application.firstWindow();
-    await expect(window.getByRole("heading", { name: "Hallo, Platzhirsch!" })).toBeVisible();
+    await expect(window.getByRole("heading", { name: "Aufträge" })).toBeVisible();
+    await expect(window.getByRole("navigation", { name: "Hauptnavigation" })).toBeVisible();
+    await expect(window.getByRole("heading", { name: "Hallo, Platzhirsch!" })).toHaveCount(0);
     await expect(window).toHaveTitle("Platzhirsch");
     expect(await window.evaluate(() => typeof Reflect.get(globalThis, "require"))).toBe("undefined");
     for (const colorScheme of ["light", "dark"] as const) {
