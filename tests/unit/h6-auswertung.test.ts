@@ -1,30 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 import {
-  evaluateZ1, hostConnected, installLagProbe, messortFrom, summarizeS18, type ServerRequest, type Z1Report,
+  evaluateZ1, installLagProbe, messortFrom, summarizeS18, type ServerRequest, type Z1Report,
 } from "../gemeinsam/h6-auswertung.js";
 
 /** UI-3-H6-V: Auswertung der H6-Specs mit synthetischen Daten (die Specs selbst laufen erst nach UI-3-ANSCHLUSS in CI). */
 const get = (jobId: string, relativeToOpeningMs: number, method = "GET"): ServerRequest => ({ method, path: "/kdcs/a/b/DLVO", relativeToOpeningMs, jobId });
-
-describe("hostConnected", () => {
-  test("heute nicht angeschlossen; ein Import von ../host/engine-host in main.cts hebt das fixme auf, ein Kommentar nicht", () => {
-    expect(hostConnected()).toBe(false);
-    const dir = mkdtempSync(join(tmpdir(), "h6-"));
-    try {
-      const file = join(dir, "main.cts");
-      writeFileSync(file, '// require("../host/engine-host.js")\n/* "../host/engine-host" */\n');
-      expect(hostConnected(pathToFileURL(file))).toBe(false);
-      writeFileSync(file, 'const { EngineHost } = require("../host/engine-host.js");\n');
-      expect(hostConnected(pathToFileURL(file))).toBe(true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
 
 describe("evaluateZ1", () => {
   const report = (patch: Partial<Z1Report> = {}): Z1Report => ({

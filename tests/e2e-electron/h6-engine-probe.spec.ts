@@ -1,9 +1,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
+import { hostWired, notWiredReason } from "./anschluss-status.js";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
-import { hostConnected, type ProbeRun } from "../gemeinsam/h6-auswertung.js";
+import { type ProbeRun } from "../gemeinsam/h6-auswertung.js";
 
 /**
  * UI-3-H6-V (OR-SHELL §7.4, AC-06, D-203): Gerüst für ENGINE_PROBE im Electron-Trockenlauf, **nur informativ**. Die
@@ -13,7 +14,7 @@ import { hostConnected, type ProbeRun } from "../gemeinsam/h6-auswertung.js";
  * Nur mit Electron, `ELECTRON_H6_E2E=1` und `ENGINE_PROBE=1` (P-008); fixme, bis UI-3-ANSCHLUSS den Host in `main.cts`
  * lädt. Voraussetzung im Hauptprozess: `globalThis.__platzhirschH6.engineProbe({ base, scenario, openingInSec })`.
  */
-test.fixme(!hostConnected(), "Engine-Host noch nicht in main.cts angeschlossen (UI-3-ANSCHLUSS, Riegel D-069/D-191)");
+test.fixme(!hostWired, notWiredReason);
 test.skip(!process.env.ELECTRON_H6_E2E || !process.env.ENGINE_PROBE, "Nur mit Electron, ELECTRON_H6_E2E=1 und ENGINE_PROBE=1 (P-008)");
 test.setTimeout(20 * 60 * 1000);
 

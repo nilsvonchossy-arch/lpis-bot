@@ -1,10 +1,11 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
+import { hostWired, notWiredReason } from "./anschluss-status.js";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
 import {
-  eventLoopLimitMs, hostConnected, installLagProbe, messortFrom, s18Runs, summarizeS18, type H6Hooks, type S18Export, type S18Run,
+  eventLoopLimitMs, installLagProbe, messortFrom, s18Runs, summarizeS18, type H6Hooks, type S18Export, type S18Run,
 } from "../gemeinsam/h6-auswertung.js";
 
 /**
@@ -20,7 +21,7 @@ import {
  * legt `jobs` Aufträge derselben Öffnung an (Header `x-fake-job`) und liefert je Auftrag den Beginn von `Page.navigate`
  * nach `admit` (ms, `performance.now()` des Hauptprozesses) und die Endphase.
  */
-test.fixme(!hostConnected(), "Engine-Host noch nicht in main.cts angeschlossen (UI-3-ANSCHLUSS, Riegel D-069/D-191)");
+test.fixme(!hostWired, notWiredReason);
 test.skip(!process.env.ELECTRON_H6_E2E, "Nur mit Electron und ELECTRON_H6_E2E=1 (P-008)");
 test.setTimeout(45 * 60 * 1000);
 

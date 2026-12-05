@@ -1,19 +1,11 @@
-import { readFileSync } from "node:fs";
-
 /**
  * UI-3-H6-V (OR-SHELL §7.2–7.4, D-203): Vertrag der H6-Testhaken und reine Auswertung, ohne Electron testbar.
  *
  * Die Specs unter `tests/e2e-electron/h6-*.spec.ts` starten Electron mit `--h6` und dem Testschalter
  * `PLATZHIRSCH_TESTNETZ=sperren` (nur Loopback, P-001). Nach UI-3-ANSCHLUSS stellt der Hauptprozess unter genau diesem
  * Schalter `globalThis.__platzhirschH6` bereit (Form: `H6Hooks`). Die Auswertung hier ist schon jetzt mit synthetischen
- * Daten getestet (`tests/unit/h6-auswertung.test.ts`); nach dem Anschluss fällt in den Specs nur die fixme-Bedingung.
+ * Daten getestet (`tests/unit/h6-auswertung.test.ts`); nach dem Anschluss stellt der Anschluss-Commit die Marke `hostWired` um (D-204).
  */
-
-/** Ist der Engine-Host in `main.cts` angeschlossen? Bis dahin sind die H6-Specs fixme (Riegel D-069/D-191). */
-export function hostConnected(mainPath = new URL("../../src/main/main.cts", import.meta.url)): boolean {
-  const source = readFileSync(mainPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
-  return /["']\.\.\/host\/engine-host(?:\.c?js)?["']/.test(source);
-}
 
 /** Anfrage, wie das Fake-LPIS sie aufzeichnet (Ausschnitt aus `RequestRecord`). */
 export interface ServerRequest {
