@@ -10,6 +10,7 @@ import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import type { TimeTransport } from "../../src/core/ports.js";
 import { exactInstant } from "../../src/core/lpis/opening.js";
 import { RequestGate } from "../../src/core/engine/request-gate.js";
+import { fixtureAdmission } from "../gemeinsam/admission.js";
 
 /**
  * Engine-Probe T0-3 / AC-06 (LB-03b, LB-03c). Nur mit ENGINE_PROBE=1. Echter Loopback zum Fake-LPIS, Server und
@@ -111,7 +112,7 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           await page.goto(`${fake.baseUrl}/lpis`, { waitUntil: "domcontentloaded" });
           const course = `${page.url()}DLVO?SPP=900001`;
           const adapter = new PlaywrightPageAdapter(page, undefined, "fake");
-          const preflight = await adapter.loadAndScan(course);
+          const preflight = await adapter.loadAndScan(course, fixtureAdmission);
           expect(preflight.ok && preflight.value.kind).toBe("GROUPS");
 
           const clock = new EngineClock({ timeOrigin: performance.timeOrigin + pcErrorMs, now: () => performance.now() });

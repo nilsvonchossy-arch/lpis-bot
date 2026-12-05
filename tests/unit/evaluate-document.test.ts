@@ -11,6 +11,7 @@ import { parseHtml } from "../gemeinsam/html-tree.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { ambiguousMatrix, forbiddenMatrix, type MatrixElement } from "../gemeinsam/klick-matrix.js";
 import { rowControl } from "../gemeinsam/row-control.js";
+import { viaAdmission } from "../gemeinsam/admission.js";
 
 /** Alle vier Kontexte (Skizze §2, D-061 f). */
 const contexts: readonly DocumentContext[] = ["initial", "click-response", "after-busy", "recovering"];
@@ -164,9 +165,9 @@ describe("Feuer-Schleife nutzt die Auswertung auch für Klickantwort und Seite n
     new RequestGate(page(load, click, scan), clock);
   function page(load: () => Result<PageSnapshot>, click: () => Result<PageSnapshot>, scan?: () => Result<PageSnapshot>): PageAdapter {
     return {
-      loadAndScan: async () => load(),
+      loadAndScan: (_url, admit) => viaAdmission(admit, load),
       scan: async () => (scan ? scan() : load()),
-      clickAndWait: async () => click(),
+      clickAndWait: (_target, admit) => viaAdmission(admit, click, "click"),
     };
   }
 

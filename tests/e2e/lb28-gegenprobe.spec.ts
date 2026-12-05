@@ -20,6 +20,7 @@ import { sessionBaseOf } from "../../src/core/lpis/session-path.js";
 import type { EngineNotice, NavigationAdmission, SessionPort, TimeTransport } from "../../src/core/ports.js";
 import klickFaelle from "../gemeinsam/klick-faelle.json" with { type: "json" };
 import { ambiguousMatrix, forbiddenMatrix, type MatrixElement } from "../gemeinsam/klick-matrix.js";
+import { fixtureAdmission } from "../gemeinsam/admission.js";
 
 /**
  * LB-NL4 (Regel 19, P-002, E-013, D-063 A): Browser-Gegenprobe zu LB-28 im echten Chromium-DOM, Fake-LPIS bzw.
@@ -62,10 +63,10 @@ for (const variant of ["input", "button"] as const) {
     test(`1 ${variant} LVA_/anmelden im Modus ${mode}`, async () => {
       await withFakeCourse(s01(variant), async (page, course, fake) => {
         const adapter = new PlaywrightPageAdapter(page, undefined, mode === "fake" ? "fake" : undefined);
-        const loaded = await adapter.loadAndScan(course);
+        const loaded = await adapter.loadAndScan(course, fixtureAdmission);
         if (!loaded.ok || loaded.value.kind !== "GROUPS") throw new Error(`keine Gruppenseite: ${JSON.stringify(loaded)}`);
         expect(loaded.value.rowsByLv["9001"]?.button).toMatchObject({ verdict: "allowed", action: "register", facts: { tag: variant } });
-        const clicked = await adapter.clickAndWait({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" });
+        const clicked = await adapter.clickAndWait({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" }, fixtureAdmission);
         if (mode === "fake") {
           expect(clicked.ok).toBe(true);
           expect(posts(fake.getRequests())).toBe(1);
@@ -357,9 +358,9 @@ class LazyAdapter {
   constructor(open: () => Promise<Page>) {
     this.inner = open().then((page) => new PlaywrightPageAdapter(page, undefined, "fake"));
   }
-  async loadAndScan(url: string, admit?: NavigationAdmission) { return (await this.inner).loadAndScan(url, admit); }
+  async loadAndScan(url: string, admit: NavigationAdmission) { return (await this.inner).loadAndScan(url, admit); }
   async scan() { return (await this.inner).scan(); }
-  async clickAndWait(target: Parameters<PlaywrightPageAdapter["clickAndWait"]>[0], admit?: NavigationAdmission) { return (await this.inner).clickAndWait(target, admit); }
+  async clickAndWait(target: Parameters<PlaywrightPageAdapter["clickAndWait"]>[0], admit: NavigationAdmission) { return (await this.inner).clickAndWait(target, admit); }
 }
 
 // Regression N1 (LB-NL4, behoben in LB-31): Das page-Ereignis „crash“ kommt nach der Ablehnung von waitForNavigation, der

@@ -4,6 +4,7 @@ import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../por
 import { initialJobState, planPointConflicts, type JobPhase } from "./job-machine.js";
 import { FireGates, OpeningAnchors } from "./fire-gate.js";
 import { runJob, type JobClock, type JobRunnerDeps, type JobRunReport, type JobSpec, type JobTimeline } from "./job-runner.js";
+import { safeLogger } from "./safe-logger.js";
 import { SessionBrake } from "./session-brake.js";
 import type { SessionManager } from "./session-manager.js";
 
@@ -88,18 +89,20 @@ export class Scheduler {
     readonly all: Promise<ReadonlyMap<string, JobRunReport>>;
     readonly fireGates: FireGates;
   } {
+    // N6 (LB-40b-N3): ein werfender Logger blockiert weder den Start noch den Ausnahmeweg eines Auftrags.
+    const logger = safeLogger(this.deps.logger);
     const clockService = sharedClock(this.deps.clockService);
     const brake = new SessionBrake();
     // D-109 (AC-10): ein Wartepunkt je Öffnung für alle Aufträge dieser Session, Platz = Reihenfolge von `add`.
     const fireGates = new FireGates({
       clock: this.deps.clock,
       waitPrecisely: (deadline) => clockService.waitPrecisely(deadline),
-      ...(this.deps.logger ? { logger: this.deps.logger } : {}),
+      ...(logger ? { logger } : {}),
     });
     // D-128: ein unveränderlicher Anker je Öffnung für alle Aufträge dieser Session (Fenster, Budget, Feuerfrist).
-    const anchors = new OpeningAnchors(this.deps.logger);
+    const anchors = new OpeningAnchors(logger);
     const each = new Map<string, Promise<JobRunReport>>();
-    this.deps.logger?.log("scheduler.fire-order", {
+    logger?.log("scheduler.fire-order", {
       order: this.jobs.map(({ spec }) => spec.id).join(","),
       // Feste Auslösereihenfolge über den Wartepunkt (Freigabe in Platzreihenfolge, keine Zeitstaffel); die Ankunft am
       // Server darf vertauscht sein (kein Fehler).
@@ -118,7 +121,7 @@ export class Scheduler {
           session: this.deps.session,
           clockService,
           ...(this.deps.sink ? { sink: this.deps.sink } : {}),
-          ...(this.deps.logger ? { logger: this.deps.logger } : {}),
+          ...(logger ? { logger } : {}),
           ...(this.deps.timeline ? { timeline: this.deps.timeline } : {}),
           conflicts: () => this.conflictsFor(spec),
           onPhase: (phase) => {
@@ -130,7 +133,7 @@ export class Scheduler {
         return runJob(spec, deps);
       }).catch((error: unknown): JobRunReport => {
         // Letztes Netz: runJob fängt eigene Ausnahmen; hier nur, was davor scheitert (z. B. createPage).
-        this.deps.logger?.log("scheduler.job-failed", { job: spec.id, error: error instanceof Error ? error.message : String(error) });
+        logger?.log("scheduler.job-failed", { job: spec.id, error: error instanceof Error ? error.message : String(error) });
         try {
           this.deps.sink?.report({ kind: "notify", source: "job", jobId: spec.id, level: "alarm", code: "job.attention.exception" });
         } catch {

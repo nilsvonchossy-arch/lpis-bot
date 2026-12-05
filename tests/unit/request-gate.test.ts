@@ -227,10 +227,10 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
   test("B10: wirft der Klick eine Ausnahme, bleibt der Submit gezählt und der Ausgang unklar", async () => {
     const clock = new JumpClock(1000, 0);
     const page: PageAdapter = {
-      loadAndScan: async () => ({ ok: true, value: open(1) }),
-      clickAndWait: async () => {
+      loadAndScan: (_url, admit) => viaAdmission(admit, () => ({ ok: true, value: open(1) })),
+      clickAndWait: (_target, admit) => viaAdmission(admit, () => {
         throw new Error("Klickantwort fehlt");
-      },
+      }, "click"),
       scan: async () => ({ ok: true, value: open(2) }),
     };
     const gate = new RequestGate(page, clock);
@@ -260,7 +260,7 @@ describe("RequestGate: Lesen während einer Selbst-Navigation", () => {
     const clock = new JumpClock(1000, 0);
     let scans = 0;
     const page: PageAdapter = {
-      loadAndScan: async () => ({ ok: true, value: { kind: "BUSY" } }),
+      loadAndScan: (_url, admit) => viaAdmission(admit, () => ({ ok: true, value: { kind: "BUSY" } })),
       clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
       scan: async () => {
         scans += 1;

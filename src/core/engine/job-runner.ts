@@ -165,46 +165,82 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
 
   /** Generation der Session, zu der `url` gehört (D-128 Punkt 5). */
   let urlGeneration = -1;
-  /** Session-Pfad holen bzw. erneuern und die Kurs-URL neu auflösen (04 §9). */
+  /**
+   * Session-Pfad holen bzw. erneuern und die Kurs-URL neu auflösen (04 §9). N2: Pfad und Generation werden als ein
+   * Stand gelesen (nach dem Warten auf `ensure`), damit die URL nie einer neueren Generation zugeschrieben wird.
+   */
   const resolve = async (): Promise<boolean> => {
     const base = await session.ensure(spec.id);
     if (base.ok) {
-      url = courseUrl(base.value, spec.sppId);
-      urlGeneration = session.generation;
+      const now = session.snapshot();
+      url = courseUrl(now.baseUrl ?? base.value, spec.sppId);
+      urlGeneration = now.baseUrl === null ? -1 : now.generation;
     }
     return base.ok;
   };
   const anchors = deps.anchors ?? new OpeningAnchors(logger);
-  /** Öffnung für Bremse und Anker; wird gesetzt, sobald der Auftrag validiert ist. */
-  let openingForAnchor: OpeningKey | null = null;
-  /** Geschätzter Öffnungszeitpunkt auf der Engine-Uhr, solange noch kein Anker feststeht. */
-  let estimatedStart = Number.POSITIVE_INFINITY;
   /**
-   * Vorbereitungs-Load (Preflight, Keepalive, FINAL_SYNC; D-128 Punkt 4): startet nur vor dem Anker der Öffnung (bzw.
-   * vor der geschätzten Öffnung, solange noch kein Anker feststeht). Steht ein Anker fest, gilt sein festes Fenster
-   * sofort im Gate (auch ohne Feuer-Schleife). Zu spät: kein Load, Info-Log, der erste Fire-Load ersetzt ihn
-   * („suppressed“, still und weiter).
+   * Geschätzter Öffnungszeitpunkt auf der Engine-Uhr, solange noch kein Anker feststeht: zuerst die LPIS-Zeit des
+   * Auftrags (Offset noch unbekannt, wenige Sekunden), nach der ersten Uhrmessung umgerechnet.
+   */
+  let estimatedStart = Number.POSITIVE_INFINITY;
+  let bound = false;
+  /**
+   * N1 (LB-40b-N3): Bindet das Gate an die Öffnung, sobald sie bekannt ist (aus `spec.opensAt` schon vor dem ersten
+   * Load, sonst nach der ersten Seite). Danach geht jede Navigation dieses Auftrags, auch Initial-Load und
+   * Login-Rücksprünge, mit diesem OpeningKey durch die Zulassung; Anker und Generation liest das Gate am Navigationspunkt.
+   * Unbekannte Öffnung (Erkundung): ungebunden, ohne Fenster und Bremse, bis die Öffnung bekannt ist.
+   */
+  const bindOpening = (key: OpeningKey, estimate: number): void => {
+    estimatedStart = estimate;
+    if (bound) {
+      return;
+    }
+    bound = true;
+    gate.bind({
+      key,
+      anchor: () => anchors.get(key),
+      prepUntil: () => estimatedStart,
+      fireUntil: () => estimatedStart + engineConfig.giveUpAfter,
+      current: () => urlGeneration >= 0 && session.generation === urlGeneration,
+    });
+  };
+  /** Session wurde erneuert (N2): laut und weiter, neue URL (die alte wird nie geladen). */
+  const rebaseUrl = async (): Promise<boolean> => {
+    logger?.log("job.session-changed", { from: urlGeneration, to: session.generation });
+    notify("info", "job.session-changed");
+    return resolve();
+  };
+  const changed = (loaded: Result<PageSnapshot>): boolean =>
+    !loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-changed";
+  /**
+   * Vorbereitungs-Load (Preflight, Keepalive, FINAL_SYNC; D-128 Punkt 4): startet nur vor dem Anker (bzw. vor der
+   * geschätzten Öffnung); beides liest das Gate erst am Navigationspunkt. Zu spät: kein Load, Info-Log, der erste
+   * Fire-Load ersetzt ihn („suppressed“, still und weiter). Session erneuert: neue URL, ein weiterer Versuch.
    */
   const prepLoad = async (): Promise<Result<PageSnapshot> | "suppressed"> => {
-    const anchor = openingForAnchor === null ? undefined : anchors.get(openingForAnchor);
-    if (anchor) {
-      gate.setWindow(anchor);
+    for (let attempt = 0; ; attempt++) {
+      const loaded = await gate.load(url, Number.POSITIVE_INFINITY, "prep");
+      if (!loaded.ok && loaded.error.code === "timeout") {
+        logger?.log("job.prep-suppressed", { phase: state.phase });
+        return "suppressed";
+      }
+      if (changed(loaded) && attempt === 0 && (await rebaseUrl())) {
+        continue;
+      }
+      return loaded;
     }
-    const until = anchor?.start ?? estimatedStart;
-    const loaded = await gate.load(url, until);
-    if (!loaded.ok && loaded.error.code === "timeout" && clock.now() >= until) {
-      logger?.log("job.prep-suppressed", { phase: state.phase, over: clock.now() - until });
-      return "suppressed";
-    }
-    return loaded;
   };
   /** Laden mit einmaliger Session-Erholung, falls die Seite ausgeloggt ist (vor ARMED, ohne Zustandswechsel). */
   const loadFresh = async (): Promise<Result<PageSnapshot>> => {
-    const first = await gate.load(url);
+    let first = await gate.load(url);
+    if (changed(first) && (await rebaseUrl())) {
+      first = await gate.load(url);
+    }
     if (!first.ok || first.value.kind !== "LOGGED_OUT") {
       return first;
     }
-    session.reportExpired();
+    session.reportExpired(urlGeneration);
     return (await resolve()) ? gate.load(url) : first;
   };
   /**
@@ -215,7 +251,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     if (!step({ type: "problem", reason })) {
       return false;
     }
-    session.reportExpired();
+    // N2: Die ausgeloggte Seite gehört zur Generation der URL; ist die Session schon erneuert, bleibt sie gültig.
+    session.reportExpired(urlGeneration);
     if (!(await resolve())) {
       return false;
     }
@@ -276,6 +313,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
       if (braked(loaded)) {
         return "failed";
+      }
+      if (changed(loaded)) {
+        if (!(await rebaseUrl())) {
+          step({ type: "problem", reason: "login" });
+          return "failed";
+        }
+        continue;
       }
       if (!loaded.ok) {
         step({ type: "problem", reason: "network", details: loaded.error.code });
@@ -371,6 +415,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
 
   /** Ablauf des Auftrags; eine unerwartete Ausnahme setzt nur diesen Auftrag auf NEEDS_ATTENTION (AC-29). */
   const body = async (): Promise<void> => {
+    // N1: Öffnung aus dem Auftrag bekannt → Bindung vor dem ersten Load (auch Login-Rücksprünge laufen darüber).
+    if (spec.opensAt !== undefined && spec.opensAt !== null) {
+      bindOpening(openingKey(spec.opensAt, spec.id), spec.opensAt);
+    }
     // 1. Session, Seite, Validierung (READY verlangt keine Kollision im Planpunkt, L6).
     if (!(await resolve())) {
       notify("alarm", "job.session-unavailable");
@@ -403,7 +451,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     let fireAt: number;
     // B12: Die Öffnung für die Session-Bremse kommt aus opensAt des Auftrags, nicht aus dem gestaffelten fireAt.
     const opening = openingKey(openNow ? null : opensAt, spec.id);
-    openingForAnchor = opening;
+    if (!openNow && opensAt !== null) {
+      bindOpening(opening, opensAt);
+    }
     let anchor: OpeningAnchor;
     if (openNow) {
       // „Jetzt anmelden“ (AC-26): offen ohne „ab …“-Zeitstempel, Button aktiv → PREFLIGHT → FIRING sofort.
@@ -416,6 +466,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
       fireAt = clock.now();
       anchor = anchors.fix(opening, fireAt + (deps.fireOffset ?? 0));
+      bindOpening(opening, anchor.start);
       gate.setWindow(anchor);
     } else {
       if (opensAt === null || !step({ type: "arm", conflicts })) {
@@ -424,7 +475,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // 2. Zeitplan auf der Engine-Uhr (P-009): LPIS-Zeit − Offset.
       sync = await clockService.measure();
       const engineAt = (lpis: number) => lpis - sync.offset;
-      estimatedStart = engineAt(opensAt);
+      bindOpening(opening, engineAt(opensAt));
       await clock.sleepUntil(engineAt(opensAt - timeline.preflightBefore));
       if (!step({ type: "preflightDue" }) || !(await preflight(opensAt))) {
         return;
@@ -434,7 +485,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
       // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle, Wunsch-LV, Öffnungszeit und Netz prüfen (04 §9, N-2).
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
-      for (let next = clock.now() + timeline.keepaliveEvery; next < finalSyncAt(); next += timeline.keepaliveEvery) {
+      // N5: Das Raster folgt dem tatsächlichen letzten Start (auch nach Erholung, verspätetem Keepalive oder Ersatz-Load).
+      for (let next = gate.lastStartedAt + timeline.keepaliveEvery; next < finalSyncAt(); next = gate.lastStartedAt + timeline.keepaliveEvery) {
         await clock.sleepUntil(next);
         const kept = checkPage(await prepLoad(), opensAt);
         if (kept === null) {
@@ -460,7 +512,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const ttl = timeline.sessionTtl ?? engineConfig.sessionTtl;
       if (current.phase === "LOGGED_IN" && current.since !== null && clock.now() - current.since > ttl - engineConfig.sessionRenewMargin) {
         logger?.log("job.session-renew", { age: clock.now() - current.since, ttl });
-        session.reportExpired();
+        session.reportExpired(urlGeneration);
         if (!(await resolve())) {
           step({ type: "problem", reason: "login" });
           return;
@@ -534,8 +586,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // D-128 Punkt 5 (T6): Die Session wurde während des Wartens erneuert (anderer Auftrag, Nutzer). Die alte Kurs-URL
       // wird nie geladen: laut (Warnung), URL neu auflösen, Mini-Vorprüfung, dann weiter feuern.
       logger?.log("fire.session-changed", { from: urlGeneration, to: session.generation });
-      notify("info", "job.session-changed");
-      if (!(await resolve())) {
+      if (!(await rebaseUrl())) {
         step({ type: "problem", reason: "login" });
         return;
       }
@@ -561,9 +612,16 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           break;
         }
       }
+      const renewed = !lostBeforeFire && session.current.phase === "LOGGED_IN" && session.generation !== urlGeneration;
       lostBeforeFire = false;
-      // D-056: nach der Erholung nie direkt feuern, sondern über RECOVERING mit Mini-Vorprüfung.
-      if (!(await recover("login"))) {
+      if (renewed) {
+        // N2: Die Seite (bzw. die abgelehnte Navigation) gehörte zur alten Generation; die neue Session bleibt gültig.
+        if (!(await rebaseUrl())) {
+          step({ type: "problem", reason: "login" });
+          return;
+        }
+      } else if (!(await recover("login"))) {
+        // D-056: nach der Erholung nie direkt feuern, sondern über RECOVERING mit Mini-Vorprüfung.
         return;
       }
       const next = await recoveryCheck(fire?.clockWarnings ?? sync.warnings, deadline);

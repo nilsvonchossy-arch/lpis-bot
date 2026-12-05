@@ -126,6 +126,12 @@ export async function runFireLoop(
     if (!after.ok && after.error.code === "invalid-state" && after.error.details === "session-brake") {
       return { kind: "SESSION_BRAKE" };
     }
+    if (!after.ok && after.error.code === "invalid-state" && after.error.details === "session-changed") {
+      // N2 (LB-40b-N3): Session erneuert, Klick vor dem Auslösen abgelehnt; der Runner löst die URL neu auf.
+      tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
+      logger?.log("fire.session-changed", { lv: verdict.lv, at: "submit" });
+      return { kind: "LOGGED_OUT" };
+    }
     if (!after.ok && after.error.code === "invalid-state" &&
       (after.error.details === "stale-snapshot" || after.error.details === "button-changed" || after.error.details === "budget")) {
       // Bei Änderung von Dokument oder Knoten (B2/B9) und bei erschöpftem Budget geht der nächste Load über das Gate.
@@ -163,6 +169,11 @@ export async function runFireLoop(
     logger?.log("fire.load", { dt: clock.now() - started, ok: loaded.ok, kind: loaded.ok ? loaded.value.kind : loaded.error.code });
     if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-brake") {
       return report({ kind: "SESSION_BRAKE" });
+    }
+    if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-changed") {
+      // N2: Die alte Kurs-URL wird nicht geladen; der Runner löst sie neu auf (laut und weiter).
+      logger?.log("fire.session-changed", { at: "load" });
+      return report({ kind: "LOGGED_OUT" });
     }
     const context: DocumentContext = gate.lastSettledBusy ? "after-busy" : "initial";
     if (gate.stats.loads === busyBefore) {

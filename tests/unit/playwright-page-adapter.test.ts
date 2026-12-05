@@ -6,6 +6,7 @@ import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { el, root, text } from "../gemeinsam/dom-nodes.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import type { NavigationAdmission } from "../../src/core/ports.js";
+import { fixtureAdmission } from "../gemeinsam/admission.js";
 
 function pageWithSubmit({ crashAfterClick = false, prefix = "LVA", label = "anmelden", tag = "button" } = {}) {
   const submit = tag === "button"
@@ -49,10 +50,10 @@ test.each([
 ] as const)("E-013: synthetische Signatur %s/%s (%s, %s) im Modus %s", async (prefix, label, tag, action, mode) => {
   const { page, submit, url } = pageWithSubmit({ prefix, label, tag });
   const adapter = new PlaywrightPageAdapter(page, undefined, mode === "fake" ? "fake" : undefined);
-  const scanned = await adapter.loadAndScan(url);
+  const scanned = await adapter.loadAndScan(url, fixtureAdmission);
   if (!scanned.ok || scanned.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
   expect(scanned.value.rowsByLv["9001"]?.button?.verdict).toBe("allowed");
-  const result = await adapter.clickAndWait({ snapshotId: scanned.value.snapshotId, lv: "9001", action });
+  const result = await adapter.clickAndWait({ snapshotId: scanned.value.snapshotId, lv: "9001", action }, fixtureAdmission);
   if (mode === "live") {
     expect(result).toEqual({ ok: false, error: { code: "invalid-state", details: "synthetic-signature" } });
     expect(submit.clicks).toBe(0);
@@ -109,9 +110,9 @@ test("R3: Gate lässt kurz vor der Frist zu, Tab wird erst nach der Frist bereit
   const inner = new PlaywrightPageAdapter(page, undefined, "fake");
   // Wie LazyAdapter: erst auf den Tab warten (hier 2 s), dann den eigentlichen Ladeweg aufrufen.
   const lazy = {
-    loadAndScan: async (url: string, admit?: NavigationAdmission) => { clock.advance(2); return inner.loadAndScan(url, admit); },
+    loadAndScan: async (url: string, admit: NavigationAdmission) => { clock.advance(2); return inner.loadAndScan(url, admit); },
     scan: () => inner.scan(),
-    clickAndWait: (target: Parameters<typeof inner.clickAndWait>[0], admit?: NavigationAdmission) => inner.clickAndWait(target, admit),
+    clickAndWait: (target: Parameters<typeof inner.clickAndWait>[0], admit: NavigationAdmission) => inner.clickAndWait(target, admit),
   };
   const gate = new RequestGate(lazy, clock);
   const result = await gate.load("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1", 1001);

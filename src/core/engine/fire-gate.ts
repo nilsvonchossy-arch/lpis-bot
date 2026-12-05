@@ -226,8 +226,10 @@ export class FireGates {
     if (admitted) {
       return admitted;
     }
+    // N6: Diagnosedaten vor dem Einreihen lesen (eine werfende Uhr hinterlässt keine unbeobachtete Promise).
+    const now = this.deps.clock.now();
     const attached = gate.attachLate(rank);
-    this.logger?.log("fire.late-join", { opensAt, rank, fireAt, now: this.deps.clock.now(), attached: attached !== null });
+    this.logger?.log("fire.late-join", { opensAt, rank, fireAt, now, attached: attached !== null });
     if (attached) {
       return attached;
     }

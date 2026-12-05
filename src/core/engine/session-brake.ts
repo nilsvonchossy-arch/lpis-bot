@@ -63,6 +63,15 @@ export class SessionBrake {
     return true;
   }
 
+  /**
+   * Gibt eine reservierte Navigation zurück (LB-40b-N3, N3): Ein Submit reserviert seinen Platz vor dem Klick; lehnt der
+   * Adapter den Klick sicher ab (kein Klick ausgelöst), wird die Reservierung freigegeben. Eine ausgelöste Bremse bleibt.
+   */
+  release(opening: OpeningKey): void {
+    const entry = this.entry(opening);
+    entry.count = Math.max(0, entry.count - 1);
+  }
+
   count(opening: OpeningKey): number {
     return this.entry(opening).count;
   }

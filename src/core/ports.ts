@@ -27,16 +27,18 @@ export interface Clock {
  */
 /**
  * Zulassung einer Navigation (D-128): Der Adapter ruft sie unmittelbar vor dem Navigationsaufruf auf (nach jeder
- * Wartezeit davor, z. B. Tab-Bereitstellung). Sie prüft atomar Frist → Session-Bremse → Fensterbudget. Abgelehnt: keine
- * Navigation, der Fehler wird unverändert zurückgegeben (`timeout/late-start`, `invalid-state/session-brake`,
- * `invalid-state/budget`). Zugelassen: `start()` bucht den tatsächlichen Start und wird genau dann aufgerufen, wenn die
- * Navigation beginnt (Laden: direkt vor `goto`; Klick: wenn der Klick ausgelöst wurde oder sein Ausgang unklar ist).
+ * Wartezeit davor, z. B. Tab-Bereitstellung). Sie liest Anker und Session-Generation erst hier und prüft atomar Frist →
+ * Generation → Session-Bremse → Fensterbudget; im Fenster reserviert sie den Platz (Gate und Bremse, ein Zeitpunkt).
+ * Abgelehnt: keine Navigation, der Fehler wird unverändert zurückgegeben (`timeout/late-start`,
+ * `invalid-state/session-changed`, `invalid-state/session-brake`, `invalid-state/budget`). Zugelassen: `start()` wird
+ * genau dann aufgerufen, wenn die Navigation beginnt (Laden: direkt vor `goto`; Klick: wenn der Klick ausgelöst wurde).
+ * Pflicht für jede Engine-Navigation (LB-40b-N3, N4): Ein Adapter, der ohne Zulassung navigiert, verletzt den Vertrag.
  */
 export type NavigationAdmission = () => Result<{ readonly start: () => void }>;
 
 export interface PageAdapter {
   /** Lädt die Seite und liest sie; `admit` direkt vor dem Navigationsaufruf (D-128). */
-  loadAndScan(url: string, admit?: NavigationAdmission): Promise<Result<PageSnapshot>>;
+  loadAndScan(url: string, admit: NavigationAdmission): Promise<Result<PageSnapshot>>;
   scan(): Promise<Result<PageSnapshot>>;
   /**
    * Echter DOM-Klick (L1) auf den Button der Zielzeile im aktuell geladenen Dokument, danach Warten auf
@@ -44,7 +46,7 @@ export interface PageAdapter {
    * dem zuletzt geklickten Dokument; bei Ablehnung kein Klick, sondern `invalid-state` mit dem Grund.
    * Unerwartete Dialoge werden gemeldet, nie bestätigt.
    */
-  clickAndWait(target: ClickTarget, admit?: NavigationAdmission): Promise<Result<PageSnapshot>>;
+  clickAndWait(target: ClickTarget, admit: NavigationAdmission): Promise<Result<PageSnapshot>>;
   /**
    * Anzahl der Navigationen, die der Browser seit dem letzten Aufruf selbst ausgelöst hat (meta refresh, Seiten-JS),
    * also nicht durch Laden oder Klick des Adapters. Nur zur Aufzeichnung im RequestGate (D-061 e).

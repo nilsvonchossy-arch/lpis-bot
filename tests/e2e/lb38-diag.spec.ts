@@ -80,7 +80,7 @@ test("LB-38 S18-Diagnose", async () => {
       tabs.set(job, {
         loadAndScan: async (url, admit) => { const s = wall(); const p = adapter.loadAndScan(url, admit); const sync = wall() - s; const r = await p; ev.push({ e: "load", job, s, sync: Math.round(sync * 10) / 10, d: wall() - s }); return r; },
         scan: () => adapter.scan(),
-        clickAndWait: (t) => adapter.clickAndWait(t),
+        clickAndWait: (t, admit) => adapter.clickAndWait(t, admit),
         takeSelfNavigations: () => adapter.takeSelfNavigations(),
       });
     }

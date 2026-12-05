@@ -1,4 +1,5 @@
 import type { EngineEventSink, Logger, PortError, Result, SessionPort } from "../ports.js";
+import { safeLogger } from "./safe-logger.js";
 import {
   initialSessionState, transitionSession, type SessionEffect, type SessionEvent, type SessionState,
 } from "./session-machine.js";
@@ -14,11 +15,16 @@ export class SessionManager {
   private readonly waiters = new Map<string, ((result: Result<string>) => void)[]>();
   private generationCount = 0;
 
+  /** Nie werfend (LB-40b-N3, N6): ein Logger-Fehler unterbricht keinen Login und keine Wartenden. */
+  private readonly logger: Logger | undefined;
+
   constructor(
     private readonly port: SessionPort,
     private readonly sink?: EngineEventSink,
-    private readonly logger?: Logger,
-  ) {}
+    logger?: Logger,
+  ) {
+    this.logger = safeLogger(logger);
+  }
 
   get current(): SessionState {
     return this.state;
@@ -32,6 +38,11 @@ export class SessionManager {
     return this.generationCount;
   }
 
+  /** Session-Pfad und Generation als zusammengehöriger Stand (N2): beides im selben Augenblick gelesen. */
+  snapshot(): { readonly baseUrl: string | null; readonly generation: number } {
+    return { baseUrl: this.state.phase === "LOGGED_IN" ? this.state.baseUrl : null, generation: this.generationCount };
+  }
+
   /** Liefert den aktuellen Session-Pfad; löst bei Bedarf genau einen stillen Login aus und wartet darauf. */
   ensure(jobId: string): Promise<Result<string>> {
     if (this.state.phase === "LOGGED_IN" && this.state.baseUrl !== null) {
@@ -43,8 +54,16 @@ export class SessionManager {
     });
   }
 
-  /** Ein Auftrag hat eine ausgeloggte Seite gesehen (Ablauf, Redirect auf die Login-Kette, Fremd-Login). */
-  reportExpired(): void {
+  /**
+   * Ein Auftrag hat eine ausgeloggte Seite gesehen (Ablauf, Redirect auf die Login-Kette, Fremd-Login). `generation`:
+   * die Generation, zu der die gelesene Seite gehört (N2). Stammt sie aus einer älteren Generation, ist die Meldung
+   * veraltet und entwertet die schon erneuerte Session nicht.
+   */
+  reportExpired(generation?: number): void {
+    if (generation !== undefined && generation !== this.generationCount) {
+      this.logger?.log("session.expired-stale", { reported: generation, current: this.generationCount });
+      return;
+    }
     if (this.state.phase === "LOGGED_IN") {
       this.apply({ type: "expired" });
     }
@@ -75,7 +94,16 @@ export class SessionManager {
   private execute(effect: SessionEffect): void {
     switch (effect.type) {
       case "silent-login":
-        void this.silentLogin();
+        // N6: Auch ein unerwarteter Fehler im Login-Ablauf (z. B. beim Anwenden des Ergebnisses) lässt keinen
+        // Wartenden offen und keine Ablehnung unbeobachtet.
+        void this.silentLogin().catch((error: unknown) => {
+          this.logger?.log("session.login-exception", { error: error instanceof Error ? error.message : String(error) });
+          this.report("alarm", "session.login-failed");
+          const failure: PortError = { code: "io", details: error instanceof Error ? error.message : String(error) };
+          for (const job of [...this.waiters.keys()]) {
+            this.settle(job, { ok: false, error: failure });
+          }
+        });
         return;
       case "session-ready":
         for (const job of effect.jobs) {

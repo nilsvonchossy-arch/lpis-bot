@@ -72,14 +72,14 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
 
     constructor(private readonly headers: Record<string, string>) {}
 
-    loadAndScan(url: string, admit?: NavigationAdmission) {
+    loadAndScan(url: string, admit: NavigationAdmission) {
       return this.exclusive(async () => {
         // D-128: wie der echte Adapter Zulassung und Buchung unmittelbar vor der Navigation.
-        const admitted = admit?.();
-        if (admitted && !admitted.ok) {
+        const admitted = admit();
+        if (!admitted.ok) {
           return { ok: false, error: admitted.error } as const;
         }
-        admitted?.value.start();
+        admitted.value.start();
         this.base = sessionBaseOf(url);
         await this.show(url);
         return this.read();
@@ -90,7 +90,7 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
       return this.exclusive(async () => this.read());
     }
 
-    clickAndWait(target: ClickTarget, admit?: NavigationAdmission) {
+    clickAndWait(target: ClickTarget, admit: NavigationAdmission) {
       return this.exclusive(async () => {
         const allowed = checkClick(this.current, this.lastClicked, target);
         if (!allowed.ok) {
@@ -103,8 +103,8 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
         if (!root || this.token === null) {
           return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } } as const;
         }
-        const admitted = admit?.();
-        if (admitted && !admitted.ok) {
+        const admitted = admit();
+        if (!admitted.ok) {
           return { ok: false, error: admitted.error } as const;
         }
         this.lastClicked = target.snapshotId;
@@ -114,7 +114,7 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
         if (outcome !== "clicked" || !clicked) {
           return { ok: false, error: { code: "invalid-state", details: outcome === "changed" ? "button-changed" : outcome } } as const;
         }
-        admitted?.value.start();
+        admitted.value.start();
         if (clicked.localName === "a") {
           await this.show(new URL(clicked.getAttribute("href") ?? "", this.url).href);
         } else {

@@ -44,14 +44,14 @@ export class PlaywrightPageAdapter implements PageAdapter {
     });
   }
 
-  loadAndScan(url: string, admit?: NavigationAdmission): Promise<Result<PageSnapshot>> {
+  loadAndScan(url: string, admit: NavigationAdmission): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
       // D-128: Zulassung (Frist, Bremse, Budget) und Buchung unmittelbar vor goto, nach jeder Wartezeit davor.
-      const admitted = admit?.();
-      if (admitted && !admitted.ok) {
+      const admitted = admit();
+      if (!admitted.ok) {
         return { ok: false, error: admitted.error };
       }
-      admitted?.value.start();
+      admitted.value.start();
       this.base = sessionBaseOf(url);
       this.ownNavigations += 1;
       await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
@@ -63,7 +63,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
     return this.exclusive(() => this.read());
   }
 
-  clickAndWait(target: ClickTarget, admit?: NavigationAdmission): Promise<Result<PageSnapshot>> {
+  clickAndWait(target: ClickTarget, admit: NavigationAdmission): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
       const allowed = checkClick(this.current, this.lastClicked, target);
       if (!allowed.ok) {
@@ -74,8 +74,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
         return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } };
       }
       // D-128: Zulassung direkt vor dem Klick; gebucht wird nur ein ausgelöster oder unklarer Klick.
-      const admitted = admit?.();
-      if (admitted && !admitted.ok) {
+      const admitted = admit();
+      if (!admitted.ok) {
         return { ok: false, error: admitted.error };
       }
       this.lastClicked = target.snapshotId;
@@ -88,7 +88,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
           courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode));
       } catch (error) {
         // Ausgang unklar (z. B. Absturz nach dem Klick): als Start buchen (lieber zu viel als zu wenig, L3).
-        admitted?.value.start();
+        admitted.value.start();
         throw error;
       }
       const { outcome, diff } = clickResult;
@@ -110,7 +110,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
         }[outcome];
         return { ok: false, error: { code: "invalid-state", details } };
       }
-      admitted?.value.start();
+      admitted.value.start();
       this.ownNavigations += 1;
       await navigation;
       return this.read();

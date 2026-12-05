@@ -31,3 +31,9 @@ export async function viaAdmission(
   }
   return result;
 }
+
+/**
+ * Ausdrückliche Zulassung für direkte Fixture-Aufrufe eines Adapters ohne Gate (LB-40b-N3, N4): kein Öffnungsfenster,
+ * keine Bremse. Nie in Engine-Pfaden verwenden.
+ */
+export const fixtureAdmission: NavigationAdmission = () => ({ ok: true, value: { start: () => undefined } });
