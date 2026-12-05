@@ -142,10 +142,22 @@ export interface NtpSample {
   readonly rtt: number;
 }
 
+/**
+ * PR-43 A2 (PR-26 I1, PR-28 A1): Antwort eines Uhr-Transports mit Empfangsbeleg für sein Restbudget. `limit` ist genau
+ * das übergebene Objekt; der Uhrdienst verwirft eine Stichprobe mit anderem Beleg laut.
+ */
+export type WithinLimit<T, L extends OperationLimit> = T & { readonly limit: L };
+
+/**
+ * Uhr-Transport (Electron-Adapter: `time-electron`, UI-3-H3). PR-43 A2: Das Restbudget ist Pflichtargument; der Transport
+ * bricht nach min(eigene Zeitgrenze, `limit.budgetMs`) ab. Weil TypeScript eine Methode mit weniger Parametern sonst
+ * still zuweist, verlangt der generische Rückgabetyp den Beleg `limit`: Ein Transport, der das Budget nicht annimmt,
+ * kann ihn nicht liefern und ist nicht zuweisbar (Typtest `frist-wurzel.test.ts`).
+ */
 export interface TimeTransport {
   /** Eine Date-Stichprobe genau gegen `probe` (D-037 Auflage 2: derselbe Host und dieselbe Anfrageart wie der Reload). */
-  measureHttpDate(probe: ClockProbe): Promise<Result<HttpDateSample>>;
-  measureNtp(server: string): Promise<Result<NtpSample>>;
+  measureHttpDate<L extends OperationLimit>(probe: ClockProbe, limit: L): Promise<Result<WithinLimit<HttpDateSample, L>>>;
+  measureNtp<L extends OperationLimit>(server: string, limit: L): Promise<Result<WithinLimit<NtpSample, L>>>;
 }
 
 export interface Notifier {

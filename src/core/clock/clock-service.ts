@@ -1,7 +1,7 @@
 import { clockConfig } from "../config.js";
 import {
-  deadlineAt, expired, operationLimit, type Clock, type Deadline, type EngineEventSink, type HttpDateSample,
-  type Logger, type NtpSample, type OperationLimit, type Result,
+  expired, operationLimit, type Clock, type Deadline, type EngineEventSink, type HttpDateSample,
+  type Logger, type NtpSample, type OperationLimit, type Result, type TimeTransport, type WithinLimit,
 } from "../ports.js";
 import {
   clockNeedsAlarm, combineClockSamples, driftExceeded, fireAt, httpDateBounds, visibleClockWarnings, type ClockSync, type ClockWarning,
@@ -12,11 +12,11 @@ import { originMatches, type ClockProbe } from "./clock-probe.js";
 /** Kürzere Messfenster werden für die Auswertung reserviert, statt noch eine Stichprobe zu beginnen. */
 const minimumSampleBudgetMs = 50;
 
-/** Der Transport beendet die Stichprobe spätestens nach dem kleineren seiner Zeitgrenze und `limit.budgetMs`. */
-export interface ClockTransport {
-  measureHttpDate(probe: ClockProbe, limit: OperationLimit): Promise<Result<HttpDateSample>>;
-  measureNtp(server: string, limit: OperationLimit): Promise<Result<NtpSample>>;
-}
+/**
+ * Der Transport beendet die Stichprobe spätestens nach dem kleineren seiner Zeitgrenze und `limit.budgetMs`.
+ * PR-43 A2: derselbe Typ wie der Port `TimeTransport` (Budget Pflicht, Empfangsbeleg in der Antwort).
+ */
+export type ClockTransport = TimeTransport;
 
 export interface MeasuredSync extends ClockSync {
   /** Zeitpunkt der Messung auf der Engine-Uhr. */
@@ -103,7 +103,7 @@ export class ClockService {
       return limit;
     };
     const take = async <Sample>(
-      samples: Sample[], send: (limit: OperationLimit) => Promise<Result<Sample>>, at?: number,
+      samples: Sample[], send: (limit: OperationLimit) => Promise<Result<WithinLimit<Sample, OperationLimit>>>, at?: number,
     ): Promise<number | null> => {
       if (at !== undefined) {
         if (sampleLimit(Math.max(at, this.clock.now())) === null) return null;
@@ -119,7 +119,13 @@ export class ClockService {
         return null;
       }
       if (result.ok) {
-        samples.push(result.value);
+        const { limit: receipt, ...sample } = result.value;
+        if (receipt !== limit) {
+          // PR-43 A2: Ohne Beleg für genau dieses Restbudget ist nicht sicher, dass der Transport es eingehalten hat.
+          this.logger?.log("clock.transport-limit-missing", { reason: limit.reason });
+          return startedAt;
+        }
+        samples.push(sample as Sample);
         lastSampleAt = acceptedAt;
       }
       return startedAt;

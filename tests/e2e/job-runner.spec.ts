@@ -40,12 +40,12 @@ async function run(id: "S14" | "S23", timeline?: JobTimeline) {
     };
     const probe = clockProbeFor(`${fake.baseUrl}/`);
     const transport: TimeTransport = {
-      async measureHttpDate(target) {
+      async measureHttpDate(target, limit) {
         const t0 = clock.now();
         const response = await fetch(probeUrl(target), { method: target.method });
         const t1 = clock.now();
         const date = response.headers.get("date");
-        return date ? { ok: true, value: { t0, t1, server: Date.parse(date) / 1000 } } : { ok: false, error: { code: "io" } };
+        return date ? { ok: true, value: { limit, t0, t1, server: Date.parse(date) / 1000 } } : { ok: false, error: { code: "io" } };
       },
       measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
     };

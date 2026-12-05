@@ -121,20 +121,20 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           // Serien a/b/p prüfen die Web-Uhr (D-037): ohne Zeitserver, sonst überdeckt NTP Asymmetrie und Verarbeitungszeit.
           const ntpOffsetMs = series !== "c" ? null : base.app?.ntpOffsetMs === undefined ? 0 : base.app.ntpOffsetMs;
           const transport: TimeTransport = {
-            async measureHttpDate(probe) {
+            async measureHttpDate(probe, limit) {
               const t0 = clock.now();
               const response = await fetch(probeUrl(probe), { method: probe.method, headers: { "x-fake-job": `clock-${run}` } });
               const t1 = clock.now();
               const date = response.headers.get("date");
-              return date ? { ok: true, value: { t0, t1, server: Date.parse(date) / 1000 } } : { ok: false, error: { code: "io" } };
+              return date ? { ok: true, value: { limit, t0, t1, server: Date.parse(date) / 1000 } } : { ok: false, error: { code: "io" } };
             },
-            async measureNtp() {
+            async measureNtp(_server, limit) {
               if (ntpOffsetMs === null) {
                 return { ok: false, error: { code: "unavailable" } };
               }
               // Simulierter Zeitserver: wahre Zeit + ntpOffsetMs, RTT 20 ms, ±3 ms Messrauschen.
               const offset = ntpOffsetMs / 1000 - pcErrorMs / 1000 + (Math.random() - 0.5) * 0.006;
-              return { ok: true, value: { offset, rtt: 0.02 } };
+              return { ok: true, value: { limit, offset, rtt: 0.02 } };
             },
           };
           const service = new ClockService(clock, transport, clockProbeFor(course), ["zeitserver.fake"]);

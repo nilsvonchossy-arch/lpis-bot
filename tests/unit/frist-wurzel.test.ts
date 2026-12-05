@@ -9,7 +9,7 @@ import { sharedClock } from "../../src/core/engine/scheduler.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ClickTarget } from "../../src/core/lpis/model.js";
 import {
-  deadlineAt, earlier, expired, operationLimit, remaining, type NavigationAdmission, type PageAdapter, type Result, type SessionPort, type SessionStatus,
+  deadlineAt, earlier, expired, operationLimit, remaining, type NavigationAdmission, type PageAdapter, type Result, type SessionPort, type SessionStatus, type HttpDateSample, type NtpSample, type TimeTransport,
 } from "../../src/core/ports.js";
 import { course } from "../gemeinsam/gate.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
@@ -94,6 +94,35 @@ export function typePflichtA1(service: ClockService, signal: AbortSignal): void 
   // @ts-expect-error aktuelle Messung nur mit Stopp-Signal (frühere Überladung)
   void service.current(signal);
   void service.current(frist, signal);
+}
+
+/**
+ * PR-43 A2: Der Uhr-Transport bekommt das Restbudget als Pflichtargument. Ein Transport ohne Budget (die frühere
+ * Signatur) ist nicht mehr zuweisbar, auch nicht einer, der sich selbst ein Budget ausdenkt; nur der Beleg mit dem
+ * übergebenen `limit` passt. Belegt durch `tsc --noEmit`; die Funktion läuft nie.
+ */
+export function typePflichtA2(sample: HttpDateSample, ntp: NtpSample): void {
+  const withoutBudget: TimeTransport = {
+    // @ts-expect-error Transport ohne Budget-Argument (frühere Signatur `measureHttpDate(probe)`)
+    measureHttpDate: async () => ({ ok: true, value: sample }),
+    // @ts-expect-error NTP-Transport ohne Budget-Argument (frühere Signatur `measureNtp(server)`)
+    measureNtp: async () => ({ ok: true, value: ntp }),
+  };
+  const ownBudget: TimeTransport = {
+    // @ts-expect-error Transport, der das übergebene Budget nicht belegt (eigenes Objekt statt `limit`)
+    measureHttpDate: async () => ({ ok: true, value: { ...sample, limit: { budgetMs: 3000, reason: "measure" as const } } }),
+    measureNtp: async (_server, limit) => ({ ok: true, value: { ...ntp, limit } }),
+  };
+  const honest: TimeTransport = {
+    measureHttpDate: async (_probe, limit) => ({ ok: true, value: { ...sample, limit } }),
+    measureNtp: async (_server, limit) => ({ ok: true, value: { ...ntp, limit } }),
+  };
+  // Ein Fehlerergebnis braucht keinen Beleg.
+  const failing: TimeTransport = {
+    measureHttpDate: async () => ({ ok: false, error: { code: "timeout" } }),
+    measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
+  };
+  void [withoutBudget, ownBudget, honest, failing];
 }
 
 /** Pflichtzahl der Argumente blockierender Aufrufe im Kern (Fristargument eingeschlossen). */

@@ -67,12 +67,12 @@ function setup(options: {
     },
   };
   const transport: TimeTransport = {
-    measureHttpDate: async () => {
+    measureHttpDate: async (_target, limit) => {
       const t0 = clock.now();
       clock.advance(0.01);
       const server = Math.floor(clock.time - 0.005);
       clock.advance(0.01);
-      return { ok: true, value: { t0, t1: clock.now(), server } };
+      return { ok: true, value: { limit, t0, t1: clock.now(), server } };
     },
     measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
   };
@@ -953,13 +953,13 @@ describe("LB-40c-A-N2 (PR-26 I1): Gesamtfrist für die Uhrmessung bei FINAL_SYNC
    */
   function slowClock(env: ReturnType<typeof setup>, slowFrom: () => boolean) {
     const transport: TimeTransport = {
-      measureHttpDate: async () => {
+      measureHttpDate: async (_target, limit) => {
         const t0 = env.clock.now();
         const trip = slowFrom() ? 2.5 : 0.02;
         env.clock.advance(trip / 2);
         const server = Math.floor(env.clock.time);
         env.clock.advance(trip / 2);
-        return { ok: true, value: { t0, t1: env.clock.now(), server } };
+        return { ok: true, value: { limit, t0, t1: env.clock.now(), server } };
       },
       measureNtp: async () => {
         if (slowFrom()) env.clock.advance(2.5);
@@ -993,10 +993,10 @@ describe("LB-40c-A-N2 (PR-26 I1): Gesamtfrist für die Uhrmessung bei FINAL_SYNC
     let slow = false;
     // Ab FINAL_SYNC hängt die erste Stichprobe bis über die Frist und scheitert dann (Zeitgrenze des Transports).
     const transportFail: TimeTransport = {
-      measureHttpDate: async () => {
+      measureHttpDate: async (_target, limit) => {
         if (env.clock.time >= opensAt - timeline.finalSyncBefore - 1) { slow = true; env.clock.advance(13); return { ok: false, error: { code: "timeout" } }; }
         const t0 = env.clock.now(); env.clock.advance(0.01); const server = Math.floor(env.clock.time); env.clock.advance(0.01);
-        return { ok: true, value: { t0, t1: env.clock.now(), server } };
+        return { ok: true, value: { limit, t0, t1: env.clock.now(), server } };
       },
       measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
     };

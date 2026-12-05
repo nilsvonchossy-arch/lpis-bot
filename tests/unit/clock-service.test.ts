@@ -17,7 +17,7 @@ function transport(clock: JumpClock, state: { offset: number; rtt: number; ntp?:
     http: 0,
     probes: [] as ClockProbe[],
     sentAt: [] as number[],
-    async measureHttpDate(target: ClockProbe) {
+    async measureHttpDate<L extends OperationLimit>(target: ClockProbe, limit: L) {
       self.http += 1;
       self.probes.push(target);
       self.sentAt.push(clock.now());
@@ -28,12 +28,12 @@ function transport(clock: JumpClock, state: { offset: number; rtt: number; ntp?:
       clock.advance(state.rtt / 2);
       const server = Math.floor(clock.time + state.offset);
       clock.advance(state.rtt / 2);
-      return { ok: true, value: { t0, t1: clock.now(), server } } as const;
+      return { ok: true, value: { limit, t0, t1: clock.now(), server } } as const;
     },
-    async measureNtp() {
+    async measureNtp<L extends OperationLimit>(_server: string, limit: L) {
       return state.ntp === null || state.ntp === undefined
         ? ({ ok: false, error: { code: "unavailable" } } as const)
-        : ({ ok: true, value: { offset: state.ntp, rtt: 0.02 } } as const);
+        : ({ ok: true, value: { limit, offset: state.ntp, rtt: 0.02 } } as const);
     },
   };
   return self;
@@ -286,15 +286,15 @@ describe("LB-40c-A-N3 (GP17 I1b, PR-28 G1/G7): Frist der Messung", () => {
     const http = transport(clock, { offset: 0.3, rtt: 0.02 });
     let ntpCalls = 0;
     const slowLast: TimeTransport = {
-      measureHttpDate: async (target) => {
-        const result = await http.measureHttpDate(target);
+      measureHttpDate: async (target, limit) => {
+        const result = await http.measureHttpDate(target, limit);
         // Die letzte Stichprobe hängt bis zur Zeitgrenze des Transports und endet nach der Frist.
         if (http.http === total) clock.advance(30);
         return result;
       },
-      measureNtp: async () => {
+      measureNtp: async (_target, limit) => {
         ntpCalls += 1;
-        return { ok: true, value: { offset: 0.3, rtt: 0.02 } };
+        return { ok: true, value: { limit, offset: 0.3, rtt: 0.02 } };
       },
     };
     const service = new ClockService(clock, slowLast, probe, [...servers]);
@@ -327,8 +327,8 @@ describe("ClockService.measure mit Stopp-Signal (LB-40c-A-N4)", () => {
     const reports: unknown[] = [];
     const stop = new AbortController();
     const stopping: TimeTransport = {
-      measureHttpDate: async (target) => {
-        const result = await http.measureHttpDate(target);
+      measureHttpDate: async (target, limit) => {
+        const result = await http.measureHttpDate(target, limit);
         // Nach der zweiten Stichprobe sind alle wartenden Aufträge gestoppt.
         if (http.http === 2) stop.abort();
         return result;
@@ -408,11 +408,11 @@ describe("LB-CLK1: Frist als Wert im Uhrdienst (D-207)", () => {
     const fake = transport(clock, { offset: 2, rtt: 0.02 });
     let late = false;
     const service = new ClockService(clock, {
-      measureHttpDate: async (target) => {
-        if (!late) return fake.measureHttpDate(target);
+      measureHttpDate: async (target, limit) => {
+        if (!late) return fake.measureHttpDate(target, limit);
         const t0 = clock.now();
         clock.advance(2);
-        return { ok: true, value: { t0, t1: t0 + 0.02, server: Math.floor(t0) + 99 } };
+        return { ok: true, value: { limit, t0, t1: t0 + 0.02, server: Math.floor(t0) + 99 } };
       },
       measureNtp: fake.measureNtp,
     }, probe, []);
@@ -428,8 +428,8 @@ describe("LB-CLK1: Frist als Wert im Uhrdienst (D-207)", () => {
     const clock = new JumpClock(0, 0);
     const fake = transport(clock, { offset: 2, rtt: 0.02 });
     const service = new ClockService(clock, {
-      measureHttpDate: async (target) => {
-        const sample = await fake.measureHttpDate(target);
+      measureHttpDate: async (target, limit) => {
+        const sample = await fake.measureHttpDate(target, limit);
         if (fake.http === 2) clock.advance(1);
         return sample;
       },
@@ -448,10 +448,10 @@ describe("LB-CLK1: Frist als Wert im Uhrdienst (D-207)", () => {
     let ntpCalls = 0;
     const service = new ClockService(clock, {
       measureHttpDate: async () => ({ ok: false, error: { code: "io" } }),
-      measureNtp: async () => {
+      measureNtp: async (_target, limit) => {
         ntpCalls += 1;
         clock.time = 2;
-        return { ok: true, value: { offset: 5, rtt: 0.01 } };
+        return { ok: true, value: { limit, offset: 5, rtt: 0.01 } };
       },
     }, probe, ["ntp.fake.test"]);
     const measured = await service.measure(deadlineAt(2, "final-sync"));
@@ -470,7 +470,7 @@ test("LB-CLK1-N1 F3: current reicht die Restzeit durch und verwirft die erste ve
       limits.push(limit);
       const t0 = clock.now();
       clock.advance(2);
-      return { ok: true, value: { t0, t1: clock.now(), server: 1005 } };
+      return { ok: true, value: { limit, t0, t1: clock.now(), server: 1005 } };
     },
     async measureNtp() {
       return { ok: false, error: { code: "unavailable" } };
@@ -481,4 +481,26 @@ test("LB-CLK1-N1 F3: current reicht die Restzeit durch und verwirft die erste ve
   expect(result).toMatchObject({ offset: 0, source: "local", truncated: true, fallback: "no-fallback" });
   expect(result.warnings).toContain("local-fallback");
   expect(service.latest).toBeNull();
+});
+
+test("PR-43 A2: Stichprobe ohne Beleg für genau das übergebene Restbudget wird verworfen und laut protokolliert", async () => {
+  const clock = new JumpClock(1000, 0);
+  const logs: string[] = [];
+  const honest = transport(clock, { offset: 2, rtt: 0.02 });
+  const limits: OperationLimit[] = [];
+  const service = new ClockService(clock, {
+    measureHttpDate: async (target, limit) => {
+      limits.push(limit);
+      const result = await honest.measureHttpDate(target, limit);
+      // Ein Transport, der sich (an der Typprüfung vorbei) ein eigenes Budget ausdenkt.
+      return result.ok ? { ok: true, value: { ...result.value, limit: { ...limit } as typeof limit } } : result;
+    },
+    measureNtp: honest.measureNtp,
+  }, probe, [], { log: (event) => void logs.push(event) });
+  const measured = await service.measure(deadlineAt(1010, "final-sync"));
+  expect(limits.length).toBeGreaterThan(0);
+  expect(limits.every((limit) => limit.reason === "final-sync" && limit.budgetMs <= 10_000)).toBe(true);
+  expect(logs.filter((event) => event === "clock.transport-limit-missing")).toHaveLength(limits.length);
+  // Keine einzige Stichprobe angenommen: Ergebnis ist kein Web-Abgleich.
+  expect(measured.source).not.toBe("web");
 });

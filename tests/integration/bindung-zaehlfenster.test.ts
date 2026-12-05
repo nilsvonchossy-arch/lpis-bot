@@ -55,12 +55,12 @@ function environment() {
     },
   };
   const transport: TimeTransport = {
-    measureHttpDate: async () => {
+    measureHttpDate: async (_target, limit) => {
       const t0 = clock.now();
       clock.advance(0.01);
       const serverTime = Math.floor(clock.time - 0.005);
       clock.advance(0.01);
-      return { ok: true, value: { t0, t1: clock.now(), server: serverTime } };
+      return { ok: true, value: { limit, t0, t1: clock.now(), server: serverTime } };
     },
     measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
   };
