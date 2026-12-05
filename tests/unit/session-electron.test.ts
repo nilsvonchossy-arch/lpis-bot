@@ -864,3 +864,40 @@ describe("LB-ERK3-INT: OIDC-Rückleitung auf /kdcs/ (OR-ERK3 §2, D-211, N1/N2/E
     await expect(second.pending).resolves.toEqual({ kind: "session-root-failed" });
   });
 });
+
+describe("LB-ERK3-INT-N1 (GP23 G1/G2)", () => {
+  const bach = "https://bach-id.wu.ac.at/realms/wu/broker/wu/endpoint";
+  const oidc = `code=${marker}&state=${marker}`;
+
+  test("G1: OIDC-Fehler, danach Ruhefrist abgelaufen, spätes Schließen → Host erhält oidc-error", async () => {
+    const session = await setup();
+    const pending = session.openLogin();
+    const window = lastWindow();
+    const contents = window.views[0]!.webContents;
+    step(contents, bach);
+    expect(redirect(contents, `${root}start?error=login_required&state=${marker}`)).toEqual([true, true]);
+    vi.advanceTimersByTime(policy.appSession.loginIdleMs + 1);
+    window.close();
+    await expect(pending).resolves.toEqual({ kind: "oidc-error" });
+  });
+
+  test("G2: vorzeitiges Schließen des versteckten Fensters → sofort beendet, Bestätigung und Fensterzustand leer", async () => {
+    const session = await setup();
+    const pending = session.port.silentLogin();
+    const window = lastWindow();
+    const contents = window.webContents;
+    step(contents, bach);
+    const from = lastMain.get(contents.id)!;
+    const back = `${root}start?${oidc}`;
+    electron.redirectHandlers.at(-1)!({ id: from.id, url: from.url, redirectURL: back, resourceType: "mainFrame", webContentsId: contents.id });
+    window.close();
+    await expect(pending).resolves.toEqual({ ok: false, error: { code: "unavailable", details: "window-closed" } });
+    // Kein Login-Fenster mehr: die alte Bestätigung gilt nicht, die Anfrage fällt in den Kurs-Zweig (OIDC-Query gesperrt).
+    expect(request({ id: from.id, url: back, method: "GET", resourceType: "mainFrame", webContentsId: contents.id })).toBe(false);
+    // `hiddenBusy` ist sofort frei: ein neuer Aufruf ist nicht `busy`.
+    const next = session.port.check();
+    expect(FakeWindow.all.length).toBe(2);
+    lastWindow().close();
+    await expect(next).resolves.toMatchObject({ ok: false, error: { details: "window-closed" } });
+  });
+});

@@ -322,6 +322,9 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         resolve(result);
       };
       const total = setTimeout(() => finish(err("timeout", "hidden-timeout"), "timeout"), appSession.hiddenTimeoutMs);
+      // GP23 G2: auch ein vorzeitig geschlossenes verstecktes Fenster räumt sofort auf (Zähler, Bestätigungen, Sperren,
+      // `hiddenBusy`); `finish` ist idempotent, das reguläre Zerstören nach `finish` ändert nichts mehr.
+      window.on("closed", () => finish(err("unavailable", "window-closed"), "window-closed"));
       loginSteps.set(id, (allowed, url) => {
         clearTimeout(settle);
         if (done) return "stop";
@@ -402,6 +405,8 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       let idleTimer: ReturnType<typeof setTimeout> | undefined;
       let root: string | undefined;
       let rootFailed = false;
+      /** GP23 G1: eine erkannte OIDC-Fehlerantwort bleibt das Ergebnis; der Ruhewecker überschreibt sie nicht. */
+      let oidcError = false;
       const messages = { "blocked-redirect": texts.blocked, "idle-timeout": texts.idle, "oidc-error": texts.oidcError } as const;
       const warn = (kind: "blocked-redirect" | "idle-timeout" | "oidc-error") => {
         if (halt === "blocked-redirect" || halt === kind || login.isDestroyed()) return;
@@ -445,7 +450,10 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
           return;
         }
         // OR-ERK3 §2 Bedingung 9: geladene OIDC-Fehlerantwort → lauter Hinweis, Ergebnis `oidc-error`; nie die Adresse.
-        if (status === 200 && !stopped.has(id) && isLoginOidcError(url)) warn("oidc-error");
+        if (status === 200 && !stopped.has(id) && isLoginOidcError(url)) {
+          oidcError = true;
+          warn("oidc-error");
+        }
       });
       login.on("closed", () => {
         clearTimeout(idleTimer);
@@ -459,7 +467,8 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         const result: InteractiveLoginResult = blocked
           ? { kind: "blocked-redirect" }
           : rootFailed ? { kind: "session-root-failed" }
-          : root ? { kind: "LOGGED_IN", baseUrl: root, since: options.now() } : { kind: halt ?? "closed-by-user" };
+          : root ? { kind: "LOGGED_IN", baseUrl: root, since: options.now() }
+          : oidcError ? { kind: "oidc-error" } : { kind: halt ?? "closed-by-user" };
         log("session.login-result", { result: result.kind });
         resolve(result);
       });
