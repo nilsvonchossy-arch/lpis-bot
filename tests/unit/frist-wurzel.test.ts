@@ -2,14 +2,14 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { parseSync } from "vite";
-import type { MeasuredSync } from "../../src/core/clock/clock-service.js";
+import type { ClockService, MeasuredSync } from "../../src/core/clock/clock-service.js";
 import type { JobClock } from "../../src/core/engine/job-runner.js";
 import type { RequestGate } from "../../src/core/engine/request-gate.js";
 import { sharedClock } from "../../src/core/engine/scheduler.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ClickTarget } from "../../src/core/lpis/model.js";
 import {
-  deadlineAt, earlier, expired, operationLimit, remaining, type NavigationAdmission, type PageAdapter, type Result, type SessionPort, type SessionStatus,
+  deadlineAt, earlier, expired, operationLimit, remaining, type NavigationAdmission, type PageAdapter, type Result, type SessionPort, type SessionStatus, type HttpDateSample, type NtpSample, type TimeTransport,
 } from "../../src/core/ports.js";
 import { course } from "../gemeinsam/gate.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
@@ -41,7 +41,7 @@ describe("Deadline: Werkzeuge (OR-GP18 §2.1)", () => {
  * `@ts-expect-error`, die doch kompiliert, ist selbst ein Fehler). Die Funktion läuft nie.
  */
 export function typePflichtD1(session: SessionManager, page: PageAdapter, jobClock: JobClock, gate: RequestGate, admit: NavigationAdmission, target: ClickTarget): void {
-  const clock = { now: () => 0 };
+  const clock = { now: () => 0, sleepUntil: async () => undefined };
   const frist = deadlineAt(1, "caller");
   // @ts-expect-error Session-Einstieg ohne Frist
   void session.ensure("job-1");
@@ -50,9 +50,18 @@ export function typePflichtD1(session: SessionManager, page: PageAdapter, jobClo
   void session.ensure("job-1", frist, clock);
   // @ts-expect-error Uhrmessung (Aufruferseite) ohne Frist
   void jobClock.measure();
+  // @ts-expect-error PR-43 A1: Uhrmessung mit Zahl statt Frist-Wert (keine Zahl-Überladung mehr)
   void jobClock.measure(frist.at);
+  void jobClock.measure(frist);
   // @ts-expect-error Beitritt im Scheduler ohne Frist
-  void sharedClock(jobClock).measure();
+  void sharedClock(jobClock, clock).measure();
+  // @ts-expect-error PR-43 A1: Beitritt im Scheduler mit Zahl statt Frist-Wert
+  void sharedClock(jobClock, clock).measure(frist.at);
+  // @ts-expect-error PR-43 A1: Scheduler-Beitritt ohne Uhr (die Uhr ist Pflicht, sonst keine Annahmeprüfung)
+  void sharedClock(jobClock);
+  // @ts-expect-error aktuelle Uhrmessung ohne Frist
+  void jobClock.current();
+  void jobClock.current(frist);
   // @ts-expect-error Adaptervorgang Laden ohne Frist
   void page.loadAndScan("https://lpis.fake.test/", admit);
   // @ts-expect-error Adaptervorgang Lesen ohne Frist
@@ -69,8 +78,55 @@ export function typePflichtD1(session: SessionManager, page: PageAdapter, jobClo
   void gate.load(course(), "prep", frist);
 }
 
+/**
+ * PR-43 A1: Auch der Uhrdienst selbst hat keine Zahl-Überladung und keine stille unendliche Frist mehr. Belegt durch
+ * `tsc --noEmit`; die Funktion läuft nie.
+ */
+export function typePflichtA1(service: ClockService, signal: AbortSignal): void {
+  const frist = deadlineAt(1, "measure");
+  // @ts-expect-error Uhrdienst-Messung ohne Frist
+  void service.measure();
+  // @ts-expect-error Uhrdienst-Messung mit Zahl statt Frist-Wert
+  void service.measure(1);
+  void service.measure(frist, signal);
+  // @ts-expect-error aktuelle Messung ohne Frist (früher Standardwert „unendlich“)
+  void service.current();
+  // @ts-expect-error aktuelle Messung nur mit Stopp-Signal (frühere Überladung)
+  void service.current(signal);
+  void service.current(frist, signal);
+}
+
+/**
+ * PR-43 A2: Der Uhr-Transport bekommt das Restbudget als Pflichtargument. Ein Transport ohne Budget (die frühere
+ * Signatur) ist nicht mehr zuweisbar, auch nicht einer, der sich selbst ein Budget ausdenkt; nur der Beleg mit dem
+ * übergebenen `limit` passt. Belegt durch `tsc --noEmit`; die Funktion läuft nie.
+ */
+export function typePflichtA2(sample: HttpDateSample, ntp: NtpSample): void {
+  const withoutBudget: TimeTransport = {
+    // @ts-expect-error Transport ohne Budget-Argument (frühere Signatur `measureHttpDate(probe)`)
+    measureHttpDate: async () => ({ ok: true, value: sample }),
+    // @ts-expect-error NTP-Transport ohne Budget-Argument (frühere Signatur `measureNtp(server)`)
+    measureNtp: async () => ({ ok: true, value: ntp }),
+  };
+  const ownBudget: TimeTransport = {
+    // @ts-expect-error Transport, der das übergebene Budget nicht belegt (eigenes Objekt statt `limit`)
+    measureHttpDate: async () => ({ ok: true, value: { ...sample, limit: { budgetMs: 3000, reason: "measure" as const } } }),
+    measureNtp: async (_server, limit) => ({ ok: true, value: { ...ntp, limit } }),
+  };
+  const honest: TimeTransport = {
+    measureHttpDate: async (_probe, limit) => ({ ok: true, value: { ...sample, limit } }),
+    measureNtp: async (_server, limit) => ({ ok: true, value: { ...ntp, limit } }),
+  };
+  // Ein Fehlerergebnis braucht keinen Beleg.
+  const failing: TimeTransport = {
+    measureHttpDate: async () => ({ ok: false, error: { code: "timeout" } }),
+    measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
+  };
+  void [withoutBudget, ownBudget, honest, failing];
+}
+
 /** Pflichtzahl der Argumente blockierender Aufrufe im Kern (Fristargument eingeschlossen). */
-const REQUIRED: Readonly<Record<string, number>> = { ensure: 3, measure: 1, loadAndScan: 3, scan: 1, clickAndWait: 3, load: 3, submit: 3, observe: 1 };
+const REQUIRED: Readonly<Record<string, number>> = { ensure: 3, measure: 1, current: 1, loadAndScan: 3, scan: 1, clickAndWait: 3, load: 3, submit: 3, observe: 1 };
 
 /** D2: alle Aufrufe `x.<name>(…)` in `src/core/engine/**` mit zu wenigen Argumenten (Walker wie im Sperrtest). */
 export function callsWithoutDeadline(files: readonly { readonly file: string; readonly source: string }[]): string[] {
@@ -106,7 +162,7 @@ describe("D2: kein blockierender Aufruf ohne Fristargument im Kern (statisch)", 
   const root = "src/core/engine";
   const files = readdirSync(root).filter((name) => name.endsWith(".ts")).map((name) => ({ file: join(root, name), source: readFileSync(join(root, name), "utf8") }));
 
-  test("src/core/engine/**: ensure, measure, loadAndScan, scan, clickAndWait, load, submit, observe immer mit Frist", () => {
+  test("src/core/engine/**: ensure, measure, current, loadAndScan, scan, clickAndWait, load, submit, observe immer mit Frist", () => {
     expect(files.length).toBeGreaterThan(10);
     expect(callsWithoutDeadline(files)).toEqual([]);
   });
@@ -204,11 +260,11 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe("D6 (I1a): Beitritt im Scheduler mit eigener Frist, Annahme gegen clock.now()", () => {
   test("Beitritt mit späterer Frist, laufende Messung überzieht beide Fristen → eigene Frist greift beim Annehmen (last, truncated)", async () => {
     const h = sharedHarness();
-    void h.shared.measure(Infinity);
+    void h.shared.measure(deadlineAt(Infinity, "measure"));
     h.pending[0]!(sync(7.5, 100));
     await flush();
-    void h.shared.measure(110);
-    const joiner = h.shared.measure(120);
+    void h.shared.measure(deadlineAt(110, "measure"));
+    const joiner = h.shared.measure(deadlineAt(120, "measure"));
     h.time.now = 135;
     h.pending[1]!(sync(9.9, 135));
     expect(await joiner).toMatchObject({ offset: 7.5, truncated: true, fallback: "last" });
@@ -217,11 +273,11 @@ describe("D6 (I1a): Beitritt im Scheduler mit eigener Frist, Annahme gegen clock
 
   test("Fake-Uhr springt über die frühere eigene Frist, Wecker feuert nicht rechtzeitig → Ergebnis trotzdem verworfen", async () => {
     const h = sharedHarness();
-    void h.shared.measure(Infinity);
+    void h.shared.measure(deadlineAt(Infinity, "measure"));
     h.pending[0]!(sync(7.5, 100));
     await flush();
-    void h.shared.measure(200);
-    const joiner = h.shared.measure(112);
+    void h.shared.measure(deadlineAt(200, "measure"));
+    const joiner = h.shared.measure(deadlineAt(112, "measure"));
     expect(h.sleepers.map(({ at }) => at)).toEqual([112]);
     h.time.now = 115;
     h.pending[1]!(sync(9.9, 115));
@@ -230,11 +286,11 @@ describe("D6 (I1a): Beitritt im Scheduler mit eigener Frist, Annahme gegen clock
 
   test("rechtzeitig angenommen bleibt angenommen (keine Verschlechterung)", async () => {
     const h = sharedHarness();
-    void h.shared.measure(Infinity);
+    void h.shared.measure(deadlineAt(Infinity, "measure"));
     h.pending[0]!(sync(7.5, 100));
     await flush();
-    void h.shared.measure(130);
-    const joiner = h.shared.measure(120);
+    void h.shared.measure(deadlineAt(130, "measure"));
+    const joiner = h.shared.measure(deadlineAt(120, "measure"));
     h.time.now = 118;
     h.pending[1]!(sync(9.9, 118));
     expect(await joiner).toMatchObject({ offset: 9.9 });

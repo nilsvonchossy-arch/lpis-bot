@@ -81,3 +81,11 @@ test("die Fake-Uhr weist Rücksprünge und nicht endliche Werte zurück", async 
   expect(() => clock.advanceTo(Infinity)).toThrow(RangeError);
   await expect(clock.sleepUntil(NaN)).rejects.toThrow(RangeError);
 });
+
+test("LB-CLK1-N1 F3: ein nicht mehr benötigter Beitrittswecker lässt sich abbrechen", async () => {
+  const clock = new EngineClock();
+  const controller = new AbortController();
+  const pending = clock.sleepUntil(clock.now() + 0.02, controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+});

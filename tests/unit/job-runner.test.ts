@@ -2,11 +2,12 @@ import { describe, expect, test } from "vitest";
 import { clockConfig, engineConfig } from "../../src/core/config.js";
 import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
+import { combineClockSamples } from "../../src/core/clock/clock-math.js";
 import { runFireLoop, type FireReport } from "../../src/core/engine/fire-loop.js";
-import { courseUrl, outcomeOf, runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
+import { courseUrl, outcomeOf, runJob, type JobClock, type JobSpec } from "../../src/core/engine/job-runner.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ButtonAction, ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
-import type { EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, TimeTransport } from "../../src/core/ports.js";
+import { deadlineAt, type Deadline, type EngineNotice, type PageAdapter, type Result, type SessionPort, type SessionStatus, type TimeTransport } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
 import { rowControl } from "../gemeinsam/row-control.js";
@@ -15,6 +16,8 @@ import type { Classification } from "../../src/core/lpis/classify.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
 import { boundGate, course } from "../gemeinsam/gate.js";
 import { OPEN, ANY_TIME } from "../gemeinsam/frist.js";
+/** PR-43 A1: Messung ohne Grenze nur ausdrücklich (vorher implizit über den Standardwert). */
+const openDeadline = deadlineAt(Number.POSITIVE_INFINITY, "measure");
 
 const site = "https://lpis.fake.test";
 const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
@@ -64,12 +67,12 @@ function setup(options: {
     },
   };
   const transport: TimeTransport = {
-    measureHttpDate: async () => {
+    measureHttpDate: async (_target, limit) => {
       const t0 = clock.now();
       clock.advance(0.01);
       const server = Math.floor(clock.time - 0.005);
       clock.advance(0.01);
-      return { ok: true, value: { t0, t1: clock.now(), server } };
+      return { ok: true, value: { limit, t0, t1: clock.now(), server } };
     },
     measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
   };
@@ -952,13 +955,13 @@ describe("LB-40c-A-N2 (PR-26 I1): Gesamtfrist für die Uhrmessung bei FINAL_SYNC
    */
   function slowClock(env: ReturnType<typeof setup>, slowFrom: () => boolean) {
     const transport: TimeTransport = {
-      measureHttpDate: async () => {
+      measureHttpDate: async (_target, limit) => {
         const t0 = env.clock.now();
         const trip = slowFrom() ? 2.5 : 0.02;
         env.clock.advance(trip / 2);
         const server = Math.floor(env.clock.time);
         env.clock.advance(trip / 2);
-        return { ok: true, value: { t0, t1: env.clock.now(), server } };
+        return { ok: true, value: { limit, t0, t1: env.clock.now(), server } };
       },
       measureNtp: async () => {
         if (slowFrom()) env.clock.advance(2.5);
@@ -992,10 +995,10 @@ describe("LB-40c-A-N2 (PR-26 I1): Gesamtfrist für die Uhrmessung bei FINAL_SYNC
     let slow = false;
     // Ab FINAL_SYNC hängt die erste Stichprobe bis über die Frist und scheitert dann (Zeitgrenze des Transports).
     const transportFail: TimeTransport = {
-      measureHttpDate: async () => {
+      measureHttpDate: async (_target, limit) => {
         if (env.clock.time >= opensAt - timeline.finalSyncBefore - 1) { slow = true; env.clock.advance(13); return { ok: false, error: { code: "timeout" } }; }
         const t0 = env.clock.now(); env.clock.advance(0.01); const server = Math.floor(env.clock.time); env.clock.advance(0.01);
-        return { ok: true, value: { t0, t1: env.clock.now(), server } };
+        return { ok: true, value: { limit, t0, t1: env.clock.now(), server } };
       },
       measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
     };
@@ -1081,8 +1084,8 @@ describe("LB-40c-A-N3 (GP17 F3-Rest, PR-28 G4/G5): Feuerfrist vor jedem Login-Ei
   function lateWake(env: ReturnType<typeof setup>, during: () => Promise<void>) {
     const inner = env.clockService;
     return {
-      measure: (deadline?: number) => inner.measure(deadline),
-      current: () => inner.current(),
+      measure: (deadline: Deadline) => inner.measure(deadline),
+      current: () => inner.current(openDeadline),
       fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
       waitPrecisely: async (deadline: number) => {
         const late = await inner.waitPrecisely(deadline);
@@ -1178,11 +1181,11 @@ describe("PR-35 G-2/G-3 (LB-40c-A-N4-G): Messfrist ab FINAL_SYNC, Rückfallart i
     const calls: { deadline: number; now: number }[] = [];
     const inner = env.clockService;
     const clockService = {
-      measure: (deadline?: number) => {
-        if (deadline !== undefined && Number.isFinite(deadline)) calls.push({ deadline, now: env.clock.time });
+      measure: (deadline: Deadline) => {
+        if (Number.isFinite(deadline.at)) calls.push({ deadline: deadline.at, now: env.clock.time });
         return inner.measure(deadline);
       },
-      current: () => inner.current(),
+      current: () => inner.current(openDeadline),
       fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
       waitPrecisely: (deadline: number) => inner.waitPrecisely(deadline),
     };
@@ -1201,12 +1204,15 @@ describe("PR-35 G-2/G-3 (LB-40c-A-N4-G): Messfrist ab FINAL_SYNC, Rückfallart i
   test("G-3 (G7): abgeschnittene Messung mit Rückfall auf die letzte Messung → job.clock-measure-truncated meldet fallback „last“", async () => {
     const env = setup({ load: fireOk, click: registered });
     const inner = env.clockService;
+    let attempt = 0;
     const clockService = {
-      measure: async (deadline?: number) => {
-        const measured = await inner.measure();
-        return deadline !== undefined && Number.isFinite(deadline) ? { ...measured, truncated: true as const, fallback: "last" as const } : measured;
+      measure: async () => {
+        const measured = await inner.measure(openDeadline);
+        // G7 betrifft FINAL_SYNC. Die erste Messung im Zustand ARMED ist in diesem Fall vollständig.
+        attempt += 1;
+        return attempt === 2 ? { ...measured, truncated: true as const, fallback: "last" as const } : measured;
       },
-      current: () => inner.current(),
+      current: () => inner.current(openDeadline),
       fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
       waitPrecisely: (deadline: number) => inner.waitPrecisely(deadline),
     };
@@ -1303,11 +1309,11 @@ describe("LB-40c-A-N5 (OR-GP18 §5): Frist als Wert im Runner", () => {
     const calls: { deadline: number; now: number }[] = [];
     const inner = env.clockService;
     const clockService = {
-      measure: (deadline: number) => {
-        calls.push({ deadline, now: env.clock.time });
+      measure: (deadline: Deadline) => {
+        calls.push({ deadline: deadline.at, now: env.clock.time });
         return inner.measure(deadline);
       },
-      current: () => inner.current(),
+      current: () => inner.current(openDeadline),
       fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
       waitPrecisely: (deadline: number) => inner.waitPrecisely(deadline),
     };
@@ -1495,4 +1501,32 @@ describe("LB-40c-A-N7 (PR-41 M-1, G-1, G-3): Vorbereitungs-Loads enden vor Z", (
     expect(env.codes()).not.toContain("job.network-warning");
     expect(report.state.phase).toBe("REGISTERED");
   });
+});
+
+test("LB-CLK1-N1 F3: Sofortpfad übergibt eine endliche Messfrist und meldet den Rückfall", async () => {
+  const env = setup({
+    load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }),
+    click: () => ({ ok: true, value: groups(99, "unregister", true, null, "Testanmeldung erfolgreich.") }),
+  });
+  const inner = env.clockService;
+  const seen: { deadline: Deadline; at: number }[] = [];
+  const clockService: JobClock = {
+    measure: (seconds, signal) => inner.measure(seconds, signal),
+    async current(deadline) {
+      seen.push({ deadline, at: env.clock.time });
+      return {
+        ...combineClockSamples([], []), measuredAt: env.clock.time, tripOrigin: null,
+        truncated: true, fallback: "no-fallback",
+      };
+    },
+    fireAt: (...args) => inner.fireAt(...args),
+    waitPrecisely: (deadline) => inner.waitPrecisely(deadline),
+  };
+  const report = await run(env, { clockService });
+  expect(seen).toHaveLength(1);
+  expect(seen[0]?.deadline).toMatchObject({ reason: "measure" });
+  expect(seen[0]!.deadline.at - seen[0]!.at).toBeCloseTo(engineConfig.finalSyncMeasureBudgetMs / 1000, 3);
+  expect(env.codes()).toContain("job.clock-measure-truncated");
+  expect(report.fire?.clockWarnings).toContain("local-fallback");
+  expect(report.state).toMatchObject({ phase: "REGISTERED", immediate: true });
 });

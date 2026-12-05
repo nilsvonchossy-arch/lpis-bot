@@ -10,7 +10,8 @@ export class EngineClock implements Clock {
 
   constructor(
     private readonly timeSource: Pick<typeof performance, "timeOrigin" | "now"> = performance,
-    private readonly wait: (milliseconds: number) => Promise<void> = delay,
+    private readonly wait: (milliseconds: number, signal?: AbortSignal) => Promise<void> =
+      (milliseconds, signal) => delay(milliseconds, undefined, { signal }),
   ) {
     this.origin = timeSource.timeOrigin / 1000;
   }
@@ -19,13 +20,14 @@ export class EngineClock implements Clock {
     return this.origin + this.timeSource.now() / 1000;
   }
 
-  async sleepUntil(deadline: number): Promise<void> {
+  async sleepUntil(deadline: number, signal?: AbortSignal): Promise<void> {
     if (!Number.isFinite(deadline)) {
       throw new RangeError("Invalid deadline");
     }
 
     for (let remaining = deadline - this.now(); remaining > 0; remaining = deadline - this.now()) {
-      await this.wait(Math.min(Math.ceil(remaining * 1000), maxTimerDelay));
+      signal?.throwIfAborted();
+      await this.wait(Math.min(Math.ceil(remaining * 1000), maxTimerDelay), signal);
     }
   }
 }

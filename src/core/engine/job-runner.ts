@@ -38,12 +38,11 @@ export interface JobTimeline {
 }
 
 /** Was der JobRunner von der Uhr braucht; der Scheduler reicht eine geteilte Messung für alle Aufträge durch. */
-export type JobClock = Pick<ClockService, "current" | "fireAt" | "waitPrecisely"> & {
-  /**
-   * OR-GP18 §2.2 (LB-40c-A-N5): Messung mit Pflichtfrist (Engine-Uhr, Sekunden; `Infinity` ausdrücklich „ohne“). Die
-   * Aufruferseite übergibt die Frist; `ClockService` nimmt sie heute als Zahl (Umstellung auf `Deadline`: LB-CLK1).
-   */
-  measure(deadline: number, signal?: AbortSignal): Promise<MeasuredSync>;
+export type JobClock = Pick<ClockService, "fireAt" | "waitPrecisely"> & {
+  /** Frist auch bei Wiederverwendung einer Messung, falls zuerst auf eine laufende Messung gewartet wird. */
+  current(deadline: Deadline, signal?: AbortSignal): Promise<MeasuredSync>;
+  /** OR-GP18 §2.2, PR-43 A1: Messung mit Pflichtfrist als `Deadline` (Engine-Uhr), keine Zahl, keine Überladung. */
+  measure(deadline: Deadline, signal?: AbortSignal): Promise<MeasuredSync>;
   /** Letzte Messung ohne neue (LB-51: erste Schätzung der Öffnung auf der Engine-Uhr); fehlt sie, gilt Offset 0. */
   readonly latest?: MeasuredSync | null;
 };
@@ -202,10 +201,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     });
   };
   /** Uhr und Uhrdienst des Laufs mit Stopp-Wirkung; das Gate behält die rohe Uhr (Abwarten nach einem Klick bleibt). */
-  const clock: Clock = { now: () => deps.clock.now(), sleepUntil: (deadline) => untilStopped(() => deps.clock.sleepUntil(deadline)) };
+  const clock: Clock = { now: () => deps.clock.now(), sleepUntil: (deadline, signal) => untilStopped(() => deps.clock.sleepUntil(deadline, signal)) };
   const clockService: JobClock = {
-    measure: (deadline: number) => untilStopped(() => deps.clockService.measure(deadline, stopSignal)),
-    current: () => untilStopped(() => deps.clockService.current(stopSignal)),
+    measure: (deadline) => untilStopped(() => deps.clockService.measure(deadline, stopSignal)),
+    current: (deadline) => untilStopped(() => deps.clockService.current(deadline, stopSignal)),
     fireAt: (opensAt, sync, fireUrl) => deps.clockService.fireAt(opensAt, sync, fireUrl),
     waitPrecisely: (deadline) => untilStopped(() => deps.clockService.waitPrecisely(deadline)),
     get latest() {
@@ -771,13 +770,24 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
       return;
     }
+    const reportTruncatedSync = (measured: MeasuredSync) => {
+      if (!measured.truncated) return;
+      logger?.log("job.clock-measure-truncated", {
+        phase: state.phase,
+        fallback: measured.fallback ?? "samples",
+        ...(state.phase === "FINAL_SYNC" ? { budgetMs: engineConfig.finalSyncMeasureBudgetMs } : {}),
+      });
+      notify("info", "job.clock-measure-truncated");
+    };
     if (openNow || lateOpen) {
       // „Jetzt anmelden“ (AC-26) bzw. bekannte Öffnung schon offen (in Z): PREFLIGHT → FIRING sofort.
       if (!step({ type: "fireNow", opensAt: snapshot?.opensAt ?? null, buttonActive: true, conflicts })) {
         return;
       }
       warnSignatures();
-      sync = await clockService.current();
+      const deadline = earlier(notAfter(), deadlineAt(clock.now() + engineConfig.finalSyncMeasureBudgetMs / 1000, "measure"));
+      sync = await clockService.current(deadline);
+      reportTruncatedSync(sync);
       if (!step({ type: "preflightOk" })) {
         return;
       }
@@ -793,7 +803,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       warnSignatures();
       // 2. Zeitplan auf der Engine-Uhr (P-009): LPIS-Zeit − Offset.
       // OR-GP18 §2.2: auch die erste Messung mit Frist (spätestens Z.start; kein Vorbereitungsschritt startet danach).
-      sync = await clockService.measure(earlier(deadlineAt(binding.window()?.start ?? Number.POSITIVE_INFINITY, "measure"), notAfter()).at);
+      sync = await clockService.measure(earlier(deadlineAt(binding.window()?.start ?? Number.POSITIVE_INFINITY, "measure"), notAfter()));
+      reportTruncatedSync(sync);
       const engineAt = (lpis: number) => lpis - sync.offset;
       // Bessere Schätzung der Öffnung: Z wird nur erweitert, nie verkleinert (OR-N3 §1.2).
       binding.refine(engineAt(opensAt));
@@ -872,12 +883,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         }
       }
       // PR-26 I1: Gesamtfrist für die Messung, damit Reload und Feuern rechtzeitig bleiben (D-051: LPIS unter Last).
-      const measured = await clockService.measure(measureDeadline.at);
-      if (measured.truncated) {
-        // PR-28 G7: Rückfallart aus der Messung selbst (letzte Messung bzw. bisherige Stichproben).
-        logger?.log("job.clock-measure-truncated", { budgetMs: engineConfig.finalSyncMeasureBudgetMs, fallback: measured.fallback ?? "samples" });
-        notify("info", "job.clock-measure-truncated");
-      }
+      const measured = await clockService.measure(measureDeadline);
+      reportTruncatedSync(measured);
       sync = measured;
       // D-128/OR-N3 §1.2: Der Anker der Öffnung steht ab hier fest (der erste Auftrag legt ihn fest, alle weiteren
       // übernehmen ihn, auch mit abweichender Uhrschätzung); ab Z.start ist er ohnehin fest. Das Gate liest ihn selbst.

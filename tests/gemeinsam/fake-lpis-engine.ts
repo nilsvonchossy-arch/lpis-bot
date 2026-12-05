@@ -208,12 +208,12 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
   };
 
   const transport: TimeTransport = {
-    async measureHttpDate(probe) {
+    async measureHttpDate(probe, limit) {
       const t0 = clock.now();
       const response = await exchange(server, probe.path, probe.method, "", {});
       const t1 = clock.now();
       const date = response.headers.date;
-      return date ? { ok: true, value: { t0, t1, server: Date.parse(date) / 1000 } } : { ok: false, error: { code: "io" } };
+      return date ? { ok: true, value: { limit, t0, t1, server: Date.parse(date) / 1000 } } : { ok: false, error: { code: "io" } };
     },
     async measureNtp() {
       return { ok: false, error: { code: "unavailable" } };
