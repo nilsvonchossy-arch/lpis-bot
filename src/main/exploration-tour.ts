@@ -3,7 +3,9 @@ import type { ExplorationPage, ProbeResult } from "../shared/exploration.js";
 import { limits, parseStructure, type ExplorationExportV3, type PageStructure } from "../shared/exploration-schema.js";
 import { observeAlert } from "./exploration-anonymizer.js";
 import {
-  canNavigateLogin, getSessionRoot, isOidcErrorReturn, isOidcReturn, lpisEntry, loginLandingRoot, readOnlyUrl,
+  canNavigateLogin, getSessionRoot, isLpisChainTarget, isLpisLoginChain, isLoginOidcError, isOidcReturn, lpisEntry, loginChainRoot,
+  resolveLoginLocation,
+  readOnlyUrl,
 } from "./exploration-policy.js";
 
 export interface ReadRequest {
@@ -15,6 +17,8 @@ export interface ReadRequest {
    * dann trotz strenger Lese-Schranke zu, liest aber nur Status und Location, nie den Inhalt (Grenze 6).
    */
   readonly oidcReturn?: true;
+  /** OR-ERK5 (S-02): nur die Probe, nur für einen Schritt der Login-Kette (`isLpisLoginChain`) nach der Rückleitung. */
+  readonly loginChain?: true;
 }
 
 export interface ReadResponse {
@@ -136,6 +140,7 @@ interface SessionProbe {
 const keycloakHost = "bach-id.wu.ac.at";
 
 async function inspectRoot(transport: ReadTransport, root: string, visitedLogin: boolean): Promise<SessionProbe> {
+  if (getSessionRoot(root) !== root) return { result: "unavailable" };
   const inspection = await inspectPage(transport, root);
   return inspection?.navigation.studyPlan ? { result: visitedLogin ? "silent" : "direct", root } : { result: "unavailable" };
 }
@@ -143,17 +148,15 @@ async function inspectRoot(transport: ReadTransport, root: string, visitedLogin:
 /** GP7 F5: Location nicht werfend auflösen (ein `TypeError` trüge den Rohwert in `input`). */
 function locationOf(response: ReadResponse, base: string): string | undefined {
   return response.status >= 300 && response.status < 400 && response.location
-    ? URL.parse(response.location, base)?.href
+    ? resolveLoginLocation(response.location, base)?.href
     : undefined;
 }
 
 /**
  * Folgt nur GET-Weiterleitungen (L1: nur `Location` der Antworten, kein selbst gebauter Request). Höchstens 12 Requests
  * je Probe, die abschließende Prüfung der Wurzel eingeschlossen (GP7 F4).
- * OR-ERK2: Eine OIDC-Rückleitung zu LPIS wird nur als direkte 3xx-Location von Keycloak geladen, gekennzeichnet
- * (`oidcReturn`); von ihr zählen nur Status und Location. Danach gilt nur noch die saubere Session-Wurzel (3xx dorthin
- * oder 200-Landung auf dem Session-Pfad), sonst `unavailable`; zurück in die Login-Kette geht es nie (GP7 F1). Eine
- * OIDC-Fehlerantwort wird nie geladen und ergibt `manual-required`. Adressen bleiben nur in dieser Funktion.
+ * OR-ERK2/5: Erster OIDC-Schritt nur als direkte Location von Keycloak. Gekennzeichnete LPIS-Kettenschritte liefern nur
+ * Status und Location. HTML liest die Probe erst von der separat geprüften Wurzel. Eine OIDC-Fehlerantwort wird nicht geladen.
  */
 export async function probeSession(transport: ReadTransport): Promise<SessionProbe> {
   let url = lpisEntry;
@@ -163,19 +166,42 @@ export async function probeSession(transport: ReadTransport): Promise<SessionPro
   const visited = new Set<string>();
   while (budget > 0 && !visited.has(url)) {
     visited.add(url);
-    if (!canNavigateLogin(url)) {
+    const chainTarget = isLpisChainTarget(url);
+    const direct = chainTarget && getSessionRoot(url) === url && loginChainRoot(url) === url;
+    if (direct) return inspectRoot(transport, url, visitedLogin);
+    if (chainTarget || !canNavigateLogin(url)) {
       // Gezählt hat eine verweigerte Location schon der Transport (nur Auswahlwerte, nie die Adresse).
       if (from !== keycloakHost) return { result: "unavailable" };
-      if (isOidcErrorReturn(url)) return { result: "manual-required" };
-      if (!isOidcReturn(url)) return { result: "unavailable" };
+      // OR-ERK5 (D-234, S-02): Die echte Rückleitung `/kdcs/<node>/2346?code…` ist ein Schritt der Login-Kette.
+      const chainReturn = chainTarget && isLpisLoginChain(url);
+      if (chainTarget && !chainReturn) return { result: "unavailable" };
+      if (isLoginOidcError(url)) return { result: "manual-required" };
+      if (!chainReturn && !isOidcReturn(url)) return { result: "unavailable" };
       budget--;
-      const back = await transport.request({ url, method: "GET", redirect: "manual", oidcReturn: true });
-      const target = locationOf(back, url);
-      const landing = target !== undefined ? getSessionRoot(target) : back.status === 200 ? loginLandingRoot(url) : undefined;
+      const mark: Pick<ReadRequest, "oidcReturn" | "loginChain"> = chainReturn ? { loginChain: true } : { oidcReturn: true };
+      const back = await transport.request({ url, method: "GET", redirect: "manual", ...mark });
+      let target = locationOf(back, url);
+      let landing = target === undefined && back.status === 200 ? loginChainRoot(url) : undefined;
+      // OR-ERK5 (D-234, S-02): dieselbe Login-Kette wie im Login-Fenster (`/kdcs/<node>/<sid>/LP?…` → `…/DSP?…`), nur GET
+      // über die Location der Antworten; Landung bei 200 mit Wurzel `/kdcs/<node>/<sid>/`. Budget wie bisher.
+      while (!landing && target !== undefined && budget > 0 && isLpisLoginChain(target)) {
+        if (isLoginOidcError(target)) return { result: "manual-required" };
+        if (getSessionRoot(target) === target && loginChainRoot(target) === target) {
+          landing = target;
+          break;
+        }
+        if (budget === 1) break;
+        budget--;
+        const step = await transport.request({ url: target, method: "GET", redirect: "manual", loginChain: true });
+        const next = locationOf(step, target);
+        if (next === undefined) {
+          landing = step.status === 200 ? loginChainRoot(target) : undefined;
+          break;
+        }
+        target = next;
+      }
       return landing && budget > 0 ? inspectRoot(transport, landing, true) : { result: "unavailable" };
     }
-    const root = getSessionRoot(url);
-    if (root) return inspectRoot(transport, root, visitedLogin);
     from = URL.parse(url)?.hostname;
     visitedLogin ||= /^(?:bach-id\.wu\.ac\.at|login\.(?:microsoftonline\.com|microsoft\.com|live\.com))$/.test(from ?? "");
     budget--;

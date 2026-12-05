@@ -14,9 +14,9 @@ import {
 } from "../shared/exploration-schema.js";
 import { blockedDiagnosisV6, hostClass, observeProbe, type BlockedContext } from "./exploration-anonymizer.js";
 import {
-  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginOidcError, isLpisReturnPath, isReturnRedirectSource, isOidcErrorReturn, isOidcReturn,
-  isReadableLpisUrl, lpisEntry, loginLandingRoot, canLoadPostReturn, canNavigatePostReturn, isLpisPostReturnRedirect,
-  postReturnRoot, returnSession,
+  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginOidcError, isLpisReturnPath, isOidcErrorReturn, isOidcReturn,
+  isReadableLpisUrl, lpisEntry, canLoadLoginChain, canNavigateLoginChain, isLpisChainTarget, isLpisLoginChain, loginChainRoot,
+  resolveLoginLocation,
 } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -117,6 +117,10 @@ export function commandFrom(value: unknown): ExplorationCommand | undefined {
   }
 }
 
+function locationHeaderValues(headers: Record<string, string[]> | undefined): string[] {
+  return Object.entries(headers ?? {}).flatMap(([name, values]) => name.toLowerCase() === "location" ? values : []);
+}
+
 /** `readBody: false` (OR-ERK2 Grenze 6): nur Status und Location, der Inhalt wird nie gelesen. */
 function get(browser: Session, url: string, readBody = true): Promise<ReadResponse> {
   const request = net.request({
@@ -135,7 +139,11 @@ function get(browser: Session, url: string, readBody = true): Promise<ReadRespon
       fail();
     });
     request.once("login", (_info: unknown, cancel: () => void) => cancel());
-    request.once("redirect", (status: number, _method: string, location: string) => resolve({ status, location }));
+    request.once("redirect", (status, _method, _redirectUrl, headers) => {
+      // Chromium liefert redirectUrl bereits normalisiert. Für die Freigabe zählt der einzelne Location-Header.
+      const locations = locationHeaderValues(headers);
+      resolve({ status, location: locations.length === 1 ? locations[0] : undefined });
+    });
     request.once("response", (response: IncomingMessage) => {
       const { statusCode: status, headers } = response;
       response.once("error", fail);
@@ -202,26 +210,35 @@ export function createReadTransport(
 ) {
   let pendingRead: string | undefined;
   let pendingOidc = false;
+  let pendingChain = false;
   const transport: ReadTransport = {
-    async request({ url, oidcReturn }) {
+    async request({ url, oidcReturn, loginChain }) {
       pendingRead = url;
       // OR-ERK2 Grenze 7: Kennzeichnung nur für genau diesen Request; sie lässt dann nur die Rückleitung zu.
       pendingOidc = oidcReturn === true;
+      // OR-ERK5 (S-02): gekennzeichneter Schritt der Login-Kette der stillen Probe; nur `isLpisLoginChain`.
+      pendingChain = loginChain === true;
       try {
-        const reply = await get(browser, url, !pendingOidc);
+        const reply = await get(browser, url, !pendingOidc && !pendingChain);
         if (reply.location === undefined) return reply;
         // GP7 F5: Location nicht werfend auflösen; eine ungültige ergibt einen festen Fehler ohne Rohwert.
-        const target = URL.parse(reply.location, url)?.href;
+        const resolved = resolveLoginLocation(reply.location, url);
+        const target = resolved ?? URL.parse(reply.location, url);
         if (!target) throw new Error("Exploration redirect invalid");
-        // Eine OIDC-Location von Keycloak entscheidet die Probe (folgen oder manual-required); alles andere zählt hier.
-        if (!canNavigateLogin(target) && !isKeycloakReturn(url, target)) {
-          const diagnosis = blockedDiagnosisV6(target, "GET", "other", { source: "filter", after: "none" });
+        // Die URL-Auflösung einer gesperrten Location dient nur der anonymisierten Diagnose.
+        const known = resolved !== undefined && (isLpisChainTarget(resolved.href)
+          ? isLpisLoginChain(resolved.href)
+          : canNavigateLogin(resolved.href) || isKeycloakReturn(url, resolved.href));
+        if (!known) {
+          const diagnosis = blockedDiagnosisV6(target.href, "GET", "other", { source: "filter", after: "none" });
           if (diagnosis) refused(diagnosis);
         }
-        return { status: reply.status, location: target };
+        // Die Probe prüft dieselbe Rohform, bevor sie einen Folge-GET auflöst.
+        return resolved === undefined ? { status: reply.status } : { status: reply.status, location: reply.location };
       } finally {
         pendingRead = undefined;
         pendingOidc = false;
+        pendingChain = false;
       }
     },
     async collect(html) {
@@ -233,7 +250,7 @@ export function createReadTransport(
   const isRead = (details: RequestDetails) =>
     pendingRead === details.url && details.method === "GET" && details.webContentsId === undefined &&
     // OR-ERK2 Grenze 7: gekennzeichnet nur genau die Rückleitung; ungekennzeichnet nie eine LPIS-Adresse mit OIDC-Query.
-    (pendingOidc ? isOidcReturn(details.url) : canReadHost(details.url));
+    (pendingOidc ? isOidcReturn(details.url) : pendingChain ? isLpisLoginChain(details.url) : canReadHost(details.url));
   return { transport, isRead };
 }
 
@@ -289,30 +306,17 @@ export function attachExploration(window: BrowserWindow): void {
   let loginFollowups: { count: number; shapes: FollowupShapeClass[] } = { count: 0, shapes: [] };
   let loginLanding: ExplorationExportV3["login"]["landing"] = "none";
   /**
-   * OR-ERK4 §1 Bedingung 1: Request-ID der gezählten Rückleitung → deren Adresse. Nur eine Server-Weiterleitung genau
-   * dieser Anfrage kann eine Weiterleitung nach der Rückleitung belegen; der Eintrag wird beim ersten Redirect verbraucht.
+   * OR-ERK5 (D-234): Der Login läuft vom Öffnen des Login-Fensters bis zur Landung, zum Schließen oder zu
+   * `blocked-redirect`; nur solange gilt `isLpisLoginChain`. `sameSession` entfällt (die Annahme „zweites Segment =
+   * Session“ war falsch); die Diagnose bleibt dort `n-a`.
    */
-  const countedReturns = new Map<number, string>();
-  /** Belegte Weiterleitung nach der Rückleitung je Request-ID (Ziel und Rückleitung), vom Netzfilter einmal verbraucht. */
-  const armedFollowups = new Map<number, { target: string; returnUrl: string }>();
-  /** Segmente S1/S2 der letzten zugelassenen Rückleitung, nur für `sameSession` und nie im Export. */
-  let lastReturnSession: readonly [string, string] | undefined;
-  /** Ziel der zugelassenen Weiterleitung nach der Rückleitung (Landung mit Status 200). */
-  let followedTarget: string | undefined;
+  let loginLanded = false;
+  const loginRunning = () => loginContentsId !== undefined && !loginStopped && !loginLanded;
   /**
    * Diagnose `after` des Guards (LB-ERK3-N1): Hostklasse der letzten Adresse der laufenden Hauptnavigation (Start über
    * `did-start-navigation`, jede zugelassene Weiterleitung über `will-redirect`). Keine Freigabewirkung (LB-ERK3-N2 F3).
    */
   let navChain: BlockedContext["after"] | undefined;
-  /**
-   * LB-ERK3-N2 F3: Herkunft an die Request-Identität gebunden. Chromium behält `details.id` über Weiterleitungen;
-   * `onBeforeRedirect` belegt Ursprung (bach-id) und Ziel derselben Anfrage. Je Request-ID genau ein bestätigtes Ziel,
-   * vom Netzfilter einmal verbraucht. `navChain` dient nur noch der Diagnose (`after`).
-   */
-  const armedReturns = new Map<number, string>();
-  const armedTarget = (url: string) => [...armedReturns.values()].includes(url);
-  /** Bedingungen 6 und 7: belegte Weiterleitung aus einem bach-id-Schritt auf genau dieses Ziel, höchstens zweimal. */
-  const returnAllowed = (redirect: boolean, url: string) => redirect && armedTarget(url) && loginReturns.count < limits.loginReturns;
   // Nur während ein Login-Fenster offen ist: meldet gesperrte bzw. erlaubte Hauptschritte an das Fenster (L5).
   let onMainStep: ((allowed: boolean) => void) | undefined;
 
@@ -363,7 +367,7 @@ export function attachExploration(window: BrowserWindow): void {
   /** Gesperrte Anfrage: Hostklasse wie bisher zählen, dazu die Diagnose ohne Inhalte (OR-ERK1 §4, OR-ERK3 §3). */
   function recordBlocked(value: string, method: string, resourceType: string, context: BlockedContext): void {
     recordHost(value, false);
-    const diagnosis = blockedDiagnosisV6(value, method, resourceType, { ...context, session: lastReturnSession });
+    const diagnosis = blockedDiagnosisV6(value, method, resourceType, { ...context, session: undefined });
     if (diagnosis) {
       rememberBlocked({ ...diagnosis, count: 1 });
       return;
@@ -392,25 +396,24 @@ export function attachExploration(window: BrowserWindow): void {
     rememberBlocked({ ...diagnosis, count: 1 });
   });
 
-  // LB-ERK3-N2 F3: belegte Hauptrahmen-Weiterleitung im Login-Fenster – Ursprung bach-id, Ziel nach §2 Bedingungen 1–4.
-  browser.webRequest.onBeforeRedirect((details: {
-    id: number; url: string; redirectURL: string; resourceType: string; webContentsId?: number;
-  }) => {
-    if (loginContentsId === undefined || details.webContentsId !== loginContentsId || details.resourceType !== "mainFrame") return;
-    if (isReturnRedirectSource(details.url) && isLpisReturnPath(details.redirectURL) !== undefined) {
-      armedReturns.set(details.id, details.redirectURL);
-    } else {
-      armedReturns.delete(details.id);
+  // Bei sichtbaren Login-Weiterleitungen sieht der Guard erst die normalisierte Zieladresse (D-236 G1).
+  browser.webRequest.onHeadersReceived((details, decide) => {
+    if (loginContentsId === undefined || details.webContentsId !== loginContentsId ||
+      details.resourceType !== "mainFrame" || details.statusCode < 300 || details.statusCode >= 400) {
+      decide({});
+      return;
     }
-    // OR-ERK4 §1 Bedingung 1: Server-Weiterleitung genau der Anfrage, die als Rückleitung zugelassen und gezählt wurde,
-    // von genau deren Adresse; nur Bedingungen 2–5 erfüllende Ziele werden belegt. Je Rückleitung höchstens ein Redirect.
-    const returnUrl = countedReturns.get(details.id);
-    countedReturns.delete(details.id);
-    if (returnUrl !== undefined && details.url === returnUrl && isLpisPostReturnRedirect(returnUrl, details.redirectURL) !== undefined) {
-      armedFollowups.set(details.id, { target: details.redirectURL, returnUrl });
-    } else {
-      armedFollowups.delete(details.id);
+    const locations = locationHeaderValues(details.responseHeaders);
+    const target = locations.map((value) => URL.parse(value, details.url)?.href)
+      .find((value) => value !== undefined && isLpisChainTarget(value));
+    const cancel = target !== undefined && (locations.length !== 1 ||
+      resolveLoginLocation(locations[0] ?? "", details.url) === undefined);
+    if (cancel) {
+      recordBlocked(target, details.method, details.resourceType, { source: "filter", after: previousMain });
+      recordLoginStep(target, false);
+      onMainStep?.(false);
     }
+    decide({ cancel });
   });
 
   browser.webRequest.onBeforeRequest((details: {
@@ -424,34 +427,23 @@ export function attachExploration(window: BrowserWindow): void {
     const loginRequest = loginContentsId !== undefined && details.webContentsId === loginContentsId;
     const mainFrame = details.resourceType === "mainFrame";
     const stoppedMain = loginStopped && mainFrame;
-    const base = loginRequest && !stoppedMain && canLoadLoginRequest(details.url, details.method, details.resourceType);
-    // OR-ERK3 §2 Bedingungen 5–8: Rückleitung auf /kdcs/ nur im Hauptrahmen des Login-Fensters, als GET, direkt nach
-    // bach-id, höchstens zweimal; gezählt wird nur, was erst durch diese Regel zugelassen wird.
-    // LB-ERK3-N2 F3: nur dieselbe Anfrage (Request-ID), deren Weiterleitung von bach-id genau auf diese Adresse belegt
-    // ist, genau einmal.
-    const armed = details.id !== undefined ? armedReturns.get(details.id) : undefined;
-    const viaReturn = !base && loginRequest && !stoppedMain && armed === details.url &&
-      loginReturns.count < limits.loginReturns && canLoadLoginRequest(details.url, details.method, details.resourceType, true);
-    // OR-ERK4 §1 Bedingungen 1, 6–8: dieselbe Anfrage (ID) mit belegtem Ziel, GET-Hauptrahmen des Login-Fensters, einmal.
-    const followup = details.id !== undefined ? armedFollowups.get(details.id) : undefined;
-    const viaFollowup = !base && !viaReturn && loginRequest && !stoppedMain && followup !== undefined &&
-      followup.target === details.url && loginFollowups.count < limits.loginFollowups &&
-      canLoadPostReturn(followup.returnUrl, details.url, details.method, details.resourceType);
-    if (loginRequest && mainFrame && details.id !== undefined) {
-      armedReturns.delete(details.id);
-      armedFollowups.delete(details.id);
-    }
-    const login = base || viaReturn || viaFollowup;
-    if (viaReturn) {
+    const chainTarget = isLpisChainTarget(details.url);
+    const base = !chainTarget && loginRequest && !stoppedMain && resolveLoginLocation(details.url) !== undefined &&
+      canLoadLoginRequest(details.url, details.method, details.resourceType);
+    // OR-ERK5 (D-234): ein Schritt der LPIS-Login-Kette, nur GET-Hauptrahmen des Login-Fensters, solange der Login läuft.
+    // Ein POST bleibt gesperrt und wird mit `method POST`, `source filter` gezählt.
+    const viaChain = chainTarget && loginRequest && canLoadLoginChain(details.url, details.method, details.resourceType, loginRunning());
+    const login = base || viaChain;
+    if (viaChain) {
+      // `followups` zählt die Kettenschritte bis auf die saubere Wurzel, ohne Formen oder Adressen. Eine Rückleitung
+      // in der bisherigen OIDC-Form zählt zusätzlich unter `returns` (nur Diagnose, keine Freigabe).
+      if (getSessionRoot(details.url) !== details.url) {
+        loginFollowups = { count: Math.min(loginFollowups.count + 1, limits.loginFollowups), shapes: [] };
+      }
       const shape = isLpisReturnPath(details.url);
-      if (shape) loginReturns = { count: loginReturns.count + 1, shapes: [...loginReturns.shapes, shape] };
-      if (details.id !== undefined) countedReturns.set(details.id, details.url);
-      lastReturnSession = returnSession(details.url);
-    }
-    if (viaFollowup && followup) {
-      const shape = isLpisPostReturnRedirect(followup.returnUrl, details.url);
-      if (shape) loginFollowups = { count: loginFollowups.count + 1, shapes: [...loginFollowups.shapes, shape] };
-      followedTarget = details.url;
+      if (shape && loginReturns.count < limits.loginReturns) {
+        loginReturns = { count: loginReturns.count + 1, shapes: [...loginReturns.shapes, shape] };
+      }
     }
     if (read || login) {
       recordHost(details.url, true);
@@ -529,15 +521,11 @@ export function attachExploration(window: BrowserWindow): void {
     return new Promise((resolve) => {
       previousMain = "none";
       navChain = undefined;
-      armedReturns.clear();
       loginReturns = { count: 0, shapes: [] };
       landedViaReturn = false;
-      countedReturns.clear();
-      armedFollowups.clear();
       loginFollowups = { count: 0, shapes: [] };
       loginLanding = "none";
-      lastReturnSession = undefined;
-      followedTarget = undefined;
+      loginLanded = false;
       const login = new BrowserWindow({
         parent: window, modal: true, width: 900, height: 720, title: marked(texts.exploration.loginTitle),
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
@@ -597,13 +585,11 @@ export function attachExploration(window: BrowserWindow): void {
         const mainFrame = event.isMainFrame === true;
         // `will-frame-navigate` beginnt eine Navigation (keine Herkunft), `will-redirect` setzt die laufende fort.
         const source = redirect && mainFrame ? navChain ?? previousMain : previousMain;
-        const base = canNavigateLogin(event.url, mainFrame);
-        const viaReturn = !base && canNavigateLogin(event.url, mainFrame, returnAllowed(redirect && mainFrame, event.url));
-        // OR-ERK4 §1: Weiterleitung nach der Rückleitung nur als belegter Server-Redirect (Bedingung 1, 6, 8).
-        const followup = [...armedFollowups.values()].find(({ target }) => target === event.url);
-        const viaFollowup = !base && !viaReturn && redirect && followup !== undefined &&
-          loginFollowups.count < limits.loginFollowups && canNavigatePostReturn(followup.returnUrl, event.url, mainFrame);
-        if ((!base && !viaReturn && !viaFollowup) || (mainFrame && loginStopped)) {
+        // D-236: Für /kdcs/ entscheidet ausschließlich die Login-Kette (GET prüft der Filter).
+        const allowed = isLpisChainTarget(event.url)
+          ? canNavigateLoginChain(event.url, mainFrame, loginRunning())
+          : resolveLoginLocation(event.url) !== undefined && canNavigateLogin(event.url, mainFrame);
+        if (!allowed || (mainFrame && loginStopped)) {
           // OR-ERK3 §3 (E13): Die Methode ist bei Navigationsereignissen nicht bekannt → `unknown`, Quelle `guard`.
           recordBlocked(event.url, "unknown", mainFrame ? "mainFrame" : "subFrame", { source: "guard", after: source });
           event.preventDefault();
@@ -638,20 +624,17 @@ export function attachExploration(window: BrowserWindow): void {
       });
       let root: string | undefined;
       contents.on("did-navigate", (_event: unknown, url: string, status: number) => {
+        if (!loginRunning()) return;
         const host = URL.parse(url)?.hostname;
-        if (host && canNavigateLogin(url, true) && !halt) {
+        if (host && (isLpisChainTarget(url) ? isLpisLoginChain(url) : canNavigateLogin(url, true)) && !halt) {
           login.setTitle(marked(`${texts.exploration.loginTitle} · 🔒 ${host}`));
         }
-        // OR-ERK1 §2: auch die Landung mit reiner OIDC-Query schließt; der Rundgang startet mit der sauberen Wurzel.
-        const landing = status === 200 && !loginStopped ? loginLandingRoot(url) : undefined;
-        // OR-ERK4 §1 Landung: das Ziel der zugelassenen Weiterleitung lädt mit 200 → Wurzel `/kdcs/S1/S2/` ohne Query.
-        const postReturn = !landing && status === 200 && !loginStopped && followedTarget !== undefined && url === followedTarget
-          ? postReturnRoot(url) : undefined;
-        root = landing ?? postReturn;
+        root = status === 200 ? loginChainRoot(url) : undefined;
         if (root) {
-          // OR-ERK3 §2: Wurzel aus einer Rückleitung außerhalb des Session-Musters (ohne Schrägstrich, ein Segment mehr).
-          landedViaReturn = postReturn !== undefined || getSessionRoot(url.split("?")[0] ?? "") === undefined;
-          loginLanding = postReturn !== undefined ? "post-return" : "session";
+          loginLanded = true;
+          // Der Rundgang prüft die Wurzel vor einem neuen GET.
+          landedViaReturn = getSessionRoot(url.split("?")[0] ?? "") === undefined;
+          loginLanding = landedViaReturn ? "post-return" : "session";
           login.close();
           return;
         }
@@ -664,10 +647,6 @@ export function attachExploration(window: BrowserWindow): void {
       login.on("closed", () => {
         loginContentsId = undefined;
         onMainStep = undefined;
-        // GP21 (gering): offene Bestätigungen mit OIDC-Werten nicht bis zum nächsten Login aufheben.
-        armedReturns.clear();
-        countedReturns.clear();
-        armedFollowups.clear();
         clearTimeout(idleTimer);
         loginOutcome = loginStopped ? "blocked-redirect" : root ? "session" : oidcError ? "oidc-error" : halt ?? "closed-by-user";
         if (loginStopped) {
@@ -763,7 +742,8 @@ export function attachExploration(window: BrowserWindow): void {
                 if (response.location) {
                   const redirect = URL.parse(response.location, request.url);
                   if (redirect) {
-                    recordMainStep(redirect.href, canNavigateLogin(redirect.href) || (isKeycloakReturn(request.url, redirect.href) && isOidcReturn(redirect.href)));
+                    recordMainStep(redirect.href, canNavigateLogin(redirect.href) || isLpisLoginChain(redirect.href) ||
+                      (isKeycloakReturn(request.url, redirect.href) && isOidcReturn(redirect.href)));
                   }
                 }
                 return response;

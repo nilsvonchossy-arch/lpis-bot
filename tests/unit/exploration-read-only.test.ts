@@ -336,7 +336,8 @@ describe("LB-46-N2/OR-ERK2: Probe folgt der Keycloak-Rückleitung", () => {
     });
     expect(await probeSession(transport)).toEqual({ result: "silent", root });
     expect(requests.map(({ url }) => url)).toEqual([lpisEntry, keycloak, landing, root]);
-    expect(flagged(requests)).toEqual([landing]);
+    // D-236 F1: Auch die bisherige Wurzelform läuft im Probe-Transport über die Kettenregel.
+    expect(requests.find(({ url }) => url === landing)).toMatchObject({ loginChain: true });
     // Von der Rückleitung zählen nur Status und Location: ihr Inhalt geht nie in collect.
     expect(collected).toEqual([fixture]);
   });
@@ -432,7 +433,6 @@ describe("LB-46-N3 (GP7): Probe nach dem OIDC-Sprung, Budget, Fragmenttrenner, L
     ["weiteres erlaubtes Login-Ziel (bach-id)", "https://bach-id.wu.ac.at/realms/wu/login-actions/x"],
     ["weiteres erlaubtes Login-Ziel (Microsoft)", "https://login.microsoftonline.com/common/oauth2/authorize"],
     ["/lpispd ohne Query", "https://lpis.wu.ac.at/lpispd"],
-    ["Session-Pfad mit Query", `${root}?x=1`],
   ])("F1: nach der Rückleitung nur die saubere Wurzel – %s → unavailable, kein Folge-Request", async (_name, next) => {
     const { transport, requests } = fake({
       [lpisEntry]: { status: 302, location: keycloak },
@@ -443,6 +443,23 @@ describe("LB-46-N3 (GP7): Probe nach dem OIDC-Sprung, Budget, Fragmenttrenner, L
     });
     expect(await probeSession(transport)).toEqual({ result: "unavailable" });
     expect(requests).toEqual([lpisEntry, keycloak, back]);
+  });
+
+  test("LB-ERK5 K1 (S-02, D-234): echte Kette /kdcs/<node>/2346?code → …/<sid>/LP → …/<sid>/DSP (200) → silent, Wurzel geprüft", async () => {
+    const node = "https://lpis.wu.ac.at/kdcs/DEMO-INSTANZ/";
+    const step1 = `${node}2346?${oidc}`;
+    const step2 = `${root}LP?R=12345`;
+    const step3 = `${root}DSP?ABCD_12=34_56;R=12345`;
+    const { transport, requests } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: step1 },
+      [step1]: { status: 302, location: step2 },
+      [step2]: { status: 302, location: step3 },
+      [step3]: { status: 200, html: fixture },
+      [root]: { status: 200, html: fixture },
+    });
+    expect(await probeSession(transport)).toEqual({ result: "silent", root });
+    expect(requests).toEqual([lpisEntry, keycloak, step1, step2, step3, root]);
   });
 
   /** `hops` Keycloak-Schritte nach lpisEntry, dann die Rückleitung `target`: lpisEntry + hops Requests, dann target. */
@@ -468,6 +485,64 @@ describe("LB-46-N3 (GP7): Probe nach dem OIDC-Sprung, Budget, Fragmenttrenner, L
     const { transport, requests } = chain(9, back, { status: 302, location: root });
     expect(await probeSession(transport)).toEqual({ result: "silent", root });
     expect(requests).toHaveLength(12);
+  });
+
+  test.each([
+    ["ausdrücklicher Standardport", root.replace(".ac.at/", ".ac.at:443/")],
+    ["Punktsegment in relativer Location", new URL(root).pathname.replace("/kdcs/", "/kdcs/./")],
+  ])("LB-ERK5-N1 G1: %s wird vor dem Folge-GET verworfen", async (_label, rawRoot) => {
+    const canonical = new URL(rawRoot, back).href;
+    const { transport, requests } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: back },
+      [back]: { status: 302, location: rawRoot },
+      [canonical]: { status: 200, html: fixture },
+    });
+    expect((await probeSession(transport)).result).toBe("unavailable");
+    expect(requests).toHaveLength(3);
+  });
+
+  test("LB-ERK5-N1 F1: S-02 gibt keine nach alter Wurzelform erlaubte Rückleitung an die Probe frei", async () => {
+    const nodeTooLong = "x".repeat(65);
+    const target = new URL(root);
+    target.pathname = target.pathname.replace(/(?<=^\/kdcs\/)[^/]+/, nodeTooLong);
+    const legacy = `${target.href}?${oidc}`;
+    const { transport, requests } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: legacy },
+      [legacy]: { status: 200 },
+      [target.href]: { status: 200, html: fixture },
+    });
+    expect((await probeSession(transport)).result).toBe("unavailable");
+    expect(requests).toHaveLength(2);
+  });
+
+  test("LB-ERK5-N1 F3: 200 am festen Rückleitungsendpunkt liefert keine Session-Wurzel", async () => {
+    const endpoint = new URL("../2346", root).href;
+    const first = `${endpoint}?${oidc}`;
+    const { transport, requests } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: first },
+      [first]: { status: 200 },
+      [`${endpoint}/`]: { status: 200, html: fixture },
+    });
+    expect((await probeSession(transport)).result).toBe("unavailable");
+    expect(requests).toHaveLength(3);
+  });
+
+  test("LB-ERK5-N2 (GP26 F3-Rest): 200 tiefer unter dem festen Endpunkt liefert keine Wurzel, kein GET auf /2346/", async () => {
+    const endpoint = new URL("../2346", root).href;
+    const first = `${endpoint}?${oidc}`;
+    const deeper = `${endpoint}/DSP`;
+    const { transport, requests } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: first },
+      [first]: { status: 302, location: deeper },
+      [deeper]: { status: 200 },
+      [`${endpoint}/`]: { status: 200, html: fixture },
+    });
+    expect((await probeSession(transport)).result).toBe("unavailable");
+    expect(requests).not.toContain(`${endpoint}/`);
   });
 
   test("F5: ungültige Location → unavailable ohne Ausnahme, kein Rohwert", async () => {
