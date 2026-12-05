@@ -100,7 +100,8 @@ test("2 Knotentausch per cloneNode → button-changed, 0 POST; nächster Load ü
     const clicked = await gate.submit({ snapshotId: reloaded.value.snapshotId, lv: "9001", action: "register" });
     expect(clicked.ok).toBe(true);
     expect(posts(fake.getRequests())).toBe(1);
-    expect(gate.stats).toMatchObject({ loads: 2, submits: 2 });
+    // D-128: Gebucht wird nur ein tatsächlich gestarteter Klick; der abgelehnte Knotentausch sendet nichts.
+    expect(gate.stats).toMatchObject({ loads: 2, submits: 1 });
   });
 });
 
@@ -136,7 +137,10 @@ test("2b Dauertausch → 0 POST, Server ≤ 15 Kurs-GETs in 10 s, nie parallel, 
     expect(firstTen.length).toBeLessThanOrEqual(15);
     expect(fake.getGentleness().every((entry) => entry.maxConcurrentRequests <= 1)).toBe(true);
     expect(report.result.kind).toBe("GAVE_UP");
-    expect(new Set(events)).toEqual(new Set(["button-changed"]));
+    // Jeder Klickversuch trifft einen getauschten Knoten. Ist das Fensterbudget von Loads ausgeschöpft, lehnt die Zulassung
+    // den Klick schon vor dem DOM ab (D-128, Fehlerklasse „Budget: still und weiter“); beides sendet nichts.
+    expect(events).toContain("button-changed");
+    expect(new Set(events).size).toBe(new Set(events.filter((reason) => reason === "button-changed" || reason === "budget")).size);
   } finally {
     await browser.close();
     await fake.close();
