@@ -856,3 +856,34 @@ describe("LB-51-N3 (GP11 R1): ungeklärter GET-Start ist ein eigener Fehler, gez
     expect(brake.count(key, window)).toBe(1);
   });
 });
+
+describe("LB-40c-A H3 (PR-24): Reservierung vor start() zählt in der Bremse aller Gates der Öffnung", () => {
+  test("zwei Gates derselben Öffnung: Zulassung A, dann Zulassung B vor A.start() → Bremsensumme sieht beide, B abgelehnt", async () => {
+    const key = openingKey(1000, "job-1");
+    const clock = new JumpClock(1003, 0);
+    const brake = new SessionBrake();
+    // 14 frühere Starts desselben Auftrags in Z (Grenze 1 Auftrag × 15).
+    brake.register("job-1", Symbol("vorher"), key, () => Array.from({ length: acLoadLimit - 1 }, (_, n) => 1000 + n * 0.1));
+    const register = boundGate(tab(clock).page, clock, { fireAt: 1000, key }).register;
+    const second = tab(clock);
+    const b = boundGate(second.page, clock, { fireAt: 1000, key, register, brake: { brake, jobId: "job-1" } }).gate;
+    let duringA: Result<PageSnapshot> | null = null;
+    const pageA: PageAdapter = {
+      loadAndScan: async (_url, admit) => {
+        const admitted = admit();
+        if (!admitted.ok) return { ok: false, error: admitted.error };
+        // Zwischen Zulassung und start(): B fragt an. A ist nur reserviert.
+        duringA = await b.load(course(), "fire");
+        admitted.value.start();
+        return { ok: true, value: open(1) };
+      },
+      scan: async () => ({ ok: true, value: open(2) }),
+      clickAndWait: async () => ({ ok: false, error: { code: "invalid-state", details: "x" } }),
+    };
+    const a = boundGate(pageA, clock, { fireAt: 1000, key, register, brake: { brake, jobId: "job-1" } });
+    expect((await a.gate.load(course(), "fire")).ok).toBe(true);
+    expect(duringA).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(second.log.loads).toHaveLength(0);
+    expect(brake.count(key, a.binding.window() ?? { start: 0, end: 0 })).toBe(acLoadLimit);
+  });
+});
