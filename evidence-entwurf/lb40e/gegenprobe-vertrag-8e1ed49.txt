@@ -1,0 +1,26 @@
+80:    test.describe.configure({ timeout: 180_000 });
+  1) tests/gemeinsam/adapter-vertrag.ts:121:5 › PageAdapter-Vertrag: PlaywrightPageAdapter › not-started vor dem Versand (Tab nicht nutzbar): nicht gefragt, nichts gebucht
+    - Expected  - 2
+    + Received  + 2
+    -     "code": "timeout",
+    -     "details": "not-started",
+    +     "code": "io",
+    +     "details": "page.goto: Target page, context or browser has been closed",
+  2) tests/gemeinsam/adapter-vertrag.ts:143:5 › PageAdapter-Vertrag: PlaywrightPageAdapter › Dokumentwechsel nach dem Ladeereignis → io/document-changed, gebucht, nie Snapshot des fremden Dokuments
+    - Expected  - 2
+    + Received  + 2
+    -     "code": "io",
+    -     "details": "document-changed",
+    +     "code": "timeout",
+    +     "details": "Page.navigate: domcontentloaded",
+  3) tests/gemeinsam/adapter-vertrag.ts:179:7 › PageAdapter-Vertrag: PlaywrightPageAdapter › G1: Endlosschleife (loop) → Ablauf im Budget (scan), gebucht, Tab ersetzt, Gate wieder frei
+    Test timeout of 180000ms exceeded.
+  4) tests/gemeinsam/adapter-vertrag.ts:179:7 › PageAdapter-Vertrag: PlaywrightPageAdapter › G1: Endlosschleife (loop-handler) → Ablauf im Budget (domcontentloaded), gebucht, Tab ersetzt, Gate wieder frei
+    - Expected  - 1
+    + Received  + 1
+    -     "details": "domcontentloaded",
+    +     "details": "Page.navigate: domcontentloaded",
+  4 failed
+  5 passed (7.3m)
+
+[exited with code 0]

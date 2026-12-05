@@ -49,8 +49,9 @@ describe("L1: keine selbst gebauten Requests in src/ (D-061 d)", () => {
 });
 
 describe("L3: jede Navigation nur im RequestGate (Skizze §3)", () => {
-  test("Browser-Navigation (goto, reload, waitForNavigation) nur im Playwright-Adapter; loadURL nur im Login-Fenster der Erkundung", () => {
-    expect([...new Set(hits(/\.(?:goto|reload|waitForNavigation)\s*\(/))]).toEqual(["src/adapters/playwright-page-adapter.ts"]);
+  test("Browser-Navigation nur über Page.navigate im Vorgangsmodul (LB-40e: kein goto, kein zweiter Ladeweg); loadURL nur im Login-Fenster der Erkundung", () => {
+    expect([...new Set(hits(/\.(?:goto|reload|waitForNavigation)\s*\(/))]).toEqual([]);
+    expect([...new Set(hits(/["']Page\.navigate["']/))]).toEqual(["src/adapters/cdp-operation.ts"]);
     // Ausnahme: das Login-Fenster der Nur-Lese-Erkundung (exploration-*, Schreiber worker-1); kein Klickpfad.
     expect([...new Set(hits(/\.loadURL\s*\(/))]).toEqual(["src/main/exploration-electron.cts"]);
   });

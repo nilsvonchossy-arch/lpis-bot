@@ -1,0 +1,585 @@
+/**
+ * Ein Vorgang je Adapteraufruf (OR-40d, D-184): ein Budget, eine Ressourcenliste, genau ein `finally`, Einstufung
+ * nach erreichter Phase. Adapterunabhängig: Playwright (Hülle um `CDPSession`) und Electron (Hülle um
+ * `webContents.debugger`, OR-SHELL H1) benutzen dieselbe Logik über die schmale Schnittstelle `CdpTransport`.
+ *
+ * Regel für dieses Modul (statisch geprüft in tests/unit/cdp-operation.test.ts): Jedes `await` in einem Vorgang
+ * läuft über `op.race(…)`; ausgenommen ist nur der Rumpf von `Operation.run`.
+ */
+
+/** Schmale CDP-Schnittstelle (OR-40d §1.6). `on` liefert die Abmeldung. */
+export interface CdpTransport {
+  send(method: string, params?: Readonly<Record<string, unknown>>): Promise<unknown>;
+  on(event: string, handler: (params: unknown) => void): () => void;
+  close(): Promise<void>;
+}
+
+/** Erreichte Phase eines Vorgangs (OR-40d §1.2). */
+export type OperationPhase = "before-admit" | "sent" | "answered" | "loaded" | "bound" | "scanned" | "click-sent";
+
+/** Ursache eines Abbruchs; die Einstufung entscheidet trotzdem nur die Phase (außer Absturz und Dokumentwechsel). */
+export type AbortCause = "budget" | "closed" | "crashed" | "rejected" | "document-changed";
+
+export class OperationAborted extends Error {
+  constructor(readonly cause: AbortCause, readonly detail: string) {
+    super(`Vorgang abgebrochen: ${cause}${detail ? ` (${detail})` : ""}`);
+    this.name = "OperationAborted";
+  }
+}
+
+/** Timer-Schnittstelle (für Tests austauschbar). */
+export interface OperationTimers {
+  set(run: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const realTimers: OperationTimers = {
+  set: (run, ms) => setTimeout(run, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/** Ausnahmefreie Beschreibung eines Fehlerwerts (PR-18 N1; im Kern `describeError`, hier ohne Kernabhängigkeit). */
+export function describeFailure(error: unknown): string {
+  try {
+    return error instanceof Error ? String(error.message) : String(error);
+  } catch {
+    return "unbeschreibbarer Fehler";
+  }
+}
+
+function quietly(run: () => void): void {
+  try {
+    run();
+  } catch {
+    // Aufräumen wirft nie in den Ergebnisweg (OR-40d §1.1).
+  }
+}
+
+/**
+ * Ein Vorgang: Frist ab Start, Ressourcenliste, `race` für jede Wartestelle. Nach dem Ende sind alle Ressourcen
+ * entsorgt (`openResources() === 0`), späte Ereignisse werden über `guard` ignoriert.
+ */
+export class Operation {
+  phase: OperationPhase = "before-admit";
+  private readonly resources: (() => void)[] = [];
+  private readonly waiters = new Set<(reason: OperationAborted) => void>();
+  private reason: OperationAborted | null = null;
+  private ended = false;
+
+  constructor(readonly budgetMs: number, private readonly timers: OperationTimers = realTimers) {
+    const handle = timers.set(() => this.abort("budget", `${budgetMs} ms`), budgetMs);
+    this.defer(() => timers.clear(handle));
+  }
+
+  get active(): boolean {
+    return !this.ended;
+  }
+
+  get aborted(): OperationAborted | null {
+    return this.reason;
+  }
+
+  /** Trägt eine Entsorgung ein; nach dem Ende wird sie sofort ausgeführt. */
+  defer(dispose: () => void): void {
+    if (this.ended) {
+      quietly(dispose);
+      return;
+    }
+    this.resources.push(dispose);
+  }
+
+  /** Offene Ressourcen und Warter (Invariante (b): nach dem Ende 0). */
+  openResources(): number {
+    return this.resources.length + this.waiters.size;
+  }
+
+  /** Bricht ab (erste Ursache zählt); alle laufenden `race` lehnen sofort ab. */
+  abort(cause: AbortCause, detail = ""): void {
+    if (this.ended || this.reason !== null) {
+      return;
+    }
+    this.reason = new OperationAborted(cause, detail);
+    for (const waiter of [...this.waiters]) {
+      waiter(this.reason);
+    }
+  }
+
+  /** Wartet auf `promise`, endet spätestens mit dem Abbruch des Vorgangs. Eine spätere Ablehnung bleibt beobachtet. */
+  race<T>(promise: Promise<T>): Promise<T> {
+    if (this.reason !== null) {
+      promise.catch(() => undefined);
+      return Promise.reject(this.reason);
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (reason: OperationAborted) => {
+        this.waiters.delete(onAbort);
+        reject(reason);
+      };
+      this.waiters.add(onAbort);
+      promise.then(
+        (value) => { this.waiters.delete(onAbort); resolve(value); },
+        (error: unknown) => { this.waiters.delete(onAbort); reject(error); },
+      );
+    });
+  }
+
+  /** Handler, der nach dem Ende des Vorgangs nichts mehr tut (späte Ereignisse, OR-40d §1.1). */
+  guard<A extends unknown[]>(handler: (...args: A) => void): (...args: A) => void {
+    return (...args) => {
+      if (!this.ended) {
+        handler(...args);
+      }
+    };
+  }
+
+  /** Führt den Vorgang aus; genau ein `finally` entsorgt alles in umgekehrter Reihenfolge. */
+  async run<T>(body: (op: Operation) => Promise<T>): Promise<T> {
+    try {
+      return await body(this);
+    } finally {
+      this.ended = true;
+      const list = this.resources.splice(0).reverse();
+      for (const dispose of list) {
+        quietly(dispose);
+      }
+      this.waiters.clear();
+    }
+  }
+}
+
+/** Ergebnisart eines abgebrochenen Ladevorgangs nach Phase (OR-40d §1.2, eine Tabelle). */
+export type LoadAbortClass =
+  | { readonly kind: "not-started" }
+  | { readonly kind: "unclear-start" }
+  | { readonly kind: "crashed" }
+  | { readonly kind: "timeout"; readonly details: "domcontentloaded" | "scan" }
+  | { readonly kind: "io"; readonly details: "document-changed" | "closed" };
+
+/**
+ * Einstufung eines abgebrochenen Ladevorgangs: nur die Phase entscheidet; Absturz bleibt `crashed` (Ersatz über das
+ * Gate, AC-29), ein Dokumentwechsel nach dem Laden ist `document-changed`.
+ */
+export function classifyLoadAbort(phase: OperationPhase, cause: AbortCause | "exception"): LoadAbortClass {
+  if (cause === "crashed") {
+    return { kind: "crashed" };
+  }
+  switch (phase) {
+    case "before-admit":
+      return { kind: "not-started" };
+    case "sent":
+      // Abgeschickt, ohne Antwort oder mit abgelehnter Antwort: möglicherweise gestartet, Browserzustand ungeklärt
+      // (LB-51 GP11/GP13): eigener Fehler, der Runner hält laut an.
+      return { kind: "unclear-start" };
+    case "answered":
+    case "loaded":
+    case "bound":
+    case "scanned":
+      // Navigation bestätigt (gebucht): Dokumentwechsel, Schließen oder Ablauf beim Laden bzw. Lesen (G1).
+      if (cause === "document-changed") {
+        return { kind: "io", details: "document-changed" };
+      }
+      if (cause === "closed") {
+        return { kind: "io", details: "closed" };
+      }
+      return { kind: "timeout", details: phase === "answered" ? "domcontentloaded" : "scan" };
+    case "click-sent":
+      return { kind: "unclear-start" };
+  }
+}
+
+/** Antwort von `Page.navigate`: Fehler stehen in `errorText`, nicht in einer Ausnahme. */
+interface NavigateResponse {
+  readonly frameId?: string;
+  readonly loaderId?: string;
+  readonly errorText?: string;
+  readonly isDownload?: boolean;
+}
+
+interface FrameNavigated {
+  readonly frame?: { readonly id?: string; readonly parentId?: string; readonly loaderId?: string; readonly url?: string };
+}
+interface LifecycleEvent {
+  readonly frameId?: string;
+  readonly loaderId?: string;
+  readonly name?: string;
+}
+interface ContextDestroyed {
+  readonly executionContextId?: number;
+}
+interface FrameTree {
+  readonly frameTree?: { readonly frame?: { readonly id?: string; readonly loaderId?: string; readonly url?: string } };
+}
+
+/** Bestätigtes Dokument des Hauptframes. */
+export interface DocumentRef {
+  readonly frameId: string;
+  readonly loaderId: string;
+}
+
+/** Ergebnis eines Navigationsversuchs, bevor gelesen wird. */
+export type NavigateOutcome =
+  | { readonly kind: "loaded"; readonly document: DocumentRef }
+  | { readonly kind: "refused" }
+  | { readonly kind: "failed"; readonly details: string };
+
+/** Ergebnis eines Klickskripts. */
+export type ClickScriptOutcome<T> =
+  | { readonly kind: "stale" }
+  | { readonly kind: "refused" }
+  | { readonly kind: "done"; readonly value: T };
+
+/**
+ * Zustand eines Tabs über CDP (adapterunabhängig): aktives Dokument des Hauptframes, geladene Dokumente, eine isolierte
+ * Welt je Dokument (Token und Klick im selben Kontext), Navigationszähler, Absturz und Schließen. Ein Tab gehört genau
+ * einem Adapter; nach einem Abbruch ab `sent` wird er nicht wiederverwendet (OR-40d §1.4).
+ */
+export class CdpTab {
+  private mainFrame: string | null = null;
+  private activeLoader: string | null = null;
+  private url = "";
+  private readonly loaded = new Set<string>();
+  private readonly contexts = new Map<string, number>();
+  private readonly hooks = new Set<(event: TabEvent) => void>();
+  private readonly unsubscribe: (() => void)[] = [];
+  /** Hauptframe-Navigationen seit dem Aktivieren (eigene und selbst ausgelöste). */
+  navigations = 0;
+  crashed = false;
+  closed = false;
+
+  constructor(readonly transport: CdpTransport, private readonly worldName = "platzhirsch") {
+    const on = (event: string, handler: (params: unknown) => void) => this.unsubscribe.push(transport.on(event, handler));
+    on("Page.frameNavigated", (params) => {
+      const frame = (params as FrameNavigated).frame;
+      if (!frame?.id || frame.parentId !== undefined) {
+        return;
+      }
+      this.mainFrame = frame.id;
+      this.navigations += 1;
+      this.url = frame.url ?? "";
+      this.switchTo(frame.loaderId ?? null);
+    });
+    on("Page.lifecycleEvent", (params) => {
+      const event = params as LifecycleEvent;
+      if (!event.frameId || !event.loaderId || event.frameId !== this.mainFrame) {
+        return;
+      }
+      if (event.name === "init") {
+        this.switchTo(event.loaderId);
+      } else if (event.name === "DOMContentLoaded") {
+        this.loaded.add(event.loaderId);
+        if (this.loaded.size > 64) {
+          this.loaded.delete(this.loaded.values().next().value ?? event.loaderId);
+        }
+        this.emit({ kind: "loaded", loaderId: event.loaderId });
+      }
+    });
+    on("Runtime.executionContextDestroyed", (params) => {
+      const id = (params as ContextDestroyed).executionContextId;
+      for (const [loader, context] of this.contexts) {
+        if (context === id) {
+          this.contexts.delete(loader);
+          this.emit({ kind: "context-destroyed", contextId: context });
+        }
+      }
+    });
+    on("Runtime.executionContextsCleared", () => {
+      for (const context of this.contexts.values()) {
+        this.emit({ kind: "context-destroyed", contextId: context });
+      }
+      this.contexts.clear();
+    });
+    on("Inspector.targetCrashed", () => {
+      this.crashed = true;
+      this.emit({ kind: "crashed" });
+    });
+    on("Inspector.detached", () => this.markClosed());
+    on("close", () => this.markClosed());
+  }
+
+  /** Aktuelle Adresse des Hauptframes (aus `frameNavigated`). */
+  get currentUrl(): string {
+    return this.url;
+  }
+
+  /** Aktives Dokument des Hauptframes, falls bekannt. */
+  get activeDocument(): DocumentRef | null {
+    return this.mainFrame !== null && this.activeLoader !== null ? { frameId: this.mainFrame, loaderId: this.activeLoader } : null;
+  }
+
+  /** Einmal je Tab: Ereignisse einschalten, Hauptframe und Dokument lesen. */
+  async enable(op: Operation): Promise<void> {
+    await op.race(Promise.all([
+      this.transport.send("Page.enable"),
+      this.transport.send("Page.setLifecycleEventsEnabled", { enabled: true }),
+      this.transport.send("Runtime.enable"),
+    ]));
+    const tree = await op.race(this.transport.send("Page.getFrameTree")) as FrameTree;
+    const frame = tree.frameTree?.frame;
+    if (frame?.id && this.mainFrame === null) {
+      this.mainFrame = frame.id;
+      this.url = frame.url ?? "";
+      this.switchTo(frame.loaderId ?? null);
+    }
+  }
+
+  /**
+   * Navigation über `Page.navigate` (L1, D-130): `admit` direkt davor, kein `await` zwischen Zulassung, Buchung
+   * (`start`) und Absenden. Danach Antwort und Ladeereignis genau dieses Dokuments, beides im Vorgang.
+   */
+  async navigate(op: Operation, url: string, admit: () => boolean): Promise<NavigateOutcome> {
+    const loadedNow = this.watch(op);
+    if (op.aborted) {
+      // Tab schon geschlossen oder abgestürzt: vor der Zulassung abbrechen (nichts gestartet).
+      throw op.aborted;
+    }
+    if (!admit()) {
+      return { kind: "refused" };
+    }
+    const sent = this.transport.send("Page.navigate", { url }) as Promise<NavigateResponse>;
+    op.phase = "sent";
+    let response: NavigateResponse;
+    try {
+      response = await op.race(sent);
+    } catch (error) {
+      if (error instanceof OperationAborted) {
+        throw error;
+      }
+      // Ablehnung nach dem Absenden (Tab weg, Session geschlossen): möglicherweise gestartet, ungeklärt.
+      throw new OperationAborted(this.crashed ? "crashed" : "rejected", describeFailure(error));
+    }
+    if (response.errorText || response.isDownload) {
+      return { kind: "failed", details: `Page.navigate: ${response.errorText || "download"}` };
+    }
+    if (!response.loaderId || !response.frameId) {
+      // Same-Document-Navigation: kein neues Dokument; für eine Kurs-URL nie erwartet, also laut.
+      return { kind: "failed", details: "Page.navigate: same-document" };
+    }
+    const document = { frameId: response.frameId, loaderId: response.loaderId };
+    op.phase = "answered";
+    // Ab der Antwort: Übernimmt ein anderes Dokument den Hauptframe, bevor das eigene geladen ist, ist das eigene verloren
+    // (Selbst-Navigation, Chromium meldet dann kein DOMContentLoaded mehr; Vertragstest „Dokumentwechsel“).
+    this.hook(op, (event) => {
+      if (event.kind === "switched" && event.loaderId !== null && event.loaderId !== document.loaderId && !this.loaded.has(document.loaderId)) {
+        op.abort("document-changed", "loader-before-load");
+      }
+    });
+    await op.race(loadedNow(document.loaderId));
+    op.phase = "loaded";
+    return { kind: "loaded", document };
+  }
+
+  /**
+   * Liest das bestätigte Dokument (OR-40d §1.3): isolierte Welt des Hauptframes für genau diesen `loaderId`,
+   * `Runtime.evaluate` im Vorgang. Ein fehlender oder veralteter Loader-Eintrag gilt nie als Treffer (fail closed).
+   */
+  async evaluate<T>(op: Operation, document: DocumentRef, expression: string, phaseOnSend?: OperationPhase): Promise<T> {
+    this.watchDocument(op, document);
+    const context = await this.contextFor(op, document);
+    op.phase = phaseOnSend ?? "bound";
+    this.watchContext(op, context);
+    const result = await op.race(this.transport.send("Runtime.evaluate", {
+      contextId: context, expression, returnByValue: true, awaitPromise: false, timeout: op.budgetMs,
+    })) as { result?: { value?: unknown }; exceptionDetails?: { text?: string; exception?: { description?: string } } };
+    this.ensureCurrent(op, document);
+    if (result.exceptionDetails) {
+      const text = result.exceptionDetails.exception?.description ?? result.exceptionDetails.text ?? "Skriptfehler";
+      throw new Error(`Runtime.evaluate: ${text}`);
+    }
+    return result.result?.value as T;
+  }
+
+  /**
+   * Klickskript im Kontext des zuletzt gelesenen Dokuments. Ist der Kontext nicht mehr gültig, wird nicht geklickt
+   * (`stale`, vor der Zulassung). `admit` direkt vor dem Absenden des Skripts.
+   */
+  async click<T>(op: Operation, document: DocumentRef, expression: string, admit: () => boolean): Promise<ClickScriptOutcome<T>> {
+    const context = this.contexts.get(document.loaderId);
+    if (context === undefined || !this.isCurrent(document)) {
+      return { kind: "stale" };
+    }
+    const offDocument = this.watchDocument(op, document);
+    const offContext = this.watchContext(op, context);
+    if (!admit()) {
+      return { kind: "refused" };
+    }
+    const sent = this.transport.send("Runtime.evaluate", { contextId: context, expression, returnByValue: true, timeout: op.budgetMs });
+    op.phase = "click-sent";
+    const result = await op.race(sent) as { result?: { value?: unknown }; exceptionDetails?: { text?: string } };
+    // Der Klick selbst wechselt das Dokument: ab hier ist ein neuer Loader bzw. ein zerstörter Kontext erwartet.
+    offDocument();
+    offContext();
+    if (result.exceptionDetails) {
+      throw new Error(`Runtime.evaluate: ${result.exceptionDetails.text ?? "Skriptfehler"}`);
+    }
+    return { kind: "done", value: result.result?.value as T };
+  }
+
+  /** Wartet nach einem Klick auf ein neues Dokument des Hauptframes (anderer `loaderId`) und dessen Ladeereignis. */
+  async nextDocument(op: Operation, previous: DocumentRef): Promise<DocumentRef> {
+    const document = await op.race(new Promise<DocumentRef>((resolve) => {
+      const check = () => {
+        const active = this.activeDocument;
+        if (active && active.loaderId !== previous.loaderId && this.loaded.has(active.loaderId)) {
+          resolve(active);
+          return true;
+        }
+        return false;
+      };
+      if (check()) {
+        return;
+      }
+      const hook = op.guard((event: TabEvent) => {
+        if (event.kind === "loaded" || event.kind === "switched") {
+          if (check()) {
+            this.hooks.delete(hook);
+          }
+        }
+      });
+      this.hooks.add(hook);
+      op.defer(() => this.hooks.delete(hook));
+    }));
+    op.phase = "loaded";
+    return document;
+  }
+
+  /** Entsorgt den Tab mit fester Zeitgrenze (nie im Vorgang selbst; Fehler nur protokolliert). */
+  dispose(limitMs: number, onError: (error: unknown) => void): void {
+    for (const off of this.unsubscribe.splice(0)) {
+      quietly(off);
+    }
+    this.hooks.clear();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<void>((resolve) => { timer = setTimeout(resolve, limitMs); });
+    let closing: Promise<void>;
+    try {
+      closing = this.transport.close();
+    } catch (error) {
+      closing = Promise.reject(error);
+    }
+    void Promise.race([closing, limit]).then(() => clearTimeout(timer), (error: unknown) => {
+      clearTimeout(timer);
+      onError(error);
+    });
+  }
+
+  isCurrent(document: DocumentRef): boolean {
+    return this.mainFrame === document.frameId && this.activeLoader === document.loaderId;
+  }
+
+  private markClosed(): void {
+    this.closed = true;
+    this.emit({ kind: "closed" });
+  }
+
+  private switchTo(loaderId: string | null): void {
+    if (loaderId === this.activeLoader) {
+      return;
+    }
+    this.activeLoader = loaderId;
+    // Kontexte gehören zu ihrem Dokument; ein neues Dokument braucht eine neue isolierte Welt.
+    for (const loader of [...this.contexts.keys()]) {
+      if (loader !== loaderId) {
+        this.contexts.delete(loader);
+      }
+    }
+    this.emit({ kind: "switched", loaderId });
+  }
+
+  private emit(event: TabEvent): void {
+    for (const hook of [...this.hooks]) {
+      quietly(() => hook(event));
+    }
+  }
+
+  /** Absturz und Schließen brechen jeden laufenden Vorgang dieses Tabs ab. */
+  private watch(op: Operation): (loaderId: string) => Promise<void> {
+    if (this.crashed) {
+      op.abort("crashed");
+    } else if (this.closed) {
+      op.abort("closed");
+    }
+    const hook = op.guard((event: TabEvent) => {
+      if (event.kind === "crashed") {
+        op.abort("crashed");
+      } else if (event.kind === "closed") {
+        op.abort("closed");
+      }
+    });
+    this.hooks.add(hook);
+    op.defer(() => this.hooks.delete(hook));
+    return (loaderId) => new Promise<void>((resolve) => {
+      if (this.loaded.has(loaderId)) {
+        resolve();
+        return;
+      }
+      const waiter = op.guard((event: TabEvent) => {
+        if (event.kind === "loaded" && event.loaderId === loaderId) {
+          this.hooks.delete(waiter);
+          resolve();
+        }
+      });
+      this.hooks.add(waiter);
+      op.defer(() => this.hooks.delete(waiter));
+    });
+  }
+
+  /** Ein anderer `loaderId` im Hauptframe nach dem bestätigten Laden = Dokumentwechsel (R3). */
+  private watchDocument(op: Operation, document: DocumentRef): () => void {
+    this.watch(op);
+    this.ensureCurrent(op, document);
+    return this.hook(op, (event) => {
+      if (event.kind === "switched" && event.loaderId !== document.loaderId) {
+        op.abort("document-changed", "loader");
+      }
+    });
+  }
+
+  private watchContext(op: Operation, context: number): () => void {
+    return this.hook(op, (event) => {
+      if (event.kind === "context-destroyed" && event.contextId === context) {
+        op.abort("document-changed", "context");
+      }
+    });
+  }
+
+  /** Meldet einen Handler für die Dauer des Vorgangs an; liefert die vorzeitige Abmeldung. */
+  private hook(op: Operation, handler: (event: TabEvent) => void): () => void {
+    const hook = op.guard(handler);
+    this.hooks.add(hook);
+    const off = () => { this.hooks.delete(hook); };
+    op.defer(off);
+    return off;
+  }
+
+  private ensureCurrent(op: Operation, document: DocumentRef): void {
+    if (!this.isCurrent(document)) {
+      op.abort("document-changed", "loader");
+    }
+    if (op.aborted) {
+      throw op.aborted;
+    }
+  }
+
+  private async contextFor(op: Operation, document: DocumentRef): Promise<number> {
+    const known = this.contexts.get(document.loaderId);
+    if (known !== undefined) {
+      return known;
+    }
+    const created = await op.race(this.transport.send("Page.createIsolatedWorld", {
+      frameId: document.frameId, worldName: this.worldName, grantUniveralAccess: false,
+    })) as { executionContextId?: number };
+    this.ensureCurrent(op, document);
+    if (typeof created.executionContextId !== "number") {
+      throw new Error("Page.createIsolatedWorld: kein Kontext");
+    }
+    this.contexts.set(document.loaderId, created.executionContextId);
+    return created.executionContextId;
+  }
+}
+
+type TabEvent =
+  | { readonly kind: "loaded"; readonly loaderId: string }
+  | { readonly kind: "switched"; readonly loaderId: string | null }
+  | { readonly kind: "context-destroyed"; readonly contextId: number }
+  | { readonly kind: "crashed" }
+  | { readonly kind: "closed" };
