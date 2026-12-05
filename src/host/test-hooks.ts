@@ -1,0 +1,231 @@
+/**
+ * Testhaken der Electron-Specs (UI-3-H6-V, OR-SHELL §7, D-204), nur unter dem Testschalter in der ungepackten App
+ * (`PLATZHIRSCH_TESTNETZ=sperren`, Netzriegel nur Loopback, P-001). Die gepackte App ruft das nie auf (`main.cts`).
+ *
+ * Der Läufer hier ist von Electron unabhängig: Er bekommt eine Tab-Fabrik (`createTab`). In Electron baut sie den
+ * `ElectronPageAdapter` in einem versteckten Fenster (`installTestHooks`), lokal belegt `tests/e2e/h6-haken.spec.ts`
+ * denselben Läufer mit dem Playwright-Adapter in echtem Chromium. Engine-Pfad unverändert (Scheduler, Gate, Bindung
+ * aus dem Kern, OR-SHELL §7.2).
+ */
+import { clockProbeFor } from "../core/clock/clock-probe.js";
+import { ClockService } from "../core/clock/clock-service.js";
+import { EngineClock } from "../core/clock/engine-clock.js";
+import type { JobClock } from "../core/engine/job-runner.js";
+import { Scheduler } from "../core/engine/scheduler.js";
+import { SessionManager } from "../core/engine/session-manager.js";
+import { engineConfig } from "../core/config.js";
+import type { Logger, NavigationAdmission, PageAdapter, SessionPort, TimeTransport } from "../core/ports.js";
+
+/** Zählfenster nach dem Anker (AC-08), aus der zentralen Konfiguration. */
+const windowSec = engineConfig.openingWindow;
+
+/** Ein Auftrag des Testlaufs (Planpunkt und Gruppe aus dem Fake-Szenario). */
+export interface HookJob {
+  readonly id: string;
+  readonly sppId: string;
+  readonly lv: string;
+}
+
+export interface RunOptions {
+  /** Basis des Fake-LPIS auf 127.0.0.1 (P-001). */
+  readonly base: string;
+  /**
+   * Session-Basis des Fakes (`…/kdcs/fake/<id>/`), von der Spec ermittelt: Der Läufer baut selbst keinen Request (L1);
+   * die Session-Erneuerung ist hier nicht Gegenstand (eigene Tests der App-Session, H2).
+   */
+  readonly sessionBase: string;
+  /** Uhr-Transport (HEAD-Stichprobe auf `base/`): in Electron `createElectronTimeTransport` wie in der App (H3). */
+  readonly transport: (clock: EngineClock) => TimeTransport;
+  readonly jobs: readonly HookJob[];
+  /** Tab je Auftrag; die Fabrik setzt die Kennung `x-fake-job` des Auftrags. */
+  readonly createTab: (jobId: string) => PageAdapter;
+  /** Vor dem n-ten Load eines Auftrags warten (Z1: später Anker). */
+  readonly beforeLoad?: (jobId: string, index: number) => Promise<void>;
+  /** Uhrmessung umhüllen (Z1). */
+  readonly wrapClock?: (clock: JobClock) => JobClock;
+}
+
+interface GateStart {
+  readonly job: string;
+  readonly before: number;
+  readonly after: number;
+}
+
+export interface RunResult {
+  readonly phases: readonly string[];
+  /** Je Auftrag: Beginn der ersten Navigation nach `admit` nach der Freigabe des Wartepunkts (ms, `performance.now()`). */
+  readonly navigateStartMs: readonly number[];
+  /** Je Auftrag gebuchte Navigationen (Load und Klick) und höchster Fensterzähler des Gates (`gate.navigate`). */
+  readonly gate: readonly {
+    readonly id: string; readonly navigations: number; readonly inWindowMax: number;
+    /** Zulassungszeitpunkte der Starts (Engine-Uhr, ms) in Reihenfolge. */
+    readonly startsEngineMs: readonly number[];
+  }[];
+  /** Anker A auf der Engine-Uhr (s) und letzter gemessener Offset Server − Engine (s). */
+  readonly anchor: number | null;
+  readonly offset: number;
+}
+
+/** Ein Lauf aller Aufträge derselben Öffnung über den Kern-Scheduler (wie `tests/e2e/scheduler.spec.ts`). */
+export async function runScheduledJobs(options: RunOptions): Promise<RunResult> {
+  const clock = new EngineClock({ timeOrigin: performance.timeOrigin, now: () => performance.now() });
+  const sessionPort: SessionPort = {
+    check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+    silentLogin: async () => ({ ok: true, value: { kind: "LOGGED_IN", baseUrl: options.sessionBase, since: clock.now() } }),
+  };
+  const transport = options.transport(clock);
+  let released = false;
+  let anchor: number | null = null;
+  const navigations: { at: number; inWindow: number }[] = [];
+  const logger: Logger = {
+    log: (event, fields) => {
+      if (event === "fire.gate-released") released = true;
+      if (event === "fire.anchor" && anchor === null && typeof fields?.start === "number") anchor = fields.start;
+      if (event === "gate.navigate" && typeof fields?.at === "number") {
+        navigations.push({ at: fields.at, inWindow: typeof fields.inWindow === "number" ? fields.inWindow : 0 });
+      }
+    },
+  };
+  const service = new ClockService(clock, transport, clockProbeFor(`${options.base}/`));
+  const starts: GateStart[] = [];
+  const dispatch = new Map<string, number>();
+  const loads = new Map<string, number>();
+  /**
+   * Zählt jede gebuchte Navigation des Auftrags. Das Gate stempelt `entry.at` beim Zulassen (`admit`), deshalb liegt
+   * `gate.navigate.at` im Zeitfenster [vor, nach] um den Aufruf von `admit`; so ordnet der Läufer die Gate-Meldungen
+   * (ohne Auftragskennung) eindeutig dem Auftrag zu.
+   */
+  const counted = (job: string, admit: NavigationAdmission): NavigationAdmission => () => {
+    const before = clock.now();
+    const admitted = admit();
+    const after = clock.now();
+    if (!admitted.ok) return admitted;
+    return { ok: true, value: { start: () => {
+      admitted.value.start();
+      starts.push({ job, before, after });
+      // S18-Messpunkt (OR-SHELL §7.3): Beginn der Navigation nach `admit`. Der Adapter ruft `start()` unmittelbar vor
+      // `Page.navigate`; gemessen wird der erste Start je Auftrag nach der Freigabe des Wartepunkts.
+      if (released && !dispatch.has(job)) dispatch.set(job, performance.now());
+    } } };
+  };
+  const tabs = new Map<string, PageAdapter>();
+  for (const job of options.jobs) {
+    const adapter = options.createTab(job.id);
+    tabs.set(job.id, {
+      loadAndScan: async (url, admit, limit) => {
+        const index = loads.get(job.id) ?? 0;
+        loads.set(job.id, index + 1);
+        await options.beforeLoad?.(job.id, index);
+        return adapter.loadAndScan(url, counted(job.id, admit), limit);
+      },
+      scan: (limit) => adapter.scan(limit),
+      clickAndWait: (target, admit, limit, timing) => adapter.clickAndWait(target, counted(job.id, admit), limit, timing),
+      ...(adapter.takeSelfNavigations ? { takeSelfNavigations: () => adapter.takeSelfNavigations?.() ?? 0 } : {}),
+    });
+  }
+  const plan = new Scheduler({
+    clock, session: new SessionManager(sessionPort), clockService: options.wrapClock?.(service) ?? service, logger,
+    clickMode: "fake",
+    createPage: (id) => {
+      const tab = tabs.get(id);
+      if (!tab) throw new Error(`kein Tab für ${id}`);
+      return tab;
+    },
+  });
+  for (const job of options.jobs) {
+    const added = plan.add({ id: job.id, sppId: job.sppId, groups: [job.lv], waitlist: "firstChoice" });
+    if (!added.ok) throw new Error(`Auftrag ${job.id} abgelehnt`);
+  }
+  const results = await plan.run().all;
+  const settled: number | null = anchor;
+  const gate = options.jobs.map((job) => {
+    const own = starts.filter((start) => start.job === job.id);
+    const matched = own.map((start) => navigations.find((entry) => entry.at >= start.before && entry.at <= start.after));
+    const startsEngineMs = own.map((start, index) => (matched[index]?.at ?? start.before) * 1000);
+    // Fensterzähler: höchster Wert aus `gate.navigate.inWindow` und den gebuchten Gate-Zulassungen dieses Auftrags in
+    // [A, A + 10 s) (Engine-Uhr). Beobachtung (UI-3-ANSCHLUSS): Das Gate meldet `gate.navigate` erst beim Abrechnen;
+    // beim Klick liegt das nach der Antwortseite, dann trägt `inWindow` nicht mehr alle Fensterstarts.
+    const logged = matched.reduce((max, entry) => Math.max(max, entry?.inWindow ?? 0), 0);
+    const admittedInWindow = settled === null ? 0
+      : startsEngineMs.filter((at) => at >= settled * 1000 && at < (settled + windowSec) * 1000).length;
+    const inWindowMax = Math.max(logged, admittedInWindow);
+    return { id: job.id, navigations: own.length, inWindowMax, startsEngineMs };
+  });
+  return {
+    phases: options.jobs.map((job) => results.get(job.id)?.state.phase ?? "MISSING"),
+    navigateStartMs: options.jobs.map((job) => dispatch.get(job.id) ?? Number.NaN),
+    gate,
+    anchor: settled,
+    offset: service.latest?.offset ?? 0,
+  };
+}
+
+/** Synthetische Aufträge 1…n wie im S18-Szenario der Spec (Planpunkte 9000nn, Gruppen 90nn). */
+export function s18Jobs(count: number): HookJob[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `job-${index + 1}`, sppId: `9000${String(index + 1).padStart(2, "0")}`, lv: `90${String(index + 1).padStart(2, "0")}`,
+  }));
+}
+
+/** Z1-Aufträge (wie LB-51 Z1): job-a auf 9001, job-b auf 9002; B zuerst angelegt. */
+export const z1Jobs: readonly HookJob[] = [
+  { id: "job-b", sppId: "900002", lv: "9002" },
+  { id: "job-a", sppId: "900001", lv: "9001" },
+];
+
+export interface Z1Outcome {
+  readonly anchorRelativeToOpeningMs: number;
+  readonly anchorEngineMs?: number;
+  readonly jobs: readonly {
+    readonly id: string; readonly phase: string; readonly gateNavigations: number; readonly gateInWindowMax: number;
+    readonly gateStartsEngineMs: readonly number[];
+  }[];
+}
+
+/**
+ * Z1 (OR-SHELL §7.2, wie LB-51 Z1 in Echtzeit): As erster Load hängt, bis eine Uhrmessung begonnen hat und die Öffnung
+ * vorbei ist (+0,5 s); jede Uhrmessung kehrt erst zurück, nachdem A navigiert hat. Der Anker entsteht so spät.
+ * `opensAtMs` = Öffnung des Fakes auf dessen Serveruhr (ms), `serverClockOffsetMs` = Versatz der Serveruhr zur PC-Uhr.
+ */
+export async function runZ1(options: Pick<RunOptions, "base" | "sessionBase" | "transport" | "createTab"> & {
+  readonly opensAtMs: number; readonly serverClockOffsetMs: number;
+}): Promise<Z1Outcome> {
+  let measuring: () => void = () => undefined;
+  const measureStarted = new Promise<void>((resolve) => { measuring = resolve; });
+  let navigated: () => void = () => undefined;
+  const aNavigated = new Promise<void>((resolve) => { navigated = resolve; });
+  const result = await runScheduledJobs({
+    base: options.base,
+    sessionBase: options.sessionBase,
+    transport: options.transport,
+    jobs: z1Jobs,
+    createTab: options.createTab,
+    beforeLoad: async (jobId, index) => {
+      if (jobId !== "job-a" || index !== 0) return;
+      await measureStarted;
+      const wait = options.opensAtMs - options.serverClockOffsetMs + 500 - Date.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      setTimeout(navigated, 0);
+    },
+    wrapClock: (clock) => ({
+      measure: async (deadline) => {
+        measuring();
+        await aNavigated;
+        return clock.measure(deadline);
+      },
+      current: (deadline) => clock.current(deadline),
+      fireAt: (opening, sync, url) => clock.fireAt(opening, sync, url),
+      waitPrecisely: (deadline) => clock.waitPrecisely(deadline),
+    }),
+  });
+  return {
+    // Anker auf der Engine-Uhr + gemessener Offset (Server − Engine) = Serverzeit; relativ zur Öffnung des Fakes (ms).
+    anchorRelativeToOpeningMs: result.anchor === null ? Number.NaN : Math.round((result.anchor + result.offset) * 1000 - options.opensAtMs),
+    ...(result.anchor === null ? {} : { anchorEngineMs: result.anchor * 1000 }),
+    jobs: z1Jobs.map((job, index) => ({
+      id: job.id, phase: result.phases[index] ?? "MISSING",
+      gateNavigations: result.gate[index]?.navigations ?? 0, gateInWindowMax: result.gate[index]?.inWindowMax ?? 0,
+      gateStartsEngineMs: result.gate[index]?.startsEngineMs ?? [],
+    })),
+  };
+}

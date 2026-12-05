@@ -4,7 +4,7 @@ import { _electron as electron, expect, test } from "@playwright/test";
 import { hostWired, notWiredReason } from "./anschluss-status.js";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
-import { type ProbeRun } from "../gemeinsam/h6-auswertung.js";
+import { fakeSessionBase, type ProbeRun } from "../gemeinsam/h6-auswertung.js";
 
 /**
  * UI-3-H6-V (OR-SHELL §7.4, AC-06, D-203): Gerüst für ENGINE_PROBE im Electron-Trockenlauf, **nur informativ**. Die
@@ -12,7 +12,7 @@ import { type ProbeRun } from "../gemeinsam/h6-auswertung.js";
  * Export nach `H6_PROBE_OUT` (Standard evidence-entwurf/h6-engine-probe-electron.json).
  *
  * Nur mit Electron, `ELECTRON_H6_E2E=1` und `ENGINE_PROBE=1` (P-008); fixme, bis UI-3-ANSCHLUSS den Host in `main.cts`
- * lädt. Voraussetzung im Hauptprozess: `globalThis.__platzhirschH6.engineProbe({ base, scenario, openingInSec })`.
+ * lädt. Voraussetzung im Hauptprozess: `globalThis.__platzhirschH6.engineProbe({ base, scenario, jobs })`.
  */
 test.fixme(!hostWired, notWiredReason);
 test.skip(!process.env.ELECTRON_H6_E2E || !process.env.ENGINE_PROBE, "Nur mit Electron, ELECTRON_H6_E2E=1 und ENGINE_PROBE=1 (P-008)");
@@ -27,13 +27,21 @@ test("H6 ENGINE_PROBE im Electron-Trockenlauf (informativ): Ankunft relativ zur 
   const results: ProbeRun[] = [];
   try {
     for (const scenario of scenarios) {
-      const fake = await startFakeLpis({ scenario: { ...loadScenario(scenario), opensInSec: openingInSec } });
+      const loaded = loadScenario(scenario);
+      const fake = await startFakeLpis({ scenario: { ...loaded, opensInSec: openingInSec } });
+      // Aufträge des Szenarios: Planpunkt und erste Gruppe (synthetisch, P-003).
+      const jobs = (loaded.app?.jobPlanPoints ?? []).map((sppId, index) => ({
+        id: `job-${index + 1}`, sppId, lv: loaded.planPoints?.find((point) => point.sppId === sppId)?.groups[0]?.lv ?? "",
+      }));
       try {
-        results.push(await application.evaluate(async (_electron, options) => {
+        const run = await application.evaluate(async (_electron, options) => {
           const hooks = globalThis.__platzhirschH6;
           if (!hooks) throw new Error("Testhaken __platzhirschH6 fehlt (Host nicht angeschlossen)");
           return hooks.engineProbe(options);
-        }, { base: fake.baseUrl, scenario, openingInSec }));
+        }, { base: fake.baseUrl, sessionBase: await fakeSessionBase(fake.baseUrl), scenario, jobs });
+        // Ankunft der Kurs-Anfragen am Fake relativ zur Öffnung (die Spec liest den Fake selbst).
+        const arrivals = fake.getRequests().filter((entry) => entry.method === "GET" && entry.path.includes("DLVO")).map((entry) => entry.relativeToOpeningMs);
+        results.push({ scenario: run.scenario, arrivalsRelativeToOpeningMs: arrivals });
       } finally {
         await fake.close();
       }

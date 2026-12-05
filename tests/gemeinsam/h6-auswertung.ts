@@ -23,12 +23,38 @@ export interface Z1Job {
   readonly phase: string;
   readonly gateNavigations: number;
   readonly gateInWindowMax: number;
+  /** UI-3-ANSCHLUSS: Zulassungszeitpunkte der Gate-Starts auf der Engine-Uhr (ms), in Reihenfolge. */
+  readonly gateStartsEngineMs?: readonly number[];
 }
 
 export interface Z1Report {
-  /** Anker A relativ zur Öffnung (ms), auf der Engine-Uhr; die Öffnung ist dieselbe wie im Fake-Szenario. */
+  /**
+   * Anker A relativ zur Öffnung (ms), über die gemessene Uhr umgerechnet. Die Date-Kopfzeile hat nur Sekunden; liegt
+   * `anchorEngineMs` mit den Gate-Starts vor, rechnet `evaluateZ1` den Anker genauer über die Paare Gate-Start ↔
+   * Server-Ankunft um (`anchorFromPairs`).
+   */
   readonly anchorRelativeToOpeningMs: number;
+  /** UI-3-ANSCHLUSS: Anker A auf der Engine-Uhr (ms). */
+  readonly anchorEngineMs?: number;
   readonly jobs: readonly Z1Job[];
+}
+
+/**
+ * UI-3-ANSCHLUSS: Anker relativ zur Öffnung über die Paare i-ter Gate-Start ↔ i-te Server-Ankunft je Auftrag
+ * (Median der Versätze Server − Engine, ms). Genauer als der Uhrabgleich über die Date-Kopfzeile (Sekunden), weil der
+ * Versatz nur noch die Laufzeit zum Fake enthält (wenige ms). Ohne Paare `null`.
+ */
+export function anchorFromPairs(report: Z1Report, requests: readonly ServerRequest[]): number | null {
+  if (report.anchorEngineMs === undefined) return null;
+  const shifts: number[] = [];
+  for (const job of report.jobs) {
+    const server = jobRequests(requests, job.id);
+    const starts = job.gateStartsEngineMs ?? [];
+    if (starts.length !== server.length) continue;
+    starts.forEach((at, index) => shifts.push((server[index]?.relativeToOpeningMs ?? Number.NaN) - at));
+  }
+  const valid = shifts.filter(Number.isFinite);
+  return valid.length === 0 ? null : report.anchorEngineMs + median(valid);
 }
 
 /** Ein S18-Lauf: Beginn von `Page.navigate` nach `admit` je Auftrag (ms auf der monotonen Uhr des Hauptprozesses). */
@@ -43,16 +69,12 @@ export interface ProbeRun {
   readonly arrivalsRelativeToOpeningMs: readonly number[];
 }
 
-export interface H6Hooks {
-  z1(options: { readonly base: string; readonly openingInSec: number }): Promise<Z1Report>;
-  s18(options: { readonly base: string; readonly jobs: number; readonly openingInSec: number }): Promise<S18Run>;
-  engineProbe(options: { readonly base: string; readonly scenario: string; readonly openingInSec: number }): Promise<ProbeRun>;
-}
-
-declare global {
-  // Testhaken des Hosts im Hauptprozess (nur unter Testschalter und `--h6`, nach UI-3-ANSCHLUSS).
-  var __platzhirschH6: H6Hooks | undefined;
-}
+/**
+ * Testhaken des Hosts im Hauptprozess (nur unter Testschalter und `--h6`): seit UI-3-ANSCHLUSS der Typ aus
+ * `src/host/test-hooks-electron.ts` (dort auch `declare global`). ENGINE_PROBE liefert nur die Phasen; die Ankunft
+ * am Fake liest die Spec selbst (`fake.getRequests()`).
+ */
+export type { TestHooks as H6Hooks } from "../../src/host/test-hooks-electron.js";
 
 /** AC-08: höchstens 15 Navigationen je Auftrag in [A, A + 10 s). */
 export const navigationsPerWindow = 15;
@@ -74,9 +96,9 @@ function jobRequests(requests: readonly ServerRequest[], id: string): ServerRequ
  */
 export function evaluateZ1(report: Z1Report, requests: readonly ServerRequest[]): string[] {
   const problems: string[] = [];
-  if (!Number.isFinite(report.anchorRelativeToOpeningMs)) problems.push("kein Anker");
+  const anchor = anchorFromPairs(report, requests) ?? report.anchorRelativeToOpeningMs;
+  if (!Number.isFinite(anchor)) problems.push("kein Anker");
   if (report.jobs.length !== 2) problems.push(`erwartet 2 Aufträge, erhalten ${report.jobs.length}`);
-  const anchor = report.anchorRelativeToOpeningMs;
   for (const job of report.jobs) {
     const server = jobRequests(requests, job.id);
     if (server.length !== job.gateNavigations) {
@@ -166,4 +188,15 @@ export interface S18Export {
 
 export function messortFrom(value: string | undefined): S18Export["messort"] {
   return value === "ci" || value === "nils-probe" ? value : "lokal";
+}
+
+/**
+ * UI-3-ANSCHLUSS: Session-Basis des Fake-LPIS (`…/kdcs/fake/<id>/`) für die Testhaken. Die Spec ermittelt sie (Testcode
+ * darf das Fake auf 127.0.0.1 direkt fragen); der Läufer in `src/host` baut selbst keinen Request (L1, D-061 d).
+ */
+export async function fakeSessionBase(base: string): Promise<string> {
+  const response = await fetch(`${base}/lpis`, { redirect: "follow" });
+  const match = /^(.*\/kdcs\/fake\/[^/]+\/)/.exec(response.url);
+  if (!match?.[1]) throw new Error("Fake-LPIS lieferte keine Session-Basis");
+  return match[1];
 }

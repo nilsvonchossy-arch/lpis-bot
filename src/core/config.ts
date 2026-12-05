@@ -56,6 +56,14 @@ export const clockConfig = {
 
 export const maxSessionTtl = 1800;
 
+/**
+ * Takte des App-Hosts im Hauptprozess (UI-3-ANSCHLUSS, P-004). `onlinePollMs`: Abfrage des Online-Status
+ * (`net.isOnline()`), weil Electron dafür im Hauptprozess kein Ereignis hat (UI-5b).
+ */
+export const appHostConfig = {
+  onlinePollMs: 5_000,
+} as const;
+
 /** Die zentrale Konfiguration wird beim Laden validiert (D-235). */
 export function configuredSessionTtl(seconds: unknown): number {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0 || seconds > maxSessionTtl) {

@@ -5,7 +5,7 @@ import { hostWired, notWiredReason } from "./anschluss-status.js";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
 import {
-  eventLoopLimitMs, installLagProbe, messortFrom, s18Runs, summarizeS18, type H6Hooks, type S18Export, type S18Run,
+  eventLoopLimitMs, fakeSessionBase, installLagProbe, messortFrom, s18Runs, summarizeS18, type H6Hooks, type S18Export, type S18Run,
 } from "../gemeinsam/h6-auswertung.js";
 
 /**
@@ -17,7 +17,7 @@ import {
  * docs/anleitungen/messung-s18-electron.md). Messexport nach `H6_S18_OUT` (Standard evidence-entwurf/h6-s18-electron.json).
  *
  * Nur mit Electron und `ELECTRON_H6_E2E=1` (P-008); fixme, bis UI-3-ANSCHLUSS den Host in `main.cts` lädt. Voraussetzung
- * im Hauptprozess: `globalThis.__platzhirschH6.s18({ base, jobs, openingInSec })` (siehe tests/gemeinsam/h6-auswertung.ts)
+ * im Hauptprozess: `globalThis.__platzhirschH6.s18({ base, jobs })` (`src/host/test-hooks.ts`, `runScheduledJobs`)
  * legt `jobs` Aufträge derselben Öffnung an (Header `x-fake-job`) und liefert je Auftrag den Beginn von `Page.navigate`
  * nach `admit` (ms, `performance.now()` des Hauptprozesses) und die Endphase.
  */
@@ -51,7 +51,7 @@ test(`H6 S18: ${jobs} Aufträge derselben Öffnung, ${s18Runs} Läufe → Staffe
           const hooks = globalThis.__platzhirschH6;
           if (!hooks) throw new Error("Testhaken __platzhirschH6 fehlt (Host nicht angeschlossen)");
           return hooks.s18(options);
-        }, { base: fake.baseUrl, jobs, openingInSec });
+        }, { base: fake.baseUrl, sessionBase: await fakeSessionBase(fake.baseUrl), jobs });
         runs.push(run);
         // Je Lauf genau ein Kurs-GET je Auftrag um die Öffnung, keiner davor (wie scheduler.spec.ts).
         const near = fake.getRequests().filter((entry) => entry.method === "GET" && entry.path.includes("DLVO") && Math.abs(entry.relativeToOpeningMs) < 5000);
