@@ -89,6 +89,22 @@ export interface ScannedResponse {
   /** HTTP-Status des Dokuments; nur 200 kann für (b) und `logout-document` ein Beleg sein, unbekannt nie (GP43 F1). */
   readonly status?: number | null;
   readonly scan: CourseScan;
+  /**
+   * GP45 R1: Das Dokument gehört zum zugelassenen Loader (Navigation bzw. Klick-POST, für den `admit` galt). Nur dann
+   * kann es belegen; ein anderer Loader (Selbstnavigation nach Warteseite) erbt die Anfrage-Epoche nicht.
+   */
+  readonly admitted: boolean;
+}
+
+/**
+ * OR-SESSION-D (a) ohne Dokument (GP45 R2): Liegen für den zugelassenen Loader schon Stationen vor, belegen sie auch,
+ * wenn die Navigation danach scheitert (Filterabbruch mit `errorText`, kein Commit, Zeitüberschreitung). Sonst `null`.
+ */
+export function evidenceFromRedirects(stations: readonly RedirectStation[], admitted: boolean): PageSnapshot | null {
+  if (!admitted || !lpisRejectedSession(stations)) return null;
+  return stations.some((station) => station.from === "login")
+    ? { kind: "LOGGED_OUT", evidence: "login-document", loginHostLoaded: true }
+    : { kind: "LOGGED_OUT", evidence: "login-document" };
 }
 
 function pageClassOf(response: ScannedResponse): PageClass {
@@ -102,6 +118,12 @@ function pageClassOf(response: ScannedResponse): PageClass {
 
 /** Einordnung einer gescannten Antwort; einzige Quelle von `LOGGED_OUT` (mit Beleg) und `UNEXPECTED_PAGE`. */
 export function classifyDocument(response: ScannedResponse, snapshotId: number): PageSnapshot {
+  const snapshot = classifyScanned(response, snapshotId);
+  // GP45 R1: Ein Beleg ohne zugelassenen Loader ist keiner – unerwartete Seite (Folgezähler D-113), kein Login.
+  return snapshot.kind === "LOGGED_OUT" && !response.admitted ? { kind: "UNEXPECTED_PAGE", pageClass: pageClassOf(response) } : snapshot;
+}
+
+function classifyScanned(response: ScannedResponse, snapshotId: number): PageSnapshot {
   const okStatus = response.status === 200;
   const loggedOut = (evidence: DocumentEvidence): PageSnapshot => ({ kind: "LOGGED_OUT", evidence });
   const stations = response.stations ?? [];

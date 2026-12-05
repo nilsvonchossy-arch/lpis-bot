@@ -4,11 +4,16 @@
  */
 export function describeError(error: unknown): string {
   try {
-    if (error instanceof Error) {
-      return String(error.message);
-    }
-    return String(error);
+    return withoutUrls(error instanceof Error ? String(error.message) : String(error));
   } catch {
     return "unbeschreibbarer Fehler";
   }
+}
+
+/**
+ * GP45 R4 (P-003): Adressen in fremden Fehlertexten (CDP, Electron, Playwright) nie ins Log oder in `details`. Alles
+ * ab einem Schema `x://` bis zum nächsten Leer- oder Begrenzungszeichen wird zu `<url>`.
+ */
+export function withoutUrls(text: string): string {
+  return text.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s)"'<>\]]*/gi, "<url>");
 }

@@ -5,7 +5,7 @@ import { describeError } from "../core/engine/describe-error.js";
 import { checkClick } from "../core/lpis/click-guard.js";
 import type { ClickMode } from "../core/lpis/click-signatures.js";
 import { courseClickScript, courseScanScript, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
-import { classifyDocument, redirectStations } from "../core/lpis/session-evidence.js";
+import { classifyDocument, evidenceFromRedirects, redirectStations } from "../core/lpis/session-evidence.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { sessionBaseOf } from "../core/lpis/session-path.js";
 import { unclearStart } from "../core/engine/request-gate.js";
@@ -73,6 +73,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private lastClicked: number | null = null;
   /** Session-Pfad, zu dem das aktuelle Dokument gehören muss (LB-15). */
   private base: string | null = null;
+  /** GP45 R1: Loader der zuletzt zugelassenen eigenen Navigation bzw. Klick-POST; nur er kann belegen. */
+  private admittedLoader: string | null = null;
   readonly dialogs: string[] = [];
   /** Navigationen früherer Tabs bzw. durch Laden/Klick dieses Adapters (D-061 e). */
   private earlierNavigations = 0;
@@ -138,11 +140,25 @@ export class PlaywrightPageAdapter implements PageAdapter {
       if (outcome.kind === "refused") {
         return { ok: false, error: refusal ?? { code: "invalid-state", details: "refused" } };
       }
-      if (outcome.kind === "failed") {
+      if (outcome.kind === "failed" || outcome.kind === "unloaded") {
+        // GP45 R2 (OR-SESSION-D): Stationen des zugelassenen Loaders belegen auch ohne Dokument (Filterabbruch mit
+        // `errorText`, kein Commit, Zeitüberschreitung). Sonst wie bisher: io bzw. Einstufung nach Phase.
+        const facts = outcome.document === undefined ? null : tab.documentFacts(outcome.document);
+        const evidence = facts === null ? null : evidenceFromRedirects(redirectStations(facts.hops, this.base), true);
+        if (evidence !== null) {
+          if (outcome.kind === "unloaded") this.poisoned = true;
+          this.logger?.log("adapter.evidence-without-document", { outcome: outcome.kind });
+          this.current = evidence;
+          this.currentToken = null;
+          this.currentDocument = null;
+          return { ok: true, value: evidence };
+        }
+        if (outcome.kind === "unloaded") throw outcome.error;
         // L5: Page.navigate meldet Netzfehler nur in der Antwort; gestartet war die Navigation (gebucht), also io.
         return { ok: false, error: { code: "io", details: outcome.details } };
       }
-      return this.read(op, tab, outcome.document);
+      this.admittedLoader = outcome.document.loaderId;
+      return this.read(op, tab, outcome.document, true);
     }, limit);
   }
 
@@ -157,7 +173,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
         return { ok: false, error: { code: "io", details: "navigation-in-progress" } };
       }
       op.phase = "loaded";
-      return this.read(op, tab, document);
+      // GP45 R1: Hat der Hauptframe seit der zugelassenen Anfrage den Loader gewechselt, erbt das neue Dokument nichts.
+      return this.read(op, tab, document, document.loaderId === this.admittedLoader);
     }, limit);
   }
 
@@ -232,7 +249,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
       }
       // R3 (OR-POST): Klickantwort ist nur das Dokument der POST-Navigation, die dieser Klick ausgelöst hat.
       const next = await tab.nextDocument(op, document, clicked.postMark);
-      return this.read(op, tab, next);
+      this.admittedLoader = next.loaderId;
+      return this.read(op, tab, next, true);
     }, limit);
   }
 
@@ -371,6 +389,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
     }
     this.earlierNavigations += tab.navigations;
     this.tab = null;
+    this.admittedLoader = null;
     tab.dispose(DISPOSE_LIMIT_MS, (error) => this.logger?.log("adapter.cdp-dispose-failed", { error: describeError(error) }));
   }
 
@@ -378,7 +397,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
    * Liest das bestätigte Dokument. Ein Dokument ohne Token ist neu und bekommt eine neue Snapshot-Kennung; trägt es
    * das Token des bisherigen Snapshots, bleibt die Kennung (scan() auf demselben Dokument).
    */
-  private async read(op: Operation, tab: CdpTab, document: DocumentRef): Promise<Result<PageSnapshot>> {
+  private async read(op: Operation, tab: CdpTab, document: DocumentRef, admitted: boolean): Promise<Result<PageSnapshot>> {
     const candidate = `pz-${this.nextId}-${randomUUID()}`;
     const { token, scan } = await tab.evaluate<{ token: string; scan: CourseScan }>(op, document, courseScanScript(candidate));
     op.phase = "scanned";
@@ -387,7 +406,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
       ? this.current.snapshotId
       : this.nextId++;
     const facts = tab.documentFacts(document);
-    const snapshot: PageSnapshot = classifyDocument({ url: tab.currentUrl, stations: redirectStations(facts.hops, this.base), status: facts.status, expectedBase: this.base, scan }, id);
+    const snapshot: PageSnapshot = classifyDocument({ url: tab.currentUrl, stations: redirectStations(facts.hops, this.base), status: facts.status, expectedBase: this.base, scan, admitted }, id);
     if (snapshot.kind !== "GROUPS") {
       this.current = snapshot;
       this.currentToken = null;

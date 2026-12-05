@@ -476,7 +476,7 @@ async function scenario(seed: number, documents = false) {
     ];
     const kind = kinds[Math.floor(roll * kinds.length)]!;
     if (kind.positive) documented.add(epoch);
-    const snapshot = classifyDocument({ url: kind.url, stations: redirectStations(kind.hops ?? [], sessionBase), status: kind.status === undefined ? 200 : kind.status, expectedBase: sessionBase, scan: kind.scan }, 1);
+    const snapshot = classifyDocument({ admitted: true, url: kind.url, stations: redirectStations(kind.hops ?? [], sessionBase), status: kind.status === undefined ? 200 : kind.status, expectedBase: sessionBase, scan: kind.scan }, 1);
     const found = logoutEvidence(snapshot, epoch);
     if (found !== null) submitEvidence(job, found.epoch);
     else quiet(manager.ensure(job, deadlineAt(now + 30 + random() * 100, "fire-deadline"), clock));

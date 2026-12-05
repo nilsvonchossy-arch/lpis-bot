@@ -175,13 +175,14 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
       if (!this.root) {
         return { ok: false, error: { code: "invalid-state", details: "no-document" } };
       }
-      // OR-SESSION-C §2 (wie die echten Adapter): erst scannen, dann einordnen (`classifyDocument`).
+      // OR-SESSION-C §2 (wie die echten Adapter): erst scannen, dann einordnen (`classifyDocument`). Der Fake kennt keine
+      // Selbstnavigation: das gelesene Dokument ist immer das der letzten zugelassenen Anfrage (GP45 R1).
       const candidate = `doc-${this.nextId}`;
       const token = reader.stamp(this.root, candidate);
       const id = token === this.token && this.current?.kind === "GROUPS" ? this.current.snapshotId : this.nextId++;
       this.token = token;
       const scan = reader.scan(this.root);
-      const snapshot: PageSnapshot = classifyDocument({ url: this.url, stations: redirectStations(this.hops, this.base), status: this.status, expectedBase: this.base, scan }, id);
+      const snapshot: PageSnapshot = classifyDocument({ url: this.url, stations: redirectStations(this.hops, this.base), status: this.status, expectedBase: this.base, scan, admitted: true }, id);
       this.current = snapshot;
       return { ok: true, value: snapshot };
     }
