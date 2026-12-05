@@ -38,12 +38,32 @@ describe("B2/B3: positiv erkannte Dokumente (OR-SESSION-C §1)", () => {
     expect(logoutEvidence(snapshot, 7)).toEqual({ epoch: 7, evidence });
   });
 
-  test("Merkmale im Scan: Passwortfeld → LOGIN_FORM, Abmeldetext → LOGOUT_PAGE, Infoseite → NO_TABLE info", () => {
+  test("Merkmale im Scan (eng, GP43 F1): Formular mit Passwort- und Benutzerfeld → LOGIN_FORM, Abmeldesatz in Überschrift/Statusbereich → LOGOUT_PAGE", () => {
     expect(scanOf('<form><input type="text" name="u"><input type="password" name="p"></form>')).toEqual({ kind: "LOGIN_FORM" });
-    expect(scanOf("<p>Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.</p>")).toEqual({ kind: "LOGOUT_PAGE" });
-    expect(scanOf("<p>Sie wurden erfolgreich abgemeldet.</p>")).toEqual({ kind: "LOGOUT_PAGE" });
+    expect(scanOf('<form><input type="email" name="u"><input type="password" name="p"></form>')).toEqual({ kind: "LOGIN_FORM" });
+    expect(scanOf("<h2>Ihre Sitzung ist abgelaufen.</h2><p>Bitte melden Sie sich erneut an.</p>")).toEqual({ kind: "LOGOUT_PAGE" });
+    expect(scanOf('<div class="b3k_alert_content">Sie wurden erfolgreich abgemeldet.</div>')).toEqual({ kind: "LOGOUT_PAGE" });
     expect(scanOf("<h1>Hinweis</h1><p>Die Anmeldung ist derzeit nicht möglich.</p>")).toEqual({ kind: "NO_TABLE", page: "info" });
     expect(scanOf("<p>bitte warten</p>")).toEqual({ kind: "BUSY" });
+  });
+
+  test.each([
+    ["Passwortfeld außerhalb eines Formulars", '<div><input type="text" name="u"><input type="password" name="p"></div>'],
+    ["Formular nur mit Passwortfeld (kein Benutzerfeld)", '<form><input type="password" name="pin"></form>'],
+    ["zitierter Abmeldesatz im Fließtext einer Hilfeseite", "<h1>Hilfe</h1><p>Erscheint „Ihre Sitzung ist abgelaufen“, melden Sie sich neu an.</p>"],
+    ["zitierter Abmeldesatz in einer Hilfe-Überschrift", "<h2>Was bedeutet „Sie wurden abgemeldet“?</h2>"],
+  ])("GP43 F1 negativ: %s → kein LOGIN_FORM/LOGOUT_PAGE, kein Beleg", (_name, html) => {
+    const scan = scanOf(html);
+    expect(["LOGIN_FORM", "LOGOUT_PAGE"]).not.toContain(scan.kind);
+    expect(logoutEvidence(classifyDocument({ url: inPrefix, expectedBase: base, scan, status: 200 }, 1), 3)).toBeNull();
+  });
+
+  test("GP43 F1 negativ: Status unbekannt (null/fehlend) ist nie ein Beleg, auch nicht bei Login-Ort oder Abmeldeseite", () => {
+    for (const status of [null, undefined]) {
+      expect(classifyDocument({ url: "https://bach-id.wu.ac.at/realms/wu", expectedBase: base, scan: noTable, status }, 1).kind).not.toBe("LOGGED_OUT");
+      expect(classifyDocument({ url: inPrefix, expectedBase: base, scan: { kind: "LOGOUT_PAGE" }, status }, 1).kind).not.toBe("LOGGED_OUT");
+      expect(classifyDocument({ url: inPrefix, expectedBase: base, scan: { kind: "LOGIN_FORM" }, status }, 1).kind).not.toBe("LOGGED_OUT");
+    }
   });
 
   test("B2 im Electron-Adapter: Weiterleitungskette über den Login-Host (CDP redirectResponse) → login-document", async () => {

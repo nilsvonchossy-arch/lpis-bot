@@ -133,6 +133,7 @@ export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string |
       return { outcome: "UNCLEAR", lv: result.lv, alert: last?.snapshot.alert ?? null };
     case "SESSION_BRAKE":
     case "UNCLEAR_START":
+    case "UNEXPECTED_PAGES":
       // Wird vom JobRunner vorher als NEEDS_ATTENTION behandelt; hier nur als letzter Ausweg laut.
       return { outcome: "UNCLEAR", lv: null, alert: null };
     case "LOGGED_OUT":
@@ -333,11 +334,18 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * OR-HOST §3: Jeder Load des Runners über das Gate. Lehnt die Zulassung wegen des Stopps ab (nichts gestartet), endet
    * der Lauf still über den Stopp; ein Ergebnis einer schon gesendeten Anfrage wird angenommen, danach folgt nichts.
    */
+  /**
+   * GP43 F2 (OR-SESSION-C §1): Epoche, mit der die Anfrage einer gelesenen Seite zugelassen wurde – vor dem `await`
+   * festgehalten und an die Seite gebunden. Ein Beleg trägt nur diese Epoche, nie die beim Melden aktuelle.
+   */
+  const requestEpochOf = new WeakMap<PageSnapshot, number>();
   const loadGate = async (...args: Parameters<RequestGate["load"]>): Promise<Result<PageSnapshot>> => {
+    const requestEpoch = args[0].epoch;
     const loaded = await gate.load(...args);
     if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "stopped") {
       throw new JobStopped();
     }
+    if (loaded.ok) requestEpochOf.set(loaded.value, requestEpoch);
     return loaded;
   };
   /**
@@ -418,11 +426,14 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   };
   /**
    * OR-SESSION-C §1: Logout-Beleg nur aus einem positiv erkannten Dokument (`classifyDocument`) mit der Epoche der
-   * Anfrage (`target.epoch`, mit der das Gate sie zugelassen hat). Ohne erkanntes Dokument (z. B. `session-changed`,
-   * verlorene Session aus dem Zustand) gibt es keinen Beleg, nur die Neuauflösung (D-260).
+   * Anfrage (GP43 F2: an die Seite gebunden, `requestEpochOf`). Ohne erkanntes Dokument oder ohne bekannte
+   * Anfrage-Epoche (z. B. `session-changed`, verlorene Session aus dem Zustand) gibt es keinen Beleg, nur die
+   * Neuauflösung (D-260).
    */
   const logoutSeen = (page: PageSnapshot | null): LoginRequest | undefined => {
-    const evidence = logoutEvidence(page, target.epoch);
+    const requestEpoch = page === null ? undefined : requestEpochOf.get(page);
+    if (requestEpoch === undefined) return undefined;
+    const evidence = logoutEvidence(page, requestEpoch);
     return evidence === null ? undefined : { reason: "logout-observed", evidence };
   };
   /** Session wurde erneuert oder verlassen (OR-N3 §1.5): laut und weiter, neue URL (die alte wird nie geladen). */
@@ -1137,7 +1148,6 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
     }
     // Feuer-Schleife; ausgeloggt → Erholung und weiter mit derselben Frist (S14–S16).
-    let firingUnexpected = 0;
     for (;;) {
       if (!lostBeforeFire) {
         const previous: FireReport | null = fire;
@@ -1145,10 +1155,11 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           {
             target, groups: spec.groups, fireAt: anchor.start, waitlist: spec.waitlist, clockWarnings: sync.warnings,
             clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
-            // OR-SESSION-C §3: im Feuern ein erfolgloser Versuch (Backoff der Schleife); laut, einmal je Feuerlauf.
+            // OR-SESSION-C §3: im Feuern ein erfolgloser Versuch (Backoff der Schleife), laut; die zweite in Folge beendet
+            // die Schleife (UNEXPECTED_PAGES, GP43 F3).
             onUnexpectedPage: (pageClass) => {
-              logger?.log("job.unexpected-page", { at: "FIRING", pageClass, count: ++firingUnexpected });
-              if (firingUnexpected === 1) notify("info", "job.unexpected-page");
+              logger?.log("job.unexpected-page", { at: "FIRING", pageClass, count: 1 });
+              notify("info", "job.unexpected-page");
             },
           },
           gate, clock, () => Promise.resolve(), logger,
@@ -1156,7 +1167,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         // OR-HOST §3: nach dem Stopp keine Auswertung, keine Erholung (ein gesendeter Klick zählt über `clicksByGroup`).
         stopGuard();
         // Ohne neue Beobachtung (das Gate durfte vor der Frist nicht mehr laden) bleibt die letzte stehen: ausgeloggt.
-        fire = report.loads === 0 && previous?.result.kind === "LOGGED_OUT" ? { ...report, result: previous.result } : report;
+        // GP43 F2: nur ein Ergebnis ohne Beobachtung wird ersetzt, nie ein Halt (Bremse, unklarer Start, Klickausgang).
+        const unobserved = report.result.kind === "GAVE_UP" || report.result.kind === "NEVER_OPENED";
+        fire = report.loads === 0 && unobserved && previous?.result.kind === "LOGGED_OUT" ? { ...report, result: previous.result } : report;
+        if (fire.result.kind === "LOGGED_OUT" && fire.result.page !== null && fire.result.epoch !== null) {
+          requestEpochOf.set(fire.result.page, fire.result.epoch);
+        }
         if (fire.result.kind !== "LOGGED_OUT" || clock.now() >= deadline) {
           break;
         }
@@ -1187,6 +1203,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     }
     if (fire.result.kind === "UNCLEAR_START") {
       unclearStart({ ok: false, error: { code: "invalid-state", details: "unclear-start" } });
+      return;
+    }
+    if (fire.result.kind === "UNEXPECTED_PAGES") {
+      // GP43 F3 (D-113): zweite unerwartete Seite in Folge im Feuern → laut anhalten (Alarm über `layout`).
+      logger?.log("job.unexpected-page", { at: "FIRING", pageClass: fire.result.pageClass, count: 2 });
+      step({ type: "problem", reason: "layout", details: "unexpected-page" });
       return;
     }
     if (fire.result.kind === "SESSION_BRAKE") {

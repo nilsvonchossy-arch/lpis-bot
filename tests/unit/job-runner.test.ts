@@ -367,7 +367,7 @@ describe("outcomeOf: Endzustand aus Feuer-Schleife und Zielzeile (K7-3, AC-09)",
     ["aufgegeben", report({ kind: "GAVE_UP" }), "GAVE_UP"],
     ["Layout", report({ kind: "LAYOUT" }), "UNCLEAR"],
     ["verweigert", report({ kind: "CLICK_REFUSED", lv: "9001", reason: "ambiguous-button" }), "UNCLEAR"],
-    ["ausgeloggt (letzter Ausweg)", report({ kind: "LOGGED_OUT", page: null }), "UNCLEAR"],
+    ["ausgeloggt (letzter Ausweg)", report({ kind: "LOGGED_OUT", page: null, epoch: null }), "UNCLEAR"],
   ] as const)("%s", (_name, fire, outcome) => {
     expect(outcomeOf(fire).outcome).toBe(outcome);
   });

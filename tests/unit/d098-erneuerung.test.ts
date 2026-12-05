@@ -107,6 +107,8 @@ function setup(options: {
   sampleDelay?: number;
   /** LB-34-AUDIT-N6: eigene Antwortseite (vom Adapter schon eingeordnet) für diesen Load, sonst Kursseite. */
   pageFor?: (url: string, now: number) => PageSnapshot | undefined;
+  /** LB-34-AUDIT-N7: Ergebnis ohne Zulassung (z. B. Halt der Session-Bremse), vor jeder Navigation. */
+  refuse?: (url: string, now: number) => Result<PageSnapshot> | undefined;
 }) {
   const clock = new VirtualClock(options.start);
   const loads: Load[] = [];
@@ -114,7 +116,9 @@ function setup(options: {
   const logins: number[] = [];
   const loginDeadlines: number[] = [];
   const page: PageAdapter = {
-    loadAndScan: (url, admit) => viaAdmission(admit, () => {
+    loadAndScan: (url, admit) => {
+      const refused = options.refuse?.(url, clock.time);
+      return refused !== undefined ? Promise.resolve(refused) : viaAdmission(admit, () => {
       loads.push({ url, at: clock.time });
       clock.advance(0.03);
       if (options.failLoad?.(url, clock.time)) return { ok: false, error: { code: "io" } };
@@ -122,7 +126,8 @@ function setup(options: {
       if (own !== undefined) return { ok: true, value: own };
       const opens = options.opensFor(url);
       return { ok: true, value: groups(loads.length, "register", clock.time >= (options.openFrom?.(url) ?? opens ?? 0), opens) };
-    }),
+    });
+    },
     scan: async () => {
       const last = loads.at(-1);
       const opens = options.opensFor(last?.url ?? "");
@@ -625,5 +630,58 @@ describe("LB-34-AUDIT-N6 (OR-SESSION-C §4): unerwartete Seite im Ablauf", () =>
     expect(starts).not.toContain(specA.id);
     expect(env.logins).toHaveLength(2);
     expect(env.events.some((entry) => entry.event === "fire.session-changed" || entry.event === "gate.session-changed" || entry.event === "fire.session-lost-before-release")).toBe(true);
+  });
+
+  test("GP43 F2: Logout-Dokument der Epoche E1, Erholung auf E2, danach Halt der Session-Bremse ohne Load → Halt bleibt, E2 bleibt, kein weiterer Login", async () => {
+    let documentAt = Number.NaN;
+    let brakeAt = Number.NaN;
+    let epochAtBrake = Number.NaN;
+    const env = setup({
+      start: T - 920, opensFor: () => T, openFrom: () => T + 20,
+      login: (index, now) => loggedIn(now, index),
+      pageFor: (_url, now) => {
+        if (!Number.isNaN(documentAt) || now < T) return undefined;
+        documentAt = now;
+        return { kind: "LOGGED_OUT", evidence: "logout-document" };
+      },
+      // Nach der Erholung (Mini-Vorprüfung auf E2 bestätigt) verweigert die Bremse den nächsten Feuer-Load ohne Navigation.
+      refuse: (url, now) => {
+        if (Number.isNaN(documentAt) || !Number.isNaN(brakeAt) || !url.includes("/s2/") || env.loads.filter((load) => load.url.includes("/s2/")).length < 1) return undefined;
+        brakeAt = now;
+        epochAtBrake = env.session.epoch;
+        return { ok: false, error: { code: "invalid-state", details: "session-brake" } };
+      },
+    });
+    const report = await drive(env.clock, env.run(specA, T));
+    expect(documentAt).toBeGreaterThanOrEqual(T);
+    expect(brakeAt).toBeGreaterThan(documentAt);
+    expect(env.logins).toHaveLength(2);
+    expect(env.session.epoch).toBe(epochAtBrake);
+    expect(env.session.current.phase).toBe("LOGGED_IN");
+    expect(env.session.current.baseUrl).toBe(base(2));
+    expect(env.events.filter((entry) => entry.event === "session.transition" && entry.data?.event === "expired")).toHaveLength(1);
+    expect(report.state.phase).toBe("NEEDS_ATTENTION");
+    expect(env.notices.flatMap(({ notice }) => (notice.kind === "notify" && notice.level === "alarm" ? [notice.code] : []))).toContain("job.attention.load-brake");
+  });
+
+  test("GP43 F3: zwei unerwartete Seiten in Folge im Feuerlauf ohne Klick → NEEDS_ATTENTION mit Alarm, kein weiterer Load", async () => {
+    const hits: number[] = [];
+    const env = setup({
+      start: T - 920, opensFor: () => T, openFrom: () => T + 20,
+      login: (index, now) => loggedIn(now, index),
+      pageFor: (_url, now) => {
+        if (now < T || hits.length >= 2) return undefined;
+        hits.push(now);
+        return { kind: "UNEXPECTED_PAGE", pageClass: "lpis-other" };
+      },
+    });
+    const report = await drive(env.clock, env.run(specA, T));
+    expect(hits).toHaveLength(2);
+    expect(env.clicks).toEqual([]);
+    expect(report.state.phase).toBe("NEEDS_ATTENTION");
+    expect(env.codeTimes("job.attention.layout")).toHaveLength(1);
+    expect(env.codeTimes("job.unexpected-page")).toHaveLength(1);
+    expect(env.loads.filter((load) => load.at > hits[1]!)).toEqual([]);
+    expect(env.logins).toHaveLength(1);
   });
 });

@@ -457,12 +457,13 @@ async function scenario(seed: number, documents = false) {
       { url: `${site}/kdcs/info/x/Hinweis`, scan: { kind: "NO_TABLE", page: "info" } as CourseScan, positive: false },
       { url: `${site}/kdcs/i/s${900 + Math.floor(random() * 9)}/DLVO`, scan: { kind: "NO_TABLE" } as CourseScan, positive: false },
       { url: `${sessionBase}DLVO`, scan: { kind: "NO_TABLE", page: "error" } as CourseScan, status: 500, positive: false },
-      { url: `${site}/kdcs/x/`, chain: ["https://bach-id.wu.ac.at/realms/wu/auth"], scan: { kind: "NO_TABLE" } as CourseScan, positive: true },
+      { url: "https://bach-id.wu.ac.at/realms/wu/auth", scan: { kind: "NO_TABLE" } as CourseScan, positive: true },
+      { url: `${sessionBase}DLVO`, scan: { kind: "LOGOUT_PAGE" } as CourseScan, status: null, positive: false },
       { url: `${sessionBase}DLVO`, scan: { kind: "LOGOUT_PAGE" } as CourseScan, positive: true },
     ];
     const kind = kinds[Math.floor(roll * kinds.length)]!;
     if (kind.positive) documented.add(epoch);
-    const snapshot = classifyDocument({ url: kind.url, chain: kind.chain, status: kind.status ?? 200, expectedBase: sessionBase, scan: kind.scan }, 1);
+    const snapshot = classifyDocument({ url: kind.url, status: kind.status === undefined ? 200 : kind.status, expectedBase: sessionBase, scan: kind.scan }, 1);
     const found = logoutEvidence(snapshot, epoch);
     if (found !== null) submitEvidence(job, found.epoch);
     else quiet(manager.ensure(job, deadlineAt(now + 30 + random() * 100, "fire-deadline"), clock));
