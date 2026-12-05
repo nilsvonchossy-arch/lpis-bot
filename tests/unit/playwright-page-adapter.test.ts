@@ -336,3 +336,134 @@ describe("LB-40d-N1 (GP13)", () => {
     expect(await adapter.loadAndScan(tab.url, admit)).toMatchObject({ ok: false, error: { code: "crashed" } });
   });
 });
+
+describe("LB-40d-N3 (GP14 R1–R3)", () => {
+  const unclear = { ok: false, error: { code: "invalid-state", details: "unclear-start" } };
+  afterEach(() => { vi.useRealTimers(); });
+  /** Interne Warter des Adapters (nur für den Nachweis „keine offene Promise“). */
+  const openWaiters = (adapter: PlaywrightPageAdapter) => (adapter as unknown as { documentWaiters: Map<string, unknown> }).documentWaiters.size;
+
+  test("R1: Dokument lädt nie → nach navTimeout kein offener Warter, Session verworfen, nächster Load mit neuer Session", async () => {
+    vi.useFakeTimers();
+    let loader = 0;
+    const tab = cdpPage(async () => ({ frameId: "f", loaderId: `l${++loader}` }), { autoLoad: false });
+    const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
+    const first = adapter.loadAndScan(tab.url, tab.admit);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(openWaiters(adapter)).toBe(1);
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000);
+    expect(await first).toEqual({ ok: false, error: { code: "timeout", details: "Page.navigate: domcontentloaded" } });
+    expect(openWaiters(adapter)).toBe(0);
+    expect(tab.session(0)?.detached).toBe(true);
+    vi.useRealTimers();
+    const second = adapter.loadAndScan(tab.url, tab.admit);
+    for (let tick = 0; tick < 10; tick++) await Promise.resolve();
+    tab.lifecycle("l2");
+    expect((await second).ok).toBe(true);
+    expect(tab.sessions()).toBe(2);
+  });
+
+  test("R1: Verwerfen der Session beendet offene Warter mit Fehler (keine hängende Promise)", async () => {
+    const tab = cdpPage(async () => ({ frameId: "f", loaderId: "l" }), { autoLoad: false });
+    const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
+    const pending = adapter.loadAndScan(tab.url, tab.admit);
+    for (let tick = 0; tick < 10; tick++) await Promise.resolve();
+    expect(openWaiters(adapter)).toBe(1);
+    (adapter as unknown as { dropSession(): void }).dropSession();
+    expect(openWaiters(adapter)).toBe(0);
+    // Der Load endet sofort (Warter abgelehnt) statt erst nach navTimeout.
+    const result = await Promise.race([pending, new Promise((resolve) => setTimeout(() => resolve("hängt"), 200))]);
+    expect(result).not.toBe("hängt");
+    expect(result).toMatchObject({ ok: false });
+  });
+
+  test("R1: newCDPSession läuft aus, Session kommt später → sofort abgebaut; Aktivierung läuft aus → angelegte Session abgebaut", async () => {
+    vi.useFakeTimers();
+    const tab = cdpPage(async () => ({ frameId: "f", loaderId: "l" }));
+    let late: (() => void) | undefined;
+    const lateSession = { detached: false };
+    Object.assign(tab.page as object, {
+      context: () => ({
+        newCDPSession: () => new Promise((resolve) => {
+          late = () => resolve({ on: () => undefined, send: async () => ({}), detach: async () => { lateSession.detached = true; } });
+        }),
+      }),
+    });
+    const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
+    const loaded = adapter.loadAndScan(tab.url, tab.admit);
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+    expect((await loaded).ok).toBe(true); // ohne CDP über goto
+    late?.();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(lateSession.detached).toBe(true);
+
+    const hanging = { detached: false };
+    const tab2 = cdpPage(async () => ({ frameId: "f", loaderId: "l" }));
+    Object.assign(tab2.page as object, {
+      context: () => ({
+        newCDPSession: async () => ({ on: () => undefined, send: () => new Promise(() => undefined), detach: async () => { hanging.detached = true; } }),
+      }),
+    });
+    const adapter2 = new PlaywrightPageAdapter(tab2.page, undefined, "fake");
+    const loaded2 = adapter2.loadAndScan(tab2.url, tab2.admit);
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+    expect((await loaded2).ok).toBe(true);
+    expect(hanging.detached).toBe(true);
+  });
+
+  test("R2: werfender Adapter-Logger → ungeklärter Start bleibt Halt (nicht io), Session verworfen, Feuer-Schleife lädt nicht erneut", async () => {
+    let sends = 0;
+    const tab = cdpPage(async () => { sends += 1; throw new Error("Protocol error (Page.navigate): Session closed"); });
+    const logger = { log: () => { throw new Error("Logger kaputt"); } };
+    const clock = new JumpClock(1000);
+    const gate = boundGate(new PlaywrightPageAdapter(tab.page, logger, "fake"), clock, { fireAt: 1000 }).gate;
+    const report = await runFireLoop({ target: course(tab.url), groups: ["9001"], fireAt: 1000, waitlist: "none" }, gate, clock);
+    expect(report.result).toEqual({ kind: "UNCLEAR_START" });
+    expect(sends).toBe(1);
+    expect(gate.stats.loads).toBe(1);
+    expect(tab.session(0)?.detached).toBe(true);
+  });
+
+  test("R2: werfender Logger direkt am Adapter → unclear-start statt io", async () => {
+    const tab = cdpPage(async () => { throw new Error("Protocol error (Page.navigate): Session closed"); });
+    const adapter = new PlaywrightPageAdapter(tab.page, { log: () => { throw new Error("Logger kaputt"); } }, "fake");
+    expect(await adapter.loadAndScan(tab.url, tab.admit)).toEqual(unclear);
+  });
+
+  test.each([
+    ["vor dem Lesen (nach DOMContentLoaded)", "before"],
+    ["während des Lesens", "during"],
+  ] as const)("R3: zweite Hauptframe-Navigation %s → kein Snapshot aus fremdem Dokument, ungeklärter Start", async (_name, when) => {
+    const tab = cdpPage(async () => ({ frameId: "f", loaderId: "eigen" }), { autoLoad: false });
+    let reads = 0;
+    const evaluate = (tab.page as unknown as { evaluate: (script: string) => Promise<unknown> }).evaluate.bind(tab.page);
+    Object.assign(tab.page as object, {
+      evaluate: (script: string) => {
+        reads += 1;
+        if (when === "during") tab.emit("Page.frameNavigated", { frame: { id: "f", loaderId: "zweit", url: "x" } });
+        return evaluate(script);
+      },
+    });
+    const events: string[] = [];
+    const adapter = new PlaywrightPageAdapter(tab.page, { log: (event) => events.push(event) }, "fake");
+    const pending = adapter.loadAndScan(tab.url, tab.admit);
+    for (let tick = 0; tick < 10; tick++) await Promise.resolve();
+    tab.lifecycle("eigen");
+    if (when === "before") tab.lifecycle("zweit", "init");
+    expect(await pending).toEqual(unclear);
+    expect(reads).toBe(when === "before" ? 0 : 1);
+    expect(events).toContain("adapter.navigate-unclear");
+  });
+
+  test("R3: eigener Loader bleibt aktiv (frameNavigated des eigenen Dokuments) → Snapshot wie bisher", async () => {
+    const tab = cdpPage(async () => ({ frameId: "f", loaderId: "eigen" }), { autoLoad: false });
+    const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
+    const pending = adapter.loadAndScan(tab.url, tab.admit);
+    for (let tick = 0; tick < 10; tick++) await Promise.resolve();
+    tab.emit("Page.frameNavigated", { frame: { id: "f", loaderId: "eigen", url: tab.url } });
+    tab.emit("Page.frameNavigated", { frame: { id: "kind", parentId: "f", loaderId: "iframe", url: "y" } });
+    tab.lifecycle("eigen");
+    const scanned = await pending;
+    expect(scanned.ok && scanned.value.kind).toBe("GROUPS");
+  });
+});
