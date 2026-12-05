@@ -16,7 +16,8 @@ import {
  * Text-Schlüssel, die erst mit LB-40c-A (agent/worker-3-40c) in texte.ts stehen. Nach dem Merge leeren; dann
  * prüft der Test für jeden Demo-Code einen vorhandenen Text.
  */
-const awaitingLb40cA = new Set(["job.started-too-late", "job.opening-full"]);
+// Seit LB-40c-A (fa657cc) stehen alle Schlüssel in texte.ts; die Vorgriffsliste ist leer.
+const awaitingLb40cA = new Set<string>();
 
 function hasText(code: string): boolean {
   return Object.hasOwn(texts.notify, code) || awaitingLb40cA.has(code);

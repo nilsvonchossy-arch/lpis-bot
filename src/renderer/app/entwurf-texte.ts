@@ -145,6 +145,9 @@ export const entwurfTexte = {
     "guard-failed": "Der Auftrag ist noch nicht vollständig. Bitte die markierten Felder prüfen.",
     "opening-full": "Für diese Öffnung laufen schon 5 Aufträge. Entschärfe einen anderen oder wähle eine andere Öffnung.",
     unavailable: "LPIS ist gerade nicht erreichbar. Bitte die Anmeldung prüfen.",
+    "opening-running": "Die Aufträge dieser Öffnung laufen schon. Ein weiterer kann jetzt nicht mehr dazukommen.",
+    "opening-passed": "Diese Öffnung ist schon vorbei. Du kannst „Jetzt anmelden“ wählen.",
+    "too-many-jobs": "Es laufen schon 10 Aufträge. Mehr gleichzeitig sind nicht möglich.",
   },
   /**
    * Vorgriff auf LB-40c-A (agent/worker-3-40c, `texts.notify`): Wortlaut unverändert von dort übernommen, damit der

@@ -2,7 +2,8 @@
  * App-Bridge (UI-0): Vertrag zwischen Engine-Host (Main-Prozess, UI-3) und Oberfläche (Renderer, UI-1/UI-4).
  * Nur Typen, Konstanten und eine reine Abbildung der Engine-Ereignisse; Doku: docs/architektur/ipc-vertrag.md.
  *
- * - Der Renderer spricht nur über `window.api` (Preload, 03 §3) bzw. im Browser über `demo-bridge`.
+ * - Der Renderer spricht nur über `window.platzhirsch` (Preload, OR-SHELL §5) bzw. im Browser über `demo-bridge`.
+ *   Der Hauptprozess prüft jede Nutzlast zur Laufzeit gegen diese Typen (`ipc-contract.ts`, D-179).
  * - Texte stehen nie im Vertrag: Meldungen tragen nur einen Schlüssel aus `src/renderer/texte.ts` (P-004, AC-22).
  *   Einzige Ausnahme ist `alert`, der LPIS-Originaltext (AC-09), der unverändert angezeigt wird.
  * - Zeitpunkte sind Unix-Sekunden. Öffnungen und Ergebnisse in LPIS-Serverzeit; angezeigt wird in Europe/Vienna (P-009).
@@ -12,10 +13,11 @@
 import type { ClockWarning } from "../core/clock/clock-math.js";
 import type { AttentionReason, JobOutcome, JobPhase, ValidationProblem } from "../core/engine/job-machine.js";
 import type { SessionPhase } from "../core/engine/session-machine.js";
+import { engineConfig } from "../core/config.js";
 import type { EngineNotice, Result } from "../core/ports.js";
 
-/** Höchstzahl der Aufträge je Öffnung (E-031, D-172; `engineConfig.maxJobsPerOpening` ab LB-40c-A). */
-export const maxJobsPerOpeningDefault = 5;
+/** Höchstzahl der Aufträge je Öffnung (E-031, D-172); eine Stelle: `engineConfig.maxJobsPerOpening` (P-004). */
+export const maxJobsPerOpeningDefault = engineConfig.maxJobsPerOpening;
 
 /** Unter dieser Restzeit bis zur Öffnung warnt die Oberfläche beim Scharfschalten (OR-40c §3 H6). */
 export const tooCloseSeconds = 60;
@@ -37,11 +39,8 @@ export interface JobDraft {
   readonly opensAt: number | null;
 }
 
-/**
- * Gründe für NEEDS_ATTENTION. `unclear-start` und `started-too-late` kommen mit LB-40c-A in `job-machine.ts`
- * (Stand agent/worker-3-40c); nach dem Merge ist die Ergänzung deckungsgleich und kann entfallen.
- */
-export type AppAttentionReason = AttentionReason | "unclear-start" | "started-too-late";
+/** Gründe für NEEDS_ATTENTION, deckungsgleich mit der Engine (seit LB-40c-A, fa657cc). */
+export type AppAttentionReason = AttentionReason;
 
 /** Hinweise ohne Zustandswechsel, die die Karte zusätzlich zeigt. */
 export type JobHint =
@@ -162,6 +161,15 @@ export type AppCommandError =
   | { readonly code: "guard-failed"; readonly problems: readonly ValidationProblem[] }
   /** Fünfergrenze der Öffnung erreicht (D-172). */
   | { readonly code: "opening-full"; readonly opensAt: number; readonly limit: number }
+  /**
+   * Die Aufträge dieser Öffnung laufen schon (Engine-Lauf gestartet, UI-3-H4). Ein weiterer Auftrag kann nicht mehr
+   * beitreten, weil Wartepunkt, Zählfenster und Bremse einer Öffnung gemeinsam sind (D-109, D-128, D-049 a).
+   */
+  | { readonly code: "opening-running"; readonly opensAt: number }
+  /** Die Öffnung ist schon verstrichen (ab Beginn des Zählfensters); möglich ist nur „Jetzt anmelden“ (AC-26). */
+  | { readonly code: "opening-passed"; readonly opensAt: number }
+  /** Höchstzahl gleichzeitiger Aufträge (`engineConfig.maxParallelJobs`, AC-10) erreicht. */
+  | { readonly code: "too-many-jobs"; readonly limit: number }
   /** Host oder LPIS nicht erreichbar (z. B. Studienplan ohne Session). */
   | { readonly code: "unavailable" };
 
@@ -175,15 +183,9 @@ type EngineNotify = Extract<EngineNotice, { kind: "notify" }>;
 type EngineFinished = Extract<EngineNotice, { kind: "job-finished" }>;
 type EngineClock = Extract<EngineNotice, { kind: "clock-warnings" }>;
 
-/**
- * Meldung mit Text-Schlüssel. `source: "opening"` und `position` kommen mit LB-40c-A in `ports.ts`; bis zum Merge
- * sind sie hier schon vorgesehen, danach deckungsgleich.
- */
-export type NotifyPayload = Omit<EngineNotify, "kind" | "source"> & { readonly source: EngineNotify["source"] | "opening" };
-export type FinishedPayload = Omit<EngineFinished, "kind" | "outcome"> & {
-  readonly outcome: JobOutcome;
-  readonly position?: WaitlistPosition | null;
-};
+/** Meldung mit Text-Schlüssel, deckungsgleich mit `EngineNotice` `notify` (seit LB-40c-A). */
+export type NotifyPayload = Omit<EngineNotify, "kind">;
+export type FinishedPayload = Omit<EngineFinished, "kind" | "outcome"> & { readonly outcome: JobOutcome };
 export type ClockPayload = Omit<EngineClock, "kind">;
 
 export type AppEvent =
@@ -203,7 +205,7 @@ export const appEventTypes = [
   "plan.updated",
 ] as const satisfies readonly AppEventType[];
 
-/** Die API, die der Preload als `window.api` bereitstellt (UI-3) und `demo-bridge` nachbildet. */
+/** Die API, die der Preload als `window.platzhirsch` bereitstellt (UI-3-H4) und `demo-bridge` nachbildet. */
 export interface AppBridge {
   invoke<C extends AppCommandType>(type: C, payload: AppCommands[C]["payload"]): Promise<AppReply<C>>;
   /** Liefert ab sofort alle Ereignisse; die Rückgabe meldet ab. */
