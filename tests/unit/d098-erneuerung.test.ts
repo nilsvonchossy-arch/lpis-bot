@@ -101,12 +101,15 @@ function setup(options: {
   openFrom?: (url: string) => number;
   /** Ladefehler (Netz) für diesen Aufruf? */
   failLoad?: (url: string, now: number) => boolean;
-  login: (index: number, now: number) => Result<SessionStatus>;
+  login: (index: number, now: number) => Result<SessionStatus> | Promise<Result<SessionStatus>>;
+  /** Dauer je HTTP-Date-Stichprobe (Standard 0,02 s). */
+  sampleDelay?: number;
 }) {
   const clock = new VirtualClock(options.start);
   const loads: Load[] = [];
   const clicks: number[] = [];
   const logins: number[] = [];
+  const loginDeadlines: number[] = [];
   const page: PageAdapter = {
     loadAndScan: (url, admit) => viaAdmission(admit, () => {
       loads.push({ url, at: clock.time });
@@ -129,14 +132,16 @@ function setup(options: {
   };
   const port: SessionPort = {
     check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
-    silentLogin: async () => {
+    silentLogin: async (deadline) => {
       logins.push(clock.time);
+      loginDeadlines.push(deadline.at);
       return options.login(logins.length, clock.time);
     },
   };
   const transport: TimeTransport = {
     measureHttpDate: async (_target, limit) => {
       const t0 = clock.now();
+      if (options.sampleDelay !== undefined) await clock.sleepUntil(clock.time + options.sampleDelay);
       clock.advance(0.01);
       const server = Math.floor(clock.time - 0.005);
       clock.advance(0.01);
@@ -155,7 +160,9 @@ function setup(options: {
   const run = (spec: JobSpec, opensAt: number, extra: Partial<JobTimeline> = {}) => runJob({ ...spec, opensAt: exactInstant(opensAt) }, {
     clock, page, session, clockService, sink, logger, timeline: { ...timeline, ...extra },
   });
-  return { clock, session, loads, clicks, logins, notices, events, codeTimes, eventTimes, run };
+  const later = (at: number, spec: JobSpec, opensAt: number, extra: Partial<JobTimeline> = {}) =>
+    clock.sleepUntil(at).then(() => run(spec, opensAt, extra));
+  return { later, loginDeadlines, clock, session, loads, clicks, logins, notices, events, codeTimes, eventTimes, run };
 }
 
 const base = (index: number) => `${site}/kdcs/i/s${index}/`;
@@ -300,14 +307,93 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
     } finally {
       clearInterval(watch);
     }
-    const deferred = env.eventTimes("session.final-renewal-deferred");
+    const deferred = env.eventTimes("session.scheduled-renewal-deferred");
     expect(deferred).toHaveLength(1);
     expect(deferred[0]).toBeCloseTo(opensB - timeline.finalSyncBefore, 0);
     expect(env.eventTimes("job.session-renew-deferred")).toHaveLength(1);
-    expect(env.eventTimes("job.session-renew")).toEqual([]);
+    // Der fällige Rückfall wird protokolliert (job.session-renew), aber nicht gestartet.
+    expect(env.eventTimes("session.scheduled-renewal")).toEqual([]);
     expect(env.logins).toHaveLength(1);
     expect(env.events.filter((entry) => entry.event === "session.transition" && entry.data?.event === "expired")).toEqual([]);
     expect(new Set(epochs.filter((entry) => entry.at > T - 600).map((entry) => entry.epoch)).size).toBe(1);
     expect(env.eventTimes("job.session-changed")).toEqual([]);
+  });
+
+  test("T-c3 (GP39 R1): B's Altersrückfall 1 s vor A's FINAL_SYNC (A-Sperre registriert, noch in der Zukunft) → zu wenig Budget, verschoben, kein Login", async () => {
+    const opensA = T + 60;
+    const env = setup({
+      start: T - 920,
+      opensFor: (url) => (url.includes(specA.sppId) ? opensA : T),
+      login: async (index, now) => {
+        if (index === 1) return loggedIn(now, 1);
+        await env.clock.sleepUntil(now + 5); // erfolgreich, aber erst nach Beginn von A's FINAL_SYNC
+        return loggedIn(env.clock.time, index);
+      },
+    });
+    // A: FINAL_SYNC bei T−44 (Sperre ab HOLDING registriert). B: TTL 400, tritt so spät in HOLDING ein, dass seine
+    // Früh-Erneuerung verfallen ist; Altersrückfall in FINAL_SYNC bei T−45.
+    const [a, b] = await drive(env.clock, Promise.all([
+      env.run(specA, opensA, { finalSyncBefore: 104 }),
+      env.later(T - 46.5, specB, T, { sessionTtl: 400 }),
+    ]));
+    expect(a.state.phase).toBe("REGISTERED");
+    expect(b.state.phase).toBe("REGISTERED");
+    expect(env.logins).toHaveLength(1);
+    expect(env.events.filter((entry) => entry.event === "session.scheduled-renewal-deferred").map((entry) => entry.data?.kind)).toContain("final-sync");
+    expect(env.events.filter((entry) => entry.event === "session.transition" && entry.data?.event === "expired")).toEqual([]);
+  });
+
+  test("T-c4 (GP39 R1): zugelassener Rückfall-Login bekommt A's Schutzgrenze als Frist; verzögertes Erfolgsergebnis danach wird verworfen", async () => {
+    const opensA = T + 60;
+    const env = setup({
+      start: T - 920,
+      opensFor: (url) => (url.includes(specA.sppId) ? opensA : T),
+      login: async (index, now) => {
+        if (index !== 2) return loggedIn(now, index);
+        await env.clock.sleepUntil(now + 40); // B's Login: Ergebnis erst nach T−15 (A's FINAL_SYNC)
+        return loggedIn(env.clock.time, index);
+      },
+    });
+    const [, b] = await drive(env.clock, Promise.all([
+      env.run(specA, opensA, { finalSyncBefore: 70 }),
+      // B tritt nach Ablauf seiner Früh-Erneuerungsfrist (T−47) in HOLDING ein; FINAL_SYNC bei T−45 (Budget ≈ 35 s).
+      env.later(T - 50, specB, T, { sessionTtl: 400 }),
+    ]));
+    const boundary = opensA - 70;
+    expect(env.events.filter((entry) => entry.event === "session.scheduled-renewal").map((entry) => entry.data?.kind)).toEqual(["final-sync"]);
+    expect(env.logins[1]).toBeCloseTo(T - 45, 0);
+    // Grenze auf der Engine-Uhr (Öffnung − Vorlauf − Uhr-Offset von wenigen Millisekunden).
+    expect(env.loginDeadlines[1]!).toBeLessThanOrEqual(boundary + 0.01);
+    expect(env.loginDeadlines[1]!).toBeLessThan(T + 120);
+    // Das neue Ergebnis (Pfad s2) wird nie angenommen, kein Load darauf.
+    expect(env.loads.some((load) => load.url.includes("/s2/"))).toBe(false);
+    expect(b.state.phase).not.toBe("REGISTERED");
+  });
+
+  test("T-c5 (GP39 R2): Früh-Erneuerung scheitert (Transport), B's Wiederholung fiele in A's FINAL_SYNC → verschoben, kein Login durch B; A meldet sich selbst an", async () => {
+    const opensB = T + 60;
+    const env = setup({
+      start: T - 920,
+      opensFor: (url) => (url.includes(specB.sppId) ? opensB : T),
+      openFrom: (url) => (url.includes(specB.sppId) ? opensB : T + 25),
+      sampleDelay: 0.2, // A misst in FINAL_SYNC ≈ 2,5 s, bevor es lädt
+      login: (index, now) => (index === 2 ? { ok: false, error: { code: "io" } } : loggedIn(now, index)),
+    });
+    const [, b] = await drive(env.clock, Promise.all([
+      // A: keine Keepalives zwischen Preflight und FINAL_SYNC (sieht den Ausfall erst in FINAL_SYNC).
+      env.run(specA, T, { keepaliveEvery: 600 }),
+      // B: TTL 400 → Früh-Erneuerung bei opensB − 300 = T−240 (scheitert); FINAL_SYNC bei T−44, A ist seit T−45 geschützt.
+      env.run(specB, opensB, { sessionTtl: 400, finalSyncBefore: 104 }),
+    ]));
+    const deferred = env.events.filter((entry) => entry.event === "session.scheduled-renewal-deferred");
+    expect(deferred.map((entry) => entry.data?.kind)).toEqual(["retry"]);
+    expect(deferred[0]!.at).toBeCloseTo(T - 44, 0);
+    expect(env.logins[1]).toBeCloseTo(T - 240, 0);
+    // Der dritte Login kommt aus A's eigenem FINAL_SYNC-Load (Session gewechselt, gesehen nach A's Messung), nicht von B.
+    const aChanged = env.eventTimes("job.session-changed").find((at) => at > T - 45)!;
+    expect(env.logins).toHaveLength(3);
+    expect(env.logins[2]).toBeCloseTo(aChanged, 3);
+    expect(env.logins[2]! - deferred[0]!.at).toBeGreaterThan(1);
+    expect(b.state.phase).not.toBe("REGISTERED");
   });
 });

@@ -1,4 +1,4 @@
-import { maxSessionTtl } from "../config.js";
+import { engineConfig, maxSessionTtl } from "../config.js";
 import { describeError } from "./describe-error.js";
 import { deadlineAt, earlier, expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PortError, type Result, type SessionPort, type SessionStatus } from "../ports.js";
 import { safeLogger } from "./safe-logger.js";
@@ -25,7 +25,7 @@ export class SessionManager {
   private readonly renewalBarriers = new Map<symbol, { readonly at: number; readonly owner: string | undefined }>();
   private readonly renewedOpenings = new Map<number, number>();
   private renewingEpoch: number | null = null;
-  private renewalStart: { readonly deadline: Deadline; readonly previous: string } | null = null;
+  private renewalStart: { readonly deadline: Deadline; readonly previous: string | null; readonly owner: string } | null = null;
   /** D-098 Punkt 5: letzte bestätigte Aktivität der aktuellen Epoche (Engine-Uhr); gilt nur angemeldet. */
   private activityAt: number | null = null;
 
@@ -90,20 +90,46 @@ export class SessionManager {
     return () => { this.renewalBarriers.delete(token); };
   }
 
-  private renewalLimit(deadline: Deadline): Deadline {
-    return earlier(deadline, deadlineAt(Math.min(...[...this.renewalBarriers.values()].map(({ at }) => at)), "session-renewal"));
+  /**
+   * LB-34-AUDIT-N2 (GP39 R1, D-098 Punkt 3): verbindliche Frist eines planmäßigen Logins = `deadline`, gekürzt auf die
+   * früheste Schutzgrenze **anderer** Aufträge (Beginn ihres FINAL_SYNC bzw. Sofortanmeldung), auch wenn sie erst in der
+   * Zukunft liegt. Die eigene Sperre zählt nicht; eine Sperre ohne Besitzer gilt immer als fremd.
+   */
+  private foreignLimit(owner: string, deadline: Deadline): Deadline {
+    const foreign = [...this.renewalBarriers.values()].filter((barrier) => barrier.owner === undefined || barrier.owner !== owner);
+    return foreign.length === 0 ? deadline : earlier(deadline, deadlineAt(Math.min(...foreign.map(({ at }) => at)), "session-renewal"));
+  }
+
+  /** Reicht das Restbudget bis zur Frist für einen neuen planmäßigen Login? Sonst verschieben (Log). */
+  private enoughBudget(jobId: string, kind: string, limit: Deadline, now: number): boolean {
+    if (limit.at - now >= engineConfig.scheduledRenewalMinBudget) return true;
+    this.logger?.log("session.scheduled-renewal-deferred", { job: jobId, kind, deadline: limit.at, budget: limit.at - now });
+    return false;
   }
 
   /**
-   * LB-34-AUDIT-N1 (GP38 F1, D-098 Punkt 3): Zulassung der planmäßigen Erneuerung in FINAL_SYNC, geprüft **vor** dem
-   * Entwerten der Epoche. Die eigene Sperre des Auftrags zählt nicht; steckt ein anderer Auftrag in FINAL_SYNC oder
-   * FIRING (seine Sperre ist erreicht), wird nicht erneuert, nur protokolliert.
+   * Einziger Eingang für **planmäßige** Logins nach dem Start (LB-34-AUDIT-N2): FINAL_SYNC-Rückfall (`final-sync`) und
+   * Wiederholung nach gescheiterter Früh-Erneuerung (`retry`); die Früh-Erneuerung (`renewEarly`) nutzt dieselbe Frist.
+   * Start, Port-Budget und Ergebnisannahme enden an der frühesten fremden Schutzgrenze; reicht das Budget nicht, wird
+   * nichts entwertet und nichts gestartet (`deferred`). Ausgenommen: die Erholung nach nachgewiesenem Sessionverlust
+   * (`reportExpired` aus einer gelesenen Logout-Seite + `ensure`, AC-11).
    */
-  admitScheduledRenewal(jobId: string, now: number): boolean {
-    const foreign = [...this.renewalBarriers.values()].filter(({ at, owner }) => owner !== jobId && at <= now);
-    if (foreign.length === 0) return true;
-    this.logger?.log("session.final-renewal-deferred", { job: jobId, blockedBy: foreign.length });
-    return false;
+  async renewScheduled(input: {
+    jobId: string; kind: "final-sync" | "retry"; deadline: Deadline; clock: Pick<Clock, "now">;
+  }): Promise<Result<string> | "deferred"> {
+    const { jobId, kind, deadline, clock } = input;
+    const limit = this.foreignLimit(jobId, deadlineAt(deadline.at, "session-renewal"));
+    if (!this.enoughBudget(jobId, kind, limit, clock.now())) return "deferred";
+    const previous = this.state.phase === "LOGGED_IN" ? this.state.baseUrl : null;
+    const renewal = { deadline: limit, previous, owner: jobId };
+    this.renewalStart = renewal;
+    if (previous !== null) this.reportExpired(this.epoch);
+    this.logger?.log("session.scheduled-renewal", { job: jobId, kind, deadline: limit.at });
+    try {
+      return await this.ensure(jobId, limit, clock);
+    } finally {
+      if (this.renewalStart === renewal) this.renewalStart = null;
+    }
   }
 
   /**
@@ -116,7 +142,7 @@ export class SessionManager {
   }): Promise<Result<string> | null> {
     const { jobId, opening, neededUntil, ttl, margin, deadline, clock } = input;
     const now = clock.now();
-    const limit = this.renewalLimit(deadlineAt(deadline.at, "session-renewal"));
+    const limit = this.foreignLimit(jobId, deadlineAt(deadline.at, "session-renewal"));
     const expiry = this.absoluteExpiry(ttl);
     if (expiry !== null && neededUntil < expiry - margin) return null;
     if (expired(limit, now)) {
@@ -136,9 +162,11 @@ export class SessionManager {
     }
     const previous = this.state.baseUrl;
     if (expiry === null || previous === null || this.renewedOpenings.has(opening)) return null;
+    // GP39 R1: neuer Epochenwechsel nur mit genug Budget bis zur fremden Schutzgrenze.
+    if (!this.enoughBudget(jobId, "early", limit, now)) return null;
 
     this.renewedOpenings.set(opening, neededUntil);
-    const renewal = { deadline: limit, previous };
+    const renewal = { deadline: limit, previous, owner: jobId };
     this.renewalStart = renewal;
     this.reportExpired(this.epoch);
     this.renewingEpoch = this.epoch;
@@ -306,11 +334,13 @@ export class SessionManager {
         .sort((left, right) => right.notAfter.at - left.notAfter.at);
       const active = participants.find(({ notAfter, clock }) => !expired(notAfter, clock.now()));
       if (active) {
-        const limit = renewal === null ? active.notAfter : this.renewalLimit(deadlineAt(Math.min(renewal.deadline.at, active.notAfter.at), "session-renewal"));
+        const owner = renewal?.owner ?? "";
+        const limit = renewal === null ? active.notAfter : this.foreignLimit(owner, deadlineAt(Math.min(renewal.deadline.at, active.notAfter.at), "session-renewal"));
         if (!expired(limit, active.clock.now())) {
           const pending = this.port.silentLogin(limit, active.clock);
           if (renewal === null) return pending;
-          return pending.then((result): Result<SessionStatus> => expired(limit, active.clock.now())
+          // Ergebnisannahme auch gegen Schutzgrenzen, die erst während des Logins gesetzt wurden.
+          return pending.then((result): Result<SessionStatus> => expired(this.foreignLimit(owner, limit), active.clock.now())
             ? { ok: false, error: { code: "timeout", details: "early-renewal-deadline" } }
             : result);
         }

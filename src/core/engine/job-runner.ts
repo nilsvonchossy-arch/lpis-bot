@@ -916,25 +916,37 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const limit = ttl - engineConfig.sessionRenewMargin;
       const loginOld = ttlMode === "absolute" && current.since !== null && clock.now() - current.since > limit;
       const activityOld = activity !== null && clock.now() - activity > limit;
-      // GP38 F1: Zulassung vor reportExpired. Bei fremder Sperre (anderer Auftrag in FINAL_SYNC/FIRING) laut im Log und
-      // weiter mit der bestehenden Session (D-098 Punkt 3); ist sie wirklich abgelaufen, greift die Erholung im Feuern.
+      // LB-34-AUDIT-N2 (GP39 R1/R2): planmäßiger Login (Altersrückfall oder Wiederholung nach gescheiterter
+      // Früh-Erneuerung ohne Logout-Befund) nur über den einen Eingang `renewScheduled`: Frist bis zur frühesten fremden
+      // Schutzgrenze für Start, Dauer und Ergebnisannahme. Verschoben → bestehende Session weiter (D-098 Punkt 3);
+      // ohne Session laut anhalten (kein Login im Schutzfenster eines anderen Auftrags).
       const due = current.phase === "LOGGED_IN" && (loginOld || activityOld);
-      if (due && !session.admitScheduledRenewal(spec.id, clock.now())) {
-        logger?.log("job.session-renew-deferred", { job: spec.id, age: clock.now() - (current.since ?? clock.now()), activityAge: clock.now() - (activity ?? clock.now()), ttl, mode: ttlMode });
-        if (earlyRenewalFailed && !(await resolve())) {
-          step({ type: "problem", reason: "login" });
-          return;
-        }
-      } else if (due) {
-        logger?.log("job.session-renew", { age: clock.now() - (current.since ?? clock.now()), activityAge: clock.now() - (activity ?? clock.now()), ttl, mode: ttlMode });
+      const retry = !due && earlyRenewalFailed && current.phase !== "LOGGED_IN";
+      if (due || retry) {
+        const ages = { age: clock.now() - (current.since ?? clock.now()), activityAge: clock.now() - (activity ?? clock.now()), ttl, mode: ttlMode };
+        logger?.log(due ? "job.session-renew" : "job.session-renew-retry", ages);
         // OR-GP18 F3: Nach der Feuerfrist kein Login-Einstieg; auch die gemeinsame Session wird dann nicht verworfen.
         if (expired(notAfter(), clock.now())) {
           tooLateForLogin("too-late:fire-deadline");
         }
-        session.reportExpired(target.epoch);
-        if (!(await resolve())) {
+        stopGuard();
+        const renewed = await untilStopped(() => session.renewScheduled({ jobId: spec.id, kind: due ? "final-sync" : "retry", deadline: notAfter(), clock: deps.clock }));
+        if (renewed === "deferred") {
+          logger?.log("job.session-renew-deferred", { job: spec.id, ...ages });
+          if (session.current.phase !== "LOGGED_IN") {
+            step({ type: "problem", reason: "login" });
+            return;
+          }
+          // Bestehende Session weiter; die Kurs-URL bleibt nur in derselben Epoche gültig (Gate prüft).
+        } else if (!renewed.ok) {
+          if (renewed.error.code === "timeout" && renewed.error.details?.startsWith("too-late") === true && expired(notAfter(), clock.now())) {
+            tooLateForLogin(renewed.error.details);
+          }
           step({ type: "problem", reason: "login" });
           return;
+        } else {
+          const fresh = session.snapshot();
+          target = { url: courseUrl(fresh.baseUrl ?? renewed.value, spec.sppId), epoch: fresh.epoch };
         }
       } else if (earlyRenewalFailed && !(await resolve())) {
         step({ type: "problem", reason: "login" });

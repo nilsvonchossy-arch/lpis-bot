@@ -110,6 +110,12 @@ export const engineConfig = {
   sessionTtlMode: "absolute" as SessionTtlMode,
   earlyRenewLead: 300,
   sessionRenewMargin: 60,
+  /**
+   * LB-34-AUDIT-N2 (GP39 R1): Mindest-Restbudget bis zur frühesten fremden Schutzgrenze, damit ein planmäßiger Login
+   * überhaupt startet (sonst verschieben). Gleich der Höchstdauer des stillen Logins (hiddenTimeoutMs 30 s), damit ein
+   * gestarteter Login regulär vor der Grenze endet.
+   */
+  scheduledRenewalMinBudget: 30,
   /** Höchstzahl gleichzeitiger Aufträge in einer Session (04 §12, AC-10). */
   maxParallelJobs: 10,
   maxJobsPerOpening: 5,
