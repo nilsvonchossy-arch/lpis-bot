@@ -28,3 +28,14 @@ test("Asymmetrie-Zuschlag und SAFETY_MARGIN stehen zentral und wirken im Kern (D
   expect(clockConfig.httpSamples).toBeLessThanOrEqual(16);
   expect(clockConfig.httpSpacing).toBe(0.06);
 });
+
+/** OR-FS §3.1 / §4 F5 (D-192): FINAL_SYNC beginnt früh genug für volle Messung und einen vollen Reload vor Z.start. */
+test("F5: finalSyncBefore ≥ finalSyncMeasureBudgetMs/1000 + navTimeout + openingUncertainty (75 = 12 + 60 + 3), Reserve 2 s", () => {
+  const needed = engineConfig.finalSyncMeasureBudgetMs / 1000 + engineConfig.navTimeout + engineConfig.openingUncertainty;
+  expect(engineConfig.finalSyncBefore).toBeGreaterThanOrEqual(needed);
+  expect(engineConfig.finalSyncBefore).toBe(75);
+  expect(engineConfig.tabReplaceReserve).toBe(2);
+  // Die Reserve für den Tab-Ersatz liegt innerhalb der Zeit vor Z.start.
+  expect(engineConfig.tabReplaceReserve).toBeGreaterThan(0);
+  expect(engineConfig.tabReplaceReserve).toBeLessThan(engineConfig.finalSyncBefore - needed + engineConfig.navTimeout);
+});

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { CDPSession, Dialog, Page } from "@playwright/test";
 import { engineConfig } from "../core/config.js";
+import { describeError } from "../core/engine/describe-error.js";
 import { checkClick } from "../core/lpis/click-guard.js";
 import type { ClickMode } from "../core/lpis/click-signatures.js";
 import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
@@ -8,9 +9,9 @@ import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
 import { unclearStart } from "../core/engine/request-gate.js";
 import { safeLogger } from "../core/engine/safe-logger.js";
-import type { Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
+import type { LoadLimit, Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
 import {
-  CdpTab, classifyLoadAbort, describeFailure, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers,
+  CdpTab, classifyLoadAbort, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers,
 } from "./cdp-operation.js";
 
 /** Feste Zeitgrenze für das Entsorgen eines Tabs (Schließen, `detach`), außerhalb jedes Vorgangs (OR-40d §1.1). */
@@ -96,7 +97,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
     return this.tab?.openHooks ?? 0;
   }
 
-  loadAndScan(url: string, admit: NavigationAdmission): Promise<Result<PageSnapshot>> {
+  loadAndScan(url: string, admit: NavigationAdmission, limit?: LoadLimit): Promise<Result<PageSnapshot>> {
     return this.exclusive("load", async (op) => {
       let tab: CdpTab;
       try {
@@ -106,7 +107,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
         if (error instanceof OperationAborted && error.cause === "crashed") {
           throw error;
         }
-        this.logger?.log("adapter.cdp-unavailable", { error: describeFailure(error) });
+        this.logger?.log("adapter.cdp-unavailable", { error: describeError(error) });
         return { ok: false, error: { code: "timeout", details: "not-started" } };
       }
       let refusal: PortError | null = null;
@@ -131,7 +132,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
         return { ok: false, error: { code: "io", details: outcome.details } };
       }
       return this.read(op, tab, outcome.document);
-    });
+    }, limit);
   }
 
   scan(): Promise<Result<PageSnapshot>> {
@@ -249,7 +250,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
       void Promise.race([old.close(), new Promise((resolve) => { timer = setTimeout(resolve, DISPOSE_LIMIT_MS); })])
         .then(() => clearTimeout(timer), (error: unknown) => {
           clearTimeout(timer);
-          this.logger?.log("adapter.tab-close-failed", { error: describeFailure(error) });
+          this.logger?.log("adapter.tab-close-failed", { error: describeError(error) });
         });
       const replace = this.options.replaceTab ?? ((page: Page) => page.context().newPage());
       const fresh = await op.race(Promise.resolve().then(() => replace(old)));
@@ -301,7 +302,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
     }
     this.earlierNavigations += tab.navigations;
     this.tab = null;
-    tab.dispose(DISPOSE_LIMIT_MS, (error) => this.logger?.log("adapter.cdp-dispose-failed", { error: describeFailure(error) }));
+    tab.dispose(DISPOSE_LIMIT_MS, (error) => this.logger?.log("adapter.cdp-dispose-failed", { error: describeError(error) }));
   }
 
   /**
@@ -333,7 +334,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
    * Ein Vorgang je Aufruf: Budget, ein `finally` (in `Operation.run`), Einstufung nach Phase. Nach einem Abbruch ab
    * dem Absenden (oder beim Lesen) ist der Tab vergiftet und wird vor dem nächsten Aufruf ersetzt.
    */
-  private async exclusive(kind: CallKind, run: (op: Operation) => Promise<Result<PageSnapshot>>): Promise<Result<PageSnapshot>> {
+  private async exclusive(kind: CallKind, run: (op: Operation) => Promise<Result<PageSnapshot>>, limit?: LoadLimit): Promise<Result<PageSnapshot>> {
     if (this.busy) {
       return { ok: false, error: { code: "busy" } };
     }
@@ -342,7 +343,9 @@ export class PlaywrightPageAdapter implements PageAdapter {
       if (this.didCrash) {
         return { ok: false, error: { code: "crashed" } };
       }
-      const op = new Operation(this.budgetMs, this.options.timers);
+      // OR-FS §3.2: Aufrufer-Frist (nur Laden) verkürzt das Budget, nie verlängert.
+      const budget = kind === "load" && limit !== undefined ? Math.min(this.budgetMs, Math.max(0, limit.budgetMs)) : this.budgetMs;
+      const op = new Operation(budget, this.options.timers);
       this.lastOperation = op;
       return await op.run(async () => {
         try {
@@ -388,7 +391,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
     if (phase !== "before-admit" && cause !== "document-changed") {
       this.poisoned = true;
     }
-    this.logger?.log("adapter.operation-aborted", { kind, phase, cause, error: describeFailure(error) });
+    this.logger?.log("adapter.operation-aborted", { kind, phase, cause, error: describeError(error) });
     return result;
   }
 }

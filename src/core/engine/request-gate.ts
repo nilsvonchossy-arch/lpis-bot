@@ -207,7 +207,11 @@ export class RequestGate {
       const admission = this.admission("load", target.epoch, deadline, purpose);
       let result: Result<PageSnapshot>;
       try {
-        result = await this.page.loadAndScan(target.url, admission.admit);
+        // OR-FS §3.2: Der Vorgang endet spätestens an der Frist dieser Navigation (prep: Z.start bzw. enger, fire: Feuerfrist).
+        const finishBy = this.deadlineOf(deadline, purpose);
+        result = Number.isFinite(finishBy)
+          ? await this.page.loadAndScan(target.url, admission.admit, { budgetMs: Math.max(0, (finishBy - this.clock.now()) * 1000) })
+          : await this.page.loadAndScan(target.url, admission.admit);
       } catch (error) {
         // F4 (GP10): Auch eine abgelehnte Promise wird nach dem Drei-Zustandsvertrag abgerechnet (möglicherweise
         // gestartet → gebucht und laut); die Ausnahme bleibt.

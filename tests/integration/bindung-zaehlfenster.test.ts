@@ -113,7 +113,7 @@ describe("LB-51 Z1 (F1): später erster Anker, vorgezogener Adapterstart", () =>
     let measured: ReturnType<JobClock["measure"]> | null = null;
     const clockService: JobClock = {
       measure: async () => {
-        if (env.clock.time >= opensAt - 50 && env.clock.time < opensAt) {
+        if (env.clock.time >= opensAt - engineConfig.finalSyncBefore - 5 && env.clock.time < opensAt) {
           // B ist in FINAL_SYNC: Die Messung kommt erst zurück, nachdem A nach der Öffnung navigiert hat.
           measuring();
           await aNavigated;
@@ -390,7 +390,7 @@ describe("LB-51 Z6: Anker ohne Messung bis Z.start", () => {
     const env = environment();
     const clockService = cachedClock(env, () => {
       // Zweite Messung (FINAL_SYNC) hängt bis kurz vor der Öffnung, also nach Z.start.
-      if (env.clock.time >= opensAt - 50 && env.clock.time < opensAt) env.clock.time = opensAt - 1;
+      if (env.clock.time >= opensAt - engineConfig.finalSyncBefore - 5 && env.clock.time < opensAt) env.clock.time = opensAt - 1;
     });
     const report = await runJob(specOf("job-a", "9001"), {
       clock: env.clock, page: env.page("job-a", "9001"), session: env.session, clockService, sink: env.sink, logger: env.logger,
@@ -693,7 +693,7 @@ describe("LB-51 Z13: Eigenschaftstest über zufällige Reihenfolgen (fester Seed
       const expireAt = next() < 0.6 ? opensAt - 60 + next() * 80 : Number.POSITIVE_INFINITY;
       let expired = false;
       const clockService = cachedClock(env, () => {
-        if (!leftward && env.clock.time >= opensAt - 50 && env.clock.time < opensAt) env.clock.advance(measureDelay);
+        if (!leftward && env.clock.time >= opensAt - engineConfig.finalSyncBefore - 5 && env.clock.time < opensAt) env.clock.advance(measureDelay);
       }, shift);
       const scheduler = new Scheduler({
         clock: env.clock, session: env.session, clockService, sink: env.sink, logger: env.logger,

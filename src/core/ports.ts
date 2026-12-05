@@ -39,9 +39,17 @@ export interface Clock {
  */
 export type NavigationAdmission = () => Result<{ readonly start: () => void }>;
 
+/**
+ * OR-FS §3.2 (D-192): Aufrufer-Frist eines Ladevorgangs. Der Adapter bricht nach `budgetMs` ab (höchstens sein eigenes
+ * Budget, `navTimeout`) und stuft nach erreichter Phase ein, wie beim eigenen Budget (OR-40d).
+ */
+export interface LoadLimit {
+  readonly budgetMs: number;
+}
+
 export interface PageAdapter {
-  /** Lädt die Seite und liest sie; `admit` direkt vor dem Navigationsaufruf (D-128). */
-  loadAndScan(url: string, admit: NavigationAdmission): Promise<Result<PageSnapshot>>;
+  /** Lädt die Seite und liest sie; `admit` direkt vor dem Navigationsaufruf (D-128). `limit`: Aufrufer-Frist (OR-FS). */
+  loadAndScan(url: string, admit: NavigationAdmission, limit?: LoadLimit): Promise<Result<PageSnapshot>>;
   scan(): Promise<Result<PageSnapshot>>;
   /**
    * Echter DOM-Klick (L1) auf den Button der Zielzeile im aktuell geladenen Dokument, danach Warten auf

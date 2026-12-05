@@ -887,3 +887,24 @@ describe("LB-40c-A H3 (PR-24): Reservierung vor start() zählt in der Bremse all
     expect(brake.count(key, a.binding.window() ?? { start: 0, end: 0 })).toBe(acLoadLimit);
   });
 });
+
+describe("OR-FS §3.2 (LB-40c-A-N4-FS): Gate reicht die Frist der Navigation als Adapter-Budget weiter", () => {
+  test("prep: Budget bis zur engeren Frist bzw. Z.start; fire: bis zur Feuerfrist", async () => {
+    const clock = new JumpClock(900, 0);
+    const limits: (number | undefined)[] = [];
+    const page: PageAdapter = {
+      loadAndScan: (_url, admit, limit) => { limits.push(limit?.budgetMs); return viaAdmission(admit, () => ({ ok: true, value: open(1) })); },
+      clickAndWait: (_target, admit) => viaAdmission(admit, () => ({ ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }), "click"),
+      scan: () => Promise.resolve({ ok: true, value: open(2) }),
+    };
+    const { gate, binding } = boundGate(page, clock, { fireAt: 1000 });
+    const zoneStart = binding.window()!.start;
+    await gate.load(course(), "prep", 950);
+    expect(limits.at(-1)).toBeCloseTo(50_000, 0);
+    await gate.load(course(), "prep");
+    expect(limits.at(-1)).toBeCloseTo((zoneStart - clock.time) * 1000, 0);
+    clock.time = 1000;
+    await gate.load(course(), "fire");
+    expect(limits.at(-1)).toBeCloseTo((binding.anchor()!.fireDeadline - 1000) * 1000, 0);
+  });
+});

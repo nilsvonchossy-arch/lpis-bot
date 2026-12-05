@@ -7,6 +7,8 @@
  * hat die Form `await op.race(…)`; ausgenommen ist nur `return await body(this)` in `Operation.run`.
  */
 
+import { describeError } from "../core/engine/describe-error.js";
+
 /** Schmale CDP-Schnittstelle (OR-40d §1.6). `on` liefert die Abmeldung. */
 export interface CdpTransport {
   send(method: string, params?: Readonly<Record<string, unknown>>): Promise<unknown>;
@@ -38,14 +40,6 @@ const realTimers: OperationTimers = {
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
-/** Ausnahmefreie Beschreibung eines Fehlerwerts (PR-18 N1; im Kern `describeError`, hier ohne Kernabhängigkeit). */
-export function describeFailure(error: unknown): string {
-  try {
-    return error instanceof Error ? String(error.message) : String(error);
-  } catch {
-    return "unbeschreibbarer Fehler";
-  }
-}
 
 function quietly(run: () => void): void {
   try {
@@ -363,7 +357,7 @@ export class CdpTab {
         throw error;
       }
       // Ablehnung nach dem Absenden (Tab weg, Session geschlossen): möglicherweise gestartet, ungeklärt.
-      throw new OperationAborted(this.crashed ? "crashed" : "rejected", describeFailure(error));
+      throw new OperationAborted(this.crashed ? "crashed" : "rejected", describeError(error));
     }
     if (response.errorText || response.isDownload) {
       return { kind: "failed", details: `Page.navigate: ${response.errorText || "download"}` };

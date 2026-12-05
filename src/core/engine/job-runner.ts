@@ -375,9 +375,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * Fire-Load ersetzt ihn); ein Timeout des Adapters nach der Zulassung ist ein Netzfehler (F6). Session gewechselt:
    * neue URL, ein weiterer Versuch.
    */
-  const prepLoad = async (): Promise<Result<PageSnapshot> | "suppressed"> => {
+  const prepLoad = async (until = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot> | "suppressed"> => {
     for (let attempt = 0; ; attempt++) {
-      const loaded = await loadGate(target, "prep");
+      // `until` (OR-FS §3.2): engere Frist als Z.start für Start, Adapter-Budget und Warten auf eine Warteseite.
+      const loaded = await loadGate(target, "prep", until);
       if (isError(loaded, "timeout", "late-start")) {
         logger?.log("job.prep-suppressed", { phase: state.phase });
         return "suppressed";
@@ -783,14 +784,28 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       fireAt = clockService.fireAt(opensAt, sync, target.url);
       anchor = binding.fix(fireAt + (deps.fireOffset ?? 0));
       // Letzter Reload mit derselben Prüfung wie Preflight und Keepalive (N-2), nur vor dem Anker (sonst ersetzt ihn der
-      // erste Fire-Load).
-      const finalLoad = await prepLoad();
+      // erste Fire-Load). OR-FS §3.2 (D-192): harte Frist Z.start − tabReplaceReserve für Start, Adapter-Vorgang und
+      // Warteseite. Reicht schon Erneuerung oder Messung bis zur Frist, startet er gar nicht. Wird sie überschritten,
+      // ist die Seite ungeprüft: laut und weiter (`job.final-sync-unchecked`), der erste Fire-Load prüft frisch.
+      const zoneStart = binding.window()?.start ?? anchor.start;
+      const finalSyncDeadline = zoneStart - engineConfig.tabReplaceReserve;
+      const finalLoad = clock.now() >= finalSyncDeadline ? "suppressed" : await prepLoad(finalSyncDeadline);
+      const failure = finalLoad !== "suppressed" && !finalLoad.ok ? finalLoad.error : null;
+      const overrun = finalLoad === "suppressed" ||
+        (failure !== null && clock.now() >= finalSyncDeadline && !(failure.code === "invalid-state" && failure.details === "session-changed"));
+      if (overrun) {
+        logger?.log("job.final-sync-unchecked", {
+          deadline: finalSyncDeadline, over: clock.now() - finalSyncDeadline,
+          result: failure === null ? "not-started" : `${failure.code}/${failure.details ?? ""}`,
+        });
+        notify("info", "job.final-sync-unchecked");
+      }
       // D-113: Netzfehler im FINAL_SYNC-Reload → Warnung, weiter in die Feuer-Schleife (der erste Fire-Load ersetzt ihn).
-      const finalNetwork = finalLoad !== "suppressed" && isNetworkError(finalLoad);
+      const finalNetwork = !overrun && isNetworkError(finalLoad);
       if (finalNetwork) {
         networkWarning("final-sync", finalLoad, 1);
       }
-      const last = finalNetwork ? "suppressed" : checkPage(finalLoad, opensAt);
+      const last = overrun || finalNetwork ? "suppressed" : checkPage(finalLoad, opensAt);
       if (last === null) {
         return;
       }

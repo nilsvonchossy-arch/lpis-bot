@@ -501,3 +501,33 @@ describe("PR-32 Hinweise A (LB-40e-MERGE)", () => {
     vi.useRealTimers();
   });
 });
+
+describe("OR-FS §3.2 (LB-40c-A-N4-FS): Aufrufer-Frist im Ladevorgang", () => {
+  test("Frist 2 s, Dokument lädt nie → timeout/domcontentloaded nach 2 s (nicht nach navTimeout), gebucht, Tab ersetzt", async () => {
+    vi.useFakeTimers();
+    const { adapter, tabs } = adapterWith((tab, index) => { if (index === 0) tab.autoLoad = false; });
+    let booked = 0;
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.loadAndScan(url, () => ({ ok: true, value: { start: () => { booked += 1; } } }), { budgetMs: 2000 }).then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(settled).toBeNull();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "domcontentloaded" } });
+    expect(booked).toBe(1);
+    expect(adapter.state.poisoned).toBe(true);
+    expect(adapter.lastOperation?.openResources()).toBe(0);
+    vi.useRealTimers();
+    expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+    expect(tabs).toHaveLength(2);
+  });
+
+  test("Frist größer als navTimeout verlängert das Budget nicht", async () => {
+    vi.useFakeTimers();
+    const { adapter } = adapterWith((tab) => { tab.autoLoad = false; });
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.loadAndScan(url, fixtureAdmission, { budgetMs: engineConfig.navTimeout * 1000 * 10 }).then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+    expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "domcontentloaded" } });
+    vi.useRealTimers();
+  });
+});
