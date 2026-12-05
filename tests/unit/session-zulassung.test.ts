@@ -16,6 +16,8 @@ const site = "https://lpis.fake.test";
 const base = (n: number) => `${site}/kdcs/i/s${n}/`;
 const ok = (n: number, since: number): Result<SessionStatus> => ({ ok: true, value: { kind: "LOGGED_IN", baseUrl: base(n), since } });
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+/** Ergebnis, falls schon da; sonst „läuft“ (ein gestarteter Login hängt am steuerbaren Port). */
+const settled = <T>(pending: Promise<T>) => Promise.race([pending, flush().then(() => "läuft" as const)]);
 const far = (at: number): Deadline => deadlineAt(at, "caller");
 const evidence = (epoch: number): LoginRequest => ({ reason: "logout-observed", evidence: { epoch, evidence: "logout-document" } });
 
@@ -101,7 +103,8 @@ describe("LB-34-AUDIT-N3 (OR-SESSION §4): Lease, Grund, transaktionale Erneueru
   test("S3: Lease reichte in ein bekanntes künftiges Fenster → nicht gestartet, nichts entwertet", async () => {
     const { manager, clock, control, events } = await loggedInManager();
     const epoch = manager.epoch;
-    manager.protectRenewalFrom(clock.now() + engineConfig.loginMaxDuration - 1, "job-a");
+    // Fenster von A beginnt in 29 s, die Lease (loginMaxDuration = 30 s, siehe S7) reichte hinein.
+    manager.protectRenewalFrom(clock.now() + 29, "job-a");
     expect(await manager.renewEarly(early(clock, "job-b", 1100))).toBeNull();
     expect(await manager.renewScheduled({ jobId: "job-b", kind: "final-sync", deadline: far(1100), clock })).toBe("deferred");
     await flush();
@@ -120,7 +123,8 @@ describe("LB-34-AUDIT-N3 (OR-SESSION §4): Lease, Grund, transaktionale Erneueru
     expect(manager.current).toMatchObject({ phase: "LOGGED_IN", baseUrl: base(1) });
     expect(manager.loggedOutCause).toBeNull();
     clock.set(1050);
-    manager.enterProtection("job-a", clock.now());
+    // A's FINAL_SYNC hat begonnen (aktive Schutzgrenze, Ankündigung wie vor N3, damit die Gegenprobe am Grund scheitert).
+    manager.protectRenewalFrom(clock.now(), "job-a");
     expect(await manager.ensure("job-c", far(1200), clock)).toEqual({ ok: true, value: base(1) });
     await flush();
     expect(control.calls).toHaveLength(2);
@@ -129,7 +133,9 @@ describe("LB-34-AUDIT-N3 (OR-SESSION §4): Lease, Grund, transaktionale Erneueru
 
   test("S5: Logout-Seite der aktuellen Epoche in A's FIRING → Login sofort (AC-11), trotz fremder Fenster", async () => {
     const { manager, clock, control } = await loggedInManager();
-    manager.enterProtection("job-a", clock.now());
+    // A ist im Schutzfenster (aktiv seit jetzt), B's Fenster beginnt in 5 s (beide über die Ankündigung, die es schon
+    // vor N3 gab: S5 ist der unveränderte AC-11-Weg).
+    manager.protectRenewalFrom(clock.now(), "job-a");
     manager.protectRenewalFrom(clock.now() + 5, "job-b");
     const epoch = manager.epoch;
     manager.reportExpired(epoch);
@@ -144,21 +150,24 @@ describe("LB-34-AUDIT-N3 (OR-SESSION §4): Lease, Grund, transaktionale Erneueru
   test("S6: Logout-Beleg einer alten Epoche → planmäßig, im Schutzfenster verschoben; der Beleg der aktuellen Epoche dagegen startet sofort", async () => {
     const { manager, clock, control, events } = await loggedInManager();
     // Epoche 1 abgemeldet und erneuert (s2), dann Epoche 3 abgemeldet, Erholung scheitert: LOGGED_OUT mit Beleg 3.
+    // Ablauf wie im Runner vor N3 (Meldung, dann Einstieg), damit die Gegenprobe denselben Weg geht.
+    manager.reportExpired(1);
     const first = manager.ensure("job-a", far(1200), clock, evidence(1));
     await flush();
     control.calls[1]!.finish(ok(2, clock.now()));
     await first;
     const current = manager.epoch;
+    manager.reportExpired(current);
     const failing = manager.ensure("job-a", far(1200), clock, evidence(current));
     await flush();
     control.calls[2]!.finish({ ok: false, error: { code: "io" } });
     await failing;
     expect(manager.current.phase).toBe("LOGGED_OUT");
-    expect(manager.loggedOutCause).toBe("logout-observed");
-    manager.enterProtection("job-a", clock.now());
-    expect(await manager.ensure("job-c", far(1200), clock, evidence(1))).toEqual({ ok: false, error: { code: "unavailable", details: "login-deferred" } });
+    manager.protectRenewalFrom(clock.now(), "job-a");
+    expect(await settled(manager.ensure("job-c", far(1200), clock, evidence(1)))).toEqual({ ok: false, error: { code: "unavailable", details: "login-deferred" } });
     await flush();
     expect(control.calls).toHaveLength(3);
+    expect(manager.loggedOutCause).toBe("logout-observed");
     expect(events.filter((entry) => entry.event === "session.scheduled-renewal-deferred").map((entry) => entry.data?.kind)).toEqual(["login"]);
     const recovering = manager.ensure("job-c", far(1200), clock, evidence(current));
     await flush();
