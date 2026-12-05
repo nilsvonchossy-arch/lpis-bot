@@ -16,7 +16,7 @@ import { blockedDiagnosisV6, hostClass, observeProbe, type BlockedContext } from
 import {
   canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginOidcError, isLpisReturnPath, isOidcErrorReturn, isOidcReturn,
   isReadableLpisUrl, lpisEntry, canLoadLoginChain, canNavigateLoginChain, isLpisChainTarget, isLpisLoginChain, loginChainRoot,
-  resolveLoginLocation,
+  locationHeaderValues, resolveLoginLocation,
 } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -117,9 +117,6 @@ export function commandFrom(value: unknown): ExplorationCommand | undefined {
   }
 }
 
-function locationHeaderValues(headers: Record<string, string[]> | undefined): string[] {
-  return Object.entries(headers ?? {}).flatMap(([name, values]) => name.toLowerCase() === "location" ? values : []);
-}
 
 /** `readBody: false` (OR-ERK2 Grenze 6): nur Status und Location, der Inhalt wird nie gelesen. */
 function get(browser: Session, url: string, readBody = true): Promise<ReadResponse> {

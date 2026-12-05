@@ -19,8 +19,8 @@ import type { Logger, Result, SessionPort, SessionStatus } from "../core/ports.j
 import type { SubmitPermitter } from "../shared/submit-permit.js";
 import {
   appSession, canLoadCourseRequest, canLoadLoginRequest, canNavigateLogin, chromeUserAgent, courseSubmitCheck, getSessionRoot,
-  hasForbiddenAction, isClockProbeRequest, isLoginOidcError, isLpisReturnPath, isReturnRedirectSource, loginLandingRoot,
-  canLoadPostReturn, canNavigatePostReturn, isLpisPostReturnRedirect, postReturnRoot, lpisEntry, lpisOrigin, requestClass, type SubmitBlockReason,
+  hasForbiddenAction, isClockProbeRequest, isLoginOidcError, canLoadLoginChain, canNavigateLoginChain, isLpisChainTarget,
+  isLpisLoginChain, locationHeaderValues, loginChainRoot, resolveLoginLocation, lpisEntry, lpisOrigin, requestClass, type SubmitBlockReason,
 } from "./login-policy.js";
 
 /** Texte des sichtbaren Login-Fensters; der Aufrufer liefert sie aus `texte.ts`. */
@@ -137,41 +137,13 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
   /** Login-Fenster (versteckt oder sichtbar): je WebContents-ID der Rückruf für Hauptschritte. */
   const loginSteps = new Map<number, MainStep>();
   /**
-   * LB-ERK3-INT (OR-ERK3 §2, dieselbe Regel wie die Erkundung): je Login-Fenster die zugelassenen Rückleitungen auf
-   * `/kdcs/` (höchstens zwei) und die belegten Weiterleitungen von bach-id je Request-ID (einmal verbraucht).
+   * LB-ERK5-INT (OR-ERK5, D-234/D-239, dieselbe Regel wie die Erkundung): Auf `/kdcs/` entscheidet ausschließlich die
+   * Login-Kette (`isLpisLoginChain`), nur im Hauptrahmen eines Login-Fensters, nur GET, solange dessen Login läuft. Sie
+   * ersetzt die Rückleitung mit Request-ID (ERK3) und die einmalige Weiterleitung danach (ERK4). Gelandete Fenster
+   * (Wurzel gebildet) lassen keinen weiteren Kettenschritt zu. Kurs-Tabs und Engine bleiben streng (Kurs-Zweig).
    */
-  /**
-   * LB-ERK4-INT (OR-ERK4 §1, dieselbe Regel wie die Erkundung): `counted` – Request-ID der gezählten Rückleitung → deren
-   * Adresse (Bedingung 1); `followups` – belegte LPIS-Weiterleitung derselben Anfrage (Ziel, Rückleitung), einmal
-   * verbraucht; `followupCount` höchstens eine je Login-Fenster; `followed` – Ziel für die Landung.
-   */
-  interface ReturnState {
-    count: number;
-    armed: Map<number, string>;
-    counted: Map<number, string>;
-    followups: Map<number, { target: string; returnUrl: string }>;
-    followupCount: number;
-    followed?: string;
-  }
-  const loginReturns = new Map<number, ReturnState>();
-  const returnState = (id: number) => {
-    let state = loginReturns.get(id);
-    if (!state) loginReturns.set(id, state = { count: 0, armed: new Map(), counted: new Map(), followups: new Map(), followupCount: 0 });
-    return state;
-  };
-  /** Belegte Weiterleitung nach der Rückleitung auf genau `url` (Guard), solange noch keine zugelassen wurde. */
-  const armedFollowup = (id: number, url: string) => {
-    const state = loginReturns.get(id);
-    if (!state || state.followupCount >= appSession.maxFollowups) return undefined;
-    return [...state.followups.values()].find(({ target }) => target === url);
-  };
-  /** Landung: Session-Pfad bzw. Rückleitung wie bisher; sonst Ziel der zugelassenen Weiterleitung → `/kdcs/S1/S2/`. */
-  const landingRoot = (id: number, url: string) => loginLandingRoot(url) ??
-    (loginReturns.get(id)?.followed === url ? postReturnRoot(url) : undefined);
-  const armedTarget = (id: number, url: string) => {
-    const state = loginReturns.get(id);
-    return state !== undefined && state.count < appSession.maxReturns && [...state.armed.values()].includes(url);
-  };
+  const landed = new Set<number>();
+  const loginRunning = (id: number) => loginSteps.has(id) && !stopped.has(id) && !landed.has(id);
   const stopped = new Set<number>();
   const counts = new Map<string, BlockedCount>();
   const nowMs = () => options.now() * 1000;
@@ -241,31 +213,11 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
     if (step && id !== undefined) {
       const mainFrame = details.resourceType === "mainFrame";
       const open = !(mainFrame && stopped.has(id));
-      const base = open && canLoadLoginRequest(details.url, details.method, details.resourceType);
-      // OR-ERK3 §2 (LB-ERK3-N2): Rückleitung nur als dieselbe Anfrage, deren Weiterleitung von bach-id genau auf diese
-      // Adresse belegt ist, als GET-Hauptrahmen, höchstens zweimal; die Bestätigung wird hier verbraucht.
-      const state = mainFrame ? returnState(id) : undefined;
-      const armed = state && details.id !== undefined ? state.armed.get(details.id) : undefined;
-      const followup = state && details.id !== undefined ? state.followups.get(details.id) : undefined;
-      if (state && details.id !== undefined) {
-        state.armed.delete(details.id);
-        state.followups.delete(details.id);
-      }
-      const viaReturn = !base && open && state !== undefined && armed === details.url && state.count < appSession.maxReturns &&
-        canLoadLoginRequest(details.url, details.method, details.resourceType, true);
-      if (viaReturn && state) {
-        state.count += 1;
-        if (details.id !== undefined) state.counted.set(details.id, details.url);
-      }
-      // OR-ERK4 §1 Bedingungen 1, 6–8: dieselbe Anfrage mit belegtem Ziel, GET-Hauptrahmen, einmal je Login-Fenster.
-      const viaFollowup = !base && !viaReturn && open && state !== undefined && followup !== undefined &&
-        followup.target === details.url && state.followupCount < appSession.maxFollowups &&
-        canLoadPostReturn(followup.returnUrl, details.url, details.method, details.resourceType);
-      if (viaFollowup && state) {
-        state.followupCount += 1;
-        state.followed = details.url;
-      }
-      const allowed = base || viaReturn || viaFollowup;
+      const chainTarget = isLpisChainTarget(details.url);
+      const base = !chainTarget && open && resolveLoginLocation(details.url) !== undefined &&
+        canLoadLoginRequest(details.url, details.method, details.resourceType);
+      const viaChain = chainTarget && canLoadLoginChain(details.url, details.method, details.resourceType, loginRunning(id));
+      const allowed = base || viaChain;
       if (!mainFrame) return verdict(allowed);
       const next = step(allowed, details.url);
       return next === "stop" ? "stop" : verdict(allowed && next === "continue");
@@ -277,29 +229,31 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
     return verdict(canLoadCourseRequest(details.url, details.method, details.resourceType));
   }
 
-  // LB-ERK3-INT (PR-39 H2): der einzige `onBeforeRedirect`-Listener dieser Session. Belegt Ursprung bach-id, Ziel nach
-  // `isLpisReturnPath` und Request-ID eines Hauptrahmens eines Login-Fensters; sonst wird die Bestätigung gelöscht.
-  browser.webRequest.onBeforeRedirect((details: { id: number; url: string; redirectURL: string; resourceType: string; webContentsId?: number }) => {
+  // LB-ERK5-INT (D-236 G1, wie die Erkundung): der einzige `onHeadersReceived`-Listener dieser Session. Eine
+  // Hauptrahmen-Weiterleitung eines Login-Fensters auf `/kdcs/` braucht genau einen Location-Header in sauberer Rohform;
+  // sonst wird die Antwort abgebrochen (der Guard sähe nur die normalisierte Adresse). Laut über den Login-Schritt.
+  browser.webRequest.onHeadersReceived((details: {
+    url: string; method: string; resourceType: string; webContentsId?: number; statusCode: number;
+    responseHeaders?: Record<string, string[]>;
+  }, decide: (result: { cancel?: boolean }) => void) => {
+    let cancel = false;
     try {
       const id = details.webContentsId;
-      if (id === undefined || !loginSteps.has(id) || details.resourceType !== "mainFrame") return;
-      const state = returnState(id);
-      if (isReturnRedirectSource(details.url) && isLpisReturnPath(details.redirectURL) !== undefined) {
-        state.armed.set(details.id, details.redirectURL);
-      } else {
-        state.armed.delete(details.id);
-      }
-      // OR-ERK4 §1 Bedingung 1: Server-Weiterleitung genau der gezählten Rückleitung, von deren Adresse, einmal.
-      const returnUrl = state.counted.get(details.id);
-      state.counted.delete(details.id);
-      if (returnUrl !== undefined && details.url === returnUrl && isLpisPostReturnRedirect(returnUrl, details.redirectURL) !== undefined) {
-        state.followups.set(details.id, { target: details.redirectURL, returnUrl });
-      } else {
-        state.followups.delete(details.id);
+      const step = id === undefined ? undefined : loginSteps.get(id);
+      if (step && details.resourceType === "mainFrame" && details.statusCode >= 300 && details.statusCode < 400) {
+        const locations = locationHeaderValues(details.responseHeaders);
+        const target = locations.map((value) => URL.parse(value, details.url)?.href)
+          .find((value) => value !== undefined && isLpisChainTarget(value));
+        cancel = target !== undefined && (locations.length !== 1 || resolveLoginLocation(locations[0] ?? "", details.url) === undefined);
+        if (cancel && target !== undefined) {
+          count({ url: target, method: details.method, resourceType: details.resourceType, webContentsId: id });
+          step(false, target);
+        }
       }
     } catch {
-      // Eine unlesbare Weiterleitung bestätigt nichts (fail closed).
+      // Unlesbare Header geben nichts frei: der Folge-GET läuft ohnehin durch `decide`.
     }
+    decide(cancel ? { cancel: true } : {});
   });
 
   browser.webRequest.onBeforeRequest((details: RequestDetails, respond: (result: { cancel: boolean }) => void) => {
@@ -320,20 +274,19 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
   });
 
   function guardNavigation(contents: WebContents, onBlocked: () => void): void {
-    const guard = (redirect: boolean) => (event: GuardEvent) => {
+    const guard = (event: GuardEvent) => {
       const mainFrame = event.isMainFrame === true;
-      // OR-ERK3 §2: eine Rückleitung nur als belegte Weiterleitung (`will-redirect`) im Hauptrahmen.
-      const viaReturn = redirect && mainFrame && canNavigateLogin(event.url, true, armedTarget(contents.id, event.url));
-      // OR-ERK4 §1: Weiterleitung nach der Rückleitung nur als belegter Server-Redirect im Hauptrahmen.
-      const followup = redirect ? armedFollowup(contents.id, event.url) : undefined;
-      const viaFollowup = followup !== undefined && canNavigatePostReturn(followup.returnUrl, event.url, mainFrame);
-      if ((!canNavigateLogin(event.url, mainFrame) && !viaReturn && !viaFollowup) || (mainFrame && stopped.has(contents.id))) {
+      // LB-ERK5-INT (D-236): Für /kdcs/ entscheidet ausschließlich die Login-Kette (GET prüft der Filter).
+      const allowed = isLpisChainTarget(event.url)
+        ? canNavigateLoginChain(event.url, mainFrame, loginRunning(contents.id))
+        : resolveLoginLocation(event.url) !== undefined && canNavigateLogin(event.url, mainFrame);
+      if (!allowed || (mainFrame && stopped.has(contents.id))) {
         event.preventDefault();
         if (mainFrame) onBlocked();
       }
     };
-    contents.on("will-frame-navigate", guard(false));
-    contents.on("will-redirect", guard(true));
+    contents.on("will-frame-navigate", guard);
+    contents.on("will-redirect", guard);
     contents.setWindowOpenHandler(() => {
       onBlocked();
       return { action: "deny" };
@@ -362,7 +315,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         clearTimeout(settle);
         clearTimeout(total);
         loginSteps.delete(id);
-        loginReturns.delete(id);
+        landed.delete(id);
         stopped.delete(id);
         hiddenBusy = false;
         log("session.hidden-result", { mode, reason, steps, status: result.ok ? result.value.kind : result.error.code });
@@ -399,8 +352,9 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         finish(err("unavailable", "blocked-redirect"), "blocked-redirect");
       });
       contents.on("did-navigate", (_event: unknown, url: string, status: number) => {
-        const root = status === 200 ? landingRoot(id, url) : undefined;
-        // OR-ERK3 §2 Landung: die Wurzel einer Rückleitung muss streng gültig sein, sonst laut `session-root-failed`.
+        const root = status === 200 && loginRunning(id) ? loginChainRoot(url) : undefined;
+        if (root) landed.add(id);
+        // OR-ERK5 Landung: die gebildete Wurzel muss streng gültig sein, sonst laut `session-root-failed`.
         if (root && getSessionRoot(root) === undefined) finish(err("unavailable", "session-root-failed"), "session-root-failed");
         else if (root) finish(ok({ kind: "LOGGED_IN", baseUrl: root, since: options.now() }), "landing");
       });
@@ -484,8 +438,11 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       guardNavigation(contents, () => warn("blocked-redirect"));
       contents.on("did-navigate", (_event: unknown, url: string, status: number) => {
         const host = URL.parse(url)?.hostname;
-        if (host && canNavigateLogin(url, true) && !halt) login.setTitle(`${texts.title} · 🔒 ${host}`);
-        root = status === 200 && !stopped.has(id) ? landingRoot(id, url) : undefined;
+        if (host && (isLpisChainTarget(url) ? isLpisLoginChain(url) : canNavigateLogin(url, true)) && !halt) {
+          login.setTitle(`${texts.title} · 🔒 ${host}`);
+        }
+        root = status === 200 && loginRunning(id) ? loginChainRoot(url) : undefined;
+        if (root) landed.add(id);
         if (root && getSessionRoot(root) === undefined) {
           // OR-ERK3 §2 Landung: Wurzel der Rückleitung taugt nicht → laut, kein LOGGED_IN.
           root = undefined;
@@ -507,7 +464,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         clearTimeout(idleTimer);
         const blocked = stopped.has(id);
         loginSteps.delete(id);
-        loginReturns.delete(id);
+        landed.delete(id);
         stopped.delete(id);
         interactive = undefined;
         interactiveWindow = undefined;

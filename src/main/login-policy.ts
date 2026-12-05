@@ -164,6 +164,11 @@ export function isLpisReturnPath(value: string): ReturnShape | undefined {
 const loginChainForbidden = /wldel|lvdel|abmeld|austrag|logout/i;
 const loginChainPath = /^\/kdcs\/[A-Za-z0-9_-]{1,64}\//i;
 
+/** Alle Werte des Location-Headers (Name ohne Groß-/Kleinschreibung); für die Rohformprüfung zählt genau einer (D-236 G1). */
+export function locationHeaderValues(headers: Readonly<Record<string, readonly string[]>> | undefined): string[] {
+  return Object.entries(headers ?? {}).flatMap(([name, values]) => name.toLowerCase() === "location" ? [...values] : []);
+}
+
 /** Klassifiziert auch Ziele, die erst nach der URL-Auflösung als /kdcs/-Pfad erkennbar werden. */
 export function isLpisChainTarget(value: string): boolean {
   const url = URL.parse(value);
@@ -580,10 +585,6 @@ export const appSession = {
   loginIdleMs: 180_000,
   /** Einmalige Klick-Erlaubnis für einen Formular-POST (OR-POST §2, D-197): höchstens so lange nach dem Ausstellen. */
   submitPermitWindowMs: 3_000,
-  /** OR-ERK3 §2 Bedingung 7: höchstens so viele Rückleitungen auf `/kdcs/` je Login-Fenster. */
-  maxReturns: 2,
-  /** LB-ERK4-INT (OR-ERK4 §1 Bedingung 8): höchstens eine LPIS-Weiterleitung nach der Rückleitung je Login-Fenster. */
-  maxFollowups: 1,
 } as const;
 
 const courseResourceTypes = new Set(["mainFrame", "subFrame", "stylesheet", "script", "image", "font"]);
