@@ -1,0 +1,419 @@
+
+Running 53 tests using 1 worker
+
+[1/53] tests/e2e/click-guard-s27.spec.ts:11:1 › S27: falsch beschrifteter Abmeldebutton wird im Browser gesperrt, kein POST
+[2/53] tests/e2e/engine-probe.spec.ts:86:1 › Engine-Probe über S01–S04 gegen den Fake-LPIS
+tests/e2e/engine-probe.spec.ts:86:1 › Engine-Probe über S01–S04 gegen den Fake-LPIS
+Lauf 1 c/S01: Fake-LPIS 127.0.0.1:38151 (PID 3771), PC 2000 ms, RTT 20 ms
+
+  → {"series":"c","run":1,"scenario":"S01","pcErrorMs":2000,"rttMs":20,"forwardShare":0.5,"forwardMs":10,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":57,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:38151 beendet
+
+Lauf 2 c/S02: Fake-LPIS 127.0.0.1:44345 (PID 3771), PC 2000 ms, RTT 50 ms
+
+  → {"series":"c","run":2,"scenario":"S02","pcErrorMs":2000,"rttMs":50,"forwardShare":0.5,"forwardMs":25.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":48.6,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:44345 beendet
+
+Lauf 3 c/S03: Fake-LPIS 127.0.0.1:38983 (PID 3771), PC 2000 ms, RTT 100 ms
+
+  → {"series":"c","run":3,"scenario":"S03","pcErrorMs":2000,"rttMs":100,"forwardShare":0.5,"forwardMs":50,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":6.9,"arrivalMs":37.1,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:38983 beendet
+
+Lauf 4 c/S04: Fake-LPIS 127.0.0.1:36687 (PID 3771), PC 2000 ms, RTT 150 ms
+
+  → {"series":"c","run":4,"scenario":"S04","pcErrorMs":2000,"rttMs":150,"forwardShare":0.5,"forwardMs":75.5,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":6.6,"arrivalMs":33.4,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:36687 beendet
+
+Lauf 5 c/S01: Fake-LPIS 127.0.0.1:39445 (PID 3771), PC -2000 ms, RTT 200 ms
+
+  → {"series":"c","run":5,"scenario":"S01","pcErrorMs":-2000,"rttMs":200,"forwardShare":0.5,"forwardMs":100,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":46.4,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:39445 beendet
+
+Lauf 6 c/S02: Fake-LPIS 127.0.0.1:44673 (PID 3771), PC -2000 ms, RTT 20 ms
+
+  → {"series":"c","run":6,"scenario":"S02","pcErrorMs":-2000,"rttMs":20,"forwardShare":0.5,"forwardMs":9.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":40.1,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:44673 beendet
+
+Lauf 7 c/S03: Fake-LPIS 127.0.0.1:36529 (PID 3771), PC -2000 ms, RTT 50 ms
+
+  → {"series":"c","run":7,"scenario":"S03","pcErrorMs":-2000,"rttMs":50,"forwardShare":0.5,"forwardMs":24.5,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":6.6,"arrivalMs":38.2,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:36529 beendet
+
+Lauf 8 c/S04: Fake-LPIS 127.0.0.1:43501 (PID 3771), PC -2000 ms, RTT 100 ms
+
+  → {"series":"c","run":8,"scenario":"S04","pcErrorMs":-2000,"rttMs":100,"forwardShare":0.5,"forwardMs":49.5,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":6.2,"arrivalMs":31.6,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:43501 beendet
+
+Lauf 9 c/S01: Fake-LPIS 127.0.0.1:39903 (PID 3771), PC 1500 ms, RTT 150 ms
+
+  → {"series":"c","run":9,"scenario":"S01","pcErrorMs":1500,"rttMs":150,"forwardShare":0.5,"forwardMs":74.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":40.6,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:39903 beendet
+
+Lauf 10 c/S02: Fake-LPIS 127.0.0.1:43609 (PID 3771), PC 2000 ms, RTT 200 ms
+
+  → {"series":"c","run":10,"scenario":"S02","pcErrorMs":2000,"rttMs":200,"forwardShare":0.5,"forwardMs":99,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":48.4,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:43609 beendet
+
+Lauf 11 c/S03: Fake-LPIS 127.0.0.1:37501 (PID 3771), PC 1500 ms, RTT 20 ms
+
+  → {"series":"c","run":11,"scenario":"S03","pcErrorMs":1500,"rttMs":20,"forwardShare":0.5,"forwardMs":11,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":5.6,"arrivalMs":33.3,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:37501 beendet
+
+Lauf 12 c/S04: Fake-LPIS 127.0.0.1:35961 (PID 3771), PC 1500 ms, RTT 50 ms
+
+  → {"series":"c","run":12,"scenario":"S04","pcErrorMs":1500,"rttMs":50,"forwardShare":0.5,"forwardMs":26,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":7,"arrivalMs":39.5,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:35961 beendet
+
+Lauf 13 c/S01: Fake-LPIS 127.0.0.1:43569 (PID 3771), PC -1200 ms, RTT 100 ms
+
+  → {"series":"c","run":13,"scenario":"S01","pcErrorMs":-1200,"rttMs":100,"forwardShare":0.5,"forwardMs":49.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":38.3,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:43569 beendet
+
+Lauf 14 c/S02: Fake-LPIS 127.0.0.1:43787 (PID 3771), PC -2000 ms, RTT 150 ms
+
+  → {"series":"c","run":14,"scenario":"S02","pcErrorMs":-2000,"rttMs":150,"forwardShare":0.5,"forwardMs":73.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":40.7,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:43787 beendet
+
+Lauf 15 c/S03: Fake-LPIS 127.0.0.1:46747 (PID 3771), PC -1200 ms, RTT 200 ms
+
+  → {"series":"c","run":15,"scenario":"S03","pcErrorMs":-1200,"rttMs":200,"forwardShare":0.5,"forwardMs":98.5,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":5.7,"arrivalMs":29.5,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:46747 beendet
+
+Lauf 16 c/S04: Fake-LPIS 127.0.0.1:38701 (PID 3771), PC -1200 ms, RTT 20 ms
+
+  → {"series":"c","run":16,"scenario":"S04","pcErrorMs":-1200,"rttMs":20,"forwardShare":0.5,"forwardMs":11,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":7.2,"arrivalMs":40.7,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:38701 beendet
+
+Lauf 17 c/S01: Fake-LPIS 127.0.0.1:43263 (PID 3771), PC 700 ms, RTT 50 ms
+
+  → {"series":"c","run":17,"scenario":"S01","pcErrorMs":700,"rttMs":50,"forwardShare":0.5,"forwardMs":25.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":52.2,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:43263 beendet
+
+Lauf 18 c/S02: Fake-LPIS 127.0.0.1:45979 (PID 3771), PC 2000 ms, RTT 100 ms
+
+  → {"series":"c","run":18,"scenario":"S02","pcErrorMs":2000,"rttMs":100,"forwardShare":0.5,"forwardMs":49,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":41.6,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:45979 beendet
+
+Lauf 19 c/S03: Fake-LPIS 127.0.0.1:46289 (PID 3771), PC 700 ms, RTT 150 ms
+
+  → {"series":"c","run":19,"scenario":"S03","pcErrorMs":700,"rttMs":150,"forwardShare":0.5,"forwardMs":74.5,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":6.3,"arrivalMs":40.1,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:46289 beendet
+
+Lauf 20 c/S04: Fake-LPIS 127.0.0.1:42543 (PID 3771), PC 700 ms, RTT 200 ms
+
+  → {"series":"c","run":20,"scenario":"S04","pcErrorMs":700,"rttMs":200,"forwardShare":0.5,"forwardMs":99,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":6,"arrivalMs":33.5,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:42543 beendet
+
+Lauf 21 c/S01: Fake-LPIS 127.0.0.1:44999 (PID 3771), PC -400 ms, RTT 20 ms
+
+  → {"series":"c","run":21,"scenario":"S01","pcErrorMs":-400,"rttMs":20,"forwardShare":0.5,"forwardMs":10,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":44.7,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:44999 beendet
+
+Lauf 22 c/S02: Fake-LPIS 127.0.0.1:44419 (PID 3771), PC -2000 ms, RTT 50 ms
+
+  → {"series":"c","run":22,"scenario":"S02","pcErrorMs":-2000,"rttMs":50,"forwardShare":0.5,"forwardMs":26,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":38.3,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:44419 beendet
+
+Lauf 23 c/S03: Fake-LPIS 127.0.0.1:40451 (PID 3771), PC -400 ms, RTT 100 ms
+
+  → {"series":"c","run":23,"scenario":"S03","pcErrorMs":-400,"rttMs":100,"forwardShare":0.5,"forwardMs":49,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":6.3,"arrivalMs":38,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:40451 beendet
+
+Lauf 24 c/S04: Fake-LPIS 127.0.0.1:44967 (PID 3771), PC -400 ms, RTT 150 ms
+
+  → {"series":"c","run":24,"scenario":"S04","pcErrorMs":-400,"rttMs":150,"forwardShare":0.5,"forwardMs":75.5,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":6.3,"arrivalMs":39.3,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:44967 beendet
+
+Lauf 25 c/S01: Fake-LPIS 127.0.0.1:41671 (PID 3771), PC 0 ms, RTT 200 ms
+
+  → {"series":"c","run":25,"scenario":"S01","pcErrorMs":0,"rttMs":200,"forwardShare":0.5,"forwardMs":100,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":60.2,"inWindow":false,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":2}
+
+  Fake-LPIS 127.0.0.1:41671 beendet
+
+Lauf 26 c/S02: Fake-LPIS 127.0.0.1:44849 (PID 3771), PC 2000 ms, RTT 20 ms
+
+  → {"series":"c","run":26,"scenario":"S02","pcErrorMs":2000,"rttMs":20,"forwardShare":0.5,"forwardMs":9,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":50.4,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:44849 beendet
+
+Lauf 27 c/S03: Fake-LPIS 127.0.0.1:45435 (PID 3771), PC 0 ms, RTT 50 ms
+
+  → {"series":"c","run":27,"scenario":"S03","pcErrorMs":0,"rttMs":50,"forwardShare":0.5,"forwardMs":23.5,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":6.2,"arrivalMs":43.9,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:45435 beendet
+
+Lauf 28 c/S04: Fake-LPIS 127.0.0.1:39577 (PID 3771), PC 0 ms, RTT 100 ms
+
+  → {"series":"c","run":28,"scenario":"S04","pcErrorMs":0,"rttMs":100,"forwardShare":0.5,"forwardMs":51.5,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":6.9,"arrivalMs":35.9,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:39577 beendet
+
+Lauf 29 c/S01: Fake-LPIS 127.0.0.1:36113 (PID 3771), PC 1999 ms, RTT 150 ms
+
+  → {"series":"c","run":29,"scenario":"S01","pcErrorMs":1999,"rttMs":150,"forwardShare":0.5,"forwardMs":74.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":44.1,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:36113 beendet
+
+Lauf 30 c/S02: Fake-LPIS 127.0.0.1:46859 (PID 3771), PC -2000 ms, RTT 200 ms
+
+  → {"series":"c","run":30,"scenario":"S02","pcErrorMs":-2000,"rttMs":200,"forwardShare":0.5,"forwardMs":99.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":45.5,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:46859 beendet
+
+Lauf 31 c/S03: Fake-LPIS 127.0.0.1:35879 (PID 3771), PC 1999 ms, RTT 20 ms
+
+  → {"series":"c","run":31,"scenario":"S03","pcErrorMs":1999,"rttMs":20,"forwardShare":0.5,"forwardMs":11.5,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":6.6,"arrivalMs":44.9,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:35879 beendet
+
+Lauf 32 c/S04: Fake-LPIS 127.0.0.1:41077 (PID 3771), PC 1999 ms, RTT 50 ms
+
+  → {"series":"c","run":32,"scenario":"S04","pcErrorMs":1999,"rttMs":50,"forwardShare":0.5,"forwardMs":24,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":6.4,"arrivalMs":31.7,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:41077 beendet
+
+Lauf 33 c/S01: Fake-LPIS 127.0.0.1:41847 (PID 3771), PC -1999 ms, RTT 100 ms
+
+  → {"series":"c","run":33,"scenario":"S01","pcErrorMs":-1999,"rttMs":100,"forwardShare":0.5,"forwardMs":49.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":39.4,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:41847 beendet
+
+Lauf 34 c/S02: Fake-LPIS 127.0.0.1:38669 (PID 3771), PC 2000 ms, RTT 150 ms
+
+  → {"series":"c","run":34,"scenario":"S02","pcErrorMs":2000,"rttMs":150,"forwardShare":0.5,"forwardMs":75.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":50.9,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:38669 beendet
+
+Lauf 35 c/S03: Fake-LPIS 127.0.0.1:41787 (PID 3771), PC -1999 ms, RTT 200 ms
+
+  → {"series":"c","run":35,"scenario":"S03","pcErrorMs":-1999,"rttMs":200,"forwardShare":0.5,"forwardMs":101,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":6.7,"arrivalMs":35.2,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:41787 beendet
+
+Lauf 36 c/S04: Fake-LPIS 127.0.0.1:39355 (PID 3771), PC -1999 ms, RTT 20 ms
+
+  → {"series":"c","run":36,"scenario":"S04","pcErrorMs":-1999,"rttMs":20,"forwardShare":0.5,"forwardMs":9,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":6.7,"arrivalMs":42.6,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:39355 beendet
+
+Lauf 37 c/S01: Fake-LPIS 127.0.0.1:33537 (PID 3771), PC 250 ms, RTT 50 ms
+
+  → {"series":"c","run":37,"scenario":"S01","pcErrorMs":250,"rttMs":50,"forwardShare":0.5,"forwardMs":25.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":54.3,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:33537 beendet
+
+Lauf 38 c/S02: Fake-LPIS 127.0.0.1:46847 (PID 3771), PC -2000 ms, RTT 100 ms
+
+  → {"series":"c","run":38,"scenario":"S02","pcErrorMs":-2000,"rttMs":100,"forwardShare":0.5,"forwardMs":50,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":41.1,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:46847 beendet
+
+Lauf 39 c/S03: Fake-LPIS 127.0.0.1:34793 (PID 3771), PC 250 ms, RTT 150 ms
+
+  → {"series":"c","run":39,"scenario":"S03","pcErrorMs":250,"rttMs":150,"forwardShare":0.5,"forwardMs":76.5,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":5.9,"arrivalMs":37.8,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:34793 beendet
+
+Lauf 40 c/S04: Fake-LPIS 127.0.0.1:36627 (PID 3771), PC 250 ms, RTT 200 ms
+
+  → {"series":"c","run":40,"scenario":"S04","pcErrorMs":250,"rttMs":200,"forwardShare":0.5,"forwardMs":100.5,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":5.2,"arrivalMs":37.9,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:36627 beendet
+
+Treffer 0–60 ms: 39/40
+
+[3/53] tests/e2e/exploration-dom.spec.ts:84:3 › Fixture studienplan: kein Submit, kein Klick, kein Netz, keine Navigation
+[4/53] tests/e2e/exploration-dom.spec.ts:84:3 › Fixture lv-offen: kein Submit, kein Klick, kein Netz, keine Navigation
+[5/53] tests/e2e/exploration-dom.spec.ts:84:3 › Fixture lv-gebucht: kein Submit, kein Klick, kein Netz, keine Navigation
+[6/53] tests/e2e/exploration-dom.spec.ts:84:3 › Fixture lv-gesperrt: kein Submit, kein Klick, kein Netz, keine Navigation
+[7/53] tests/e2e/exploration-dom.spec.ts:102:1 › Studienplan: Erkennung und Ansichtslinks im echten DOM
+[8/53] tests/e2e/exploration-dom.spec.ts:119:1 › Offene LV: Formularstruktur bleibt, Seed und Freitext verschwinden
+[9/53] tests/e2e/exploration-dom.spec.ts:133:1 › Gesperrte und gebuchte LVs erhalten Buttonzustand und Formularmerkmale
+[10/53] tests/e2e/exploration-dom.spec.ts:145:1 › Synthetische Prüfung erhält GP-Pfadmuster und Anordnung der Zellen ohne Notenwerte
+[11/53] tests/e2e/exploration-dom.spec.ts:158:1 › Gegenprobe: die Instrumentierung erkennt Klick, Submit und Netzanfragen
+[12/53] tests/e2e/exploration-dom.spec.ts:175:1 › Aktionszellen erfassen nur Token in passivem Text und passiven spans
+[13/53] tests/e2e/fake-lb26.spec.ts:68:1 › a) S24: bis-Frist, aktiver Submit in LVA_9001 → genau 1 POST, REGISTERED
+tests/e2e/fake-lb26.spec.ts:68:1 › a) S24: bis-Frist, aktiver Submit in LVA_9001 → genau 1 POST, REGISTERED
+{"phases":["READY","PREFLIGHT","FIRING","REGISTERED"],"posts":1,"gentleness":[{"sessionId":"74e2813c011349afb90b1caa9cb47a64","jobId":"job-1","pageLoadsFirst10s":0,"navigationsFirst10s":0,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":0,"jobNavigationsFirst10s":0,"jobMinKeepaliveGapMs":null,"passed":true}]}
+
+[14/53] tests/e2e/fake-lb26.spec.ts:77:1 › b) S31: nur Aktionslink → früh erkannt, laut abgelehnt (Alarm), 0 POST, 0 GET auf LV=9001
+tests/e2e/fake-lb26.spec.ts:77:1 › b) S31: nur Aktionslink → früh erkannt, laut abgelehnt (Alarm), 0 POST, 0 GET auf LV=9001
+{"phases":[],"phase":"DRAFT","notices":["alarm:job.guard-failed"]}
+
+[15/53] tests/e2e/fake-lb26.spec.ts:109:1 › c) D-061 (e): S12 mit meta refresh 2 s → Selbst-Navigationen in der Timeline, 0 Gate-Loads während BUSY
+tests/e2e/fake-lb26.spec.ts:109:1 › c) D-061 (e): S12 mit meta refresh 2 s → Selbst-Navigationen in der Timeline, 0 Gate-Loads während BUSY
+{"phase":"REGISTERED","busyEnded":"GROUPS","ownNavigations":3,"selfTotal":1,"busyGets":[8637],"requests":4}
+
+  1) tests/e2e/fake-lb26.spec.ts:109:1 › c) D-061 (e): S12 mit meta refresh 2 s → Selbst-Navigationen in der Timeline, 0 Gate-Loads während BUSY 
+
+    Error: expect(received).toBeGreaterThanOrEqual(expected)
+
+    Expected: >= 2
+    Received:    1
+
+      110 |   const { gate, firstSelf, busyEnded, busyGets } = await runBusyRefresh();
+      111 |   // Die Warteseite wurde getroffen, und der meta refresh lud sie während BUSY mindestens einmal selbst neu.
+    > 112 |   expect(busyGets.length).toBeGreaterThanOrEqual(2);
+          |                           ^
+      113 |   // Timeline: Selbst-Navigationen werden aufgezeichnet und gezählt.
+      114 |   expect(firstSelf).toBeGreaterThanOrEqual(0);
+      115 |   // Während BUSY (erste Selbst-Navigation bis busy-ended) stößt das Gate kein eigenes Laden an.
+        at /tmp/claude-1000/lb40dn3/n3/tests/e2e/fake-lb26.spec.ts:112:27
+
+    Error Context: test-results/fake-lb26-c-D-061-e-S12-mi-aeb28-e-0-Gate-Loads-während-BUSY/error-context.md
+
+
+[16/53] tests/e2e/fake-lb26.spec.ts:123:1 › c2) D-061 (e): nach BUSY erscheint die Kurstabelle, REGISTERED, Server sah nur Gate- und Selbst-Navigationen
+tests/e2e/fake-lb26.spec.ts:123:1 › c2) D-061 (e): nach BUSY erscheint die Kurstabelle, REGISTERED, Server sah nur Gate- und Selbst-Navigationen
+{"phase":"REGISTERED","busyEnded":"GROUPS","ownNavigations":3,"selfTotal":3,"busyGets":[4556,6590,8612],"requests":6}
+
+[17/53] tests/e2e/fire-loop-gentleness.spec.ts:36:1 › B3: volle Gruppen ohne Warteliste → Server zählt ≤ 15 Seitenaufrufe in 10 s, nie parallel
+tests/e2e/fire-loop-gentleness.spec.ts:36:1 › B3: volle Gruppen ohne Warteliste → Server zählt ≤ 15 Seitenaufrufe in 10 s, nie parallel
+{"result":{"kind":"NEVER_OPENED"},"loads":25,"firstTen":15,"gentleness":[{"sessionId":"ccb056db5d9240c187813443cb67fea0","jobId":"job-g","pageLoadsFirst10s":15,"navigationsFirst10s":15,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":15,"jobNavigationsFirst10s":15,"jobMinKeepaliveGapMs":null,"passed":true}]}
+
+[18/53] tests/e2e/fire-loop-gentleness.spec.ts:51:1 › B4/S12: Warteseite 20 s → genau ein Kurs-GET bis Sekunde 20, danach angemeldet
+tests/e2e/fire-loop-gentleness.spec.ts:51:1 › B4/S12: Warteseite 20 s → genau ein Kurs-GET bis Sekunde 20, danach angemeldet
+{"result":{"kind":"REGISTERED","lv":"9001","classification":{"kind":"REGISTERED","alert":"Testanmeldung erfolgreich."}},"loads":1,"clicks":1,"beforeTwenty":1,"gentleness":[{"sessionId":"c6722bf07ead44de9b3ca073af24956b","jobId":"job-g","pageLoadsFirst10s":1,"navigationsFirst10s":1,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":1,"jobNavigationsFirst10s":1,"jobMinKeepaliveGapMs":null,"passed":true}]}
+
+[19/53] tests/e2e/fire-loop-gentleness.spec.ts:62:1 › D-043: Dauer-Navigation (jeder Klick trifft ein neues Dokument) → Server zählt ≤ 15 in 10 s, 0 POST, nie parallel
+tests/e2e/fire-loop-gentleness.spec.ts:62:1 › D-043: Dauer-Navigation (jeder Klick trifft ein neues Dokument) → Server zählt ≤ 15 in 10 s, 0 POST, nie parallel
+{"result":{"kind":"GAVE_UP"},"loads":69,"clicks":0,"navigations":69,"firstTen":15,"courseGets":69,"lastMs":119135.03295898438,"gentleness":[{"sessionId":"9eba3ac9c33f4fabac54b0946b9a6810","jobId":"job-s","pageLoadsFirst10s":15,"navigationsFirst10s":15,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":15,"jobNavigationsFirst10s":15,"jobMinKeepaliveGapMs":null,"passed":true}]}
+
+[20/53] tests/e2e/job-runner.spec.ts:65:1 › S14: Session läuft in HOLDING ab → stiller Re-Login, neue Kurs-URL, REGISTERED; Server-Zähler bestanden
+tests/e2e/job-runner.spec.ts:65:1 › S14: Session läuft in HOLDING ab → stiller Re-Login, neue Kurs-URL, REGISTERED; Server-Zähler bestanden
+{"phases":["READY","ARMED","PREFLIGHT","NEEDS_ATTENTION","PREFLIGHT","HOLDING","NEEDS_ATTENTION","PREFLIGHT","HOLDING","FINAL_SYNC","FIRING","REGISTERED"],"firstTen":1,"posts":[1095],"sessions":3,"gentleness":[{"sessionId":"09b2f8f3c12b456e97a54cbde4dfea01","jobId":"job-1","pageLoadsFirst10s":0,"navigationsFirst10s":0,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":1,"jobNavigationsFirst10s":2,"jobMinKeepaliveGapMs":null,"passed":true},{"sessionId":"05e87fe7547c46888819bc2b4f8cffa7","jobId":"job-1","pageLoadsFirst10s":0,"navigationsFirst10s":0,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":1,"jobNavigationsFirst10s":2,"jobMinKeepaliveGapMs":null,"passed":true},{"sessionId":"91ad1c3d04bc4858be9362f07da239c3","jobId":"job-1","pageLoadsFirst10s":0,"navigationsFirst10s":0,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":1,"jobNavigationsFirst10s":2,"jobMinKeepaliveGapMs":null,"passed":true},{"sessionId":"cc26351aaf5c491c9de7e51d068c85e3","jobId":"job-1","pageLoadsFirst10s":0,"navigationsFirst10s":0,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":1,"jobNavigationsFirst10s":2,"jobMinKeepaliveGapMs":null,"passed":true},{"sessionId":"615f12c43fe446d380603095eff9e212","jobId":"job-1","pageLoadsFirst10s":1,"navigationsFirst10s":2,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":1,"jobNavigationsFirst10s":2,"jobMinKeepaliveGapMs":null,"passed":true}]}
+
+[21/53] tests/e2e/job-runner.spec.ts:80:1 › S23: offen ohne ab-Zeitstempel → Jetzt anmelden sofort → REGISTERED; Server-Zähler bestanden
+tests/e2e/job-runner.spec.ts:80:1 › S23: offen ohne ab-Zeitstempel → Jetzt anmelden sofort → REGISTERED; Server-Zähler bestanden
+{"phases":["READY","PREFLIGHT","FIRING","REGISTERED"],"posts":1,"gentleness":[{"sessionId":"a731aa83814f4bb68bdc035088a04c1d","jobId":"job-1","pageLoadsFirst10s":0,"navigationsFirst10s":0,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":0,"jobNavigationsFirst10s":0,"jobMinKeepaliveGapMs":null,"passed":true}]}
+
+[22/53] tests/e2e/lb27-gegenprobe.spec.ts:120:3 › 1 B10 dritter POST mit Tab-Absturz → genau 3 POST, UNCLEAR, Alarm, danach kein DLVO
+tests/e2e/lb27-gegenprobe.spec.ts:120:3 › 1 B10 dritter POST mit Tab-Absturz → genau 3 POST, UNCLEAR, Alarm, danach kein DLVO
+{"phases":["READY","PREFLIGHT","FIRING","UNCLEAR"],"state":"UNCLEAR","attention":null,"codes":["clock-warnings","job.click-outcome-unknown","job.outcome.UNCLEAR","job-finished"],"server":["GET","GET","POST(simulated-rejection)","GET","POST(simulated-rejection)","GET","POST(simulated-rejection)"],"browser":["GET@null","GET@FIRING","POST@FIRING","GET@FIRING","POST@FIRING","GET@FIRING","POST@FIRING"],"events":["fire.click {\"lv\":\"9001\",\"action\":\"register\",\"ok\":true}","fire.click {\"lv\":\"9001\",\"action\":\"register\",\"ok\":true}","gate.click-outcome-unknown {\"code\":\"io\",\"details\":\"page.waitForNavigation: net::ERR_ABORTED; maybe frame was detached?\\n=========================== logs ===========================\\nwaiting for navigation until \\\"domcontentloaded\\\"\\n============================================================\"}","fire.click {\"lv\":\"9001\",\"action\":\"register\",\"ok\":false}","job.click-refused {\"lv\":\"9001\",\"reason\":\"click-outcome-unknown\"}"]}
+
+[23/53] tests/e2e/lb27-gegenprobe.spec.ts:120:3 › 1 B10 dritter POST mit hängender Antwort → genau 3 POST, UNCLEAR, Alarm, danach kein DLVO
+tests/e2e/lb27-gegenprobe.spec.ts:120:3 › 1 B10 dritter POST mit hängender Antwort → genau 3 POST, UNCLEAR, Alarm, danach kein DLVO
+{"phases":["READY","PREFLIGHT","FIRING","UNCLEAR"],"state":"UNCLEAR","attention":null,"codes":["clock-warnings","job.click-outcome-unknown","job.outcome.UNCLEAR","job-finished"],"server":["GET","GET","POST(simulated-rejection)","GET","POST(simulated-rejection)","GET","POST(simulated-rejection)"],"browser":["GET@null","GET@FIRING","POST@FIRING","GET@FIRING","POST@FIRING","GET@FIRING","POST@FIRING"],"events":["fire.click {\"lv\":\"9001\",\"action\":\"register\",\"ok\":true}","fire.click {\"lv\":\"9001\",\"action\":\"register\",\"ok\":true}","gate.click-outcome-unknown {\"code\":\"timeout\",\"details\":\"page.waitForNavigation: Timeout 60000ms exceeded.\\n=========================== logs ===========================\\nwaiting for navigation until \\\"domcontentloaded\\\"\\n============================================================\"}","fire.click {\"lv\":\"9001\",\"action\":\"register\",\"ok\":false}","job.click-refused {\"lv\":\"9001\",\"reason\":\"click-outcome-unknown\"}"]}
+
+[24/53] tests/e2e/lb27-gegenprobe.spec.ts:143:3 › 2 B10 Warteseite + Absturz → 1 POST, 0 eigene GETs danach, UNCLEAR
+tests/e2e/lb27-gegenprobe.spec.ts:143:3 › 2 B10 Warteseite + Absturz → 1 POST, 0 eigene GETs danach, UNCLEAR
+{"phases":["READY","PREFLIGHT","FIRING","UNCLEAR"],"state":"UNCLEAR","attention":null,"codes":["clock-warnings","job.click-outcome-unknown","job.outcome.UNCLEAR","job-finished"],"server":["GET","GET","POST"],"browser":["GET@null","GET@FIRING","POST@FIRING"],"events":["gate.click-outcome-unknown {\"code\":\"crashed\",\"details\":\"after-busy\"}","fire.click {\"lv\":\"9001\",\"action\":\"register\",\"ok\":false}","job.click-refused {\"lv\":\"9001\",\"reason\":\"click-outcome-unknown\"}"]}
+
+[25/53] tests/e2e/lb27-gegenprobe.spec.ts:143:3 › 2 B10 Warteseite + Absturz mit recreatePage → 1 POST, 0 eigene GETs danach, UNCLEAR
+tests/e2e/lb27-gegenprobe.spec.ts:143:3 › 2 B10 Warteseite + Absturz mit recreatePage → 1 POST, 0 eigene GETs danach, UNCLEAR
+{"phases":["READY","PREFLIGHT","FIRING","UNCLEAR"],"state":"UNCLEAR","attention":null,"codes":["clock-warnings","job.click-outcome-unknown","job.outcome.UNCLEAR","job-finished"],"server":["GET","GET","POST"],"browser":["GET@null","GET@FIRING","POST@FIRING"],"events":["gate.click-outcome-unknown {\"code\":\"crashed\",\"details\":\"after-busy\"}","fire.click {\"lv\":\"9001\",\"action\":\"register\",\"ok\":false}","job.click-refused {\"lv\":\"9001\",\"reason\":\"click-outcome-unknown\"}"]}
+
+[26/53] tests/e2e/lb27-gegenprobe.spec.ts:168:1 › 3 B11 Logout in FIRING, Seite nach Re-Login ohne Wunsch-LV → NEEDS_ATTENTION lv-missing, 0 POST
+tests/e2e/lb27-gegenprobe.spec.ts:168:1 › 3 B11 Logout in FIRING, Seite nach Re-Login ohne Wunsch-LV → NEEDS_ATTENTION lv-missing, 0 POST
+{"phases":["READY","ARMED","PREFLIGHT","HOLDING","FINAL_SYNC","FIRING","NEEDS_ATTENTION","RECOVERING","NEEDS_ATTENTION"],"state":"NEEDS_ATTENTION","attention":{"reason":"lv-missing","from":"FIRING","details":null},"codes":["clock-warnings","clock-warnings","job.attention.login","session.expired","job.attention.lv-missing"],"server":["GET","GET","GET"],"browser":["GET@null","GET@PREFLIGHT","GET@FIRING","GET@RECOVERING"],"events":["job.prep-suppressed {\"phase\":\"FINAL_SYNC\"}","job.recovery-check {\"kind\":\"none\",\"attempt\":0}"]}
+
+[27/53] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 HOLDING: opening-changed → NEEDS_ATTENTION opening-changed, danach kein GET
+tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 HOLDING: opening-changed → NEEDS_ATTENTION opening-changed, danach kein GET
+{"disturb":"opening-changed","phase":"HOLDING","changed":true}
+
+{"phases":["READY","ARMED","PREFLIGHT","HOLDING","NEEDS_ATTENTION"],"state":"NEEDS_ATTENTION","attention":{"reason":"opening-changed","from":"HOLDING","details":null},"codes":["clock-warnings","job.attention.opening-changed"],"server":["GET","GET","GET"],"browser":["GET@null","GET@PREFLIGHT","GET@HOLDING"],"events":[]}
+
+[28/53] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 HOLDING: layout → NEEDS_ATTENTION layout, danach kein GET
+tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 HOLDING: layout → NEEDS_ATTENTION layout, danach kein GET
+{"disturb":"layout","phase":"HOLDING","changed":true}
+
+{"phases":["READY","ARMED","PREFLIGHT","HOLDING","NEEDS_ATTENTION"],"state":"NEEDS_ATTENTION","attention":{"reason":"layout","from":"HOLDING","details":"NO_TABLE"},"codes":["clock-warnings","job.attention.layout"],"server":["GET","GET","GET"],"browser":["GET@null","GET@PREFLIGHT","GET@HOLDING"],"events":[]}
+
+[29/53] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 HOLDING: network → laut, kein Stopp (D-113)
+tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 HOLDING: network → laut, kein Stopp (D-113)
+{"phases":["READY","ARMED","PREFLIGHT","HOLDING","FINAL_SYNC","NEEDS_ATTENTION"],"state":"NEEDS_ATTENTION","attention":{"reason":"exception","from":"FINAL_SYNC","details":"fetch failed"},"codes":["clock-warnings","job.attention.network","job.attention.network","job.attention.network","job.attention.exception"],"server":["GET","GET"],"browser":["GET@null","GET@PREFLIGHT","GET@HOLDING","GET@HOLDING","GET@HOLDING"],"events":["job.network-error {\"at\":\"keepalive\",\"code\":\"io\",\"details\":\"Page.navigate: net::ERR_CONNECTION_REFUSED\",\"count\":1}","job.network-error {\"at\":\"keepalive\",\"code\":\"io\",\"details\":\"Page.navigate: net::ERR_CONNECTION_REFUSED\",\"count\":2}","job.network-error {\"at\":\"keepalive\",\"code\":\"io\",\"details\":\"Page.navigate: net::ERR_CONNECTION_REFUSED\",\"count\":3}","job.exception {\"details\":\"fetch failed\"}"]}
+
+[30/53] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 FINAL_SYNC: opening-changed → NEEDS_ATTENTION opening-changed, danach kein GET
+tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 FINAL_SYNC: opening-changed → NEEDS_ATTENTION opening-changed, danach kein GET
+{"disturb":"opening-changed","phase":"FINAL_SYNC","changed":true}
+
+{"phases":["READY","ARMED","PREFLIGHT","HOLDING","FINAL_SYNC","NEEDS_ATTENTION"],"state":"NEEDS_ATTENTION","attention":{"reason":"opening-changed","from":"FINAL_SYNC","details":null},"codes":["clock-warnings","clock-warnings","job.attention.opening-changed"],"server":["GET","GET","GET","GET"],"browser":["GET@null","GET@PREFLIGHT","GET@HOLDING","GET@FINAL_SYNC"],"events":[]}
+
+[31/53] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 FINAL_SYNC: layout → NEEDS_ATTENTION layout, danach kein GET
+tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 FINAL_SYNC: layout → NEEDS_ATTENTION layout, danach kein GET
+{"disturb":"layout","phase":"FINAL_SYNC","changed":true}
+
+{"phases":["READY","ARMED","PREFLIGHT","HOLDING","FINAL_SYNC","NEEDS_ATTENTION"],"state":"NEEDS_ATTENTION","attention":{"reason":"layout","from":"FINAL_SYNC","details":"NO_TABLE"},"codes":["clock-warnings","clock-warnings","job.attention.layout"],"server":["GET","GET","GET","GET"],"browser":["GET@null","GET@PREFLIGHT","GET@HOLDING","GET@FINAL_SYNC"],"events":[]}
+
+[32/53] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 FINAL_SYNC: network → laut, kein Stopp (D-113)
+tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 FINAL_SYNC: network → laut, kein Stopp (D-113)
+{"phases":["READY","ARMED","PREFLIGHT","HOLDING","FINAL_SYNC","FIRING","GAVE_UP"],"state":"GAVE_UP","attention":null,"codes":["clock-warnings","clock-warnings","job.attention.network","job.outcome.GAVE_UP","job-finished"],"server":["GET","GET","GET"],"browser":["GET@null","GET@PREFLIGHT","GET@HOLDING","GET@FINAL_SYNC","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING","GET@FIRING"],"events":["job.network-error {\"at\":\"final-sync\",\"code\":\"io\",\"details\":\"Page.navigate: net::ERR_CONNECTION_REFUSED\",\"count\":1}"]}
+
+[33/53] tests/e2e/lb27-gegenprobe.spec.ts:257:1 › 4 B12 gemeinsame Bremse über eine Sekundengrenze und doppelte Schleife → ≤ 30 Navigationen, Sperre trifft beide Aufträge
+tests/e2e/lb27-gegenprobe.spec.ts:257:1 › 4 B12 gemeinsame Bremse über eine Sekundengrenze und doppelte Schleife → ≤ 30 Navigationen, Sperre trifft beide Aufträge
+{"results":[{"job":"job-1","tab":"tab-1","loads":10,"last":"session-brake"},{"job":"job-1","tab":"tab-1b","loads":10,"last":"session-brake"},{"job":"job-2","tab":"tab-2","loads":10,"last":"session-brake"}],"count":30,"limit":30,"tripped":true,"serverGets":30,"start":1796459342.499}
+
+[34/53] tests/e2e/lb28-gegenprobe.spec.ts:63:5 › 1 input LVA_/anmelden im Modus fake
+[35/53] tests/e2e/lb28-gegenprobe.spec.ts:63:5 › 1 input LVA_/anmelden im Modus live
+[36/53] tests/e2e/lb28-gegenprobe.spec.ts:63:5 › 1 button LVA_/anmelden im Modus fake
+[37/53] tests/e2e/lb28-gegenprobe.spec.ts:63:5 › 1 button LVA_/anmelden im Modus live
+[38/53] tests/e2e/lb28-gegenprobe.spec.ts:83:1 › 2 Knotentausch per cloneNode → button-changed, 0 POST; nächster Load über das Gate, dann genau 1 POST
+[39/53] tests/e2e/lb28-gegenprobe.spec.ts:111:1 › 2b Dauertausch → 0 POST, Server ≤ 15 Kurs-GETs in 10 s, nie parallel, GAVE_UP
+tests/e2e/lb28-gegenprobe.spec.ts:111:1 › 2b Dauertausch → 0 POST, Server ≤ 15 Kurs-GETs in 10 s, nie parallel, GAVE_UP
+{"result":{"kind":"GAVE_UP"},"loads":69,"clicks":0,"firstTen":15,"skipped":69,"reasons":["button-changed","budget"],"gates":{"loads":69,"submits":0,"selfNavigations":0,"inWindow":15},"gentleness":[{"sessionId":"a11278869ed44d5b9859a432fe2dda26","jobId":"job-t","pageLoadsFirst10s":15,"navigationsFirst10s":15,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":15,"jobNavigationsFirst10s":15,"jobMinKeepaliveGapMs":null,"passed":true}]}
+
+[40/53] tests/e2e/lb28-gegenprobe.spec.ts:218:3 › 3 PR-04 im echten DOM: zweites Formular mit neutralem Submit (Erstseite, Klickantwort, nach BUSY) → nie geklickt
+[41/53] tests/e2e/lb28-gegenprobe.spec.ts:218:3 › 3 PR-04 im echten DOM: äußeres WLDEL_-Formular um die Tabelle (Erstseite, Klickantwort, nach BUSY) → nie geklickt
+[42/53] tests/e2e/lb28-gegenprobe.spec.ts:218:3 › 3 PR-04 im echten DOM: Submit über form= einem WLDEL_-Formular zugeordnet (Erstseite, Klickantwort, nach BUSY) → nie geklickt
+[43/53] tests/e2e/lb28-gegenprobe.spec.ts:218:3 › 3 PR-04 im echten DOM: doppelte LV, eine Zeile scheinbar angemeldet (Erstseite, Klickantwort, nach BUSY) → nie geklickt
+[44/53] tests/e2e/lb28-gegenprobe.spec.ts:218:3 › 3 PR-04 im echten DOM: Label anmelden ohne bekannten Code (XYZ_) (Erstseite, Klickantwort, nach BUSY) → nie geklickt
+[45/53] tests/e2e/lb28-gegenprobe.spec.ts:258:1 › 3b Matrix im echten DOM: 1.386 Verbots-, 8 Mehrdeutigkeits- und 51 gemeinsame Klickfälle
+tests/e2e/lb28-gegenprobe.spec.ts:258:1 › 3b Matrix im echten DOM: 1.386 Verbots-, 8 Mehrdeutigkeits- und 51 gemeinsame Klickfälle
+{"documents":1445,"failures":0}
+
+[46/53] tests/e2e/lb28-gegenprobe.spec.ts:371:3 › 4a Tab-Absturz im Submit → UNCLEAR, Alarm, genau 1 POST, danach keine Anfrage
+tests/e2e/lb28-gegenprobe.spec.ts:371:3 › 4a Tab-Absturz im Submit → UNCLEAR, Alarm, genau 1 POST, danach keine Anfrage
+{"phases":["READY","PREFLIGHT","FIRING","UNCLEAR"],"codes":["clock-warnings","job.click-outcome-unknown","job.outcome.UNCLEAR","job-finished"],"requests":["GET","GET","POST"],"events":["click ok=false"]}
+
+[47/53] tests/e2e/lb28-gegenprobe.spec.ts:371:3 › 4b Tab-Absturz im Submit mit recreatePage → UNCLEAR, Alarm, genau 1 POST, danach keine Anfrage
+tests/e2e/lb28-gegenprobe.spec.ts:371:3 › 4b Tab-Absturz im Submit mit recreatePage → UNCLEAR, Alarm, genau 1 POST, danach keine Anfrage
+{"phases":["READY","PREFLIGHT","FIRING","UNCLEAR"],"codes":["clock-warnings","job.click-outcome-unknown","job.outcome.UNCLEAR","job-finished"],"requests":["GET","GET","POST"],"events":["click ok=false"]}
+
+[48/53] tests/e2e/lb38-diag.spec.ts:28:1 › LB-38 S18-Diagnose
+[49/53] tests/e2e/netzriegel.spec.ts:29:1 › Navigation, fetch und WebSocket zu einer fremden Domain werden abgebrochen und gezählt; Loopback geht durch
+tests/e2e/netzriegel.spec.ts:29:1 › Navigation, fetch und WebSocket zu einer fremden Domain werden abgebrochen und gezählt; Loopback geht durch
+Riegel-Probe: lokaler Server 127.0.0.1:44027, PID 4825
+
+Riegel-Probe: lokaler Server 127.0.0.1:44027 beendet
+
+[50/53] tests/e2e/netzriegel.spec.ts:72:1 › Statik: jede Browser-Spec nutzt den Riegel (kein chromium/firefox/webkit direkt aus @playwright/test)
+[51/53] tests/e2e/request-gate-busy.spec.ts:13:1 › Warteseite mit meta refresh: 1 eigenes Laden, Selbst-Navigationen gezählt, Server sieht nur diese
+tests/e2e/request-gate-busy.spec.ts:13:1 › Warteseite mit meta refresh: 1 eigenes Laden, Selbst-Navigationen gezählt, Server sieht nur diese
+{"stats":{"loads":1,"submits":0,"selfNavigations":4,"inWindow":1},"gets":5,"kind":"GROUPS"}
+
+[52/53] tests/e2e/scheduler.spec.ts:41:1 › S18: 5 Tabs derselben Öffnung → Dispatch-Staffel am Auslösepunkt ≤ 10 ms, kein Makrotask zwischen Freigabe und Dispatch, alle REGISTERED
+tests/e2e/scheduler.spec.ts:41:1 › S18: 5 Tabs derselben Öffnung → Dispatch-Staffel am Auslösepunkt ≤ 10 ms, kein Makrotask zwischen Freigabe und Dispatch, alle REGISTERED
+{"phases":["REGISTERED","REGISTERED","REGISTERED","REGISTERED","REGISTERED"],"spreadMs":5.82,"afterReleaseMs":[0.93,4.33,4.93,5.75,6.75],"macrotaskAfterReleaseMs":20.21,"syncMs":[3.38,0.59,0.81,1,0.57],"order":["job-1","job-2","job-3","job-4","job-5"],"lateJoins":0,"gatesReleased":1,"firstGetRelMs":[66.9,71.8,72.1,72.2,72.4]}
+
+[53/53] tests/e2e/snapshot-identity.spec.ts:11:1 › eigenständige Navigation zwischen Scan und Klick → stale-snapshot, kein POST; nach neuem Scan klickt es
+  Slow test file: tests/e2e/engine-probe.spec.ts (12.2m)
+  Slow test file: tests/e2e/lb27-gegenprobe.spec.ts (11.0m)
+  Consider running tests from slow files in parallel. See: https://playwright.dev/docs/test-parallel
+  1 failed
+    tests/e2e/fake-lb26.spec.ts:109:1 › c) D-061 (e): S12 mit meta refresh 2 s → Selbst-Navigationen in der Timeline, 0 Gate-Loads während BUSY 
+  1 skipped
+  51 passed (33.0m)
