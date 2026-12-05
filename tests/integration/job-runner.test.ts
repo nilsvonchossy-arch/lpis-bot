@@ -200,8 +200,8 @@ describe("LB-40c-A-N1 F4 (GP15): Keepalive-Markierung nach Neuauflösung der URL
         if (!renewed && h.events.at(-1) === "job.keepalive") {
           renewed = true;
           // Ein anderer Auftrag erneuert die Session: die alte Kurs-URL wird abgelehnt (session-changed).
-          h.session.reportExpired();
-          await h.session.ensure("job-x", OPEN, ANY_TIME);
+          // LB-34-AUDIT-N5 (D-260): Erholung nur mit Logout-Beleg der aktuellen Epoche (nicht über eine Neuauflösung).
+          await h.session.ensure("job-x", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: h.session.epoch, evidence: "logout-document" } });
         }
         return real.loadAndScan(url, admit, OPEN_LIMIT);
       },

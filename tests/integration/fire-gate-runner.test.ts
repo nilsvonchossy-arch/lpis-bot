@@ -151,8 +151,8 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
     const fireGate: FireGateHandle = {
       join: async (_opensAt, fireAt) => {
         oldBase = h.session.current.baseUrl;
-        h.session.reportExpired();
-        expect((await h.session.ensure("job-2", OPEN, ANY_TIME)).ok).toBe(true);
+        // LB-34-AUDIT-N5 (D-260): Erholung des anderen Auftrags mit Logout-Beleg der aktuellen Epoche.
+        expect((await h.session.ensure("job-2", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: h.session.epoch, evidence: "logout-document" } })).ok).toBe(true);
         await h.clock.sleepUntil(fireAt);
         return released(fireAt);
       },
@@ -264,8 +264,8 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
           loadAndScan: async (url, admit) => {
             if (oldBase === null && h.clock.time * 1000 >= h.fake.opensAtMs - 50) {
               oldBase = h.session.current.baseUrl;
-              h.session.reportExpired();
-              expect((await h.session.ensure("job-2", OPEN, ANY_TIME)).ok).toBe(true);
+              // LB-34-AUDIT-N5 (D-260): Erholung des anderen Auftrags mit Logout-Beleg der aktuellen Epoche.
+              expect((await h.session.ensure("job-2", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: h.session.epoch, evidence: "logout-document" } })).ok).toBe(true);
             }
             return real.loadAndScan(url, admit, OPEN_LIMIT);
           },
@@ -289,7 +289,8 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
     expect((await h.session.ensure("job-1", OPEN, ANY_TIME)).ok).toBe(true);
     const old = h.session.epoch;
     h.session.reportExpired(old);
-    expect((await h.session.ensure("job-1", OPEN, ANY_TIME)).ok).toBe(true);
+    // LB-34-AUDIT-N5 (D-260): Erholung mit Logout-Beleg der abgemeldeten Epoche.
+    expect((await h.session.ensure("job-1", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: old, evidence: "logout-document" } })).ok).toBe(true);
     h.session.reportExpired(old);
     expect(h.session.current.phase).toBe("LOGGED_IN");
     // LB-51: Die Epoche steigt beim Verlassen von LOGGED_IN und beim neuen LOGGED_IN.

@@ -250,9 +250,44 @@ describe("S7: eine Aufrufstelle des Login-Ports, kein Login-Start ohne Grund (st
     expect(await manager.ensure("job-c", far(1200), clock)).toEqual({ ok: true, value: base(1) });
     manager.reportExpired(manager.epoch);
     manager.enterProtection("job-a", clock.now());
-    expect(await manager.ensure("job-c", far(1200), clock)).toMatchObject({ ok: false, error: { details: "login-deferred" } });
+    // LB-34-AUDIT-N5: ohne Grund wird gar nicht erst eine Lease versucht (vorher `login-deferred` an der Sperre).
+    expect(await manager.ensure("job-c", far(1200), clock)).toMatchObject({ ok: false, error: { details: "no-session" } });
     await flush();
     expect(control.calls).toHaveLength(1);
+  });
+
+  test("LB-34-AUDIT-N5 (GP41 F2): Neuauflösung ohne Grund und ohne jede Sperre → kein Login; tritt einem laufenden Login bei; ausdrückliches planned startet", async () => {
+    const { manager, clock, control, events } = await loggedInManager();
+    const lost = manager.epoch;
+    manager.reportExpired(lost);
+    // Erholungslogin mit Beleg scheitert: LOGGED_OUT, keine Sperre irgendwo.
+    const failing = manager.ensure("job-a", far(1200), clock, evidence(lost));
+    await flush();
+    control.calls[1]!.finish({ ok: false, error: { code: "io" } });
+    await failing;
+    expect(manager.current.phase).toBe("LOGGED_OUT");
+    expect(await settled(manager.ensure("job-c", far(1200), clock))).toEqual({ ok: false, error: { code: "unavailable", details: "no-session" } });
+    await flush();
+    expect(control.calls).toHaveLength(2);
+    expect(events.filter((entry) => entry.event === "session.rebase-without-session").map((entry) => entry.data?.job)).toEqual(["job-c"]);
+    // Läuft ein belegter Login, tritt die Neuauflösung ihm bei (kein zweiter Port-Aufruf) und übernimmt sein Ergebnis.
+    const recovering = manager.ensure("job-a", far(1200), clock, evidence(lost));
+    await flush();
+    expect(control.calls).toHaveLength(3);
+    const rebasing = manager.ensure("job-c", far(1200), clock);
+    await flush();
+    expect(control.calls).toHaveLength(3);
+    control.calls[2]!.finish(ok(2, clock.now()));
+    expect(await recovering).toEqual({ ok: true, value: base(2) });
+    expect(await rebasing).toEqual({ ok: true, value: base(2) });
+    // Der ausdrückliche Erneuerungseinstieg (`planned`) ist der einzige planmäßige Start ohne Session.
+    manager.reportExpired(manager.epoch);
+    const planned = manager.renewScheduled({ jobId: "job-c", kind: "retry", deadline: far(1200), clock });
+    await flush();
+    expect(control.calls).toHaveLength(4);
+    expect(control.calls[3]!.signal).toBeDefined();
+    control.calls[3]!.finish(ok(3, clock.now()));
+    expect(await planned).toEqual({ ok: true, value: base(3) });
   });
 });
 

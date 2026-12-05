@@ -22,10 +22,15 @@ export interface LogoutEvidence {
   readonly epoch: number;
   readonly evidence: "logout-document" | "login-document";
 }
-/** Was ein Aufrufer von `ensure` als Grund vorlegt. Ohne Angabe (URL-Neuauflösung) gilt `planned`. */
+/**
+ * Was ein Aufrufer von `ensure` als Grund vorlegt. Ohne Angabe ist es eine URL-Neuauflösung (D-260, LB-34-AUDIT-N5):
+ * Sie übernimmt nur eine bestehende Session oder tritt einem laufenden Login bei und startet nie einen Login.
+ * `planned` legt nur der ausdrückliche Erneuerungseinstieg (`renewScheduled`) vor.
+ */
 export type LoginRequest =
   | { readonly reason: "initial" }
   | { readonly reason: "user-visible" }
+  | { readonly reason: "planned" }
   | { readonly reason: "logout-observed"; readonly evidence: LogoutEvidence };
 /** OR-SESSION §3.4: warum keine Session da ist (nur außerhalb von LOGGED_IN). */
 export type LoggedOutCause = "logout-observed" | "never-logged-in" | "user-logout";
@@ -298,7 +303,7 @@ export class SessionManager {
   }): Promise<Result<string> | "deferred" | "kept"> {
     const { jobId, kind, deadline, clock } = input;
     if (this.state.phase !== "LOGGED_IN") {
-      const result = await this.ensure(jobId, deadline, clock);
+      const result = await this.ensure(jobId, deadline, clock, { reason: "planned" });
       return !result.ok && result.error.details === "login-deferred" ? "deferred" : result;
     }
     const lease = this.takeLease(jobId, kind, deadlineAt(deadline.at, "session-renewal"), clock.now());
@@ -345,15 +350,16 @@ export class SessionManager {
   /**
    * §3.1/§3.4: Grund eines Login-Starts ohne bestehende Session. Ein vorgelegter Beleg zählt nur für die Epoche, deren
    * Abmeldung im Zustand steht. `initial` ergibt sich aus dem Zustand (noch nie angemeldet): Dann nutzt kein Auftrag eine
-   * Session, die ein Login entwerten könnte. Alles andere (auch ohne Angabe, z. B. URL-Neuauflösung) ist `planned`.
+   * Session, die ein Login entwerten könnte. Ein ausdrückliches `planned` und ein Beleg einer anderen Epoche sind
+   * `planned`. Ohne Angabe (URL-Neuauflösung, D-260) gibt es nach einer früheren Session keinen Grund: `null`, kein Start.
    */
-  private reasonFor(request: LoginRequest | undefined): LoginReason {
+  private reasonFor(request: LoginRequest | undefined): LoginReason | null {
     if (request?.reason === "user-visible") return "user-visible";
     if (this.outCause.cause === "never-logged-in") return "initial";
     if (request?.reason === "logout-observed" && this.outCause.cause === "logout-observed" && this.outCause.epoch === request.evidence.epoch) {
       return "logout-observed";
     }
-    return "planned";
+    return request === undefined ? null : "planned";
   }
 
   /**
@@ -391,6 +397,12 @@ export class SessionManager {
     // ohne gültigen Grund ist er planmäßig und braucht eine freie Lease (§3.2), sonst wird nichts gestartet.
     if (this.state.phase !== "LOGGING_IN" && this.state.phase !== "INTERACTIVE_REQUIRED") {
       const reason = this.reasonFor(request);
+      if (reason === null) {
+        // D-260 (GP41 F2): Die URL-Neuauflösung startet nie einen Login, auch ohne fremde Sperre. Der Auftrag erholt sich
+        // nur über einen belegten Grund (Logout-Seite) oder einen Login, den ein anderer Einstieg startet.
+        this.logger?.log("session.rebase-without-session", { job: jobId, phase: this.state.phase });
+        return Promise.resolve({ ok: false, error: { code: "unavailable", details: "no-session" } });
+      }
       if (reason === "planned") {
         const lease = this.takeLease(jobId, "login", notAfter, clock.now());
         if (lease === null) {

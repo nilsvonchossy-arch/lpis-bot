@@ -490,5 +490,24 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
     expect(env.clicks[0]!).toBeLessThan(T - 280);
     expect(new Set(epochs.filter((entry) => entry.at >= T - 300 && entry.at <= env.clicks[0]!).map((entry) => entry.epoch)).size).toBe(1);
   });
+
+  test("LB-34-AUDIT-N5 (GP41 F2, D-260): Neuauflösung nach fremdem Logout ohne Erholung, ohne fremde Sperre → kein Login-Start", async () => {
+    // Ein anderer Auftrag hat die Logout-Seite gesehen (Epoche abgemeldet), seine Erholung kam nicht zustande: LOGGED_OUT.
+    // A's nächster Keepalive trifft auf session-changed und löst die URL neu auf. Keine Sperre aktiv (A ist noch in
+    // HOLDING, kein anderer Auftrag angekündigt): Vor N5 startete die Neuauflösung hier als `planned` einen Login.
+    const env = setup({ start: T - 920, opensFor: () => T, login: (index, now) => loggedIn(now, index) });
+    void env.clock.sleepUntil(T - 500).then(() => env.session.reportExpired(env.session.epoch));
+    const report = await drive(env.clock, env.run(specA, T));
+    expect(env.logins).toHaveLength(1);
+    expect(env.events.filter((entry) => entry.event === "session.login-start")).toHaveLength(1);
+    const refused = env.eventTimes("session.rebase-without-session");
+    expect(refused.length).toBeGreaterThan(0);
+    expect(refused[0]!).toBeGreaterThan(T - 500);
+    expect(env.eventTimes("job.session-changed").length).toBeGreaterThan(0);
+    // Ohne Session und ohne belegten Grund lädt A nicht weiter: laut und anhalten (NEEDS_ATTENTION mit Alarm).
+    expect(env.loads.filter((load) => load.at > T - 500)).toEqual([]);
+    expect(report.state.phase).toBe("NEEDS_ATTENTION");
+    expect(env.codeTimes("job.attention.network")).toHaveLength(1);
+  });
 });
 

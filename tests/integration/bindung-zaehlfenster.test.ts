@@ -323,7 +323,8 @@ describe("LB-51 Z4 (F3): Session-Epoche", () => {
     const old = session.epoch;
     expect(session.isCurrent(old)).toBe(true);
     session.reportExpired(old);
-    const renewing = session.ensure("job-a", OPEN, ANY_TIME);
+    // LB-34-AUDIT-N5 (D-260): Erholung mit Logout-Beleg der abgemeldeten Epoche.
+    const renewing = session.ensure("job-a", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: old, evidence: "logout-document" } });
     expect(session.current.phase).toBe("LOGGING_IN");
     expect(session.isCurrent(old)).toBe(false);
     const navigations: number[] = [];
@@ -585,8 +586,8 @@ describe("LB-51-N1 Testnachtrag PR-23 (H1, H2, H4)", () => {
       const result = await ensure(job, OPEN, ANY_TIME);
       if (!raced && result.ok) {
         raced = true;
-        env.session.reportExpired();
-        expect((await ensure("job-x", OPEN, ANY_TIME)).ok).toBe(true);
+        // LB-34-AUDIT-N5 (D-260): Erholung des anderen Auftrags mit Logout-Beleg der aktuellen Epoche.
+        expect((await ensure("job-x", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: env.session.epoch, evidence: "logout-document" } })).ok).toBe(true);
       }
       return result;
     };
@@ -632,8 +633,8 @@ describe("LB-51-N1 Testnachtrag PR-23 (H1, H2, H4)", () => {
       clickAndWait: async (_target, admit) => {
         if (!renewed) {
           renewed = true;
-          env.session.reportExpired();
-          expect((await env.session.ensure("job-x", OPEN, ANY_TIME)).ok).toBe(true);
+          // LB-34-AUDIT-N5 (D-260): Erholung des anderen Auftrags mit Logout-Beleg der aktuellen Epoche.
+          expect((await env.session.ensure("job-x", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: env.session.epoch, evidence: "logout-document" } })).ok).toBe(true);
         }
         return viaAdmission(admit, () => {
           clicks.push({ at: env.clock.time, url: current });

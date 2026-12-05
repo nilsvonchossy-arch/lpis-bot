@@ -34,9 +34,11 @@ describe("SessionManager: einziges Login-Tor (04 §3.1, L2/L4/L5)", () => {
     const p = port([loggedIn("https://lpis.fake.test/kdcs/i/a/"), loggedIn("https://lpis.fake.test/kdcs/i/b/")]);
     const manager = new SessionManager(p);
     await manager.ensure("job-1", OPEN, ANY_TIME);
+    const old = manager.epoch;
     manager.reportExpired();
     manager.reportExpired();
-    expect(await manager.ensure("job-1", OPEN, ANY_TIME)).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/b/" });
+    // LB-34-AUDIT-N5 (D-260): Der neue Login braucht den Logout-Beleg der abgemeldeten Epoche.
+    expect(await manager.ensure("job-1", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: old, evidence: "logout-document" } })).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/b/" });
     expect(p.calls()).toBe(2);
   });
 
