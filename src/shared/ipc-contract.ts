@@ -8,7 +8,8 @@ import { clockWarningLevels, type ClockWarning } from "../core/clock/clock-math.
 import { attentionReasons, jobOutcomes, jobPhases } from "../core/engine/job-machine.js";
 import { fireLastAnswers, type Result } from "../core/ports.js";
 import {
-  alarmSounds, appCommandTypes, appEventTypes, endReasons, powerCodes, type AppCommands, type AppCommandType, type AppEvent,
+  alarmSounds, appCommandTypes, appEventTypes, endReasons, planLimits, powerCodes, type AppCommands, type AppCommandType, type AppEvent,
+  type PlanView,
 } from "./app-bridge.js";
 
 type Guard<T> = (value: unknown) => value is T;
@@ -145,13 +146,22 @@ const clockView = shape({
 const limitsView = shape({
   maxJobsPerOpening: count, openings: list(shape({ opensAt: duration, jobs: count })),
 });
+/** GP24 G1: Liste mit Obergrenze. */
+function bounded<T>(validate: Guard<T>, max: number): Guard<readonly T[]> {
+  const array = list(validate);
+  return (value): value is readonly T[] => Array.isArray(value) && value.length <= max && array(value);
+}
+/** GP24 G1: Zeitpunkt (Unix-Sekunden) im darstellbaren Datumsbereich, sonst wirft die Datumsausgabe. */
+const instant = (value: unknown): value is number => duration(value) && value <= planLimits.maxInstantSec;
 const planView = shape({
-  fetchedAt: duration,
-  planPoints: list(shape({
-    sppId: id, title: shortText, opensAt: nullable(duration),
-    groups: list(shape({ lv, free: nullable(count), capacity: nullable(count), waitlist: nullable(count) })),
-  })),
+  fetchedAt: instant,
+  planPoints: bounded(shape({
+    sppId: id, title: shortText, opensAt: nullable(instant),
+    groups: bounded(shape({ lv, free: nullable(count), capacity: nullable(count), waitlist: nullable(count) }), planLimits.groupsPerPoint),
+  }), planLimits.planPoints),
 });
+/** GP24 G1: derselbe Guard für den Host, bevor ein geladener Plan übernommen wird. */
+export const isPlanView: Guard<PlanView> = planView;
 const snapshot = shape({ jobs: list(jobView), session: sessionView, clock: clockView, limits: limitsView, plan: nullable(planView) });
 const notifyPayload = shape({ source: oneOf("job", "session", "opening"), jobId: nullable(id), level, code: id });
 const finishedPayload = shape({

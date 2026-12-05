@@ -76,6 +76,9 @@ interface FakeOptions {
   /** `reject`: invoke wirft (kein IPC-Handler, Host nicht angeschlossen). */
   readonly mode: "ok" | "reject" | "none";
   readonly plan?: AppSnapshot["plan"];
+  /** UI-3-ANSCHLUSS (GP24 G2): wie der Preload der App (`hostConfirmsDelete: true`); `deleteReply` = Antwort des Hosts. */
+  readonly hostConfirmsDelete?: true;
+  readonly deleteReply?: unknown;
 }
 
 /** Nachbildung des Preloads: `window.platzhirsch` mit `invoke`/`subscribe`; Aufrufe in `window.__fake.calls`. */
@@ -93,6 +96,7 @@ function installFake(options: FakeOptions): void {
       if (type === "app.snapshot") return { ok: true, value: state };
       if (type === "plan.load") return { ok: true, value: options.plan };
       if (type === "alarm.acknowledge" || type === "alarm.test") return { ok: true, value: {} };
+      if (type === "job.delete" && options.deleteReply !== undefined) return options.deleteReply;
       if (type === "job.create" && payload.draft) {
         return { ok: true, value: { ...state?.jobs[0], id: "neu-1", sppId: payload.draft.sppId, groups: payload.draft.groups, phase: "READY" } };
       }
@@ -103,6 +107,7 @@ function installFake(options: FakeOptions): void {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    ...(options.hostConfirmsDelete ? { hostConfirmsDelete: true } : {}),
   };
 }
 
@@ -286,6 +291,18 @@ test("Löschen fragt zuerst; „Behalten“ bricht ab, „Ja, löschen“ ruft j
   await draft.getByRole("button", { name: "Löschen" }).click();
   await draft.getByRole("button", { name: "Ja, löschen" }).click();
   expect(await calls(page)).toContainEqual({ type: "job.delete", payload: { id: "demo-draft" } });
+  await page.context().close();
+});
+
+test("GP24 G2: Bestätigt der Host (App), fragt die Oberfläche nicht selbst; „Behalten“ im Host → Hinweis, Karte bleibt", async () => {
+  const { page } = await openApp({ snapshot, mode: "ok", hostConfirmsDelete: true, deleteReply: { ok: false, error: { code: "cancelled" } } });
+  const draft = card(page, "Demo-Kurs E · Entwurf");
+  await draft.getByRole("button", { name: "Löschen" }).click();
+  // Kein eigener Bestätigungsschritt in der Oberfläche: job.delete geht sofort an den Host (nativer Dialog dort).
+  expect(await calls(page)).toContainEqual({ type: "job.delete", payload: { id: "demo-draft" } });
+  await expect(draft.getByRole("button", { name: "Ja, löschen" })).toHaveCount(0);
+  await expect(page.getByText("Nichts geändert: Der Auftrag bleibt.")).toBeVisible();
+  await expect(draft).toBeVisible();
   await page.context().close();
 });
 

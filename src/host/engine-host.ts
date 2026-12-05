@@ -35,6 +35,7 @@ import {
   type SessionView,
 } from "../shared/app-bridge.js";
 import type { AppStore, StoredJob } from "../main/store-app.js";
+import { isPlanView } from "../shared/ipc-contract.js";
 import { resolveClickMode } from "./click-mode.js";
 import { closedDetails, errorKind } from "./details.js";
 
@@ -69,6 +70,11 @@ export interface EngineHostDeps {
   readonly createScheduler?: (deps: SchedulerDepsWithPhase) => Scheduler;
   /** Standby (power.cts): `true`, sobald ein Auftrag scharf ist oder läuft; `false`, wenn keiner mehr. */
   readonly onActiveChange?: (active: boolean) => void;
+  /**
+   * GP24 G2: Rückfrage vor dem Löschen im Hauptprozess (nativer Dialog); `false` = Behalten → `cancelled`. Ohne sie
+   * löscht der Host direkt (Tests, Klickdummy).
+   */
+  readonly confirmDelete?: (title: string) => Promise<boolean>;
   /** T5 (UI-5b): Alarm-Treiber (`alarm-electron.ts`) für Bestätigung und Testalarm; ohne ihn `unavailable`. */
   readonly alarms?: { acknowledge(jobId: string | null): void; test(): void };
 }
@@ -267,6 +273,11 @@ export class EngineHost {
         if (!this.deps.loadPlan) return fail({ code: "unavailable" });
         const loaded = await this.deps.loadPlan();
         if (!loaded.ok) return fail({ code: "unavailable" });
+        // GP24 G1: Grenzen (Listenlängen, darstellbare Zeitpunkte) vor der Übernahme in den Host-Zustand; laut, ohne Werte.
+        if (!isPlanView(loaded.value)) {
+          this.logger?.log("host.plan-rejected", {});
+          return fail({ code: "unavailable" });
+        }
         this.plan = loaded.value;
         this.emit({ type: "plan.updated", plan: loaded.value });
         return { ok: true, value: loaded.value };
@@ -280,6 +291,11 @@ export class EngineHost {
         this.deps.alarms.test();
         return { ok: true, value: {} };
     }
+  }
+
+  /** Aufträge, die scharf sind oder in einem Lauf stehen (Standby, Strom-/Netzhinweise). */
+  activeCount(): number {
+    return [...this.jobs.values()].filter((job) => this.isActive(job)).length;
   }
 
   snapshot(): AppSnapshot {
@@ -339,7 +355,11 @@ export class EngineHost {
     return { ok: true, value: this.changed(job) };
   }
 
-  private remove(id: string): Result<{ id: string }, Failure["error"]> {
+  private async remove(id: string): Promise<Result<{ id: string }, Failure["error"]>> {
+    const asked = this.idle(id);
+    if ("ok" in asked) return asked;
+    if (this.deps.confirmDelete && !(await this.deps.confirmDelete(asked.title))) return fail({ code: "cancelled" });
+    // Während der Rückfrage kann der Auftrag gelöscht oder scharf geschaltet worden sein: erneut prüfen.
     const job = this.idle(id);
     if ("ok" in job) return job;
     this.jobs.delete(id);

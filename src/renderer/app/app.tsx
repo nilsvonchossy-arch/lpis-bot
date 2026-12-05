@@ -225,7 +225,8 @@ function JobCard({ job, actions, onAlarm }: { readonly job: JobView; readonly ac
     result: () => actions.go({ name: "result", id: job.id }),
     details: () => onAlarm(job.id),
     edit: () => actions.go({ name: "edit", id: job.id }),
-    remove: () => setConfirmRemove(true),
+    // GP24 G2: Fragt der Hauptprozess selbst nach (echte App), fragt die Oberfläche nicht zusätzlich.
+    remove: () => (actions.bridge.hostConfirmsDelete ? actions.run(() => invoke("job.delete", { id: job.id })) : setConfirmRemove(true)),
   };
   const kind = (action: CardAction) => action === view.primary ? "primary" : action === "stop" ? "danger"
     : action === "details" || action === "edit" || action === "remove" ? "quiet" : "";

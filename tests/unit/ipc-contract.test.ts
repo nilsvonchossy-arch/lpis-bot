@@ -159,3 +159,23 @@ test("PR-31 M1: attention.details ist ein geschlossener Kurzwert (id), kein frei
     expect(validateEvent(withDetails(bad))).toEqual({ ok: false, error: "invalid-payload" });
   }
 });
+
+test("UI-3-ANSCHLUSS GP24 G1: Studienplan begrenzt (Planpunkte, Gruppen, darstellbare Zeitpunkte), Antwort und Ereignis", async () => {
+  const { planLimits } = await import("../../src/shared/app-bridge.js");
+  const { isPlanView } = await import("../../src/shared/ipc-contract.js");
+  const point = (index: number, groups = 1) => ({
+    sppId: `9${String(index).padStart(5, "0")}`, title: `Demo-Planpunkt ${index}`, opensAt: 1_800_000_000,
+    groups: Array.from({ length: groups }, (_, group) => ({ lv: `${1000 + group}`, free: 1, capacity: 25, waitlist: null })),
+  });
+  const plan = (points: number, groups = 1) => ({ fetchedAt: 1_800_000_000, planPoints: Array.from({ length: points }, (_, index) => point(index, groups)) });
+  expect(isPlanView(plan(planLimits.planPoints))).toBe(true);
+  expect(isPlanView(plan(1, planLimits.groupsPerPoint))).toBe(true);
+  expect(isPlanView(plan(planLimits.planPoints + 1))).toBe(false);
+  expect(isPlanView(plan(1, planLimits.groupsPerPoint + 1))).toBe(false);
+  expect(isPlanView({ ...plan(1), fetchedAt: planLimits.maxInstantSec + 1 })).toBe(false);
+  expect(isPlanView({ ...plan(1), fetchedAt: -1 })).toBe(false);
+  expect(isPlanView({ fetchedAt: 1, planPoints: [{ ...point(0), opensAt: Number.MAX_VALUE }] })).toBe(false);
+  expect(validateReply("plan.load", plan(planLimits.planPoints))).toBe(true);
+  expect(validateReply("plan.load", plan(planLimits.planPoints + 1))).toBe(false);
+  expect(validateEvent({ type: "plan.updated", plan: plan(1, planLimits.groupsPerPoint + 1) }).ok).toBe(false);
+});

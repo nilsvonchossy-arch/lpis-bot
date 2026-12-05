@@ -82,7 +82,9 @@ test("G8: Texte zur Grenze je Öffnung aus maxJobsPerOpening", () => {
 /** LB-40c-A-N4-TEXTE (UI-3-H2 §4 Punkt 3, OR-POST §2): Login-Fenster und gesperrtes Absenden, ohne Adresse. */
 test("Login-Texte und session.submit-blocked: vollständig, ohne Adresse oder Session-Pfad", () => {
   const login = texts.login;
-  expect(Object.keys(login).sort()).toEqual(["blocked", "failed", "halted", "idle", "ok", "title"]);
+  // UI-3-ANSCHLUSS: `oidcError` verlangt `LoginTexts` der App-Session (Login-Fehler aus OIDC, int9); erst der Anschluss
+  // übergibt `texts.login` an die Session, deshalb fehlte der Text bisher (Erwartung ergänzt, Regel 6).
+  expect(Object.keys(login).sort()).toEqual(["blocked", "failed", "halted", "idle", "oidcError", "ok", "title"]);
   const all = [...Object.values(login), texts.notify["session.submit-blocked"]];
   for (const text of all) {
     expect(text.trim().length, text).toBeGreaterThan(0);

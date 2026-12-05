@@ -526,3 +526,61 @@ describe("UI-5b: Alarm-Befehle der Oberfläche", () => {
     await expect(bare.host.invoke("alarm.acknowledge", { jobId: null })).resolves.toEqual({ ok: false, error: { code: "unavailable" } });
   });
 });
+
+describe("UI-3-ANSCHLUSS: GP24 G1 (Plan im Host begrenzt), G2 (Löschen bestätigt der Host)", () => {
+  const plan = (points: number, groups = 1) => ({
+    fetchedAt: opening - 7200,
+    planPoints: Array.from({ length: points }, (_, index) => ({
+      sppId: `9${String(index).padStart(5, "0")}`, title: `Demo-Planpunkt ${index}`, opensAt: opening,
+      groups: Array.from({ length: groups }, (_, group) => ({ lv: `${1000 + group}`, free: 1, capacity: 25, waitlist: null })),
+    })),
+  });
+
+  test("G2: Host fragt vor dem Löschen; „Behalten“ → cancelled, Auftrag bleibt, nichts geschrieben", async () => {
+    const asked: string[] = [];
+    let answer = false;
+    const { host, writes } = setup(null, opening - 3600, {
+      confirmDelete: (async (title: string) => { asked.push(title); return answer; }) as never,
+    } as never);
+    await host.start();
+    const id = await created(host, "900001");
+    await tick();
+    const before = writes.length;
+    expect(await host.invoke("job.delete", { id })).toEqual({ ok: false, error: { code: "cancelled" } });
+    expect(host.snapshot().jobs.map((job) => job.id)).toEqual([id]);
+    expect(writes).toHaveLength(before);
+    expect(asked).toHaveLength(1);
+    answer = true;
+    expect(await host.invoke("job.delete", { id })).toEqual({ ok: true, value: { id } });
+    expect(host.snapshot().jobs).toEqual([]);
+  });
+
+  test("G2: während der Rückfrage scharf geschaltet → nicht gelöscht (erneute Prüfung)", async () => {
+    let release: (value: boolean) => void = () => undefined;
+    const { host } = setup(null, opening - 3600, {
+      confirmDelete: (() => new Promise<boolean>((resolve) => { release = resolve; })) as never,
+    } as never);
+    await host.start();
+    const id = await created(host, "900001");
+    const pending = host.invoke("job.delete", { id });
+    await tick();
+    expect((await host.invoke("job.arm", { id })).ok).toBe(true);
+    release(true);
+    expect(await pending).toEqual({ ok: false, error: { code: "invalid-transition", phase: "ARMED" } });
+    expect(host.snapshot().jobs.map((job) => job.id)).toEqual([id]);
+  });
+
+  test("G1: Plan über der Grenze (Planpunkte, Gruppen, Zeitpunkt) → unavailable, laut, Host-Zustand unverändert", async () => {
+    const { planLimits } = await import("../../src/shared/app-bridge.js");
+    const cases = [plan(planLimits.planPoints + 1), plan(1, planLimits.groupsPerPoint + 1), { ...plan(1), fetchedAt: Number.MAX_VALUE }];
+    for (const value of cases) {
+      const { host, logs, events } = setup(null, opening - 3600, { loadPlan: (async () => ({ ok: true, value })) as never });
+      await expect(host.invoke("plan.load", {})).resolves.toEqual({ ok: false, error: { code: "unavailable" } });
+      expect(logs).toContainEqual({ event: "host.plan-rejected", fields: {} });
+      expect(host.snapshot().plan).toBeNull();
+      expect(events.filter((event) => event.type === "plan.updated")).toEqual([]);
+    }
+    const ok = setup(null, opening - 3600, { loadPlan: (async () => ({ ok: true, value: plan(planLimits.planPoints) })) as never });
+    expect((await ok.host.invoke("plan.load", {})).ok).toBe(true);
+  });
+});

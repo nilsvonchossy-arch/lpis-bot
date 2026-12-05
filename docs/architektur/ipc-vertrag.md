@@ -49,7 +49,17 @@ Fehler (`AppCommandError`):
 - `opening-full` mit `opensAt` und `limit` (D-172);
 - `opening-running` mit `opensAt`: Die Aufträge dieser Öffnung laufen schon. Ein weiterer kann nicht beitreten, weil Wartepunkt, Zählfenster und Session-Bremse nur innerhalb eines Engine-Laufs gemeinsam sind (D-109, D-128, D-049 a). Der Host startet den Lauf einer Öffnung gemeinsam zum Startpunkt `opensAt − preflightBefore − keepaliveEvery`;
 - `opening-passed` mit `opensAt`: Die Öffnung ist ab Beginn des Zählfensters (`opensAt − openingUncertainty`) verstrichen; möglich ist nur „Jetzt anmelden“ (AC-26);
-- `too-many-jobs` mit `limit`: Höchstzahl gleichzeitiger Aufträge (`engineConfig.maxParallelJobs`, AC-10).
+- `too-many-jobs` mit `limit`: Höchstzahl gleichzeitiger Aufträge (`engineConfig.maxParallelJobs`, AC-10);
+- `cancelled` (UI-3-ANSCHLUSS, GP24 G2): Löschen im Bestätigungsdialog des Hauptprozesses abgelehnt, nichts geändert.
+
+**Löschen (GP24 G2):** In der App fragt der Hauptprozess selbst nach (nativer Dialog, „Behalten“ ist Standard), dann
+prüft er den Auftrag erneut. Der Preload meldet das mit `hostConfirmsDelete: true`; die Oberfläche schickt `job.delete`
+dann ohne eigene Rückfrage. Ohne diese Kennung (Klickdummy, Tests) fragt die Oberfläche selbst.
+
+**Studienplan (GP24 G1):** Host und Vertrag nehmen einen Plan nur innerhalb von `planLimits` an (höchstens 500
+Planpunkte, 100 Gruppen je Planpunkt, Zeitpunkte im darstellbaren Datumsbereich); sonst `unavailable`, laut im
+Protokoll (`host.plan-rejected`, ohne Werte). Einen Studienplan-Leser gibt es noch nicht (`loadPlan` ist nicht
+verdrahtet); die Grenze gilt für jede künftige Quelle.
 
 Die Texte zu den drei neuen Fehlern stehen in `texte.ts` (`jobList.errors`, P-004, OR-HOST §4); die Oberfläche liest sie über `texts.app.errors` (LB-UI-INT).
 

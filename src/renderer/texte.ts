@@ -104,6 +104,8 @@ export const texts = {
     halted: "Anmeldung angehalten",
     blocked: "Die Anmeldung wollte auf eine Seite außerhalb von WU und Microsoft-Login wechseln. Platzhirsch hat das gestoppt. Bitte schließe das Fenster und versuche es noch einmal.",
     idle: "Im Login-Fenster ist lange nichts passiert. Platzhirsch hat die Anmeldung angehalten. Bitte schließe das Fenster und starte die Anmeldung neu.",
+    // UI-3-ANSCHLUSS: geladene OIDC-Fehlerantwort im sichtbaren Login-Fenster (LoginTexts, LB-ERK3-INT).
+    oidcError: "Der WU-Login hat eine Fehlermeldung zurückgegeben. Bitte schließe das Fenster und starte die Anmeldung neu.",
     ok: "OK",
     failed: "Platzhirsch · Login-Seite konnte nicht geladen werden",
   },
@@ -404,6 +406,8 @@ export const texts = {
       "guard-failed": "Der Auftrag ist noch nicht vollständig. Bitte die markierten Felder prüfen.",
       "opening-full": `Für diese Öffnung laufen schon ${perOpening} Aufträge. Entschärfe einen anderen oder wähle eine andere Öffnung.`,
       unavailable: "LPIS ist gerade nicht erreichbar. Bitte die Anmeldung prüfen.",
+      // GP24 G2: Rückfrage des Hauptprozesses mit „Behalten“ beantwortet.
+      cancelled: "Nichts geändert: Der Auftrag bleibt.",
       // Eine Quelle: Ablehnungen des Hosts aus `jobList.errors` (OR-HOST §4).
       ...jobList.errors,
     },

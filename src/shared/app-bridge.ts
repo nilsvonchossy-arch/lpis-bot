@@ -121,6 +121,12 @@ export interface PlanView {
   readonly planPoints: readonly PlanPoint[];
 }
 
+/**
+ * GP24 G1 (UI-3-ANSCHLUSS): Grenzen eines Studienplans, bevor er in den Host-Zustand oder an die Oberfläche geht.
+ * Listenlängen begrenzt; Zeitpunkte (Unix-Sekunden) nur im darstellbaren Datumsbereich (`Date` bis ±8,64·10¹⁵ ms).
+ */
+export const planLimits = { planPoints: 500, groupsPerPoint: 100, maxInstantSec: 8.64e12 } as const;
+
 /** Gesamtzustand beim Start der Oberfläche; danach kommen nur Ereignisse. */
 export interface AppSnapshot {
   readonly jobs: readonly JobView[];
@@ -223,7 +229,9 @@ export type AppCommandError =
   /** Höchstzahl gleichzeitiger Aufträge (`engineConfig.maxParallelJobs`, AC-10) erreicht. */
   | { readonly code: "too-many-jobs"; readonly limit: number }
   /** Host oder LPIS nicht erreichbar (z. B. Studienplan ohne Session). */
-  | { readonly code: "unavailable" };
+  | { readonly code: "unavailable" }
+  /** GP24 G2: Der Hauptprozess hat nachgefragt, der Nutzer hat „Behalten“ gewählt (nichts geändert). */
+  | { readonly code: "cancelled" };
 
 export type AppReply<C extends AppCommandType> = Result<AppCommands[C]["reply"], AppCommandError>;
 
@@ -264,6 +272,11 @@ export const appEventTypes = [
 /** Die API, die der Preload als `window.platzhirsch` bereitstellt (UI-3-H4) und `demo-bridge` nachbildet. */
 export interface AppBridge {
   invoke<C extends AppCommandType>(type: C, payload: AppCommands[C]["payload"]): Promise<AppReply<C>>;
+  /**
+   * GP24 G2: Der Hauptprozess fragt vor `job.delete` selbst nach (nativer Dialog). Dann fragt die Oberfläche nicht noch
+   * einmal; ohne diese Angabe (Klickdummy, Tests) bestätigt die Oberfläche selbst.
+   */
+  readonly hostConfirmsDelete?: true;
   /** Liefert ab sofort alle Ereignisse; die Rückgabe meldet ab. */
   subscribe(listener: (event: AppEvent) => void): () => void;
 }

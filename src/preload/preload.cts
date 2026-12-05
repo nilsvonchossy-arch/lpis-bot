@@ -27,6 +27,8 @@ if (process.argv.includes("--platzhirsch-erkundung")) {
     "session.openLogin", "plan.load", "alarm.acknowledge", "alarm.test",
   ];
   const platzhirsch: AppBridge = {
+    // GP24 G2: Der Hauptprozess fragt vor dem Löschen selbst nach (nativer Dialog).
+    hostConfirmsDelete: true,
     invoke: (type, payload) => {
       if (!commandTypes.includes(type)) {
         return Promise.resolve({ ok: false, error: { code: "invalid-payload" } });
