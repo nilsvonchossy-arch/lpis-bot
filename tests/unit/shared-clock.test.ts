@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
-import type { MeasuredSync } from "../../src/core/clock/clock-service.js";
+import { ClockService, type MeasuredSync } from "../../src/core/clock/clock-service.js";
+import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
+import { FakeClock } from "../gemeinsam/fake-clock.js";
 import { sharedClock } from "../../src/core/engine/scheduler.js";
 import type { JobClock } from "../../src/core/engine/job-runner.js";
 
@@ -145,4 +147,34 @@ describe("sharedClock: Stopp (LB-40c-A-N4, OR-HOST §3)", () => {
     await flush();
     expect(settled).toMatchObject({ offset: 1, fallback: "last" });
   });
+});
+
+test("LB-CLK1: ein Beitritt mit späterer Frist endet schon am Restbudget der laufenden Messung", async () => {
+  const clock = new FakeClock(100);
+  const started: number[] = [];
+  const service = new ClockService(clock, {
+    async measureHttpDate(_probe, limit) {
+      started.push(clock.now());
+      // Ein Transport mit eigener Obergrenze von 60 s nutzt das kürzere Aufruferbudget.
+      await clock.sleepUntil(clock.now() + Math.min(limit?.budgetMs ?? 60_000, 60_000) / 1000);
+      return { ok: false, error: { code: "timeout" } };
+    },
+    async measureNtp() {
+      return { ok: false, error: { code: "unavailable" } };
+    },
+  }, clockProbeFor("https://lpis.fake.test/kdcs/a/b/"));
+  const shared = sharedClock(service, clock);
+  const first = shared.measure(102);
+  let joined: MeasuredSync | undefined;
+  void shared.measure(104).then((value) => { joined = value; });
+  await flush();
+
+  expect(started).toEqual([100]);
+  expect(joined).toBeUndefined();
+  clock.advanceTo(102);
+  await flush();
+
+  expect(joined).toMatchObject({ truncated: true });
+  expect(joined).toBe(await first);
+  expect(started).toEqual([100]);
 });

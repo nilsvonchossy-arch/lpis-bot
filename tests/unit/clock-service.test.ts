@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { clockProbeFor, probeUrl, type ClockProbe } from "../../src/core/clock/clock-probe.js";
-import { ClockService } from "../../src/core/clock/clock-service.js";
+import { ClockService, type ClockTransport } from "../../src/core/clock/clock-service.js";
 import { clockConfig } from "../../src/core/config.js";
-import type { EngineNotice, Logger, TimeTransport } from "../../src/core/ports.js";
+import { deadlineAt, type EngineNotice, type Logger, type OperationLimit, type TimeTransport } from "../../src/core/ports.js";
 
 const courseUrl = "https://lpis.fake.test/kdcs/abc/DLVO?SPP=900001";
 const probe = clockProbeFor(courseUrl);
@@ -349,5 +349,113 @@ describe("ClockService.measure mit Stopp-Signal (LB-40c-A-N4)", () => {
     expect(http.http).toBeGreaterThanOrEqual(clockConfig.httpSamples);
     expect(result.truncated).toBeUndefined();
     expect(service.latest).toBe(result);
+  });
+});
+
+describe("LB-CLK1: Frist als Wert im Uhrdienst (D-207)", () => {
+  test("bei genau 50 ms Restzeit startet keine Stichprobe und es wird nicht geschlafen", async () => {
+    const clock = new JumpClock(0, 0);
+    const http = transport(clock, { offset: 2, rtt: 0 });
+    let ntpCalls = 0;
+    const service = new ClockService(clock, {
+      measureHttpDate: http.measureHttpDate,
+      measureNtp: async () => {
+        ntpCalls += 1;
+        return { ok: false, error: { code: "timeout" } };
+      },
+    }, probe, ["ntp.fake.test"]);
+
+    const measured = await service.measure(deadlineAt(0.05, "final-sync"));
+    expect(http.http).toBe(0);
+    expect(ntpCalls).toBe(0);
+    expect(clock.sleeps).toEqual([]);
+    expect(measured).toMatchObject({ truncated: true, source: "local" });
+    expect(service.latest).toBeNull();
+  });
+
+  test("HTTP und NTP erhalten das jeweilige Restbudget mit Fristgrund", async () => {
+    const clock = new JumpClock(0, 0);
+    const seen: { kind: string; at: number; limit: OperationLimit }[] = [];
+    const timeout = { ok: false, error: { code: "timeout" } } as const;
+    const transport: ClockTransport = {
+      async measureHttpDate(_probe, limit) {
+        seen.push({ kind: "http", at: clock.now(), limit });
+        return timeout;
+      },
+      async measureNtp(_server, limit) {
+        seen.push({ kind: "ntp", at: clock.now(), limit });
+        clock.advance(0.2);
+        return timeout;
+      },
+    };
+    const service = new ClockService(clock, transport, probe, ["ntp.fake.test"]);
+    const measured = await service.measure(deadlineAt(2, "final-sync"));
+
+    expect(measured.truncated).toBeUndefined();
+    expect(seen.filter(({ kind }) => kind === "http")).toHaveLength(clockConfig.httpSamples);
+    expect(seen.filter(({ kind }) => kind === "ntp")).toHaveLength(clockConfig.ntpAttempts);
+    for (const { limit, at } of seen) {
+      expect(limit.reason).toBe("final-sync");
+      expect(limit.budgetMs).toBeCloseTo((2 - at) * 1000, 6);
+    }
+    expect(seen.at(-1)!.limit.budgetMs).toBeLessThan(seen[0]!.limit.budgetMs);
+  });
+
+  test("HTTP-Antwort nach der Frist ersetzt keine alte Messung", async () => {
+    const clock = new JumpClock(0, 0);
+    const fake = transport(clock, { offset: 2, rtt: 0.02 });
+    let late = false;
+    const service = new ClockService(clock, {
+      measureHttpDate: async (target) => {
+        if (!late) return fake.measureHttpDate(target);
+        const t0 = clock.now();
+        clock.advance(2);
+        return { ok: true, value: { t0, t1: t0 + 0.02, server: Math.floor(t0) + 99 } };
+      },
+      measureNtp: fake.measureNtp,
+    }, probe, []);
+    const previous = await service.measure(deadlineAt(Infinity, "measure"));
+    late = true;
+    const measured = await service.measure(deadlineAt(clock.now() + 1, "final-sync"));
+
+    expect(measured).toEqual({ ...previous, truncated: true, fallback: "last" });
+    expect(service.latest).toBe(previous);
+  });
+
+  test("eine späte HTTP-Antwort geht nicht in die Teilmessung aus rechtzeitigen Stichproben ein", async () => {
+    const clock = new JumpClock(0, 0);
+    const fake = transport(clock, { offset: 2, rtt: 0.02 });
+    const service = new ClockService(clock, {
+      measureHttpDate: async (target) => {
+        const sample = await fake.measureHttpDate(target);
+        if (fake.http === 2) clock.advance(1);
+        return sample;
+      },
+      measureNtp: fake.measureNtp,
+    }, probe);
+    const measured = await service.measure(deadlineAt(1, "measure"));
+
+    expect(fake.http).toBe(2);
+    expect(measured).toMatchObject({ truncated: true, fallback: "samples", source: "web" });
+    expect(measured.measuredAt).toBeCloseTo(0.02);
+    expect(service.latest).toBeNull();
+  });
+
+  test("eine NTP-Antwort genau bei Fristablauf wird verworfen", async () => {
+    const clock = new JumpClock(0, 0);
+    let ntpCalls = 0;
+    const service = new ClockService(clock, {
+      measureHttpDate: async () => ({ ok: false, error: { code: "io" } }),
+      measureNtp: async () => {
+        ntpCalls += 1;
+        clock.time = 2;
+        return { ok: true, value: { offset: 5, rtt: 0.01 } };
+      },
+    }, probe, ["ntp.fake.test"]);
+    const measured = await service.measure(deadlineAt(2, "final-sync"));
+
+    expect(ntpCalls).toBe(1);
+    expect(measured).toMatchObject({ truncated: true, source: "local", offset: 0 });
+    expect(service.latest).toBeNull();
   });
 });
