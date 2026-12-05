@@ -62,7 +62,7 @@ test.each([
   if (!first.ok || first.value.kind !== "GROUPS") throw new Error("Kursseite fehlt");
   expect(first.value.rowsByLv["9001"]?.free).toBe(0);
   expect(first.value.rowsByLv["9002"]?.free).toBe(0);
-  const firstClick = await gate.submit({ snapshotId: first.value.snapshotId, lv: "9001", action: "waitlist" }, 0, OPEN);
+  const firstClick = await gate.submit({ snapshotId: first.value.snapshotId, lv: "9001", action: "waitlist" }, 0, OPEN, OPEN);
   expect(firstClick).toMatchObject({ ok: true, value: { rowsByLv: {
     "9001": { button: { action: "leave-waitlist" } },
     "9002": { button: { action: "waitlist" } },
@@ -74,7 +74,7 @@ test.each([
   if (!next.ok || next.value.kind !== "GROUPS") throw new Error("Frische Kursseite fehlt");
   expect(next.value.rowsByLv["9001"]?.free).toBe(seatOpens ? 1 : 0);
   expect(next.value.rowsByLv["9002"]?.free).toBe(0);
-  const secondClick = await gate.submit({ snapshotId: next.value.snapshotId, lv: "9002", action: "waitlist" }, 0, OPEN);
+  const secondClick = await gate.submit({ snapshotId: next.value.snapshotId, lv: "9002", action: "waitlist" }, 0, OPEN, OPEN);
   if (seatOpens) {
     expect(secondClick).toEqual({ ok: false, error: { code: "invalid-state", details: "no-button" } });
     expect(posts(h)).toHaveLength(1);

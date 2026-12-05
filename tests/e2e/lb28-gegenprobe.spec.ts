@@ -93,13 +93,13 @@ test("2 Knotentausch per cloneNode → button-changed, 0 POST; nächster Load ü
     // Ein weiterer Scan desselben Dokuments darf den festgehaltenen Knoten nicht auf den Ersatz umbiegen.
     const again = await gate.observe(OPEN);
     expect(again.ok && again.value.kind === "GROUPS" && again.value.snapshotId).toBe(first.value.snapshotId);
-    const changed = await gate.submit({ snapshotId: first.value.snapshotId, lv: "9001", action: "register" }, 0, OPEN);
+    const changed = await gate.submit({ snapshotId: first.value.snapshotId, lv: "9001", action: "register" }, 0, OPEN, OPEN);
     expect(changed).toEqual({ ok: false, error: { code: "invalid-state", details: "button-changed" } });
     expect(posts(fake.getRequests())).toBe(0);
 
     const reloaded = await gate.load({ url: course, epoch: 0 }, "fire", OPEN);
     if (!reloaded.ok || reloaded.value.kind !== "GROUPS") throw new Error("kein Reload");
-    const clicked = await gate.submit({ snapshotId: reloaded.value.snapshotId, lv: "9001", action: "register" }, 0, OPEN);
+    const clicked = await gate.submit({ snapshotId: reloaded.value.snapshotId, lv: "9001", action: "register" }, 0, OPEN, OPEN);
     expect(clicked.ok).toBe(true);
     expect(posts(fake.getRequests())).toBe(1);
     // D-128: Gebucht wird nur ein tatsächlich gestarteter Klick; der abgelehnte Knotentausch sendet nichts.
@@ -227,11 +227,11 @@ for (const [name, { expect: check }] of Object.entries(pr04)) {
         let snapshot = await gate.load({ url: server.url(name, context), epoch: 0 }, "fire", OPEN);
         if (context === "click") {
           if (!snapshot.ok || snapshot.value.kind !== "GROUPS") throw new Error("keine saubere Erstseite");
-          snapshot = await gate.submit({ snapshotId: snapshot.value.snapshotId, lv: "9001", action: "register" }, 0, OPEN);
+          snapshot = await gate.submit({ snapshotId: snapshot.value.snapshotId, lv: "9001", action: "register" }, 0, OPEN, OPEN);
         }
         if (!snapshot.ok || snapshot.value.kind !== "GROUPS") throw new Error(`${context}: keine Gruppenseite: ${JSON.stringify(snapshot)}`);
         check(snapshot.value);
-        const refused = await gate.submit({ snapshotId: snapshot.value.snapshotId, lv: "9001", action: "register" }, 0, OPEN);
+        const refused = await gate.submit({ snapshotId: snapshot.value.snapshotId, lv: "9001", action: "register" }, 0, OPEN, OPEN);
         expect(refused.ok, `${context}`).toBe(false);
         expect(server.posts(name, context), `${context}`).toBe(context === "click" ? 1 : 0);
         await page.close();

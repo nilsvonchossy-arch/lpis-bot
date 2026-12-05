@@ -8,8 +8,6 @@ import { overlaps, type OpeningKey, type SessionBrake, type StartSpan } from "./
 const burstEnd = engineConfig.retryPauses[0].until;
 const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
 const unknownClick = { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } } as const;
-/** Antwort eines ausgelösten Klicks: volles Adapter-Budget (navTimeout), siehe `submit`. */
-const CLICK_OUTCOME_LIMIT: OperationLimit = { budgetMs: Number.POSITIVE_INFINITY, reason: "caller" };
 
 /** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
 export function retryPause(sinceFire: number): number {
@@ -450,7 +448,12 @@ export class RequestGate {
   }
 
   /** Echter Klick über den Adapter (dort `checkClick` und frisches Urteil); zählt ins Budget (L3.1). */
-  async submit(target: ClickTarget, epoch: number, deadline: Deadline): Promise<Result<PageSnapshot>> {
+  /**
+   * `deadline`: Feuerfrist (Start des Klicks, Zulassung). `outcome` (OR-N5, D-215): Frist für die Antwort, vom Runner
+   * beim Auslösen gebildet (Klickstart + navTimeout, Grund `click-outcome`). Bis dahin wird nur gewartet und lokal
+   * gelesen (kein weiterer Request); eine Antwort danach gilt als unklarer Klickausgang.
+   */
+  async submit(target: ClickTarget, epoch: number, deadline: Deadline, outcome: Deadline): Promise<Result<PageSnapshot>> {
     const busyUntil = deadline.at;
     return this.exclusive(async () => {
       // D-128: Zulassung im Adapter direkt vor dem Klick; ein sicher abgelehnter Klick gibt seine Reservierung frei.
@@ -459,11 +462,8 @@ export class RequestGate {
       // und jeder Fehler außer invalid-state/busy (Adapter hat sicher nicht geklickt) gelten als unklarer Klickausgang.
       let result: Result<PageSnapshot>;
       try {
-        // OR-GP18 §2.3 „Feuern: Feuerfrist wie bisher“: Die Frist begrenzt den Start des Klicks (Zulassung). Auf die
-        // Antwort eines ausgelösten Klicks wartet der Adapter mit seinem vollen Budget (navTimeout), denn sie ist das
-        // Anmeldeergebnis (L5); ein Abschneiden an der Feuerfrist machte ein mögliches REGISTERED zu UNCLEAR.
-        // Offene Entscheidung für den Orchestrator (Rückgabe LB-40c-A-N5).
-        result = await this.page.clickAndWait(target, admission.admit, CLICK_OUTCOME_LIMIT);
+        // OR-N5: Die Feuerfrist begrenzt den Start des Klicks; die Antwort wartet bis `outcome` (sie ist das Ergebnis, L5).
+        result = await this.page.clickAndWait(target, admission.admit, operationLimit(outcome, this.clock.now()));
         admission.settle(result);
       } catch (error) {
         try {
@@ -479,13 +479,22 @@ export class RequestGate {
       if (refusal && !result.ok && sameError(result.error, refusal)) {
         return result;
       }
+      if (this.clock.now() > outcome.at) {
+        this.logger?.log("gate.click-outcome-unknown", { code: "deadline", details: "click-outcome", over: this.clock.now() - outcome.at });
+        return unknownClick;
+      }
       // GP2 (LB-42): Das gesamte Abwarten nach einem möglichen Klick steht unter der Unknown-Regel. Es liest nur noch
       // lokal und erzeugt keinen neuen Tab (ein neuer Tab brächte keine Klarheit und könnte laden); auch eine Ausnahme
       // aus diesem Pfad ergibt einen unklaren Klickausgang statt eines allgemeinen Fehlers.
       let settled: Result<PageSnapshot>;
       try {
         this.recordSelfNavigations();
-        settled = await this.settleBusy(result, busyUntil, false);
+        // Warteseite nach dem Klick: lokal lesen bis `outcome` (kein Request); danach unklar.
+        settled = await this.settleBusy(result, outcome.at, false);
+        if (this.clock.now() > outcome.at) {
+          this.logger?.log("gate.click-outcome-unknown", { code: "deadline", details: "click-outcome-busy" });
+          return unknownClick;
+        }
       } catch (error) {
         this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: error instanceof Error ? error.message : String(error) });
         return unknownClick;
@@ -521,7 +530,7 @@ export class RequestGate {
   private async observeNow(recreate: boolean, until: number): Promise<Result<PageSnapshot>> {
     let result: Result<PageSnapshot>;
     try {
-      result = await this.page.scan(recreate ? operationLimit(deadlineAt(until, "caller"), this.clock.now()) : CLICK_OUTCOME_LIMIT);
+      result = await this.page.scan(operationLimit(deadlineAt(until, recreate ? "caller" : "click-outcome"), this.clock.now()));
     } catch (error) {
       // Lesen genau während einer Selbst-Navigation des Browsers (meta refresh): kein Abbruch, später erneut lesen.
       this.logger?.log("gate.observe-failed", { error: error instanceof Error ? error.message : String(error) });

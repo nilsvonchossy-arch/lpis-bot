@@ -119,7 +119,10 @@ export async function runFireLoop(
     tries.set(verdict.lv, (tries.get(verdict.lv) ?? 0) + 1);
     let after: Result<PageSnapshot>;
     try {
-      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, job.target.epoch, fireDeadline);
+      // OR-N5 (D-215): Die Antwort eines ausgelösten Klicks hat ihre eigene Frist (Klickstart + navTimeout), auch über die
+      // Feuerfrist hinaus; währenddessen kein weiterer Request. Danach gilt der Ausgang als unklar.
+      const clickOutcome = deadlineAt(clock.now() + engineConfig.navTimeout, "click-outcome");
+      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, job.target.epoch, fireDeadline, clickOutcome);
     } catch (error) {
       // GP2: Eine Ausnahme nach dem Start des Submits kann nach einem ausgelösten Klick kommen: zählen, unklar enden.
       logger?.log("fire.submit-exception", { lv: verdict.lv, error: error instanceof Error ? error.message : String(error) });

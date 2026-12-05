@@ -54,10 +54,10 @@ describe("RequestGate: ein Budget für Laden und Absenden (L3.1, AC-08)", () => 
     for (let n = 0; n < 12; n++) expect((await gate.load(course(), "fire", OPEN)).ok).toBe(true);
     const target = { snapshotId: 12, lv: "9001", action: "register" } as const;
     expect(clock.time).toBeLessThan(1002);
-    expect(await gate.submit(target, 0, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "budget" } });
+    expect(await gate.submit(target, 0, OPEN, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "budget" } });
     expect(gate.stats.inWindow).toBe(12);
     clock.time = 1002;
-    expect((await gate.submit(target, 0, OPEN)).ok).toBe(true);
+    expect((await gate.submit(target, 0, OPEN, OPEN)).ok).toBe(true);
     expect(log.clicks).toEqual([1002]);
   });
 
@@ -70,7 +70,7 @@ describe("RequestGate: ein Budget für Laden und Absenden (L3.1, AC-08)", () => 
     while (clock.time < 1000 + acWindow) {
       const loaded = await gate.load(course(), "fire", OPEN);
       if (loaded.ok && loaded.value.kind === "GROUPS") {
-        const sent = await gate.submit({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" }, 0, OPEN);
+        const sent = await gate.submit({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" }, 0, OPEN, OPEN);
         if (!sent.ok && sent.error.code === "invalid-state" && sent.error.details === "budget") refusals.push("budget");
       }
     }
@@ -125,7 +125,7 @@ describe("RequestGate: Warteseite ohne neues Laden (L3.2, S12)", () => {
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
     const loaded = await gate.load(course(), "fire", OPEN);
     expect(loaded.ok).toBe(true);
-    const result = await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN);
+    const result = await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN);
     expect(result.ok && result.value.kind).toBe("GROUPS");
     expect(log.loads).toHaveLength(1);
     expect(log.scans.length).toBeGreaterThan(0);
@@ -212,7 +212,7 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
     expect((await gate.load(course(), "fire", OPEN)).ok).toBe(true);
     expect(gate.stats.loads).toBe(2);
     const other = boundGate(crashed.page, clock, { fireAt: 1000, onCrash: () => fresh.page }).gate;
-    expect(await other.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(await other.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(other.stats.submits).toBe(1);
     expect(fresh.log.clicks).toHaveLength(0);
     expect(recreated).toBe(1);
@@ -228,7 +228,7 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
       scan: async () => ({ ok: true, value: open(2) }),
     };
     const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
-    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(gate.stats).toMatchObject({ submits: 1, inWindow: 1 });
   });
 
@@ -240,7 +240,7 @@ describe("RequestGate: abgestürzter Tab (AC-29)", () => {
     });
     const fresh = tab(clock);
     const gate = boundGate(busy.page, clock, { fireAt: 1000, onCrash: () => fresh.page }).gate;
-    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(gate.stats).toMatchObject({ loads: 0, submits: 1 });
     expect(fresh.log.loads).toHaveLength(0);
     expect(fresh.log.clicks).toHaveLength(0);
@@ -344,7 +344,7 @@ describe("RequestGate: Fehler nach einem möglicherweise ausgelösten Klick (LB-
       recreated += 1;
       return null;
     } }).gate;
-    expect(await gate.submit(target, 0, OPEN)).toEqual(unknown);
+    expect(await gate.submit(target, 0, OPEN, OPEN)).toEqual(unknown);
     expect(gate.stats.submits).toBe(1);
     expect(recreated).toBe(0);
   });
@@ -355,14 +355,14 @@ describe("RequestGate: Fehler nach einem möglicherweise ausgelösten Klick (LB-
       click: () => ({ ok: true, value: { kind: "BUSY" } }),
       scan: () => ({ ok: false, error: { code: "io", details: "Target page, context or browser has been closed" } }),
     });
-    expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0, OPEN)).toEqual(unknown);
+    expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0, OPEN, OPEN)).toEqual(unknown);
   });
 
   test("invalid-state und busy vom Adapter (kein Klick ausgelöst) bleiben unverändert", async () => {
     const clock = new JumpClock(1000, 0);
     for (const error of [{ code: "invalid-state", details: "stale-snapshot" }, { code: "invalid-state", details: "synthetic-signature" }, { code: "busy" }] as const) {
       const { page } = tab(clock, { click: () => ({ ok: false, error }) });
-      expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0, OPEN)).toEqual({ ok: false, error });
+      expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0, OPEN, OPEN)).toEqual({ ok: false, error });
     }
   });
 
@@ -385,7 +385,7 @@ describe("RequestGate: Abwarten nach möglichem Klick ohne Tab-Neuerstellung (LB
     const { page, log } = tab(clock, { click: () => ({ ok: true, value: { kind: "BUSY" } }), scan: () => ({ ok: false, error: { code: "crashed" } }) });
     let recreated = 0;
     const gate = boundGate(page, clock, { fireAt: 1000, onCrash: () => { recreated += 1; throw new Error("kein Tab"); } }).gate;
-    expect(await gate.submit(target, 0, OPEN)).toEqual(unknown);
+    expect(await gate.submit(target, 0, OPEN, OPEN)).toEqual(unknown);
     expect(recreated).toBe(0);
     expect(log.clicks).toHaveLength(1);
     expect(log.loads).toHaveLength(0);
@@ -396,7 +396,7 @@ describe("RequestGate: Abwarten nach möglichem Klick ohne Tab-Neuerstellung (LB
     let clicked = false;
     const { page } = tab(clock, { click: () => { clicked = true; return { ok: true, value: { kind: "BUSY" } }; } });
     page.takeSelfNavigations = () => { if (clicked) throw new Error("weg"); return 0; };
-    await expect(boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0, OPEN)).resolves.toEqual(unknown);
+    await expect(boundGate(page, clock, { fireAt: 1000 }).gate.submit(target, 0, OPEN, OPEN)).resolves.toEqual(unknown);
   });
 
   test("außerhalb eines Klicks erzeugt das Gate bei Absturz während BUSY weiter einen neuen Tab (Laden, AC-29)", async () => {
@@ -434,7 +434,7 @@ describe("RequestGate: BUSY nach dem Submit, danach busy/invalid-state beim Lese
   test.each(scanErrors)("scan → %s nach BUSY: click-outcome-unknown (Schritt 3), nicht „nicht geklickt“", async (_name, error) => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = tab(clock, { click: () => ({ ok: true, value: { kind: "BUSY" } }), scan: () => ({ ok: false, error }) });
-    expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN))
+    expect(await boundGate(page, clock, { fireAt: 1000 }).gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN))
       .toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(log.clicks).toHaveLength(1);
   });
@@ -552,7 +552,7 @@ describe("LB-51: Zählung aus der Historie, Zweck, Epoche (OR-N3 §1.3–1.5)", 
     expect([gate.stats.inWindow, brake.count(key, window)]).toEqual([1, 1]);
     expect(gate.lastStartedAt).toBe(1012.99);
     clock.time = 1001;
-    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN))
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN))
       .toEqual({ ok: false, error: { code: "invalid-state", details: "button-changed" } });
     expect([gate.stats.inWindow, brake.count(key, window), gate.stats.submits]).toEqual([1, 1, 0]);
   });
@@ -575,7 +575,7 @@ describe("LB-51 Z7 (F4): Zulassungsvertrag mit drei Zuständen (OR-N3 §1.6)", (
     // Frist vor jetzt: die Zulassung lehnt ab (late-start), der Adapter lädt trotzdem.
     await expect(gate.load(course(), "fire", until(1000.2))).rejects.toThrow(/Port-Vertrag/);
     expect(gate.stats).toMatchObject({ loads: 1, inWindow: 1 });
-    expect(await gate.submit(target, 0, until(1000.2))).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(await gate.submit(target, 0, until(1000.2), OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(gate.stats.submits).toBe(1);
     expect(events.filter((event) => event === "gate.admission-missing")).toHaveLength(2);
   });
@@ -591,7 +591,7 @@ describe("LB-51 Z7 (F4): Zulassungsvertrag mit drei Zuständen (OR-N3 §1.6)", (
     const gate = gateWith(clock, page, events);
     await expect(gate.load(course(), "fire", OPEN)).rejects.toThrow(/Port-Vertrag/);
     expect(gate.stats.loads).toBe(1);
-    expect(await gate.submit(target, 0, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(await gate.submit(target, 0, OPEN, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
     expect(gate.stats.submits).toBe(1);
   });
 
@@ -651,7 +651,7 @@ describe("LB-51 Z7 (F4): Zulassungsvertrag mit drei Zuständen (OR-N3 §1.6)", (
       clickAndWait: (_target, admit) => viaAdmission(admit, () => { clicks.push(clock.time); return { ok: true, value: open(3) }; }, "click"),
     };
     const gate = gateWith(clock, page, []);
-    expect(await gate.submit(target, 0, until(1000.4))).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
+    expect(await gate.submit(target, 0, until(1000.4), OPEN)).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
     expect(clicks).toHaveLength(0);
     expect(gate.stats).toMatchObject({ submits: 0, inWindow: 0 });
   });

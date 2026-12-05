@@ -28,7 +28,8 @@ export interface Clock {
  * gegen `clock.now()`. Weitergegeben wird sie nur verkürzt (`earlier`), nie verlängert. `at: Infinity` heißt: noch
  * keine Frist bekannt (z. B. Auftrag ohne Öffnung vor der ersten Seite); das ist eine ausdrückliche Angabe.
  */
-export type DeadlineReason = "fire-deadline" | "final-sync" | "measure" | "caller";
+/** `click-outcome` (OR-N5, D-215): Warten auf die Antwort eines ausgelösten Klicks, Klickstart + navTimeout. */
+export type DeadlineReason = "fire-deadline" | "final-sync" | "measure" | "caller" | "click-outcome";
 
 export interface Deadline {
   readonly at: number;

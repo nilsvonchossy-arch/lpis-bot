@@ -190,7 +190,7 @@ describe("LB-40c-A-N4: früher Stopp (OR-HOST §3)", () => {
     stop = true;
     expect(await gate.load(course(), "fire", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "stopped" } });
     expect(await gate.load(course(), "prep", OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "stopped" } });
-    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "stopped" } });
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN)).toEqual({ ok: false, error: { code: "invalid-state", details: "stopped" } });
     expect(navigations).toBe(1);
     expect(gate.stats).toEqual(stats);
     expect(gate.starts.length).toBe(starts);

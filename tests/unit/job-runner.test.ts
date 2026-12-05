@@ -1321,3 +1321,45 @@ describe("LB-40c-A-N5 (OR-GP18 §5): Frist als Wert im Runner", () => {
     expect(report.state.phase).toBe("REGISTERED");
   });
 });
+
+describe("LB-40c-A-N6 (OR-N5, D-215): Klickantwort mit eigener Frist `click-outcome`", () => {
+  /** Zeile erst ab A + 100 s anklickbar; die Klickantwort braucht `delay` Sekunden. */
+  const lateClick = (delay: number) => {
+    let clickedAt = Number.NaN;
+    let loadsAtClick = -1;
+    const env = setup({
+      // Ab der Öffnung bis A + 100 s scheitern die Loads (LPIS unter Last, kein „gesperrt“, also kein NEVER_OPENED);
+      // danach ist der Anmeldeknopf aktiv.
+      load: (index, _url, now): Result<PageSnapshot> => now >= opensAt - 1 && now < opensAt + 100
+        ? { ok: false, error: { code: "timeout", details: "domcontentloaded" } }
+        : { ok: true, value: groups(index + 1, "register", now >= opensAt + 100, opensAt) },
+      click: () => {
+        clickedAt = env.clock.time;
+        loadsAtClick = env.urls.length;
+        env.clock.advance(delay);
+        return { ok: true, value: groups(99, "unregister", true, opensAt, "Anmeldung erfolgreich.") };
+      },
+    });
+    return { env, clickedAt: () => clickedAt, loadsAtClick: () => loadsAtClick };
+  };
+
+  test("Klick bei A + 100 s, Antwort nach 30 s (über die Feuerfrist A + 120 s) → REGISTERED, während des Wartens kein Request", async () => {
+    const run1 = lateClick(30);
+    const report = await run(run1.env);
+    expect(run1.clickedAt() - opensAt).toBeGreaterThanOrEqual(100);
+    expect(run1.clickedAt() + 30).toBeGreaterThan(opensAt + engineConfig.giveUpAfter);
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(run1.env.urls.length).toBe(run1.loadsAtClick());
+    expect(run1.env.logins()).toBe(1);
+  });
+
+  test("Antwort erst nach click-outcome (Klickstart + navTimeout) → UNCLEAR mit Alarm, kein weiterer Request", async () => {
+    const run2 = lateClick(engineConfig.navTimeout + 5);
+    const report = await run(run2.env);
+    expect(report.state).toMatchObject({ phase: "UNCLEAR", clicksByGroup: { "9001": 1 } });
+    expect(run2.env.codes()).toContain("job.click-outcome-unknown");
+    expect(run2.env.events).toContain("gate.click-outcome-unknown");
+    expect(run2.env.urls.length).toBe(run2.loadsAtClick());
+    expect(run2.env.logins()).toBe(1);
+  });
+});
