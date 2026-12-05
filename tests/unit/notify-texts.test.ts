@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import {
-  attentionReasons, initialJobState, jobOutcomes, jobPhases, restoreJob, transitionJob, type JobEvent, type JobState,
+  attentionCode, attentionReasons, initialJobState, jobOutcomes, jobPhases, restoreJob, transitionJob, type JobEvent, type JobState,
 } from "../../src/core/engine/job-machine.js";
 import { initialSessionState, sessionPhases, transitionSession, type SessionEvent } from "../../src/core/engine/session-machine.js";
 import { texts } from "../../src/renderer/texte.js";
@@ -12,12 +12,16 @@ test("alle notify-Codes haben einen Text", () => {
     "job.click-synthetic-signature", "job.click-outcome-unknown", "job.recovery-deadline", "fire.late-join", "fire.gate-error",
     "session.invalid-transition", "session.show-login-window", "session.hide-login-window",
     ...jobOutcomes.map((outcome) => `job.outcome.${outcome}`),
-    ...attentionReasons.map((reason) => `job.attention.${reason}`),
+    ...attentionReasons.map(attentionCode),
+    // LB-40c-A: Netz-Hinweise (D-113/D-173), Öffnungsgrenze (E-031), Öffnungs-Infos und Signaturwarnung.
+    "job.network-warning", "job.network-alarm", "job.opening-full", "job.clock-measure-truncated", "opening.window-widened", "opening.anchor-estimated",
+    "job.synthetic-signature-live",
   ]);
   // Alle Codes, die die Automaten über alle Zustände und Ereignisse tatsächlich erzeugen.
   const jobEvents: JobEvent[] = [
     { type: "disarm" }, { type: "tabCrashed" }, { type: "stop" }, { type: "finished", outcome: "UNCLEAR" },
     ...attentionReasons.map((reason): JobEvent => ({ type: "problem", reason })),
+    { type: "halt", reason: "unclear-start" }, { type: "halt", reason: "started-too-late" },
   ];
   for (const phase of jobPhases) {
     const state: JobState = { ...initialJobState, phase, opensAt: 100, attention: { reason: "layout", from: "HOLDING", details: null } };
@@ -46,4 +50,20 @@ test("alle notify-Codes haben einen Text", () => {
   const missing = [...codes].filter((code) => !Object.hasOwn(texts.notify, code));
   expect(missing).toEqual([]);
   expect(codes.size).toBeGreaterThan(25);
+});
+
+/** D-122 / LB-40c-A Punkt 12: verallgemeinerter Text für den unklaren Klick (auch Abmeldung). */
+test("D-122: Wortlaut job.click-outcome-unknown", () => {
+  expect(texts.notify["job.click-outcome-unknown"]).toMatchInlineSnapshot(`"Nach dem Klick kam keine sichere Antwort (z. B. Absturz, Verbindungsfehler oder Abmeldung). Bitte in LPIS prüfen, ob du angemeldet bist."`);
+});
+
+/** LB-40c-A 1a, 15, 16, 18, 19: eigene Texte für „bleibt scharf“, zu später Start, ungeklärter Start und Grenze je Öffnung. */
+test("LB-40c-A: neue Texte vorhanden und vom NEEDS_ATTENTION-Text verschieden", () => {
+  for (const code of ["job.network-warning", "job.network-alarm", "job.started-too-late", "job.unclear-start", "job.opening-full",
+    "opening.window-widened", "opening.anchor-estimated"]) {
+    expect(texts.notify[code as keyof typeof texts.notify], code).toBeTruthy();
+  }
+  expect(texts.notify["job.network-warning"]).not.toBe(texts.notify["job.attention.network"]);
+  expect(texts.notify["job.network-warning"]).toContain("bleibt scharf");
+  expect(texts.notify["job.network-alarm"]).toContain("bleibt scharf");
 });

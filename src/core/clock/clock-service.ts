@@ -14,6 +14,11 @@ export interface MeasuredSync extends ClockSync {
    * gemessen wurde und `trip` der Rückfallwert ist.
    */
   readonly tripOrigin: string | null;
+  /**
+   * PR-26 I1 (LB-40c-A-N2): Die Messung wurde an ihrer Gesamtfrist abgebrochen. Gerechnet wurde mit den bisherigen
+   * Stichproben bzw. (ohne HTTP-Stichprobe) mit der letzten gültigen Messung. Fehlt bei vollständiger Messung.
+   */
+  readonly truncated?: true;
 }
 
 /**
@@ -47,7 +52,21 @@ export class ClockService {
     return this.measure();
   }
 
-  async measure(): Promise<MeasuredSync> {
+  /**
+   * `deadline` (Engine-Uhr, PR-26 I1): Ab der Frist startet keine neue Stichprobe mehr; eine laufende endet über die
+   * Zeitgrenze des Transports. Dann wird mit den bisherigen Stichproben gerechnet, ohne HTTP-Stichprobe mit der letzten
+   * gültigen Messung (`truncated`). Ohne Frist misst der Dienst wie bisher vollständig.
+   */
+  async measure(deadline = Number.POSITIVE_INFINITY): Promise<MeasuredSync> {
+    let truncated = false;
+    /** Darf eine Stichprobe, die erst um `at` beginnt, noch starten? Sonst ist die Messung abgeschnitten. */
+    const within = (at: number): boolean => {
+      if (at < deadline && this.clock.now() < deadline) {
+        return true;
+      }
+      truncated = true;
+      return false;
+    };
     const httpSamples: HttpDateSample[] = [];
     const take = async () => {
       const result = await this.transport.measureHttpDate(this.probe);
@@ -58,12 +77,15 @@ export class ClockService {
 
     let next = this.clock.now();
     for (let index = 0; index < clockConfig.httpSamples; index++) {
+      if (!within(next)) {
+        break;
+      }
       await this.clock.sleepUntil(next);
       next = this.clock.now() + clockConfig.httpSpacing;
       await take();
     }
 
-    for (let index = 0; index < clockConfig.edgeSamples; index++) {
+    for (let index = 0; index < clockConfig.edgeSamples && !truncated; index++) {
       const bounds = httpDateBounds(httpSamples, "midpoint").bounds;
       if (!bounds || (bounds.hi - bounds.lo) / 2 <= clockConfig.edgeTargetHalfWidth) {
         break;
@@ -73,12 +95,15 @@ export class ClockService {
       const halfTrip = median(httpSamples.map(({ t0, t1 }) => t1 - t0)) / 2;
       const earliest = this.clock.now() + halfTrip + clockConfig.edgeLead;
       const edge = Math.ceil(earliest + center);
+      if (!within(edge - center - halfTrip)) {
+        break;
+      }
       await this.clock.sleepUntil(edge - center - halfTrip);
       await take();
     }
 
     const ntpSamples: NtpSample[] = [];
-    for (let attempt = 0; attempt < clockConfig.ntpAttempts && this.ntpServers.length > 0; attempt++) {
+    for (let attempt = 0; attempt < clockConfig.ntpAttempts && this.ntpServers.length > 0 && !truncated && within(this.clock.now()); attempt++) {
       const server = this.ntpServers[attempt % this.ntpServers.length];
       const result = server === undefined ? null : await this.transport.measureNtp(server);
       if (result?.ok) {
@@ -86,8 +111,13 @@ export class ClockService {
       }
     }
 
-    const sync = combineClockSamples(httpSamples, ntpSamples);
     const previous = this.last;
+    if (truncated && httpSamples.length === 0 && previous !== null) {
+      // Ohne neue HTTP-Stichprobe: mit der letzten gültigen Messung weiter (sie bleibt die gespeicherte Messung).
+      this.logger?.log("clock.measure-truncated", { httpSamples: 0, ntpSamples: ntpSamples.length, fallback: "last" });
+      return { ...previous, truncated: true };
+    }
+    const sync = combineClockSamples(httpSamples, ntpSamples);
     const drift = previous !== null && driftExceeded(previous, sync);
     // trip stammt nur dann aus einer Messung, wenn gültige HTTP-Stichproben vorliegen; sonst Rückfallwert (D-037 b′).
     const tripMeasured = httpDateBounds(httpSamples).trips.length > 0;
@@ -97,7 +127,11 @@ export class ClockService {
       warnings: [...sync.warnings, ...extra],
       measuredAt: this.clock.now(),
       tripOrigin: tripMeasured ? this.probe.origin : null,
+      ...(truncated ? { truncated: true as const } : {}),
     };
+    if (truncated) {
+      this.logger?.log("clock.measure-truncated", { httpSamples: httpSamples.length, ntpSamples: ntpSamples.length, fallback: "samples" });
+    }
     this.last = measured;
     this.logger?.log("clock.measured", {
       offset: measured.offset,

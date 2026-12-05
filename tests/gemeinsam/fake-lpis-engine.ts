@@ -36,7 +36,17 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
   const server = createServer(fake.handleRequest);
   const notices: EngineNotice[] = [];
   const events: string[] = [];
-  const logger = { log: (event: string) => events.push(event) };
+  /**
+   * LB-40c-A A3: Der Runner protokolliert `job.keepalive` direkt vor dem Keepalive-Load; der nächste Load dieses Auftrags
+   * trägt dann `x-fake-purpose: keepalive`, damit der Fake-Sanftheitszähler Keepalive-Abstände misst (≥ 120 s).
+   */
+  const keepaliveDue = new Set<string>();
+  const logger = {
+    log: (event: string, fields?: Readonly<Record<string, unknown>>) => {
+      events.push(event);
+      if (event === "job.keepalive" && typeof fields?.job === "string") keepaliveDue.add(fields.job);
+    },
+  };
 
   /** Folgt Redirects (303/302) und liefert Endadresse, Status und Text. */
   async function navigate(target: string, method = "GET", body = "", headers: Record<string, string> = {}) {
@@ -44,7 +54,9 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
     let verb = method;
     let payload = body;
     for (let hop = 0; hop < 10; hop++) {
-      const response = await exchange(server, pathOf(url), verb, payload, headers);
+      // A3: Der Zweck gilt nur für den ersten Request, nicht für Redirect-Folgen (sonst Abstand 0 im Zähler).
+      const { "x-fake-purpose": purpose, ...rest } = headers;
+      const response = await exchange(server, pathOf(url), verb, payload, hop === 0 && purpose !== undefined ? headers : rest);
       const location = response.headers.location;
       if (response.status >= 300 && response.status < 400 && location) {
         url = new URL(location, url).href;
@@ -77,11 +89,14 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
         // D-128: wie der echte Adapter Zulassung und Buchung unmittelbar vor der Navigation.
         const admitted = admit();
         if (!admitted.ok) {
+          // GP15 F4: Markierung bleibt für den tatsächlich gestarteten Keepalive (z. B. nach Neuauflösung der URL).
           return { ok: false, error: admitted.error } as const;
         }
+        // A3: Markierung erst mit dem zugelassenen Load verbrauchen.
+        const keepalive = keepaliveDue.delete(this.headers["x-fake-job"] ?? "");
         admitted.value.start();
         this.base = sessionBaseOf(url);
-        await this.show(url);
+        await this.show(url, "GET", "", keepalive ? { "x-fake-purpose": "keepalive" } : {});
         return this.read();
       });
     }
@@ -141,8 +156,8 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
       });
     }
 
-    private async show(url: string, method = "GET", body = "") {
-      const response = await navigate(url, method, body, this.headers);
+    private async show(url: string, method = "GET", body = "", extra: Record<string, string> = {}) {
+      const response = await navigate(url, method, body, { ...this.headers, ...extra });
       this.url = response.url;
       this.root = parseHtml(response.body);
       this.token = null;

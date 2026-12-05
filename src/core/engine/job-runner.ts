@@ -9,7 +9,10 @@ import type { FireGateHandle, FireRelease } from "./fire-gate.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
 import { OpeningBinding, OpeningRegister, type OpeningAnchor } from "./opening-binding.js";
 import { isUnclearStart, RequestGate, type CourseTarget } from "./request-gate.js";
-import { openingKey, type SessionBrake } from "./session-brake.js";
+import { openingKey, type OpeningKey, type SessionBrake } from "./session-brake.js";
+import { clickSignatures, liveSignatureWarning, type ClickMode, type ClickSignature } from "../lpis/click-signatures.js";
+import type { Classification, WaitlistPosition } from "../lpis/classify.js";
+import { describeError } from "./describe-error.js";
 import {
   initialJobState, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
 } from "./job-machine.js";
@@ -70,6 +73,18 @@ export interface JobRunnerDeps {
   readonly recreatePage?: () => PageAdapter;
   /** Session-Fehlerbremse über alle Tabs (D-049 a), vom Scheduler geteilt. */
   readonly brake?: SessionBrake;
+  /**
+   * LB-28b/D-114 (LB-40c-A): Klickmodus des Tabs für die Signaturwarnung beim Scharfschalten (Standard `live`, also
+   * laut, wenn eine erkundete Signatur fehlt). Die Klicksperre selbst bleibt in der Feuer-Schleife.
+   */
+  readonly clickMode?: ClickMode;
+  /** Bekannte Klicksignaturen (Standard: `clickSignatures`); nur Tests setzen sie. */
+  readonly signatures?: readonly ClickSignature[];
+  /**
+   * E-031 (D-172): Platz für einen weiteren Auftrag dieser Öffnung (höchstens `maxJobsPerOpening`). Der Scheduler
+   * vergibt ihn; `false` = voll (laut ablehnen, nicht scharf, kein weiterer Load).
+   */
+  readonly claimOpening?: (key: OpeningKey) => boolean;
 }
 
 export interface JobRunReport {
@@ -84,7 +99,7 @@ export const courseUrl = (baseUrl: string, sppId: string) => `${baseUrl}DLVO?SPP
 type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
 
 /** Endzustand aus Feuer-Schleife und Klassifikation der Zielzeile (K7-3, AC-09). */
-export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string | null; alert: string | null } {
+export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string | null; alert: string | null; position?: WaitlistPosition | null } {
   const { result, last } = fire;
   switch (result.kind) {
     case "REGISTERED":
@@ -92,7 +107,7 @@ export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string |
       // Die Einstufung stammt aus der einzigen Auswertung `evaluateDocument` (K1.2); hier nur Abbildung.
       const { classification } = result;
       const outcome: JobOutcome = classification.kind === "NOT_REGISTERED_RETRY" ? "UNCLEAR" : classification.kind;
-      return { outcome, lv: result.lv, alert: classification.alert };
+      return { outcome, lv: result.lv, alert: classification.alert, position: positionOf(classification) };
     }
     case "NEVER_OPENED":
     case "GAVE_UP":
@@ -109,6 +124,19 @@ export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string |
       // Wird vom JobRunner vorher über die Session-Erholung behandelt; hier nur als letzter Ausweg laut.
       return { outcome: "UNCLEAR", lv: null, alert: null };
   }
+}
+
+/**
+ * Zeigt die Seite eine andere konkrete Öffnung als erwartet? Ohne Seitenwert kein Widerspruch. Eine Stelle für erste
+ * Seite, Preflight/Keepalive und Erholung (GP15 F1, GP3 F4); strenger Vergleich wie bisher in `checkPage`.
+ */
+function openingDiffers(expected: Opening, page: Opening | null): boolean {
+  return page !== null && page !== expected;
+}
+
+/** LB-41/D-114 (LB-40c-A): Wartelistenposition aus der Klassifikation; ohne Positionsfeld `null` (laut und weiter). */
+function positionOf(classification: Classification): WaitlistPosition | null {
+  return classification.kind === "WAITLISTED" ? classification.position : null;
 }
 
 /**
@@ -129,7 +157,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     try {
       deps.sink?.report({ kind: "notify", source: "job", jobId: spec.id, level, code });
     } catch (error) {
-      logger?.log("job.sink-failed", { error: error instanceof Error ? error.message : String(error) });
+      logger?.log("job.sink-failed", { error: describeError(error) });
     }
   };
   const step = (event: JobEvent): boolean => {
@@ -153,6 +181,30 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     return true;
   };
   const done = (): JobRunReport => ({ state, phases, fire });
+  /**
+   * N3-Aufruf (LB-28b, D-098/D-114): Beim Scharfschalten je Zielaktion prüfen, ob eine erkundete Klicksignatur bekannt
+   * ist; sonst Alarm vor dem Feuern. Gibt keinen Klick frei (die Sperre in der Feuer-Schleife bleibt).
+   */
+  const warnSignatures = (): void => {
+    const actions = spec.waitlist === "none" ? (["register"] as const) : (["register", "waitlist"] as const);
+    const codes = new Set(actions.map((action) => liveSignatureWarning(deps.clickMode ?? "live", action, deps.signatures ?? clickSignatures)));
+    for (const code of codes) {
+      if (code !== null) {
+        logger?.log("job.signature-warning", { code });
+        notify("alarm", code);
+      }
+    }
+  };
+  /** E-031: Platz in der Öffnung beim Scharfschalten (Schlüssel aus der Bindung bzw. `opensAt`); voll → laut, kein Arm. */
+  const claimOpening = (opensAt: Opening): boolean => {
+    const key = binding.key ?? openingKey(opensAt, spec.id);
+    if (!deps.claimOpening || deps.claimOpening(key)) {
+      return true;
+    }
+    logger?.log("scheduler.opening-full", { job: spec.id, key, limit: engineConfig.maxJobsPerOpening });
+    notify("alarm", "job.opening-full");
+    return false;
+  };
 
   /**
    * LB-51 (OR-N3 §1.1): Eine Bindung je Runner, vor jedem Load. Mit `opensAt` steht der Schlüssel `opens:<opensAt>` samt
@@ -160,7 +212,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * erste Seite den Schlüssel einmal fest (`opens:` aus dem Seitenwert oder `now:` für „Jetzt anmelden“); ein Wechsel
    * ist ausgeschlossen.
    */
-  const openings = deps.openings ?? new OpeningRegister(clock, logger);
+  const openings = deps.openings ?? new OpeningRegister(clock, logger, deps.sink);
   const explicit = spec.opensAt ?? null;
   // Erste Schätzung E auf der Engine-Uhr: LPIS-Zeit − letzter bekannter Offset (ohne Messung 0; eine spätere Messung
   // außerhalb von Z erweitert Z laut).
@@ -218,7 +270,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       return false;
     }
     logger?.log("job.unclear-start", { phase: state.phase });
-    step({ type: "problem", reason: "exception", details: "unclear-start" });
+    step({ type: "problem", reason: "unclear-start" });
     return true;
   };
   /**
@@ -228,11 +280,20 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   const isNetworkError = (loaded: Result<PageSnapshot>): loaded is { ok: false; error: PortError } =>
     !loaded.ok && (loaded.error.code === "io" || loaded.error.code === "timeout" || loaded.error.code === "unavailable" ||
       loaded.error.code === "crashed");
-  /** Laut, aber kein Stopp (D-113): erste Störung Warnung, ab der zweiten in Folge Alarm; der Auftrag bleibt scharf. */
-  const networkWarning = (at: "keepalive" | "final-sync", loaded: { ok: false; error: PortError }, count: number) => {
+  /**
+   * Laut, aber kein Stopp (D-113, D-173): erste Störung Warnung, ab der zweiten in Folge Alarm; der Auftrag bleibt
+   * scharf. Eigene Texte (1a): `job.attention.network` bleibt den echten NEEDS_ATTENTION-Fällen vorbehalten.
+   */
+  const networkWarning = (at: "preflight" | "keepalive" | "final-sync", loaded: { ok: false; error: PortError }, count: number) => {
     logger?.log("job.network-error", { at, code: loaded.error.code, details: loaded.error.details ?? "", count });
-    notify(count >= 2 ? "alarm" : "info", "job.attention.network");
+    notify(count >= 2 ? "alarm" : "info", count >= 2 ? "job.network-alarm" : "job.network-warning");
   };
+  /**
+   * Folgezähler reiner Netzfehler (Preflight und Keepalive gemeinsam, D-173) und letzter Vorbereitungsversuch: das
+   * Keepalive-Raster folgt dem letzten Start bzw. Versuch (D-116), auch wenn der Versuch nicht gebucht wurde (L3).
+   */
+  let networkFailures = 0;
+  let lastAttempt = Number.NEGATIVE_INFINITY;
   /**
    * Vorbereitungs-Load (Preflight, Keepalive, FINAL_SYNC; OR-N3 §1.4): startet nur vor Z.start, was das Gate erst am
    * Navigationspunkt prüft. Nur diese Ablehnung (`timeout/late-start`) heißt „unterdrückt“ (still und weiter, der erste
@@ -280,12 +341,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     return step({ type: "resume" });
   };
   /** Endzustand setzen und melden (Feuer-Schleife oder Mini-Vorprüfung). */
-  const finish = (outcome: JobOutcome, lv: string | null, alert: string | null, clockWarnings: FireReport["clockWarnings"]): void => {
-    step({ type: "finished", outcome, lv, alert });
+  const finish = (outcome: JobOutcome, lv: string | null, alert: string | null, clockWarnings: FireReport["clockWarnings"],
+    position: WaitlistPosition | null = null): void => {
+    step({ type: "finished", outcome, lv, alert, position });
     try {
-      deps.sink?.report({ kind: "job-finished", jobId: spec.id, outcome, lv, alert, clockWarnings });
+      deps.sink?.report({ kind: "job-finished", jobId: spec.id, outcome, lv, alert, position, clockWarnings });
     } catch (error) {
-      logger?.log("job.sink-failed", { error: error instanceof Error ? error.message : String(error) });
+      logger?.log("job.sink-failed", { error: describeError(error) });
     }
   };
   /**
@@ -299,7 +361,26 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * `job.recovery-deadline` (K2, D-120); nach einem Klick UNCLEAR mit Alarm (K1, PR-17), weil der Klick durchgegangen
    * sein kann und ohne Nachsehen kein sicheres „kein Platz“ gilt.
    */
-  const recoveryCheck = async (clockWarnings: FireReport["clockWarnings"], deadline: number): Promise<"fire" | "done" | "failed"> => {
+  /**
+   * K1/K2 (LB-42b, GP3 F1, GP15 F3): Ist die Feuer-Frist vorbei, gibt es keinen weiteren Login-Einstieg (kein
+   * `rebaseUrl`, kein `recover`): mit Klick UNCLEAR, ohne Klick GAVE_UP, laut. Liefert `true`, wenn beendet.
+   */
+  const deadlinePassed = (clockWarnings: FireReport["clockWarnings"], deadline: number): boolean => {
+    if (clock.now() < deadline) {
+      return false;
+    }
+    const clicked = Object.values(state.clicksByGroup).some((count) => count > 0);
+    logger?.log("job.recovery-deadline", { over: clock.now() - deadline, clicked });
+    if (clicked) {
+      notify("alarm", "job.click-outcome-unknown");
+      finish("UNCLEAR", null, null, clockWarnings);
+    } else {
+      notify("alarm", "job.recovery-deadline");
+      finish("GAVE_UP", null, null, clockWarnings);
+    }
+    return true;
+  };
+  const recoveryCheck = async (clockWarnings: FireReport["clockWarnings"], deadline: number, opensAt: Opening | null): Promise<"fire" | "done" | "failed"> => {
     // T1 (D-128): Die Bremse der Öffnung gilt auch hier (Fenster ab dem Anker aktiv): laut anhalten, keine Navigation.
     const braked = (loaded: Result<PageSnapshot>): boolean => {
       if (loaded.ok || loaded.error.code !== "invalid-state" || loaded.error.details !== "session-brake") {
@@ -309,21 +390,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       step({ type: "problem", reason: "load-brake" });
       return true;
     };
-    const expired = (): boolean => {
-      if (clock.now() < deadline) {
-        return false;
-      }
-      const clicked = Object.values(state.clicksByGroup).some((count) => count > 0);
-      logger?.log("job.recovery-deadline", { over: clock.now() - deadline, clicked });
-      if (clicked) {
-        notify("alarm", "job.click-outcome-unknown");
-        finish("UNCLEAR", null, null, clockWarnings);
-      } else {
-        notify("alarm", "job.recovery-deadline");
-        finish("GAVE_UP", null, null, clockWarnings);
-      }
-      return true;
-    };
+    const expired = (): boolean => deadlinePassed(clockWarnings, deadline);
     for (let attempt = 0; attempt < 2; attempt++) {
       if (expired()) {
         return "done";
@@ -336,6 +403,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         return "failed";
       }
       if (changed(loaded)) {
+        // GP15 F3: Auch ein verzögert gemeldeter Sessionwechsel prüft die Frist vor dem nächsten Login-Einstieg.
+        if (expired()) {
+          return "done";
+        }
         if (!(await rebaseUrl())) {
           step({ type: "problem", reason: "login" });
           return "failed";
@@ -354,6 +425,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       logger?.log("job.recovery-check", { kind: verdict.kind, attempt });
       switch (verdict.kind) {
         case "logged-out":
+          // GP3 F1: Nach Fristende kein neuer Login mehr; K1/K2 statt Erholung (mit Klick UNCLEAR, ohne GAVE_UP).
+          if (expired()) {
+            return "done";
+          }
           if (!(await recover("login"))) {
             return "failed";
           }
@@ -363,7 +438,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           return "failed";
         case "settled": {
           const outcome: JobOutcome = verdict.classification.kind === "NOT_REGISTERED_RETRY" ? "UNCLEAR" : verdict.classification.kind;
-          finish(outcome, verdict.lv, verdict.classification.alert, clockWarnings);
+          finish(outcome, verdict.lv, verdict.classification.alert, clockWarnings, positionOf(verdict.classification));
           return "done";
         }
         case "refused":
@@ -376,6 +451,11 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           const page = loaded.value;
           if (page.kind !== "GROUPS" || !spec.groups.some((lv) => page.rowsByLv[lv])) {
             step({ type: "problem", reason: "lv-missing", details: page.kind === "GROUPS" ? null : page.kind });
+            return "failed";
+          }
+          // GP3 F4 (N-2): Zeigt die Seite eine andere Öffnungszeit, wird nicht weiter gefeuert (laut anhalten).
+          if (opensAt !== null && openingDiffers(opensAt, page.opensAt)) {
+            step({ type: "problem", reason: "opening-changed" });
             return "failed";
           }
           // Mini-Vorprüfung ohne Unterbrechung (Generationswechsel in FIRING): direkt weiter feuern.
@@ -418,16 +498,31 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       step({ type: "problem", reason: "lv-missing" });
       return null;
     }
-    if (opensAt !== null && snapshot.opensAt !== null && snapshot.opensAt !== opensAt) {
+    if (opensAt !== null && openingDiffers(opensAt, snapshot.opensAt)) {
       step({ type: "problem", reason: "opening-changed" });
       return null;
     }
     return snapshot;
   };
-  /** Preflight-Prüfung der Seite; nach Erholung erneut. Liefert die Seite oder null (dann NEEDS_ATTENTION). */
-  const preflight = async (opensAt: Opening | null): Promise<Groups | "suppressed" | null> => {
+  /**
+   * Preflight-Prüfung der Seite; nach Erholung erneut. Liefert die Seite oder null (dann NEEDS_ATTENTION). D-173: Ein
+   * reiner Netzfehler hält nicht an (Warnung bzw. Alarm im gemeinsamen Folgezähler), der Auftrag geht nach HOLDING; die
+   * Inhaltsprüfung holt der nächste Keepalive bzw. FINAL_SYNC nach („unchecked“).
+   */
+  const preflight = async (opensAt: Opening | null): Promise<Groups | "suppressed" | "unchecked" | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const checked = checkPage(await prepLoad(), opensAt);
+      lastAttempt = clock.now();
+      const loaded = await prepLoad();
+      if (loaded !== "suppressed" && isNetworkError(loaded)) {
+        networkFailures += 1;
+        networkWarning("preflight", loaded, networkFailures);
+        logger?.log("job.preflight-unchecked", { reason: "network", note: "Inhalt seit dem ersten Load nicht neu geprüft" });
+        return "unchecked";
+      }
+      if (loaded !== "suppressed") {
+        networkFailures = 0;
+      }
+      const checked = checkPage(loaded, opensAt);
       if (checked === "logged-out") {
         if (!(await recover("login"))) {
           return null;
@@ -449,16 +544,16 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     }
     const scanned = await loadFresh();
     if (isUnclearStart(scanned)) {
-      // GP11 R1: vor READY gibt es keinen aktiven Zustand; laut anhalten ohne weitere Navigation.
+      // GP11 R1, PR-24b G2: vor READY laut anhalten (NEEDS_ATTENTION, eigener Text), keine weitere Navigation.
       logger?.log("job.unclear-start", { phase: state.phase });
-      notify("alarm", "job.attention.exception");
+      step({ type: "halt", reason: "unclear-start" });
       return;
     }
     if (explicit !== null && isError(scanned, "timeout", "late-start")) {
-      // OR-N3 §1.4: Der erste Load einer bekannten Öffnung startet nie in Z. Hat der Auftrag erst in Z oder danach
-      // begonnen, hält er laut an (kein Load); „Jetzt anmelden“ legt der Nutzer als neuen Auftrag an (AC-26).
+      // OR-N3 §1.4: Der erste Load einer bekannten Öffnung startet nie in Z. Hat der Auftrag erst ab Z.start begonnen,
+      // hält er laut an (kein Load, NEEDS_ATTENTION, PR-24 H5/H6); „Jetzt anmelden“ legt der Nutzer neu an (AC-26).
       logger?.log("job.opening-passed", { at: "initial-load" });
-      notify("alarm", "job.missed");
+      step({ type: "halt", reason: "started-too-late" });
       return;
     }
     const snapshot = scanned.ok && scanned.value.kind === "GROUPS" ? scanned.value : null;
@@ -474,6 +569,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       return;
     }
     const opensAt: Opening | null = explicit ?? snapshot?.opensAt ?? null;
+    if (explicit !== null && snapshot !== null && openingDiffers(explicit, snapshot.opensAt)) {
+      // GP15 F1: Die erste Seite zeigt eine andere Öffnung als der Auftrag. Nicht still mit `spec.opensAt` weiter, denn
+      // ein späterer ungeprüfter Preflight (D-173) könnte sie sonst nie mehr sehen: laut anhalten (opening-changed).
+      logger?.log("job.opening-mismatch", { at: "initial-load", expected: explicit, page: snapshot.opensAt });
+      step({ type: "halt", reason: "opening-changed", details: "initial-load" });
+      return;
+    }
     const conflicts = deps.conflicts?.() ?? [];
     if (!step({
       type: "validate",
@@ -513,6 +615,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (!step({ type: "fireNow", opensAt: snapshot?.opensAt ?? null, buttonActive: true, conflicts })) {
         return;
       }
+      warnSignatures();
       sync = await clockService.current();
       if (!step({ type: "preflightOk" })) {
         return;
@@ -523,9 +626,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
       anchor = binding.fixOpen(openNow ? fireAt + (deps.fireOffset ?? 0) : fireAt) ?? binding.fix(fireAt);
     } else {
-      if (opensAt === null || !step({ type: "arm", conflicts })) {
+      if (opensAt === null || !claimOpening(opensAt) || !step({ type: "arm", conflicts })) {
         return;
       }
+      warnSignatures();
       // 2. Zeitplan auf der Engine-Uhr (P-009): LPIS-Zeit − Offset.
       sync = await clockService.measure();
       const engineAt = (lpis: number) => lpis - sync.offset;
@@ -543,12 +647,14 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // N5: Das Raster folgt dem tatsächlichen letzten Start (auch nach Erholung, verspätetem Keepalive oder Ersatz-Load).
       // D-113 (GP10 F6): Ein reiner Netzfehler stoppt nicht. Erster Fehler Warnung, ab dem zweiten in Folge Alarm; der
       // nächste Versuch kommt mit dem regulären Takt (ab dem letzten Versuch, auch wenn er nicht gebucht wurde, L3).
-      let networkFailures = 0;
-      let lastAttempt = Number.NEGATIVE_INFINITY;
       const nextKeepalive = () => Math.max(gate.lastStartedAt, lastAttempt) + timeline.keepaliveEvery;
+      let keepalives = 0;
       for (let next = nextKeepalive(); next < finalSyncAt(); next = nextKeepalive()) {
         await clock.sleepUntil(next);
         lastAttempt = clock.now();
+        // D-115/Z2: Protokoll direkt vor dem Keepalive-Load (nur Keepalive, nicht Preflight, FINAL_SYNC oder Fire).
+        keepalives += 1;
+        logger?.log("job.keepalive", { job: spec.id, n: keepalives, sinceLast: lastAttempt - gate.lastStartedAt });
         const loaded = await prepLoad();
         if (loaded !== "suppressed" && isNetworkError(loaded)) {
           networkFailures += 1;
@@ -586,7 +692,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           return;
         }
       }
-      sync = await clockService.measure();
+      // PR-26 I1: Gesamtfrist für die Messung, damit Reload und Feuern rechtzeitig bleiben (D-051: LPIS unter Last).
+      const measured = await clockService.measure(clock.now() + engineConfig.finalSyncMeasureBudgetMs / 1000);
+      if (measured.truncated) {
+        logger?.log("job.clock-measure-truncated", { budgetMs: engineConfig.finalSyncMeasureBudgetMs, fallback: measured.tripOrigin === null ? "none" : "samples" });
+        notify("info", "job.clock-measure-truncated");
+      }
+      sync = measured;
       // D-128/OR-N3 §1.2: Der Anker der Öffnung steht ab hier fest (der erste Auftrag legt ihn fest, alle weiteren
       // übernehmen ihn, auch mit abweichender Uhrschätzung); ab Z.start ist er ohnehin fest. Das Gate liest ihn selbst.
       fireAt = clockService.fireAt(opensAt, sync, target.url);
@@ -621,7 +733,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         release = await deps.fireGate.join(opensAt, anchor.start);
       } catch (error) {
         // A4: Fehler des Wartepunkts laut, dann der bestehende Ausnahmeweg (NEEDS_ATTENTION) ohne Request.
-        logger?.log("fire.gate-error", { error: error instanceof Error ? error.message : String(error) });
+        logger?.log("fire.gate-error", { error: describeError(error) });
         notify("alarm", "fire.gate-error");
         throw error;
       }
@@ -659,11 +771,14 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // D-128 Punkt 5 (T6): Die Session wurde während des Wartens erneuert (anderer Auftrag, Nutzer). Die alte Kurs-URL
       // wird nie geladen: laut (Warnung), URL neu auflösen, Mini-Vorprüfung, dann weiter feuern.
       logger?.log("fire.session-changed", { from: target.epoch, to: session.epoch });
+      if (deadlinePassed(sync.warnings, deadline)) {
+        return;
+      }
       if (!(await rebaseUrl())) {
         step({ type: "problem", reason: "login" });
         return;
       }
-      const checked = await recoveryCheck(sync.warnings, deadline);
+      const checked = await recoveryCheck(sync.warnings, deadline, opensAt);
       if (checked !== "fire") {
         return;
       }
@@ -687,6 +802,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
       const renewed = !lostBeforeFire && session.current.phase === "LOGGED_IN" && !session.isCurrent(target.epoch);
       lostBeforeFire = false;
+      // GP15 F3: nach Fristende kein Login-Einstieg (verspätetes Aufwachen mit verlorener oder erneuerter Session).
+      if (deadlinePassed(fire?.clockWarnings ?? sync.warnings, deadline)) {
+        return;
+      }
       if (renewed) {
         // N2: Die Seite (bzw. die abgelehnte Navigation) gehörte zur alten Generation; die neue Session bleibt gültig.
         if (!(await rebaseUrl())) {
@@ -697,7 +816,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         // D-056: nach der Erholung nie direkt feuern, sondern über RECOVERING mit Mini-Vorprüfung.
         return;
       }
-      const next = await recoveryCheck(fire?.clockWarnings ?? sync.warnings, deadline);
+      const next = await recoveryCheck(fire?.clockWarnings ?? sync.warnings, deadline, opensAt);
       if (next !== "fire") {
         return;
       }
@@ -728,14 +847,14 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           notify("alarm", "job.click-refused");
       }
     }
-    const { outcome, lv, alert } = outcomeOf(fire);
-    finish(outcome, lv, alert, fire.clockWarnings);
+    const { outcome, lv, alert, position } = outcomeOf(fire);
+    finish(outcome, lv, alert, fire.clockWarnings, position ?? null);
   };
 
   try {
     await body();
   } catch (error) {
-    const details = error instanceof Error ? error.message : String(error);
+    const details = describeError(error);
     logger?.log("job.exception", { details });
     if (!step({ type: "problem", reason: "exception", details })) {
       notify("alarm", "job.attention.exception");

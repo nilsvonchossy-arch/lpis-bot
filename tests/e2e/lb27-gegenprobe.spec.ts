@@ -233,7 +233,8 @@ for (const target of ["HOLDING", "FINAL_SYNC"] as const) {
       expect(posts(server)).toBe(0);
       if (variant === "network") {
         // Kein Stopp wegen des Netzfehlers: Warnung, HOLDING weiter im Takt, FINAL_SYNC weiter ins Feuern.
-        expect(codes).toContain("job.attention.network");
+        expect(codes).toContain("job.network-warning");
+        expect(codes).not.toContain("job.attention.network");
         expect(report.state.attention?.reason).not.toBe("network");
         const after = browserRequests.filter((entry) => entry.phase === target && entry.method === "GET");
         if (target === "HOLDING") {

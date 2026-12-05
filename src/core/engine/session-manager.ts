@@ -1,17 +1,9 @@
+import { describeError } from "./describe-error.js";
 import type { EngineEventSink, Logger, PortError, Result, SessionPort } from "../ports.js";
 import { safeLogger } from "./safe-logger.js";
 import {
   initialSessionState, transitionSession, type SessionEffect, type SessionEvent, type SessionState,
 } from "./session-machine.js";
-
-/** Fehlertext ohne eigene Ausnahme (LE-027): auch ein werfendes `message`/`toString` löst hier nichts aus. */
-function describe(error: unknown): string {
-  try {
-    return error instanceof Error ? error.message : String(error);
-  } catch {
-    return "unbekannter Fehler";
-  }
-}
 
 /**
  * SessionManager (04 §3.1, §9): führt den Session-Automaten aus. Er ist der einzige Ort, der einen Login auslöst
@@ -113,7 +105,7 @@ export class SessionManager {
         // N6: Auch ein unerwarteter Fehler im Login-Ablauf (z. B. beim Anwenden des Ergebnisses) lässt keinen
         // Wartenden offen und keine Ablehnung unbeobachtet.
         void this.silentLogin().catch((error: unknown) => {
-          const details = describe(error);
+          const details = describeError(error);
           this.logger?.log("session.login-exception", { error: details });
           // F7 (OR-N3 §1.7): nie in LOGGING_IN hängen bleiben; ein Folgeauftrag bekommt einen neuen Login.
           if (this.state.phase === "LOGGING_IN") {
@@ -149,7 +141,7 @@ export class SessionManager {
     // F7 (OR-N3 §1.7): auch ein synchroner Wurf läuft wie eine abgelehnte Promise über `loginResult: FAILED`.
     const outcome = await Promise.resolve()
       .then(() => this.port.silentLogin())
-      .catch((error: unknown): Result<never> => ({ ok: false, error: { code: "io", details: describe(error) } }));
+      .catch((error: unknown): Result<never> => ({ ok: false, error: { code: "io", details: describeError(error) } }));
     if (outcome.ok && outcome.value.kind === "LOGGED_IN") {
       this.apply({ type: "loginResult", result: { kind: "LOGGED_IN", baseUrl: outcome.value.baseUrl, since: outcome.value.since } });
       return;
@@ -178,7 +170,7 @@ export class SessionManager {
     try {
       this.sink?.report({ kind: "notify", source: "session", jobId: null, level, code });
     } catch (error) {
-      this.logger?.log("session.sink-failed", { error: error instanceof Error ? error.message : String(error) });
+      this.logger?.log("session.sink-failed", { error: describeError(error) });
     }
   }
 }

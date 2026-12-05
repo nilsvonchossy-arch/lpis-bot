@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { engineConfig } from "../../src/core/config.js";
 import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { runFireLoop, type FireReport } from "../../src/core/engine/fire-loop.js";
@@ -195,10 +196,12 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     const report = await run(env);
     expect(report.phases).not.toContain("NEEDS_ATTENTION");
     expect(report.phases).toContain("FIRING");
-    expect(env.codes()).toContain("job.attention.network");
+    // LB-40c-A 1a: eigene Texte für „bleibt scharf“; `job.attention.network` nur bei echtem NEEDS_ATTENTION.
+    expect(env.codes()).toContain("job.network-warning");
+    expect(env.codes()).not.toContain("job.attention.network");
     if (phase === "HOLDING") {
       // Zweiter Fehler in Folge → Alarm (der Takt ist in bindung-zaehlfenster Z9 geprüft).
-      expect(env.notices.filter((notice) => notice.kind === "notify" && notice.code === "job.attention.network").map((notice) => notice.kind === "notify" ? notice.level : "")).toContain("alarm");
+      expect(env.notices).toContainEqual(expect.objectContaining({ kind: "notify", level: "alarm", code: "job.network-alarm" }));
     }
   });
 
@@ -700,5 +703,314 @@ describe("LB-40b R2: ein Fristanker für Feuer-Schleife, Erholung und Gate-Fenst
     expect(env.urls.filter((url) => url.includes("/s2/")).length).toBeGreaterThan(1);
     expect(env.clock.now()).toBeGreaterThan(opensAt + 123);
     expect(env.clock.now()).toBeLessThan(opensAt + 126);
+  });
+});
+
+describe("LB-40c-A (OR-40c Teil A): Preflight, Keepalive-Log, Signatur, Position, Erholung", () => {
+  const firing = (now: number) => now >= opensAt;
+  const ok = (index: number, now: number): Result<PageSnapshot> => ({ ok: true, value: groups(index + 1, "register", firing(now), opensAt) });
+  const registered = (): Result<PageSnapshot> => ({ ok: true, value: groups(99, "unregister", true, opensAt) });
+  const level = (env: ReturnType<typeof setup>, code: string) =>
+    env.notices.flatMap((notice) => (notice.kind === "notify" && notice.code === code ? [notice.level] : []));
+
+  test("2 (D-173): Netzfehler im Preflight → Warnung, HOLDING, nächster Load ≥ 120 s nach dem Versuch, Vermerk im Log", async () => {
+    const times: number[] = [];
+    const env = setup({
+      load: (index, _url, now) => { times.push(now); return index === 1 ? { ok: false, error: { code: "io" } } : ok(index, now); },
+      click: registered,
+    });
+    const report = await run(env);
+    expect(report.phases).toEqual(expect.arrayContaining(["PREFLIGHT", "HOLDING", "FIRING"]));
+    expect(report.phases).not.toContain("NEEDS_ATTENTION");
+    expect(level(env, "job.network-warning")).toEqual(["info"]);
+    expect(env.events).toContain("job.preflight-unchecked");
+    expect(times[2]! - times[1]!).toBeGreaterThanOrEqual(timeline.keepaliveEvery - 0.05);
+  });
+
+  test("2 (D-173): gemeinsamer Folgezähler – Preflight-Fehler, dann Keepalive-Fehler → Warnung, dann Alarm; Erfolg setzt zurück", async () => {
+    const env = setup({
+      load: (index, _url, now) => (index === 1 || index === 2 || index === 4 ? { ok: false, error: { code: "timeout" } } : ok(index, now)),
+      click: registered,
+    });
+    const report = await run(env);
+    expect(report.phases).not.toContain("NEEDS_ATTENTION");
+    expect(report.state.phase).toBe("REGISTERED");
+    const network = env.notices.flatMap((notice) => (notice.kind === "notify" && notice.code.startsWith("job.network-") ? [notice.code] : []));
+    expect(network).toEqual(["job.network-warning", "job.network-alarm", "job.network-warning"]);
+  });
+
+  test("2: Inhaltsbefund im Preflight stoppt weiter sofort (NEEDS_ATTENTION layout)", async () => {
+    const env = setup({ load: (index, _url, now) => (index === 1 ? { ok: true, value: { kind: "NO_TABLE" } } : ok(index, now)), click: registered });
+    const report = await run(env);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "layout" } });
+    expect(env.codes()).not.toContain("job.network-warning");
+  });
+
+  test("2: Netzfehler beim ersten Load der Anlage bleibt laut und anhaltend (kein HOLDING, kein zweiter Load)", async () => {
+    const env = setup({ load: (index, _url, now) => (index === 0 ? { ok: false, error: { code: "io" } } : ok(index, now)), click: registered });
+    const report = await run(env);
+    expect(report.phases).not.toContain("HOLDING");
+    expect(env.urls).toHaveLength(1);
+    expect(env.notices.some((notice) => notice.kind === "notify" && notice.level === "alarm")).toBe(true);
+    expect(env.codes()).not.toContain("job.network-warning");
+  });
+
+  test("3: `job.keepalive` steht direkt vor jedem Keepalive-Load, nicht vor Preflight, FINAL_SYNC oder Feuer-Load", async () => {
+    const trace: string[] = [];
+    const env = setup({ load: (index, _url, now) => { trace.push(`load:${index}`); return ok(index, now); }, click: registered });
+    const report = await run(env, { logger: { log: (event) => { if (event === "job.keepalive" || event === "job.preflight-unchecked") trace.push(event); } } });
+    expect(report.state.phase).toBe("REGISTERED");
+    const keepalives = trace.flatMap((entry, index) => (entry === "job.keepalive" ? [trace[index + 1]] : []));
+    // Erster Load (0), Preflight (1), dann Keepalives bis vor FINAL_SYNC: 920 − 600 = 320 → 440, 560, 680, 800.
+    expect(keepalives).toEqual(["load:2", "load:3", "load:4", "load:5"]);
+    expect(trace[0]).toBe("load:0");
+    expect(trace[1]).toBe("load:1");
+  });
+
+  test("5: Scharfschalten im Live-Modus ohne erkundete Signatur → Alarm vor dem Feuern; Klickfreigabe unverändert", async () => {
+    const env = setup({ load: (index, _url, now) => ok(index, now), click: registered });
+    const order: string[] = [];
+    const sink = { report: (notice: EngineNotice) => { env.sink.report(notice); if (notice.kind === "notify") order.push(notice.code); } };
+    const report = await run(env, { sink, clickMode: "live" });
+    expect(level(env, "job.synthetic-signature-live")).toEqual(["alarm"]);
+    expect(order.indexOf("job.synthetic-signature-live")).toBeLessThan(order.indexOf("job.outcome.REGISTERED"));
+    expect(report.state.phase).toBe("REGISTERED");
+  });
+
+  test("5: bestätigte (erkundete) Signatur bzw. Fake-Modus → kein Alarm", async () => {
+    const confirmed = (["register", "waitlist"] as const).map((action) => ({
+      formPrefix: "X_", tag: "button" as const, type: "submit" as const, label: "x", action, quelle: "erkundung" as const,
+    }));
+    for (const extra of [{ clickMode: "live" as const, signatures: confirmed }, { clickMode: "fake" as const }]) {
+      const env = setup({ load: (index, _url, now) => ok(index, now), click: registered });
+      await run(env, extra);
+      expect(env.codes()).not.toContain("job.synthetic-signature-live");
+    }
+  });
+
+  const waitlisted = (position: string | null): Result<PageSnapshot> => ({
+    ok: true,
+    value: {
+      kind: "GROUPS", snapshotId: 99, opensAt: at(opensAt), alert: null,
+      rowsByLv: { "9001": { lv: "9001", free: 0, button: rowControl("leave-waitlist", true), status: "Wartelisteneintrag", ...(position === null ? {} : { waitlistPositionText: position }) } as Groups["rowsByLv"][string] & object },
+    },
+  });
+
+  test("6: Wartelistenposition 3/40 im Zustand und im Ereignis job-finished (Feuer-Ergebnis)", async () => {
+    const env = setup({ load: (index, _url, now) => ok(index, now), click: () => waitlisted("3 / 40") });
+    const report = await run(env);
+    expect(report.state).toMatchObject({ phase: "WAITLISTED", outcome: { position: { position: 3, total: 40 } } });
+    expect(env.notices).toContainEqual(expect.objectContaining({ kind: "job-finished", outcome: "WAITLISTED", position: { position: 3, total: 40 } }));
+  });
+
+  test("6: ohne Positionsfeld → position null", async () => {
+    const env = setup({ load: (index, _url, now) => ok(index, now), click: () => waitlisted(null) });
+    await run(env);
+    expect(env.notices).toContainEqual(expect.objectContaining({ kind: "job-finished", outcome: "WAITLISTED", position: null }));
+  });
+
+  test("6: Position auch über recoveryCheck (settled nach Erholung)", async () => {
+    let clicks = 0;
+    const env = setup({
+      load: (index, url, now) => (url.includes("/s2/") && clicks > 0 ? waitlisted("3 / 40") : ok(index, now)),
+      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT" } }; },
+    });
+    const report = await run(env);
+    expect(report.phases).toContain("RECOVERING");
+    expect(env.notices).toContainEqual(expect.objectContaining({ kind: "job-finished", outcome: "WAITLISTED", position: { position: 3, total: 40 } }));
+  });
+
+  test.each([
+    ["mit Klick → UNCLEAR", true, "UNCLEAR", "job.click-outcome-unknown"],
+    ["ohne Klick → GAVE_UP", false, "GAVE_UP", "job.recovery-deadline"],
+  ] as const)("7 (GP3 F1): Frist abgelaufen bei ausgeloggter Seite in der Erholung → kein neuer Login, %s", async (_name, withClick, phase, code) => {
+    let clicks = 0;
+    let slow = true;
+    const env = setup({
+      load: (index, url, now) => {
+        if (url.includes("/s2/")) {
+          // Erholungs-Load: Antwort LOGGED_OUT kommt erst nach Fristende (giveUpAfter).
+          if (slow) { slow = false; env.clock.advance(200); }
+          return { ok: true, value: { kind: "LOGGED_OUT" } };
+        }
+        if (!withClick && firing(now)) return { ok: true, value: { kind: "LOGGED_OUT" } };
+        return ok(index, now);
+      },
+      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT" } }; },
+    });
+    const report = await run(env);
+    expect(clicks).toBe(withClick ? 1 : 0);
+    expect(env.logins()).toBe(2);
+    expect(env.urls.some((url) => url.includes("/s3/"))).toBe(false);
+    expect(report.state.phase).toBe(phase);
+    expect(env.codes()).toContain(code);
+  });
+
+  test("10 (GP3 F4): Erholung zeigt eine andere Öffnungszeit → opening-changed, kein weiterer Fire-Load", async () => {
+    let afterRecovery = -1;
+    const env = setup({
+      load: (index, url, now) => {
+        if (url.includes("/s1/") && firing(now)) return { ok: true, value: { kind: "LOGGED_OUT" } };
+        if (url.includes("/s2/")) {
+          afterRecovery = index;
+          return { ok: true, value: groups(index + 1, "register", true, opensAt + 3600) };
+        }
+        return ok(index, now);
+      },
+      click: registered,
+    });
+    const report = await run(env);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "opening-changed" } });
+    expect(env.urls.length).toBe(afterRecovery + 1);
+    expect(env.codes()).toContain("job.attention.opening-changed");
+  });
+});
+
+describe("LB-40c-A G1/G2 (PR-24b, Punkte 17/18): ungeklärter Start schon beim ersten Load", () => {
+  test("erster Load ohne Zulassung (Vertragsbruch, Timeout) → NEEDS_ATTENTION unclear-start, Text job.unclear-start, kein zweiter Load", async () => {
+    const env = setup({ load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }) });
+    let calls = 0;
+    env.page.loadAndScan = async () => {
+      calls += 1;
+      env.clock.advance(1);
+      return { ok: false, error: { code: "timeout" } };
+    };
+    const report = await run(env);
+    expect(calls).toBe(1);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "unclear-start", from: "DRAFT" } });
+    expect(env.notices).toContainEqual(expect.objectContaining({ kind: "notify", level: "alarm", code: "job.unclear-start" }));
+    expect(env.codes()).not.toContain("job.attention.exception");
+    expect(env.events).toContain("job.unclear-start");
+  });
+});
+
+describe("LB-40c-A-N1 (GP15): erste Seite, Frist vor Login-Einstieg", () => {
+  test("F1: erste Seite zeigt eine andere Öffnung als spec.opensAt → laut angehalten (opening-changed), kein weiterer Load, auch wenn spätere Loads scheitern", async () => {
+    const env = setup({
+      load: (index, _url, now) => {
+        if (index === 0) return { ok: true, value: groups(1, "register", false, opensAt + 3600) };
+        return now < opensAt ? { ok: false, error: { code: "io" } } : { ok: true, value: groups(index + 1, "register", true, opensAt) };
+      },
+      click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt) }),
+    });
+    const report = await run(env, {}, { ...spec, opensAt: exactInstant(opensAt) });
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "opening-changed", from: "DRAFT", details: "initial-load" } });
+    expect(env.codes()).toContain("job.attention.opening-changed");
+    expect(env.urls).toHaveLength(1);
+    expect(report.phases).not.toContain("FIRING");
+  });
+
+  test("F1: erste Seite mit derselben Öffnung bzw. ohne Seitenwert → kein Halt", async () => {
+    for (const shown of [opensAt, null]) {
+      const env = setup({
+        load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, index === 0 ? shown : opensAt) }),
+        click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt) }),
+      });
+      const report = await run(env, {}, { ...spec, opensAt: exactInstant(opensAt) });
+      expect(report.state.phase, String(shown)).toBe("REGISTERED");
+    }
+  });
+
+  test.each([
+    ["mit Klick → UNCLEAR", true, "UNCLEAR", "job.click-outcome-unknown"],
+    ["ohne Klick → GAVE_UP", false, "GAVE_UP", "job.recovery-deadline"],
+  ] as const)("F3: verzögert zurückgegebenes session-changed in der Erholung nach Fristende → kein rebaseUrl, kein Login, %s", async (_name, withClick, phase, code) => {
+    let clicks = 0;
+    const env = setup({
+      load: (index, url, now) => (!withClick && url.includes("/s1/") && now >= opensAt ? { ok: true, value: { kind: "LOGGED_OUT" } } : { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT" } }; },
+    });
+    const original = env.page.loadAndScan;
+    let delayed = false;
+    env.page.loadAndScan = async (url, admit) => {
+      if (url.includes("/s2/") && !delayed) {
+        delayed = true;
+        // Die Session geht verloren, die Zulassung meldet session-changed; die Antwort kommt erst nach der Frist.
+        env.session.reportExpired();
+        const admitted = admit();
+        env.clock.advance(200);
+        return admitted.ok ? { ok: false, error: { code: "io" } } : { ok: false, error: admitted.error };
+      }
+      return original(url, admit);
+    };
+    const report = await run(env);
+    expect(delayed).toBe(true);
+    expect(clicks).toBe(withClick ? 1 : 0);
+    expect(env.logins()).toBe(2);
+    expect(env.events.filter((event) => event === "job.session-changed")).toEqual([]);
+    expect(report.state.phase).toBe(phase);
+    expect(env.codes()).toContain(code);
+  });
+});
+
+describe("LB-40c-A-N2 (PR-26 I1): Gesamtfrist für die Uhrmessung bei FINAL_SYNC", () => {
+  /**
+   * Langsamer Fake-Transport (PR-26 I1, schlimmster Fall): jede HTTP-Stichprobe dauert 2,5 s (nahe einer Zeitgrenze
+   * von 3 s), jeder NTP-Versuch endet nach 2,5 s ohne Antwort. Offset 0. Ohne Frist dauert die Messung > 45 s (mit
+   * 1,9 s wären es gemessen 40,5 s, weil die Kantensuche nach 5 Stichproben endet).
+   */
+  function slowClock(env: ReturnType<typeof setup>, slowFrom: () => boolean) {
+    const transport: TimeTransport = {
+      measureHttpDate: async () => {
+        const t0 = env.clock.now();
+        const trip = slowFrom() ? 2.5 : 0.02;
+        env.clock.advance(trip / 2);
+        const server = Math.floor(env.clock.time);
+        env.clock.advance(trip / 2);
+        return { ok: true, value: { t0, t1: env.clock.now(), server } };
+      },
+      measureNtp: async () => {
+        if (slowFrom()) env.clock.advance(2.5);
+        return { ok: false, error: { code: "timeout" } };
+      },
+    };
+    return new ClockService(env.clock, transport, clockProbeFor(`${site}/`), ["ntp.fake.test"], env.logger, env.sink);
+  }
+
+  test("langsamer Transport bei FINAL_SYNC → Messung abgeschnitten, Warnung sichtbar, erster Fire-Load rechtzeitig an der Öffnung", async () => {
+    const loads: number[] = [];
+    const env = setup({
+      load: (index, _url, now) => { loads.push(now); return { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }; },
+      click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt) }),
+    });
+    const clockService = slowClock(env, () => env.clock.time >= opensAt - timeline.finalSyncBefore - 1);
+    const report = await run(env, { clockService });
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.events).toContain("job.clock-measure-truncated");
+    expect(env.notices).toContainEqual(expect.objectContaining({ kind: "notify", level: "info", code: "job.clock-measure-truncated" }));
+    const firstFire = loads.find((at) => at >= opensAt - 0.5) ?? Number.NaN;
+    expect(firstFire - opensAt).toBeGreaterThanOrEqual(-0.5);
+    expect(firstFire - opensAt).toBeLessThan(1);
+  });
+
+  test("ohne HTTP-Stichprobe innerhalb der Frist → letzte gültige Messung, Warnung, rechtzeitig", async () => {
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt) }),
+    });
+    let slow = false;
+    // Ab FINAL_SYNC hängt die erste Stichprobe bis über die Frist und scheitert dann (Zeitgrenze des Transports).
+    const transportFail: TimeTransport = {
+      measureHttpDate: async () => {
+        if (env.clock.time >= opensAt - timeline.finalSyncBefore - 1) { slow = true; env.clock.advance(13); return { ok: false, error: { code: "timeout" } }; }
+        const t0 = env.clock.now(); env.clock.advance(0.01); const server = Math.floor(env.clock.time); env.clock.advance(0.01);
+        return { ok: true, value: { t0, t1: env.clock.now(), server } };
+      },
+      measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
+    };
+    const service = new ClockService(env.clock, transportFail, clockProbeFor(`${site}/`), [], env.logger, env.sink);
+    const loads: number[] = [];
+    const page = env.page.loadAndScan;
+    env.page.loadAndScan = async (url, admit) => { loads.push(env.clock.time); return page(url, admit); };
+    const report = await run(env, { clockService: service });
+    expect(slow).toBe(true);
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.codes()).toContain("job.clock-measure-truncated");
+    const firstFire = loads.find((at) => at >= opensAt - 0.5) ?? Number.NaN;
+    expect(firstFire - opensAt).toBeLessThan(1);
+  });
+
+  test("Budget lässt den Vorlauf: finalSyncBefore − Budget − eine Transport-Zeitgrenze ≥ 30 s", () => {
+    expect(engineConfig.finalSyncBefore - engineConfig.finalSyncMeasureBudgetMs / 1000 - 2).toBeGreaterThanOrEqual(30);
   });
 });

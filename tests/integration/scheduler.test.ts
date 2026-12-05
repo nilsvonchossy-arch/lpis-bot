@@ -3,6 +3,7 @@ import { loadScenario, type MatrixScenario } from "../../fakelpis/scenario.js";
 import { engineConfig } from "../../src/core/config.js";
 import type { JobSpec } from "../../src/core/engine/job-runner.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
+import { exactInstant, type ExactInstant } from "../../src/core/lpis/opening.js";
 import type { PageAdapter } from "../../src/core/ports.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
 
@@ -188,5 +189,47 @@ describe("Scheduler gegen den Fake-LPIS (Fake-Uhr)", () => {
     expect(small.add(jobsFor(1)[0] as JobSpec)).toEqual({ ok: false, error: { code: "invalid-state", details: "duplicate-job" } });
     expect(engineConfig.maxParallelJobs).toBe(10);
     expect(engineConfig.fireStagger * (engineConfig.maxParallelJobs - 1) * 1000).toBeLessThanOrEqual(acFireSpreadMs);
+  });
+});
+
+describe("LB-40c-A A8 (E-031, D-172): höchstens 5 Aufträge je Öffnung", () => {
+  test("Anlage mit bekannter Öffnung: 10 Aufträge auf 2 Öffnungen angenommen, der 6. derselben Öffnung laut abgelehnt", () => {
+    const h = engineHarness(s18());
+    const plan = scheduler(h);
+    const first = exactInstant(h.fake.opensAtMs / 1000);
+    const second = exactInstant(h.fake.opensAtMs / 1000 + 3600);
+    const specs = (opensAt: ExactInstant, from: number) => jobsFor(5).map((spec, index) => ({ ...spec, id: `job-${from + index}`, opensAt }));
+    for (const spec of [...specs(first, 1), ...specs(second, 6)]) expect(plan.add(spec).ok, spec.id).toBe(true);
+    const plan2 = scheduler(h);
+    for (const spec of specs(first, 1)) expect(plan2.add(spec).ok).toBe(true);
+    expect(plan2.add({ ...jobsFor(1)[0]!, id: "job-6", opensAt: first })).toEqual({ ok: false, error: { code: "invalid-state", details: "opening-full" } });
+    expect(h.events).toContain("scheduler.opening-full");
+    expect(h.notices).toContainEqual(expect.objectContaining({ kind: "notify", jobId: "job-6", level: "alarm", code: "job.opening-full" }));
+    expect(engineConfig.maxJobsPerOpening).toBe(5);
+  });
+
+  test("Öffnung erst aus der Seite: der 6. Auftrag derselben Öffnung wird beim Scharfschalten laut abgelehnt, die 5 anderen feuern", async () => {
+    const base = s18();
+    const extra = { ...base.planPoints[0]!, sppId: "900006", name: "Synthetischer Planpunkt 6", groups: [{ ...base.planPoints[0]!.groups[0]!, lv: "9006" }] };
+    const h = engineHarness({ ...base, planPoints: [...base.planPoints, extra] });
+    const plan = scheduler(h);
+    for (const spec of jobsFor(6)) expect(plan.add(spec).ok).toBe(true);
+    const results = await plan.run().all;
+    expect([...results].map(([id, report]) => [id, report.state.phase])).toEqual([
+      ["job-1", "REGISTERED"], ["job-2", "REGISTERED"], ["job-3", "REGISTERED"], ["job-4", "REGISTERED"], ["job-5", "REGISTERED"], ["job-6", "READY"],
+    ]);
+    expect(h.notices).toContainEqual(expect.objectContaining({ kind: "notify", jobId: "job-6", level: "alarm", code: "job.opening-full" }));
+    const job6 = h.fake.getRequests().filter((entry) => entry.jobId === "job-6" && entry.path.includes("DLVO"));
+    expect(job6).toHaveLength(1);
+    expect(job6.every((entry) => entry.method === "GET")).toBe(true);
+  });
+
+  test("A7 (PR-18 N1): createPage wirft ein unbeschreibbares Objekt → Auftrag endet laut, Bericht wird nicht abgelehnt", async () => {
+    const h = engineHarness(s18());
+    const plan = scheduler(h, () => { throw { [Symbol.toPrimitive]() { throw new Error("nein"); } }; });
+    expect(plan.add(jobsFor(1)[0]!).ok).toBe(true);
+    const results = await plan.run().all;
+    expect(results.get("job-1")?.state.phase).toBe("DRAFT");
+    expect(h.notices).toContainEqual(expect.objectContaining({ kind: "notify", jobId: "job-1", level: "alarm", code: "job.attention.exception" }));
   });
 });

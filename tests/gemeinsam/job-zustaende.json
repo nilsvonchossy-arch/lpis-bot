@@ -1,6 +1,36 @@
 {
   "job": [
     {
+      "name": "LB-40c-A G2: unclear-start beim ersten Load hält den Entwurf laut an (NEEDS_ATTENTION, eigener Text)",
+      "from": { "phase": "DRAFT" },
+      "event": { "type": "halt", "reason": "unclear-start" },
+      "expected": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "unclear-start", "from": "DRAFT", "details": null }, "effects": ["notify:alarm:job.unclear-start"] }
+    },
+    {
+      "name": "LB-40c-A H5: Start erst ab Z.start hält laut an (NEEDS_ATTENTION, job.started-too-late statt still DRAFT)",
+      "from": { "phase": "READY" },
+      "event": { "type": "halt", "reason": "started-too-late" },
+      "expected": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "started-too-late", "from": "DRAFT", "details": null }, "effects": ["notify:alarm:job.started-too-late"] }
+    },
+    {
+      "name": "LB-40c-A: vor READY angehalten → Entschärfen führt zurück in den Entwurf, nie scharf",
+      "from": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "started-too-late", "from": "DRAFT", "details": null } },
+      "event": { "type": "disarm" },
+      "expected": { "phase": "DRAFT", "attention": null, "effects": ["notify:info:job.disarmed"] }
+    },
+    {
+      "name": "LB-40c-A: vor READY angehalten → keine Wiederaufnahme",
+      "from": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "unclear-start", "from": "DRAFT", "details": null } },
+      "event": { "type": "resume" },
+      "expected": { "error": { "code": "invalid-transition" } }
+    },
+    {
+      "name": "LB-40c-A: unclear-start in einem aktiven Zustand → NEEDS_ATTENTION mit job.unclear-start",
+      "from": { "phase": "HOLDING" },
+      "event": { "type": "problem", "reason": "unclear-start" },
+      "expected": { "phase": "NEEDS_ATTENTION", "attention": { "reason": "unclear-start", "from": "HOLDING", "details": null }, "effects": ["notify:alarm:job.unclear-start"] }
+    },
+    {
       "name": "Entwurf wird mit Planpunkt, Gruppen und Öffnung READY",
       "from": { "phase": "DRAFT" },
       "event": { "type": "validate", "check": { "planPointFound": true, "groups": 2, "opensAt": 1796400000, "openNow": false, "conflicts": [] } },
