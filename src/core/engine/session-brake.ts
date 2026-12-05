@@ -20,8 +20,21 @@ export function openingKey(opensAt: number | null, jobId: string): OpeningKey {
   return opensAt === null ? `now:${jobId}` : `opens:${opensAt}`;
 }
 
-/** Starthistorie eines Gates (LB-51, OR-N3 §1.3): Zulassungszeitpunkte aller gebuchten oder reservierten Starts. */
-export type StartHistory = () => readonly number[];
+/**
+ * Ein Start: Zulassungszeitpunkt oder, bei ungeklärtem Start (GP11 R1), die Spanne vom frühesten bis zum spätesten
+ * möglichen Start.
+ */
+export type StartSpan = number | { readonly from: number; readonly to: number };
+
+/** Liegt der Start in [start, end)? Eine Spanne zählt konservativ, sobald sie das Fenster schneidet (GP11 R1). */
+export function overlaps(span: StartSpan, window: { readonly start: number; readonly end: number }): boolean {
+  const from = typeof span === "number" ? span : span.from;
+  const to = typeof span === "number" ? span : span.to;
+  return from < window.end && to >= window.start;
+}
+
+/** Starthistorie eines Gates (LB-51, OR-N3 §1.3): alle gebuchten oder reservierten Starts. */
+export type StartHistory = () => readonly StartSpan[];
 
 /**
  * LB-51 (OR-N3 §1.3): Die Bremse zählt nicht mehr mit, sondern summiert bei jeder Zulassung die Starts aller Gates eines
@@ -61,7 +74,7 @@ export class SessionBrake {
   count(opening: OpeningKey, window: { readonly start: number; readonly end: number }): number {
     let count = 0;
     for (const history of this.entry(opening).gates.values()) {
-      count += history().filter((at) => at >= window.start && at < window.end).length;
+      count += history().filter((span) => overlaps(span, window)).length;
     }
     return count;
   }

@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
-import type { Logger, PageAdapter, Result } from "../../src/core/ports.js";
+import type { Logger, PageAdapter, PortError, Result } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { rowControl } from "../gemeinsam/row-control.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
@@ -609,7 +609,8 @@ describe("LB-51 Z7 (F4): Zulassungsvertrag mit drei Zuständen (OR-N3 §1.6)", (
       clickAndWait: async () => ({ ok: false, error: { code: "invalid-state", details: "x" } }),
     };
     const gate = gateWith(clock, page, events);
-    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error });
+    // GP11 R1 (LB-51-N3): ein möglicherweise gestarteter GET ohne Zulassung wird als eigener Fehler weitergereicht.
+    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: booked === 1 ? { code: "invalid-state", details: "unclear-start" } : error });
     expect(gate.stats).toMatchObject({ loads: booked, inWindow: booked });
     expect(events.includes("gate.admission-missing")).toBe(booked === 1);
   });
@@ -806,5 +807,52 @@ describe("LB-51-N2 (GP10): Historie, Vertragsbruch und Logger", () => {
     expect(order).toEqual(["navigate@1009.99 epoch=0", "log"]);
     // Start (Zulassung) vor der Fensterkante A + 10 s, nicht um die Logger-Blockade verschoben.
     expect(gate.lastStartedAt).toBeLessThan(1010);
+  });
+});
+
+describe("LB-51-N3 (GP11 R1): ungeklärter GET-Start ist ein eigener Fehler, gezählt ab dem frühesten möglichen Start", () => {
+  /** Adapter, der ohne `admit` lädt: Aufruf bei `invoke`, Antwort `error` nach `takes` Sekunden. */
+  const unasked = (clock: JumpClock, takes: number, error: PortError): PageAdapter => ({
+    loadAndScan: async () => {
+      clock.advance(takes);
+      return { ok: false, error };
+    },
+    scan: async () => ({ ok: true, value: open(2) }),
+    clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+  });
+
+  test.each([
+    ["io", { code: "io" }],
+    ["timeout", { code: "timeout", details: "Timeout 60000ms exceeded" }],
+  ] as const)("%s ohne admit und ohne not-started → invalid-state/unclear-start (kein gewöhnlicher Netzfehler), laut", async (_name, error) => {
+    const clock = new JumpClock(1000.5, 0);
+    const events: string[] = [];
+    const { gate } = boundGate(unasked(clock, 0.2, error), clock, { fireAt: 1000, logger: { log: (event) => events.push(event) } });
+    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "unclear-start" } });
+    expect(gate.stats.loads).toBe(1);
+    expect(events).toContain("gate.admission-missing");
+  });
+
+  test("not-started ohne admit bleibt ein gewöhnlicher Fehler und wird nicht gebucht", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    const { gate } = boundGate(unasked(clock, 0.2, { code: "io", details: "not-started" }), clock, { fireAt: 1000 });
+    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "io", details: "not-started" } });
+    expect(gate.stats.loads).toBe(0);
+  });
+
+  test.each([
+    ["Start in Z, Fehler erst nach der Fensterkante", 1012.5, 2],
+    ["Aufruf kurz vor Z, Fehler in Z", 996.5, 1.5],
+  ] as const)("%s → in Z gezählt (Gate und Bremse)", async (_name, invoke, takes) => {
+    const clock = new JumpClock(invoke, 0);
+    const brake = new SessionBrake();
+    const key = openingKey(1000, "job-1");
+    const { gate, binding } = boundGate(unasked(clock, takes, { code: "timeout" }), clock, { fireAt: 1000, key, brake: { brake, jobId: "job-1" } });
+    const window = binding.window() ?? { start: 0, end: 0 };
+    expect(window).toEqual({ start: 997, end: 1013 });
+    expect((await gate.load(course(), invoke < window.start ? "prep" : "fire")).ok).toBe(false);
+    expect(clock.time).toBeGreaterThan(invoke);
+    expect(gate.stats.inWindow).toBe(1);
+    expect(brake.count(key, window)).toBe(1);
   });
 });

@@ -3,7 +3,7 @@ import { engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../ports.js";
 import type { OpeningBinding } from "./opening-binding.js";
-import type { OpeningKey, SessionBrake } from "./session-brake.js";
+import { overlaps, type OpeningKey, type SessionBrake, type StartSpan } from "./session-brake.js";
 
 const burstEnd = engineConfig.retryPauses[0].until;
 const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
@@ -86,11 +86,26 @@ type AdmissionState =
 
 /** Ein Start in der Historie (Zulassungszeitpunkt); reserviert, bis der Adapter ihn bucht oder sicher freigibt. */
 interface Start {
+  /** Zulassungszeitpunkt; bei ungeklärtem Start der früheste mögliche Start (Aufruf des Adapters). */
   readonly at: number;
   readonly kind: "load" | "submit";
+  /** GP11 R1: spätester möglicher Start eines ungeklärten Starts (Antwort/Ausnahme); er zählt, wo [at, latest] ein Fenster schneidet. */
+  readonly latest?: number;
 }
 
 const sameError = (left: PortError, right: PortError) => left.code === right.code && left.details === right.details;
+
+/** Port-Vertragsbruch mit möglicherweise unkontrolliertem Start (GP11 R1): eigener Fehler, der Runner hält laut an. */
+export const unclearStart: PortError = { code: "invalid-state", details: "unclear-start" };
+
+/** Hat das Gate einen ungeklärten Start gemeldet (`unclearStart`)? */
+export function isUnclearStart(result: Result<unknown>): boolean {
+  return !result.ok && result.error.code === unclearStart.code && result.error.details === unclearStart.details;
+}
+
+function spanOf(start: Start): StartSpan {
+  return start.latest === undefined ? start.at : { from: start.at, to: start.latest };
+}
 
 /**
  * Der einzige Netzweg eines Tabs (LB-22b, Skizze §3): Laden, Absenden und das Abwarten einer Warteseite laufen nur
@@ -194,7 +209,7 @@ export class RequestGate {
         admission.settle({ ok: false, error: { code: "io", details: "adapter-exception" } }, true);
         throw error;
       }
-      admission.settle(result);
+      result = admission.settle(result);
       this.recordSelfNavigations();
       if (!result.ok && result.error.code === "invalid-state" && result.error.details === "budget") {
         // Budget erschöpft (still und weiter): nächster getakteter Versuch, nicht ohne Pause.
@@ -207,7 +222,7 @@ export class RequestGate {
 
   /** Eigene Starts im Fenster [start, end). */
   private startsIn(window: { readonly start: number; readonly end: number } | null): number {
-    return window === null ? 0 : this.history.filter(({ at }) => at >= window.start && at < window.end).length;
+    return window === null ? 0 : this.history.filter((start) => overlaps(spanOf(start), window)).length;
   }
 
   /** Meldet die Historie bei der Bremse an, sobald der Schlüssel der Bindung feststeht. */
@@ -219,7 +234,7 @@ export class RequestGate {
     }
     if (this.registered !== key) {
       this.registered = key;
-      brake.brake.register(brake.jobId, this.identity, key, () => this.starts);
+      brake.brake.register(brake.jobId, this.identity, key, () => this.history.map(spanOf));
     }
     return { brake: brake.brake, key };
   }
@@ -235,19 +250,23 @@ export class RequestGate {
    */
   private admission(kind: "load" | "submit", epoch: number, deadline: number, purpose: NavigationPurpose): {
     readonly admit: NavigationAdmission;
-    readonly settle: (result: Result<PageSnapshot>, thrown?: boolean) => void;
+    readonly settle: (result: Result<PageSnapshot>, thrown?: boolean) => Result<PageSnapshot>;
     readonly refusal: () => PortError | null;
   } {
     let outcome: AdmissionState = { state: "not-asked" };
     let entry: Start | null = null;
     let booked = false;
-    const book = (at: number) => {
+    // GP11 R1: frühester möglicher Start einer Navigation ohne gültige Zulassung (die Admission entsteht direkt vor dem Adapter).
+    const invokedAt = this.clock.now();
+    const book = (at: number, latest?: number) => {
       if (booked) {
         return;
       }
       booked = true;
+      // Auch ein Start ohne `admit` (Vertragsbruch) gehört in die Summe der Bremse: Historie anmelden.
+      this.brakeFor();
       if (entry === null) {
-        entry = { at, kind };
+        entry = latest === undefined ? { at, kind } : { at, kind, latest };
         this.history.push(entry);
       }
       this.lastStarted = entry.at;
@@ -319,26 +338,29 @@ export class RequestGate {
     };
     const possibleNavigation = (result: Result<PageSnapshot>) =>
       result.ok || (kind === "submit" && result.error.code !== "invalid-state" && result.error.code !== "busy");
+    /** Ungeklärter Start: gebucht von Aufruf bis jetzt, damit ein in Z begonnener Request in Z zählt. */
+    const bookUnclear = () => book(invokedAt, this.clock.now());
     const violation = (reason: string) => {
-      book(this.clock.now());
+      bookUnclear();
       this.logger?.log("gate.admission-missing", { kind, reason });
       throw new Error(`Port-Vertrag verletzt: ${kind} ${reason} (D-128, OR-N3 §1.6)`);
     };
     let settled = false;
     /** `thrown`: Der Adapter hat mit einer Ausnahme geendet (die Ausnahme reicht der Aufrufer weiter). */
-    const settle = (result: Result<PageSnapshot>, thrown = false) => {
+    /** Rechnet ab und liefert das Ergebnis für den Aufrufer (ein ungeklärter Start wird zu `unclear-start`, GP11 R1). */
+    const settle = (result: Result<PageSnapshot>, thrown = false): Result<PageSnapshot> => {
       // Genau einmal je Zulassung (auch wenn der Klickpfad nach einer Ausnahme erneut abrechnet).
       if (settled) {
-        return;
+        return result;
       }
       settled = true;
       try {
-        settleOnce(result, thrown);
+        return settleOnce(result, thrown);
       } finally {
         announce();
       }
     };
-    const settleOnce = (result: Result<PageSnapshot>, thrown: boolean) => {
+    const settleOnce = (result: Result<PageSnapshot>, thrown: boolean): Result<PageSnapshot> => {
       const possiblyStarted = !result.ok && (result.error.code === "io" || result.error.code === "timeout") &&
         result.error.details !== "not-started";
       switch (outcome.state) {
@@ -347,31 +369,34 @@ export class RequestGate {
             violation("ohne Zulassung");
           }
           if (possiblyStarted) {
-            // Möglicherweise gestartet (Fehler nach einem Request ohne Zulassung): gebucht und laut, nie stillschweigend.
-            book(this.clock.now());
+            // GP11 R1: Fehler nach einem Request ohne Zulassung = Vertragsbruch mit möglicherweise unkontrolliertem Start.
+            // Gebucht ab dem Aufruf, laut, und als eigener Fehler weitergereicht (kein gewöhnlicher Netzfehler): der
+            // Runner hält an.
+            bookUnclear();
             this.logger?.log("gate.admission-missing", { kind, reason: "possibly-started", code: result.error.code });
+            return { ok: false, error: unclearStart };
           }
-          return;
+          return result;
         }
         case "refused": {
           const refusal = outcome.error;
           if (!result.ok && sameError(result.error, refusal)) {
-            return;
+            return result;
           }
           // F4 (GP10): Seite, möglicher Klick oder io/timeout nach ignorierter Ablehnung → Vertragsbruch, gebucht, laut.
           if (possibleNavigation(result) || possiblyStarted) {
             if (thrown) {
-              book(this.clock.now());
+              bookUnclear();
               this.logger?.log("gate.admission-missing", { kind, reason: "exception-after-refusal" });
-              return;
+              return result;
             }
             violation("trotz Ablehnung");
           }
-          return;
+          return result;
         }
         case "admitted": {
           if (booked) {
-            return;
+            return result;
           }
           const safe = !result.ok && (result.error.details === "not-started" ||
             (kind === "submit" && (result.error.code === "invalid-state" || result.error.code === "busy")));
@@ -380,6 +405,7 @@ export class RequestGate {
           } else {
             book(outcome.at);
           }
+          return result;
         }
       }
     };

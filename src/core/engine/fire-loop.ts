@@ -5,7 +5,7 @@ import type { Classification } from "../lpis/classify.js";
 import type { PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger, Result } from "../ports.js";
 import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
-import { nextLoadAt, retryPause, type CourseTarget, type RequestGate } from "./request-gate.js";
+import { isUnclearStart, nextLoadAt, retryPause, type CourseTarget, type RequestGate } from "./request-gate.js";
 
 export { chooseTarget, nextLoadAt, retryPause };
 
@@ -31,6 +31,8 @@ export type FireResult =
   | { readonly kind: "NEVER_OPENED" | "GAVE_UP" | "LAYOUT" | "LOGGED_OUT" }
   /** Session-Fehlerbremse ausgelöst (D-049 a): keine Navigation mehr, laut anhalten (L5). */
   | { readonly kind: "SESSION_BRAKE" }
+  /** GP11 R1: Der Adapter hat ohne Zulassung möglicherweise geladen (Vertragsbruch): keine Navigation mehr, laut anhalten. */
+  | { readonly kind: "UNCLEAR_START" }
   /** Die Klicksperre (oder der In-Page-Klick) hat verweigert: sofort und laut abbrechen, nie wiederholen (L2, L5). */
   | { readonly kind: "CLICK_REFUSED"; readonly lv: string; readonly reason: string };
 
@@ -174,6 +176,9 @@ export async function runFireLoop(
     logger?.log("fire.load", { dt: clock.now() - started, ok: loaded.ok, kind: loaded.ok ? loaded.value.kind : loaded.error.code });
     if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-brake") {
       return report({ kind: "SESSION_BRAKE" });
+    }
+    if (isUnclearStart(loaded)) {
+      return report({ kind: "UNCLEAR_START" });
     }
     if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-changed") {
       // N2: Die alte Kurs-URL wird nicht geladen; der Runner löst sie neu auf (laut und weiter).

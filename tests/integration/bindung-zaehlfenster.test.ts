@@ -437,7 +437,7 @@ describe("LB-51 Z8 (F5): Frist verstreicht zwischen Prüfung und Zulassung des K
 
 describe("LB-51 Z9 (F6) + N2 (GP10, D-113): Netzfehler in der Vorbereitung", () => {
   /** Auftrag, dessen Loads mit den Nummern in `failing` nach der Zulassung mit einem Timeout enden (oder `page` liefern). */
-  async function runWith(failing: ReadonlySet<number>, replace?: (index: number) => Result<PageSnapshot> | null) {
+  async function runWith(failing: ReadonlySet<number>, replace?: (index: number) => Result<PageSnapshot> | null, unasked?: ReadonlySet<number>) {
     const env = environment();
     let loads = 0;
     const real = env.page("job-a", "9001");
@@ -445,6 +445,12 @@ describe("LB-51 Z9 (F6) + N2 (GP10, D-113): Netzfehler in der Vorbereitung", () 
       loadAndScan: async (url, admit) => {
         loads += 1;
         const custom = replace?.(loads) ?? null;
+        if (unasked?.has(loads)) {
+          // Adapter mit verletzter Port-Semantik: lädt ohne `admit` und meldet einen Timeout ohne `not-started`.
+          env.server.push({ job: "job-a", at: env.clock.time, kind: "load", url });
+          env.clock.advance(1);
+          return { ok: false, error: { code: "timeout" } };
+        }
         if (!failing.has(loads) && custom === null) return real.loadAndScan(url, admit);
         const admitted = admit();
         if (!admitted.ok) return { ok: false, error: admitted.error };
@@ -492,6 +498,22 @@ describe("LB-51 Z9 (F6) + N2 (GP10, D-113): Netzfehler in der Vorbereitung", () 
     expect(network).toEqual(["info"]);
     expect(report.phases).toContain("FIRING");
     expect(report.phases).not.toContain("NEEDS_ATTENTION");
+  });
+
+  test.each([
+    ["Keepalive", "keepalive"],
+    ["FINAL_SYNC", "final-sync"],
+    ["erster Fire-Load", "fire"],
+  ] as const)("N3 (GP11 R1): ungeklärter GET-Start im %s → laut anhalten (Alarm, exception/unclear-start), keine weitere Navigation", async (_name, index) => {
+    const probe = await runWith(new Set());
+    const prep = probe.env.events.filter(({ event, fields }) => event === "gate.navigate" && fields.purpose === "prep").length;
+    const at = index === "keepalive" ? 3 : index === "final-sync" ? prep : prep + 1;
+    const { env, report, errors } = await runWith(new Set(), undefined, new Set([at]));
+    expect(errors).toEqual([]);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "exception", details: "unclear-start" } });
+    expect(env.notices).toContainEqual(expect.objectContaining({ kind: "notify", level: "alarm", code: "job.attention.exception" }));
+    expect(env.server.filter((entry) => entry.kind === "load")).toHaveLength(at);
+    expect(env.server.filter((entry) => entry.kind === "click")).toHaveLength(0);
   });
 
   test("Inhaltsbefund im Keepalive stoppt weiter sofort (layout → NEEDS_ATTENTION)", async () => {

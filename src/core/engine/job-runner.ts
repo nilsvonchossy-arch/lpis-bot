@@ -8,7 +8,7 @@ import { evaluateDocument } from "./evaluate-document.js";
 import type { FireGateHandle, FireRelease } from "./fire-gate.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
 import { OpeningBinding, OpeningRegister, type OpeningAnchor } from "./opening-binding.js";
-import { RequestGate, type CourseTarget } from "./request-gate.js";
+import { isUnclearStart, RequestGate, type CourseTarget } from "./request-gate.js";
 import { openingKey, type SessionBrake } from "./session-brake.js";
 import {
   initialJobState, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
@@ -102,6 +102,7 @@ export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string |
     case "CLICK_REFUSED":
       return { outcome: "UNCLEAR", lv: result.lv, alert: last?.snapshot.alert ?? null };
     case "SESSION_BRAKE":
+    case "UNCLEAR_START":
       // Wird vom JobRunner vorher als NEEDS_ATTENTION behandelt; hier nur als letzter Ausweg laut.
       return { outcome: "UNCLEAR", lv: null, alert: null };
     case "LOGGED_OUT":
@@ -208,6 +209,18 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   const isError = (loaded: Result<PageSnapshot>, code: string, details: string): boolean =>
     !loaded.ok && loaded.error.code === code && loaded.error.details === details;
   const changed = (loaded: Result<PageSnapshot>): boolean => isError(loaded, "invalid-state", "session-changed");
+  /**
+   * GP11 R1: Der Adapter hat ohne Zulassung möglicherweise navigiert (Port-Vertragsbruch). Kein Netzfehler im Sinn von
+   * D-113: laut anhalten (Alarm über NEEDS_ATTENTION `exception`), kein weiteres Keepalive oder Feuern.
+   */
+  const unclearStart = (loaded: Result<PageSnapshot>): boolean => {
+    if (!isUnclearStart(loaded)) {
+      return false;
+    }
+    logger?.log("job.unclear-start", { phase: state.phase });
+    step({ type: "problem", reason: "exception", details: "unclear-start" });
+    return true;
+  };
   /**
    * Reiner Netzfehler (D-113): Laden scheiterte am Netz bzw. Tab, nicht am Inhalt oder an einer Zulassungsregel.
    * Inhaltsbefunde (Layout, LV fehlt, Öffnung geändert), Session-Wechsel und Bremse sind keine Netzfehler.
@@ -329,6 +342,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         }
         continue;
       }
+      if (unclearStart(loaded)) {
+        return "failed";
+      }
       if (!loaded.ok) {
         step({ type: "problem", reason: "network", details: loaded.error.code });
         return "failed";
@@ -383,6 +399,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       step({ type: "problem", reason: "load-brake" });
       return null;
     }
+    if (unclearStart(loaded)) {
+      return null;
+    }
     if (!loaded.ok) {
       step({ type: "problem", reason: "network", details: loaded.error.code });
       return null;
@@ -429,6 +448,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       return;
     }
     const scanned = await loadFresh();
+    if (isUnclearStart(scanned)) {
+      // GP11 R1: vor READY gibt es keinen aktiven Zustand; laut anhalten ohne weitere Navigation.
+      logger?.log("job.unclear-start", { phase: state.phase });
+      notify("alarm", "job.attention.exception");
+      return;
+    }
     if (explicit !== null && isError(scanned, "timeout", "late-start")) {
       // OR-N3 §1.4: Der erste Load einer bekannten Öffnung startet nie in Z. Hat der Auftrag erst in Z oder danach
       // begonnen, hält er laut an (kein Load); „Jetzt anmelden“ legt der Nutzer als neuen Auftrag an (AC-26).
@@ -678,6 +703,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
     }
     if (fire === null) {
+      return;
+    }
+    if (fire.result.kind === "UNCLEAR_START") {
+      unclearStart({ ok: false, error: { code: "invalid-state", details: "unclear-start" } });
       return;
     }
     if (fire.result.kind === "SESSION_BRAKE") {
