@@ -484,6 +484,27 @@ describe("LB-51 Z10 (F7): synchroner Wurf im stillen Login", () => {
   });
 });
 
+describe("LB-51 Z10b: Ausnahme nach dem Port-Aufruf", () => {
+  test("Ergebnis des Ports wirft beim Lesen → FAILED, Wartende erhalten einen Fehler, kein Hängen in LOGGING_IN", async () => {
+    let calls = 0;
+    const port: SessionPort = {
+      check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+      silentLogin: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return { ok: true, get value(): never { throw new Error("kaputtes Ergebnis"); } } as unknown as Awaited<ReturnType<SessionPort["silentLogin"]>>;
+        }
+        return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${calls}/`, since: 0 } };
+      },
+    };
+    const codes: string[] = [];
+    const session = new SessionManager(port, { report: (notice) => { if (notice.kind === "notify") codes.push(notice.code); } });
+    expect(await session.ensure("job-a")).toMatchObject({ ok: false, error: { code: "io", details: "kaputtes Ergebnis" } });
+    expect(session.current.phase).not.toBe("LOGGING_IN");
+    expect((await session.ensure("job-b")).ok).toBe(true);
+  });
+});
+
 describe("LB-51 Z11: alte Fensterpfade entfernt", () => {
   test("RequestGate hat weder setWindow noch bind noch openWindow", () => {
     for (const name of ["setWindow", "bind", "openWindow"]) expect(name in RequestGate.prototype, name).toBe(false);

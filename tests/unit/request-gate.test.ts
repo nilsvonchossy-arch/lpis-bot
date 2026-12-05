@@ -654,3 +654,61 @@ describe("LB-51 Z7 (F4): Zulassungsvertrag mit drei Zuständen (OR-N3 §1.6)", (
     expect(gate.stats).toMatchObject({ submits: 0, inWindow: 0 });
   });
 });
+
+describe("LB-51: Randfälle der Zulassung", () => {
+  test("Adapter ruft die Zulassung zweimal → zweite abgelehnt (admission-reused); liefert er dann eine Seite, Vertragsfehler", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    const refusals: string[] = [];
+    const page: PageAdapter = {
+      loadAndScan: async (_url, admit) => {
+        const first = admit();
+        const second = admit();
+        if (!second.ok) refusals.push(second.error.details ?? "");
+        if (first.ok) first.value.start();
+        return { ok: true, value: open(1) };
+      },
+      scan: async () => ({ ok: true, value: open(2) }),
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+    };
+    const { gate } = boundGate(page, clock, { fireAt: 1000 });
+    await expect(gate.load(course(), "fire")).rejects.toThrow(/Port-Vertrag/);
+    expect(refusals).toEqual(["admission-reused"]);
+    expect(gate.starts).toHaveLength(1);
+  });
+
+  test("Budget-Ablehnung (still und weiter): nächster getakteter Versuch statt Abbruch", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    let calls = 0;
+    const page: PageAdapter = {
+      loadAndScan: (_url, admit) => {
+        calls += 1;
+        return calls === 1
+          ? Promise.resolve({ ok: false, error: { code: "invalid-state", details: "budget" } })
+          : viaAdmission(admit, () => ({ ok: true, value: open(calls) }));
+      },
+      scan: async () => ({ ok: true, value: open(2) }),
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+    };
+    const { gate } = boundGate(page, clock, { fireAt: 1000 });
+    expect((await gate.load(course(), "fire")).ok).toBe(true);
+    expect(calls).toBe(2);
+    expect(clock.time).toBeGreaterThan(1000.5);
+  });
+
+  test("Absturz ohne Ersatz-Tab (onCrash liefert null) → Fehler unverändert, kein zweiter Versuch", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    const crashed = tab(clock, { load: () => ({ ok: false, error: { code: "crashed" } }) });
+    const { gate } = boundGate(crashed.page, clock, { fireAt: 1000, onCrash: () => null });
+    expect(await gate.load(course(), "fire")).toEqual({ ok: false, error: { code: "crashed" } });
+    expect(crashed.log.loads).toHaveLength(1);
+  });
+
+  test("observe liest das aktuelle Dokument ohne Netz und ohne Budget", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    const { page, log } = tab(clock);
+    const { gate } = boundGate(page, clock, { fireAt: 1000 });
+    expect((await gate.observe()).ok).toBe(true);
+    expect(log.loads).toHaveLength(0);
+    expect(gate.stats).toMatchObject({ loads: 0, inWindow: 0 });
+  });
+});
