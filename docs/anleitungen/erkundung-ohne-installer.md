@@ -5,28 +5,61 @@ Statt `Platzhirsch.exe` startest du das App-Bündel aus der CI mit dem offiziell
 ## 1 · Electron 42.11.18 laden und prüfen
 
 1. Öffne die Release-Seite `https://github.com/electron/electron/releases/tag/v42.11.18`. Lade von dort `electron-v42.11.18-win32-x64.zip` und `SHASUMS256.txt` in denselben Ordner, z. B. `C:\Platzhirsch-B`.
-2. Prüfe die Prüfsumme in PowerShell in diesem Ordner:
+2. Prüfe die Prüfsumme in PowerShell in diesem Ordner. Kopiere den ganzen Block, füge ihn ein und drücke die Eingabetaste:
 
    ```powershell
    cd C:\Platzhirsch-B
-   $soll = (Select-String -Path SHASUMS256.txt -SimpleMatch 'electron-v42.11.18-win32-x64.zip').Line.Split(' ')[0]
-   (Get-FileHash electron-v42.11.18-win32-x64.zip -Algorithm SHA256).Hash -eq $soll
+   & {
+     $ErrorActionPreference = 'Stop'
+     try {
+       $zip = 'electron-v42.11.18-win32-x64.zip'
+       $treffer = @(Get-Content -LiteralPath 'SHASUMS256.txt' | Where-Object { $_ -match '^[0-9a-f]{64} [ *]?electron-v42\.11\.18-win32-x64\.zip$' })
+       if ($treffer.Count -ne 1) { throw "SHASUMS256.txt enthält $($treffer.Count) passende Zeilen statt genau einer" }
+       $soll = $treffer[0].Substring(0, 64)
+       if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $soll) { throw "Prüfsumme von $zip stimmt nicht" }
+       "OK: $zip geprüft"
+     } catch { "FEHLER: $($_.Exception.Message)" }
+   }
    ```
 
-   Die Ausgabe muss `True` sein. Bei `False` oder einer Fehlermeldung brichst du hier ab und meldest es.
+   Am Ende steht genau eine Zeile. Nur bei `OK: …` geht es weiter. Bei `FEHLER: …` brichst du hier ab und meldest die Zeile.
 3. Entpacke die ZIP-Datei nach `C:\Platzhirsch-B\electron`. Darin liegt dann `electron.exe`.
 
 ## 2 · App-Bündel aus der CI laden und prüfen
 
 1. Öffne den CI-Lauf, den dir der Taskmanager nennt. Lade unter **Artifacts** die Datei `Platzhirsch-app-bundle` und entpacke sie nach `C:\Platzhirsch-B\app-bundle`. Darin liegen `package.json`, `SHA256SUMS.txt` und der Ordner `dist`.
-2. Prüfe alle Dateien:
+2. Prüfe alle Dateien. Kopiere den ganzen Block, füge ihn ein und drücke die Eingabetaste:
 
    ```powershell
    cd C:\Platzhirsch-B\app-bundle
-   Get-Content SHA256SUMS.txt | ForEach-Object { $h, $p = $_ -split '  ', 2; if ((Get-FileHash $p -Algorithm SHA256).Hash -ne $h) { "FEHLER: $p" } }
+   & {
+     $ErrorActionPreference = 'Stop'
+     try {
+       $zeilen = @(Get-Content -LiteralPath 'SHA256SUMS.txt')
+       if ($zeilen.Count -eq 0) { throw 'SHA256SUMS.txt ist leer' }
+       $liste = @{}
+       foreach ($zeile in $zeilen) {
+         if ($zeile -notmatch '^([0-9a-f]{64})  ([A-Za-z0-9_][A-Za-z0-9._/-]*)$') { throw "ungültige Zeile in SHA256SUMS.txt: $zeile" }
+         $hash = $Matches[1]; $pfad = $Matches[2]
+         if ($pfad -match '(^|/)\.{1,2}(/|$)|//') { throw "ungültiger Pfad in SHA256SUMS.txt: $pfad" }
+         if ($liste.ContainsKey($pfad)) { throw "doppelter Eintrag: $pfad" }
+         $liste[$pfad] = $hash
+       }
+       $basis = (Get-Location).ProviderPath
+       $dateien = @(Get-ChildItem -LiteralPath $basis -Recurse -File -Force |
+         ForEach-Object { $_.FullName.Substring($basis.Length + 1).Replace('\', '/') } | Where-Object { $_ -ne 'SHA256SUMS.txt' })
+       foreach ($datei in $dateien) { if (-not $liste.ContainsKey($datei)) { throw "zusätzliche Datei: $datei" } }
+       foreach ($pfad in $liste.Keys) {
+         $voll = Join-Path -Path $basis -ChildPath $pfad
+         if (-not (Test-Path -LiteralPath $voll -PathType Leaf)) { throw "fehlende Datei: $pfad" }
+         if ((Get-FileHash -LiteralPath $voll -Algorithm SHA256).Hash -ne $liste[$pfad]) { throw "Prüfsumme falsch: $pfad" }
+       }
+       "OK: $($liste.Count) Dateien geprüft"
+     } catch { "FEHLER: $($_.Exception.Message)" }
+   }
    ```
 
-   Ist alles in Ordnung, gibt der Befehl nichts aus. Erscheint eine Zeile `FEHLER: …`, brichst du ab und meldest es. Die Prüfung erkennt beschädigte oder unvollständige Downloads. Die Herkunft belegt der CI-Lauf selbst.
+   Am Ende steht genau eine Zeile. Erwartet ist `OK: 36 Dateien geprüft` (die Zahl nennt dir der Taskmanager mit dem CI-Lauf). Bei `FEHLER: …` brichst du ab und meldest die Zeile. Die Prüfung erkennt leere oder ungültige Listen, fehlende, zusätzliche und veränderte Dateien. Die Herkunft belegt der CI-Lauf selbst.
 
 ## 3 · Starten
 
@@ -35,7 +68,9 @@ Remove-Item Env:PLATZHIRSCH_TESTNETZ -ErrorAction SilentlyContinue
 & "C:\Platzhirsch-B\electron\electron.exe" "C:\Platzhirsch-B\app-bundle" --erkundung
 ```
 
-Die erste Zeile stellt sicher, dass der Testschalter `PLATZHIRSCH_TESTNETZ` nicht gesetzt ist. Sonst sperrt die App jede Verbindung zu LPIS. Platzhirsch zeigt **LPIS-Erkundung** an. Blockiert Windows den Start, z. B. über Smart App Control, umgehe die Sperre nicht, sondern melde den genauen Text der Meldung.
+Die erste Zeile stellt sicher, dass der Testschalter `PLATZHIRSCH_TESTNETZ` nicht gesetzt ist. Sonst sperrt die App jede Verbindung zu LPIS. Platzhirsch zeigt **LPIS-Erkundung** an.
+
+**Prüfpunkt Testschalter:** Steht in der Titelleiste von Platzhirsch oder des Anmeldefensters **TESTNETZ AKTIV**, schließe Platzhirsch vollständig, führe beide Zeilen oben noch einmal in derselben PowerShell aus und prüfe die Titelleiste erneut. Erscheint der Hinweis weiter, brich ab und melde es. Blockiert Windows den Start, z. B. über Smart App Control, umgehe die Sperre nicht, sondern melde den genauen Text der Meldung.
 
 Für den Neustart in Schritt 4 von `erkundung.md` nimmst du dieselben zwei Zeilen statt `Platzhirsch.exe`.
 
