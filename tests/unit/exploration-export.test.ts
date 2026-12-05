@@ -8,6 +8,7 @@ import { build } from "vite";
 import { describe, expect, test, vi } from "vitest";
 import { inspectionWithObservationsScript } from "../../src/core/lpis/exploration-dom.js";
 import type { InspectElement, InspectNode } from "../../src/core/lpis/exploration-projection.js";
+import { isLpisReturnPath, isOidcReturn } from "../../src/main/exploration-policy.js";
 import type {
   attachExploration as AttachExploration, canReadHost as CanReadHost, commandFrom as CommandFrom,
   createReadTransport as CreateReadTransport, saveJson as SaveJson,
@@ -528,6 +529,8 @@ interface ChainControl {
   readonly navigate: Navigate;
   readonly contents: EventEmitter;
   readonly close: () => void;
+  /** LB-ERK3-N1 F3: neue Hauptnavigation des Login-Fensters (`did-start-navigation`). */
+  readonly start: (url: string, isMainFrame?: boolean) => void;
 }
 
 /**
@@ -563,9 +566,15 @@ async function loginChain(finish: (control: ChainControl) => void, timers?: Time
     send("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x", "GET", "mainFrame");
     send("https://aadcdn.msauth.net/shared/PRIVATE-ASSET.js", "GET", "script");
     send("https://browser.events.data.microsoft.com/OneCollector/1.0/", "POST", "xhr");
+    const start = (url: string, isMainFrame = true) => {
+      contents.emit("did-start-navigation", { url, isMainFrame, isSameDocument: false });
+    };
     send("https://login.microsoftonline.com/kmsi", "POST", "mainFrame");
+    // LB-ERK3-N1 F3: Microsoft schickt das Formular an bach-id (neue Hauptnavigation); Keycloak leitet von dort per 302
+    // zu LPIS weiter. Rückleitungen in den Tests sind deshalb `navigate` (will-redirect) dieser Navigation.
+    start("https://bach-id.wu.ac.at/realms/PRIVATE-REALM/broker/wu/endpoint");
     send("https://bach-id.wu.ac.at/realms/PRIVATE-REALM/broker/wu/endpoint", "POST", "mainFrame");
-    finish({ send, navigate, contents, close: () => LoginWindow.last?.close() });
+    finish({ send, navigate, contents, close: () => LoginWindow.last?.close(), start });
   });
   const mainFrame = {};
   const webContents = { mainFrame, executeJavaScriptInIsolatedWorld: isolatedWorld({ PLAN: planNodes, COURSE: courseNodes }) };
@@ -1153,7 +1162,9 @@ describe("LB-ERK3 (OR-ERK3 §2–§4): OIDC-Rückleitung auf /kdcs/ und feinere 
   ] as const)("E6: Rückleitung nach einem %s-Schritt → gesperrt, after korrekt", async (after, step) => {
     const back = `${root}start?${oidcQuery}`;
     let allowed = true;
-    const { exported } = await loginChain(({ send, navigate, close }) => {
+    const { exported } = await loginChain(({ send, navigate, close, start }) => {
+      // LB-ERK3-N1 F3: der vorige Schritt ist eine eigene Hauptnavigation (lpis bzw. wu-entry), nicht bach-id.
+      start(step);
       send(step, "GET", "mainFrame");
       allowed = navigate(back);
       close();
@@ -1167,10 +1178,12 @@ describe("LB-ERK3 (OR-ERK3 §2–§4): OIDC-Rückleitung auf /kdcs/ und feinere 
     const back = `${root}start?${oidcQuery}`;
     const keycloak = "https://bach-id.wu.ac.at/realms/PRIVATE-REALM/protocol/openid-connect/auth?client_id=lpis";
     const outcomes: boolean[] = [];
-    const { exported } = await loginChain(({ send, navigate, close }) => {
+    const { exported } = await loginChain(({ send, navigate, close, start }) => {
       outcomes.push(navigate(back) && send(back, "GET", "mainFrame"));
+      start(keycloak);
       send(keycloak, "GET", "mainFrame");
       outcomes.push(navigate(back) && send(back, "GET", "mainFrame"));
+      start(keycloak);
       send(keycloak, "GET", "mainFrame");
       outcomes.push(navigate(back));
       close();
@@ -1237,5 +1250,97 @@ describe("LB-ERK3 (OR-ERK3 §2–§4): OIDC-Rückleitung auf /kdcs/ und feinere 
     expect(states[0].result).toBe("error");
     expect(exported.login.outcome).toBe("session-root-failed");
     expectNoMarkers(surfaces);
+  });
+});
+
+describe("LB-ERK3-N1 (GP19 F1–F4, D-211)", () => {
+  const kdcsBlocked = (entries: ExplorationExportV3["blocked"]) => entries.filter((entry) => entry.lpisPath === "kdcs-other" || entry.lpisPath === "session");
+
+  test("F1: exakter Session-Pfad mit OIDC-Query zählt zu den zwei Rückleitungen und verlangt wu-auth", async () => {
+    const back = `${root}?${oidcQuery}`;
+    const keycloak = "https://bach-id.wu.ac.at/realms/PRIVATE-REALM/protocol/openid-connect/auth?client_id=lpis";
+    const outcomes: boolean[] = [];
+    const { exported } = await loginChain(({ send, navigate, close, start }) => {
+      outcomes.push(navigate(back) && send(back, "GET", "mainFrame"));
+      start(keycloak);
+      outcomes.push(navigate(back) && send(back, "GET", "mainFrame"));
+      start(keycloak);
+      outcomes.push(navigate(back));
+      start("https://lpis.wu.ac.at/lpis");
+      outcomes.push(navigate(back));
+      close();
+    });
+    expect(outcomes).toEqual([true, true, false, false]);
+    expect(exported.login).toMatchObject({ outcome: "blocked-redirect", returns: { count: 2, shapes: ["session", "session"] } });
+  });
+
+  test("F1: Verbotsmuster im Session-Segment des exakten Session-Pfads → gesperrt (Guard und Filter)", async () => {
+    const back = `https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/Austragen/?${oidcQuery}`;
+    let outcomes: boolean[] = [];
+    const { exported } = await loginChain(({ send, navigate, close }) => {
+      outcomes = [navigate(back), send(back, "GET", "mainFrame")];
+      close();
+    });
+    expect(outcomes).toEqual([false, false]);
+    expect(exported.login.returns.count).toBe(0);
+    expect(exported.login.outcome).toBe("blocked-redirect");
+  });
+
+  test("F3: Rückleitung ohne bestätigte Weiterleitung (nur Reihenfolge im Netzfilter) → gesperrt", async () => {
+    const back = `${root}start?${oidcQuery}`;
+    let allowed = true;
+    const { exported } = await loginChain(({ send, close }) => {
+      allowed = send(back, "GET", "mainFrame");
+      close();
+    });
+    expect(allowed).toBe(false);
+    expect(kdcsBlocked(exported.blocked)).toEqual([expect.objectContaining({ source: "filter", method: "GET" })]);
+    expect(exported.login.returns.count).toBe(0);
+  });
+
+  test("F3: überlappende neue Hauptnavigation erbt die bach-id-Herkunft nicht", async () => {
+    const back = `${root}start?${oidcQuery}`;
+    let outcomes: boolean[] = [];
+    const { exported } = await loginChain(({ send, navigate, close, start }) => {
+      start("https://short.wu.ac.at/lpis");
+      outcomes = [navigate(back), send(back, "GET", "mainFrame")];
+      close();
+    });
+    expect(outcomes).toEqual([false, false]);
+    expect(kdcsBlocked(exported.blocked)[0]).toMatchObject({ source: "guard", after: "wu-entry" });
+  });
+
+  test("F3: bestätigte Rückleitung gilt nur für genau diese Adresse und nur einmal", async () => {
+    const back = `${root}start?${oidcQuery}`;
+    const other = `${root}weiter?${oidcQuery}`;
+    let outcomes: boolean[] = [];
+    await loginChain(({ send, navigate, close }) => {
+      outcomes = [navigate(back), send(other, "GET", "mainFrame"), send(back, "GET", "mainFrame")];
+      close();
+    });
+    // Der erste Hauptrahmen-Request verbraucht die Bestätigung; `back` danach ist nicht mehr bestätigt.
+    expect(outcomes).toEqual([true, false, false]);
+  });
+
+  test("F2: die Probe folgt keiner Keycloak-Weiterleitung auf eine erweiterte Pfadform", () => {
+    expect(isOidcReturn(`${root}start?${oidcQuery}`)).toBe(false);
+    expect(isOidcReturn(`${root.slice(0, -1)}?${oidcQuery}`)).toBe(false);
+    expect(isOidcReturn(`${root}?${oidcQuery}`)).toBe(true);
+  });
+
+  test.each([
+    ["%2e%2e", `https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/x/%2e%2e/PRIVATE-SESSION/start?${oidcQuery}`],
+    ["%2E%2e", `https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/x/%2E%2e/PRIVATE-SESSION/?${oidcQuery}`],
+    ["%2e", `https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/%2e/PRIVATE-SESSION/start?${oidcQuery}`],
+    ["Backslash", `https://lpis.wu.ac.at/kdcs\\PRIVATE-INSTANCE\\PRIVATE-SESSION\\start?${oidcQuery}`],
+  ] as const)("F4: kodierte Punkt-Segmente bzw. %s in der Rohform → gesperrt, obwohl der kanonische Pfad zulässig wäre", async (_name, raw) => {
+    expect(isLpisReturnPath(new URL(raw).href)).toBeDefined();
+    expect(isLpisReturnPath(raw)).toBeUndefined();
+    let allowed = true;
+    await loginChain(({ navigate, close }) => {
+      allowed = navigate(raw);
+      close();
+    });
+    expect(allowed).toBe(false);
   });
 });

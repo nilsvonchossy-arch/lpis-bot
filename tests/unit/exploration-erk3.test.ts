@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { blockedDiagnosis } from "../../src/main/exploration-anonymizer.js";
 import {
-  canLoadLoginRequest, canNavigateLogin, getSessionRoot, isLpisReturnPath, isOidcErrorReturn, isOidcReturn, isReadableLpisUrl,
+  canLoadLoginRequest, canNavigateLogin, getSessionRoot, isLoginOidcError, isLpisReturnPath, isOidcErrorReturn, isOidcReturn, isReadableLpisUrl,
   kdcsShape, loginLandingRoot,
 } from "../../src/main/exploration-policy.js";
 import { emptyExport, parseExport, parseExportV5, schemaWords, upgradeV4, type ExplorationExportV4 } from "../../src/shared/exploration-schema.js";
@@ -76,8 +76,10 @@ describe("Guard und Netzfilter (Bedingungen 5–8)", () => {
     expect(loginLandingRoot(`${lpis}/kdcs/a/b/start`)).toBeUndefined();
     expect(getSessionRoot(`${lpis}/kdcs/a/b/start`)).toBeUndefined();
     expect(getSessionRoot(`${lpis}/kdcs/a.b/c/`)).toBeUndefined();
-    expect(isOidcReturn(back)).toBe(true);
-    expect(isOidcErrorReturn(`${lpis}/kdcs/a/b/start?error=x`)).toBe(true);
+    // LB-ERK3-N1 F2: Die Probe (isOidcReturn) bleibt beim Stand d346ddb; die erweiterten Formen gelten nur im Login-Fenster.
+    expect(isOidcReturn(back)).toBe(false);
+    expect(isOidcErrorReturn(`${lpis}/kdcs/a/b/start?error=x`)).toBe(false);
+    expect(isLoginOidcError(`${lpis}/kdcs/a/b/start?error=x`)).toBe(true);
   });
 });
 

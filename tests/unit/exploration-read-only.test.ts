@@ -192,8 +192,15 @@ describe("LB-46/OR-ERK1 §1–2: OIDC-Rückleitung von Keycloak zu LPIS, eng fre
     `${origin}/lpispd?code=a&session_state=`,
   ];
   test.each(allowed)("T1/T3: erlaubt GET + mainFrame aus dem Login-Fenster: %s", (url) => {
-    expect(canLoadLoginRequest(url, "GET", "mainFrame")).toBe(true);
-    expect(canNavigateLogin(url, true)).toBe(true);
+    // LB-ERK3-N1 F1 (D-211): Auf `/kdcs/` gilt für jede OIDC-Rückleitung die Regel mit Herkunft und Zähler; der Aufrufer
+    // bestätigt sie (`returnAllowed`). Ohne Bestätigung bleibt auch der exakte Session-Pfad gesperrt.
+    const kdcs = new URL(url).pathname.startsWith("/kdcs/");
+    expect(canLoadLoginRequest(url, "GET", "mainFrame", kdcs)).toBe(true);
+    expect(canNavigateLogin(url, true, kdcs)).toBe(true);
+    if (kdcs) {
+      expect(canLoadLoginRequest(url, "GET", "mainFrame")).toBe(false);
+      expect(canNavigateLogin(url, true)).toBe(false);
+    }
   });
 
   test.each(allowed)("T2: bleibt gesperrt für POST, subFrame, Ressourcen und ohne Hauptframe: %s", (url) => {
