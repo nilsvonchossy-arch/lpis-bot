@@ -36,6 +36,8 @@ export class FakeCdp {
   autoLoad = true;
   /** Nach einem Klick (submit.clicks steigt) neues Dokument laden. */
   navigateOnClick = true;
+  /** R3: Die Klicknavigation meldet wie Chromium vorher ihren Dokument-POST (`Network.requestWillBeSent`). */
+  postOnClick = true;
   nowMs = () => performance.now();
   closed = false;
   closeCalls = 0;
@@ -115,7 +117,7 @@ export class FakeCdp {
     if (this.navigateOnClick && this.dom.submit.clicks > clicks) {
       // Wie ein echter Submit: neues Dokument nach der Antwort.
       setTimeout(() => {
-        const loaderId = this.commit(this.url);
+        const loaderId = this.commit(this.url, this.postOnClick ? "POST" : undefined);
         this.loaded(loaderId);
       }, 0);
     }
@@ -123,8 +125,11 @@ export class FakeCdp {
   }
 
   /** Neues Dokument im Hauptframe (Kontexte des alten werden zerstört). */
-  commit(url: string): string {
+  commit(url: string, method?: "POST" | "GET"): string {
     const loaderId = `l${++this.loaders}`;
+    if (method) {
+      this.emit("Network.requestWillBeSent", { loaderId, frameId: "f", type: "Document", request: { method, url } });
+    }
     for (const [id, loader] of [...this.worlds]) {
       if (loader === this.loaderId) {
         this.worlds.delete(id);
