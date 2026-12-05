@@ -152,6 +152,22 @@ export function isLpisReturnPath(value: string): ReturnShape | undefined {
 const loginChainForbidden = /wldel|lvdel|abmeld|austrag|logout/i;
 const loginChainPath = /^\/kdcs\/[A-Za-z0-9_-]{1,64}\//i;
 
+/** Klassifiziert auch Ziele, die erst nach der URL-Auflösung als /kdcs/-Pfad erkennbar werden. */
+export function isLpisChainTarget(value: string): boolean {
+  const url = URL.parse(value);
+  return url?.hostname === lpisHost && isKdcsPath(url);
+}
+
+/** Rohform vor WHATWG-Normalisierung prüfen, auch bei relativen Location-Werten (D-236 G1). */
+export function resolveLoginLocation(value: string, base?: string): URL | undefined {
+  const authority = /^(?:[a-z][a-z\d+.-]*:)?\/\/([^/?#\\]*)/i.exec(value)?.[1];
+  if (/[\u0000-\u0020\u007f]/u.test(value) || hasRawDotSegment(value) ||
+    (authority === undefined ? /^[a-z][a-z\d+.-]*:/i.test(value) : !authority || /[:@]/.test(authority))) {
+    return undefined;
+  }
+  return httpsUrl(value, base);
+}
+
 /**
  * OR-ERK5 (D-234, P-004, einzige Stelle): Schritt der LPIS-Login-Kette (`/kdcs/<node>/2346?code…` → `/kdcs/<node>/<sid>/LP?R=…`
  * → `/kdcs/<node>/<sid>/DSP?…;R=…`). Host genau `lpis.wu.ac.at`, https, kein Port, kein Benutzerteil, kein Fragment;
@@ -161,16 +177,17 @@ const loginChainPath = /^\/kdcs\/[A-Za-z0-9_-]{1,64}\//i;
  * `canLoadLoginChain`. Engine, Kurs-Tabs und Lese-Transport nutzen diese Regel nie (dort `getSessionRoot`, streng).
  */
 export function isLpisLoginChain(value: string): boolean {
-  if (hasRawDotSegment(value)) return false;
-  const url = httpsUrl(value);
-  if (url?.origin !== lpisOrigin || hasFragment(url) || !loginChainPath.test(url.pathname)) return false;
+  const url = resolveLoginLocation(value);
+  if (url?.origin !== lpisOrigin || hasFragment(url) || !loginChainPath.test(url.pathname) ||
+    url.pathname.slice("/kdcs/".length).includes("//")) return false;
   let path: string;
   try {
     path = decodeURIComponent(url.pathname);
   } catch {
     return false;
   }
-  if (loginChainForbidden.test(path) || loginChainForbidden.test(url.pathname)) return false;
+  // Kodierte Trenn- und Steuerzeichen im Pfad lassen dessen Struktur mehrdeutig werden.
+  if (/%2f|%5c/i.test(url.pathname) || /[\u0000-\u001f\u007f]/u.test(path) || loginChainForbidden.test(path)) return false;
   return queryParameters(url.search).every(({ key, value: raw }) => {
     const decodedKey = decodeQueryPart(key);
     const decodedValue = decodeQueryPart(raw);
@@ -190,9 +207,9 @@ export function canLoadLoginChain(value: string, method: string, resourceType: s
 }
 
 /**
- * OR-ERK5 Landung: Status 200 auf `/kdcs/<node>/<sid>/…` mit mindestens drei Segmenten nach `/kdcs/` → Wurzel
- * `https://lpis.wu.ac.at/kdcs/<node>/<sid>/` ohne Query (Präfix in der Schreibweise der Adresse). Schritte 1 und 2
- * der Kette landen nie (302; `/kdcs/<node>/2346` hat nur zwei Segmente). Den frischen Load der Wurzel prüft der
+ * OR-ERK5 Landung: Status 200 auf der exakten Session-Wurzel oder ab dem dritten Segment nach `/kdcs/` ergibt
+ * `https://lpis.wu.ac.at/kdcs/<node>/<sid>/` ohne Query (Präfix in der Schreibweise der Adresse).
+ * `/kdcs/<node>/2346` ist der feste Rückleitungsendpunkt. Den frischen Load der gebildeten Wurzel prüft der
  * Rundgang streng (`getSessionRoot`); scheitert er, endet er laut (`session-root-failed`).
  */
 export function loginChainRoot(value: string): string | undefined {
@@ -200,9 +217,13 @@ export function loginChainRoot(value: string): string | undefined {
   const url = new URL(value);
   // Eine geladene OIDC-Fehlerantwort ist nie eine Landung (OR-ERK3 Bedingung 9 bleibt: laut `oidc-error`).
   if (loginReturnQuery(url.search) === "oidc-error") return undefined;
-  const segments = url.pathname.slice("/kdcs/".length).split("/").filter((segment) => segment !== "");
-  if (segments.length < 3) return undefined;
-  return `${url.origin}${url.pathname.slice(0, "/kdcs/".length)}${segments[0]}/${segments[1]}/`;
+  const tail = url.pathname.slice("/kdcs/".length);
+  const [node, session, page] = (tail.endsWith("/") ? tail.slice(0, -1) : tail).split("/");
+  if (!node || !session) return undefined;
+  // Die exakte bisherige Session-Wurzel bleibt gültig. Der feste Rückleitungsendpunkt ist keine Session.
+  if (!page && (session === "2346" || !sessionPath.test(url.pathname) ||
+    (url.search !== "" && loginReturnQuery(url.search) !== "oidc-only"))) return undefined;
+  return `${url.origin}${url.pathname.slice(0, "/kdcs/".length)}${node}/${session}/`;
 }
 
 /** OR-ERK4 §1: Form einer zugelassenen LPIS-Weiterleitung nach der Rückleitung. */

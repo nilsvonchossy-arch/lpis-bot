@@ -15,7 +15,8 @@ import {
 import { blockedDiagnosisV6, hostClass, observeProbe, type BlockedContext } from "./exploration-anonymizer.js";
 import {
   canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginOidcError, isLpisReturnPath, isOidcErrorReturn, isOidcReturn,
-  isReadableLpisUrl, lpisEntry, loginLandingRoot, canLoadLoginChain, canNavigateLoginChain, isLpisLoginChain, loginChainRoot,
+  isReadableLpisUrl, lpisEntry, canLoadLoginChain, canNavigateLoginChain, isLpisChainTarget, isLpisLoginChain, loginChainRoot,
+  resolveLoginLocation,
 } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -116,6 +117,10 @@ export function commandFrom(value: unknown): ExplorationCommand | undefined {
   }
 }
 
+function locationHeaderValues(headers: Record<string, string[]> | undefined): string[] {
+  return Object.entries(headers ?? {}).flatMap(([name, values]) => name.toLowerCase() === "location" ? values : []);
+}
+
 /** `readBody: false` (OR-ERK2 Grenze 6): nur Status und Location, der Inhalt wird nie gelesen. */
 function get(browser: Session, url: string, readBody = true): Promise<ReadResponse> {
   const request = net.request({
@@ -134,7 +139,11 @@ function get(browser: Session, url: string, readBody = true): Promise<ReadRespon
       fail();
     });
     request.once("login", (_info: unknown, cancel: () => void) => cancel());
-    request.once("redirect", (status: number, _method: string, location: string) => resolve({ status, location }));
+    request.once("redirect", (status, _method, _redirectUrl, headers) => {
+      // Chromium liefert redirectUrl bereits normalisiert. Für die Freigabe zählt der einzelne Location-Header.
+      const locations = locationHeaderValues(headers);
+      resolve({ status, location: locations.length === 1 ? locations[0] : undefined });
+    });
     request.once("response", (response: IncomingMessage) => {
       const { statusCode: status, headers } = response;
       response.once("error", fail);
@@ -210,17 +219,22 @@ export function createReadTransport(
       // OR-ERK5 (S-02): gekennzeichneter Schritt der Login-Kette der stillen Probe; nur `isLpisLoginChain`.
       pendingChain = loginChain === true;
       try {
-        const reply = await get(browser, url, !pendingOidc);
+        const reply = await get(browser, url, !pendingOidc && !pendingChain);
         if (reply.location === undefined) return reply;
         // GP7 F5: Location nicht werfend auflösen; eine ungültige ergibt einen festen Fehler ohne Rohwert.
-        const target = URL.parse(reply.location, url)?.href;
+        const resolved = resolveLoginLocation(reply.location, url);
+        const target = resolved ?? URL.parse(reply.location, url);
         if (!target) throw new Error("Exploration redirect invalid");
-        // Eine OIDC-Location von Keycloak entscheidet die Probe (folgen oder manual-required); alles andere zählt hier.
-        if (!canNavigateLogin(target) && !isKeycloakReturn(url, target) && !isLpisLoginChain(target)) {
-          const diagnosis = blockedDiagnosisV6(target, "GET", "other", { source: "filter", after: "none" });
+        // Die URL-Auflösung einer gesperrten Location dient nur der anonymisierten Diagnose.
+        const known = resolved !== undefined && (isLpisChainTarget(resolved.href)
+          ? isLpisLoginChain(resolved.href)
+          : canNavigateLogin(resolved.href) || isKeycloakReturn(url, resolved.href));
+        if (!known) {
+          const diagnosis = blockedDiagnosisV6(target.href, "GET", "other", { source: "filter", after: "none" });
           if (diagnosis) refused(diagnosis);
         }
-        return { status: reply.status, location: target };
+        // Die Probe prüft dieselbe Rohform, bevor sie einen Folge-GET auflöst.
+        return resolved === undefined ? { status: reply.status } : { status: reply.status, location: reply.location };
       } finally {
         pendingRead = undefined;
         pendingOidc = false;
@@ -382,6 +396,26 @@ export function attachExploration(window: BrowserWindow): void {
     rememberBlocked({ ...diagnosis, count: 1 });
   });
 
+  // Bei sichtbaren Login-Weiterleitungen sieht der Guard erst die normalisierte Zieladresse (D-236 G1).
+  browser.webRequest.onHeadersReceived((details, decide) => {
+    if (loginContentsId === undefined || details.webContentsId !== loginContentsId ||
+      details.resourceType !== "mainFrame" || details.statusCode < 300 || details.statusCode >= 400) {
+      decide({});
+      return;
+    }
+    const locations = locationHeaderValues(details.responseHeaders);
+    const target = locations.map((value) => URL.parse(value, details.url)?.href)
+      .find((value) => value !== undefined && isLpisChainTarget(value));
+    const cancel = target !== undefined && (locations.length !== 1 ||
+      resolveLoginLocation(locations[0] ?? "", details.url) === undefined);
+    if (cancel) {
+      recordBlocked(target, details.method, details.resourceType, { source: "filter", after: previousMain });
+      recordLoginStep(target, false);
+      onMainStep?.(false);
+    }
+    decide({ cancel });
+  });
+
   browser.webRequest.onBeforeRequest((details: {
     id?: number;
     url: string;
@@ -393,15 +427,19 @@ export function attachExploration(window: BrowserWindow): void {
     const loginRequest = loginContentsId !== undefined && details.webContentsId === loginContentsId;
     const mainFrame = details.resourceType === "mainFrame";
     const stoppedMain = loginStopped && mainFrame;
-    const base = loginRequest && !stoppedMain && canLoadLoginRequest(details.url, details.method, details.resourceType);
+    const chainTarget = isLpisChainTarget(details.url);
+    const base = !chainTarget && loginRequest && !stoppedMain && resolveLoginLocation(details.url) !== undefined &&
+      canLoadLoginRequest(details.url, details.method, details.resourceType);
     // OR-ERK5 (D-234): ein Schritt der LPIS-Login-Kette, nur GET-Hauptrahmen des Login-Fensters, solange der Login läuft.
     // Ein POST bleibt gesperrt und wird mit `method POST`, `source filter` gezählt.
-    const viaChain = !base && loginRequest && canLoadLoginChain(details.url, details.method, details.resourceType, loginRunning());
+    const viaChain = chainTarget && loginRequest && canLoadLoginChain(details.url, details.method, details.resourceType, loginRunning());
     const login = base || viaChain;
     if (viaChain) {
-      // `followups` zählt die nach OR-ERK5 zugelassenen Schritte (Zähler, ohne Formen, nie Adressen). Eine Rückleitung mit
-      // OIDC-Query in der bisherigen Form wird zusätzlich wie bisher unter `returns` gezählt (nur Diagnose, keine Freigabe).
-      loginFollowups = { count: Math.min(loginFollowups.count + 1, limits.loginFollowups), shapes: [] };
+      // `followups` zählt die Kettenschritte bis auf die saubere Wurzel, ohne Formen oder Adressen. Eine Rückleitung
+      // in der bisherigen OIDC-Form zählt zusätzlich unter `returns` (nur Diagnose, keine Freigabe).
+      if (getSessionRoot(details.url) !== details.url) {
+        loginFollowups = { count: Math.min(loginFollowups.count + 1, limits.loginFollowups), shapes: [] };
+      }
       const shape = isLpisReturnPath(details.url);
       if (shape && loginReturns.count < limits.loginReturns) {
         loginReturns = { count: loginReturns.count + 1, shapes: [...loginReturns.shapes, shape] };
@@ -547,10 +585,11 @@ export function attachExploration(window: BrowserWindow): void {
         const mainFrame = event.isMainFrame === true;
         // `will-frame-navigate` beginnt eine Navigation (keine Herkunft), `will-redirect` setzt die laufende fort.
         const source = redirect && mainFrame ? navChain ?? previousMain : previousMain;
-        const base = canNavigateLogin(event.url, mainFrame);
-        // OR-ERK5 (D-234): Login-Kette im Hauptrahmen, solange der Login läuft (Methode hier unbekannt; GET prüft der Filter).
-        const viaChain = !base && canNavigateLoginChain(event.url, mainFrame, loginRunning());
-        if ((!base && !viaChain) || (mainFrame && loginStopped)) {
+        // D-236: Für /kdcs/ entscheidet ausschließlich die Login-Kette (GET prüft der Filter).
+        const allowed = isLpisChainTarget(event.url)
+          ? canNavigateLoginChain(event.url, mainFrame, loginRunning())
+          : resolveLoginLocation(event.url) !== undefined && canNavigateLogin(event.url, mainFrame);
+        if (!allowed || (mainFrame && loginStopped)) {
           // OR-ERK3 §3 (E13): Die Methode ist bei Navigationsereignissen nicht bekannt → `unknown`, Quelle `guard`.
           recordBlocked(event.url, "unknown", mainFrame ? "mainFrame" : "subFrame", { source: "guard", after: source });
           event.preventDefault();
@@ -585,21 +624,17 @@ export function attachExploration(window: BrowserWindow): void {
       });
       let root: string | undefined;
       contents.on("did-navigate", (_event: unknown, url: string, status: number) => {
+        if (!loginRunning()) return;
         const host = URL.parse(url)?.hostname;
-        if (host && (canNavigateLogin(url, true) || isLpisLoginChain(url)) && !halt) {
+        if (host && (isLpisChainTarget(url) ? isLpisLoginChain(url) : canNavigateLogin(url, true)) && !halt) {
           login.setTitle(marked(`${texts.exploration.loginTitle} · 🔒 ${host}`));
         }
-        // OR-ERK1 §2: auch die Landung mit reiner OIDC-Query schließt; der Rundgang startet mit der sauberen Wurzel.
-        const landing = status === 200 && !loginStopped ? loginLandingRoot(url) : undefined;
-        // OR-ERK5 Landung: erste 200-Hauptrahmen-Antwort der Login-Kette mit ≥ 3 Segmenten nach `/kdcs/` → Wurzel
-        // `/kdcs/<node>/<sid>/` ohne Query.
-        const chain = !landing && status === 200 && !loginStopped && !loginLanded ? loginChainRoot(url) : undefined;
-        root = landing ?? chain;
+        root = status === 200 ? loginChainRoot(url) : undefined;
         if (root) {
           loginLanded = true;
-          // Wurzel nicht aus dem strengen Session-Muster: Rundgang prüft den frischen Load (`session-root-failed`).
-          landedViaReturn = chain !== undefined || getSessionRoot(url.split("?")[0] ?? "") === undefined;
-          loginLanding = chain !== undefined ? "post-return" : "session";
+          // Der Rundgang prüft die Wurzel vor einem neuen GET.
+          landedViaReturn = getSessionRoot(url.split("?")[0] ?? "") === undefined;
+          loginLanding = landedViaReturn ? "post-return" : "session";
           login.close();
           return;
         }

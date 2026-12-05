@@ -29,12 +29,18 @@ type RequestHandler = (
 /** LB-ERK3-N2 F3: `onBeforeRedirect` der Session (Request-ID bleibt über die Weiterleitung gleich). */
 type RedirectHandler = (details: { id: number; url: string; redirectURL: string; resourceType: string; webContentsId?: number }) => void;
 
+type HeadersHandler = (
+  details: Parameters<RequestHandler>[0] & { statusCode: number; responseHeaders: Record<string, string[]> },
+  decide: (result: { cancel?: boolean }) => void,
+) => void;
+
 const electron = {
   getPath: vi.fn<() => string>(),
   showSaveDialog: vi.fn<() => Promise<{ canceled: boolean; filePath: string }>>(),
   handle: vi.fn<(channel: string, handler: ExportHandler) => void>(),
   onBeforeRequest: vi.fn<(handler: RequestHandler) => void>(),
   onBeforeRedirect: vi.fn<(handler: RedirectHandler) => void>(),
+  onHeadersReceived: vi.fn<(handler: HeadersHandler) => void>(),
   request: vi.fn<(options: { url: string }) => EventEmitter>(),
   openLogin: vi.fn<(contents: EventEmitter) => void>(),
   showMessageBox: vi.fn<(window: unknown, options: { message: string; title: string }) => Promise<unknown>>(async () => ({ response: 0 })),
@@ -85,7 +91,10 @@ const electronModule = {
       setPermissionCheckHandler() {},
       setPermissionRequestHandler() {},
       on() {},
-      webRequest: { onBeforeRequest: electron.onBeforeRequest, onBeforeRedirect: electron.onBeforeRedirect },
+      webRequest: {
+        onBeforeRequest: electron.onBeforeRequest, onBeforeRedirect: electron.onBeforeRedirect,
+        onHeadersReceived: electron.onHeadersReceived,
+      },
     }),
   },
 };
@@ -212,6 +221,10 @@ const courseNodes = fragment(
   )),
 );
 
+function emitRedirect(request: EventEmitter, status: number, url: string, location: string): void {
+  request.emit("redirect", status, "GET", URL.parse(location, url)?.href ?? location, { Location: [location] });
+}
+
 function requests(pages: Record<string, string>, redirect: () => string | undefined, onEnd = () => {}) {
   electron.request.mockImplementation(({ url }) => {
     const request = new EventEmitter();
@@ -222,7 +235,7 @@ function requests(pages: Record<string, string>, redirect: () => string | undefi
         onEnd();
         const target = redirect();
         if (url.endsWith("/lpis") && target) {
-          request.emit("redirect", 302, "GET", target);
+          emitRedirect(request, 302, url, target);
         } else {
           const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: { "content-type": "text/html" } });
           request.emit("response", response);
@@ -537,6 +550,7 @@ type Navigate = (url: string, isMainFrame?: boolean, from?: { id: number; url: s
 interface ChainControl {
   readonly send: Send;
   readonly navigate: Navigate;
+  readonly receiveLocation: (location: string) => boolean;
   readonly contents: EventEmitter;
   readonly close: () => void;
   /** LB-ERK3-N1 F3: neue Hauptnavigation des Login-Fensters (`did-start-navigation`). */
@@ -595,7 +609,15 @@ async function loginChain(finish: (control: ChainControl) => void, timers?: Time
     // zu LPIS weiter. Rückleitungen in den Tests sind deshalb `navigate` (will-redirect) dieser Navigation.
     start("https://bach-id.wu.ac.at/realms/PRIVATE-REALM/broker/wu/endpoint");
     send("https://bach-id.wu.ac.at/realms/PRIVATE-REALM/broker/wu/endpoint", "POST", "mainFrame");
-    finish({ send, navigate, contents, close: () => LoginWindow.last?.close(), start });
+    const receiveLocation = (location: string) => {
+      let allowed = true;
+      electron.onHeadersReceived.mock.lastCall?.[0]({
+        url: lastMain?.url ?? "https://lpis.wu.ac.at/lpis", method: "POST", resourceType: "mainFrame", webContentsId: 21,
+        statusCode: 302, responseHeaders: { Location: [location] },
+      }, ({ cancel }) => { allowed = cancel !== true; });
+      return allowed;
+    };
+    finish({ send, navigate, receiveLocation, contents, close: () => LoginWindow.last?.close(), start });
   });
   const mainFrame = {};
   const webContents = { mainFrame, executeJavaScriptInIsolatedWorld: isolatedWorld({ PLAN: planNodes, COURSE: courseNodes }) };
@@ -840,7 +862,7 @@ describe("LB-46-N2/OR-ERK2: Lese-Transport und Probe mit Keycloak-Rückleitung",
           if (!read || !route) {
             request.emit("error", new Error("net::ERR_BLOCKED_BY_CLIENT"));
           } else if (route.location) {
-            request.emit("redirect", route.status, "GET", route.location);
+            emitRedirect(request, route.status, url, route.location);
           } else {
             const response = Object.assign(new EventEmitter(), { statusCode: route.status, headers: { "content-type": "text/html" } });
             request.emit("response", response);
@@ -883,6 +905,31 @@ describe("LB-46-N2/OR-ERK2: Lese-Transport und Probe mit Keycloak-Rückleitung",
     // Nach dem Request gilt die Kennzeichnung nicht mehr.
     expect(gate.isRead({ url: landing, method: "GET" })).toBe(false);
     expect(refused).not.toHaveBeenCalled();
+  });
+
+  test("LB-ERK5-N1 F2: ein gekennzeichneter Kettenschritt puffert den HTML-Body nicht", async () => {
+    const { createReadTransport } = await loadModule();
+    let gate: ReturnType<typeof CreateReadTransport> | undefined;
+    const step = `${root}DSP?${oidc}`;
+    const { seen, bodies } = network({ [step]: { status: 200, html: "<p>MARKER-HTML</p>" } }, () => gate!);
+    const browser = { getUserAgent: () => "" } as unknown as Parameters<typeof CreateReadTransport>[0];
+    gate = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], vi.fn());
+    const reply = await gate.transport.request({ url: step, method: "GET", redirect: "manual", loginChain: true });
+    expect(seen.map(([, allowed]) => allowed)).toEqual([true]);
+    expect(reply).toEqual({ status: 200 });
+    expect(bodies).toHaveLength(0);
+  });
+
+  test("LB-ERK5-N1 G1: der Transport verwirft die rohe Location vor der kanonischen Freigabe", async () => {
+    const { createReadTransport } = await loadModule();
+    let gate: ReturnType<typeof CreateReadTransport> | undefined;
+    const refused = vi.fn<Parameters<typeof CreateReadTransport>[2]>();
+    const location = root.replace(".ac.at/", ".ac.at:443/");
+    network({ [keycloak]: { status: 302, location } }, () => gate!);
+    const browser = { getUserAgent: () => "" } as unknown as Parameters<typeof CreateReadTransport>[0];
+    gate = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], refused);
+    await expect(gate.transport.request({ url: keycloak, method: "GET", redirect: "manual" })).resolves.toEqual({ status: 302 });
+    expect(refused).toHaveBeenCalledOnce();
   });
 
   test.each([
@@ -1038,7 +1085,7 @@ describe("LB-46-N3 (GP7): Login-Endzustand, Lese-Schranke, Diagnose ohne Adresse
           if (!read || !route) {
             request.emit("error", new Error("net::ERR_BLOCKED_BY_CLIENT"));
           } else if (route.location !== undefined) {
-            request.emit("redirect", route.status, "GET", route.location);
+            emitRedirect(request, route.status, url, route.location);
           } else {
             const response = Object.assign(new EventEmitter(), { statusCode: route.status, headers: { "content-type": "text/html" } });
             request.emit("response", response);
@@ -1097,14 +1144,17 @@ describe("LB-ERK3 (OR-ERK3 §2–§4): OIDC-Rückleitung auf /kdcs/ und feinere 
   const kdcsBlocked = (entries: readonly BlockedRequest[]) => entries.filter((entry) => entry.lpisPath === "kdcs-other");
   type BlockedRequest = ExplorationExportV3["blocked"][number];
 
-  test("E1: /kdcs/a/b?code&state (ohne Schrägstrich) direkt nach bach-id → Guard und Filter lassen GET durch, Landung → Rundgang", async () => {
+  test("E1: Rückleitung ohne Schrägstrich erlaubt; 302 zur sauberen Session-Wurzel → Landung und Rundgang", async () => {
     const back = `${base}?${oidcQuery}`;
     const outcomes: boolean[] = [];
     const { exported, prevented, read, surfaces } = await loginChain(({ send, navigate, contents }) => {
       outcomes.push(navigate(back), send(back, "GET", "mainFrame"));
-      contents.emit("did-navigate", {}, back, 200);
+      // D-236 F3: Zwei Segmente ohne Abschlussschrägstrich bilden keine sichere Landung.
+      contents.emit("did-navigate", {}, back, 302);
+      outcomes.push(navigate(root), send(root, "GET", "mainFrame"));
+      contents.emit("did-navigate", {}, root, 200);
     });
-    expect(outcomes).toEqual([true, true]);
+    expect(outcomes).toEqual([true, true, true, true]);
     expect(prevented).toEqual([]);
     expect(read[0]).toBe(root);
     expect(exported.login.outcome).toBe("session");
@@ -1530,5 +1580,73 @@ describe("LB-ERK5 (OR-ERK5, D-234 – Entscheidung Nils): Login-Kette im Login-F
     });
     expect(outcomes).toEqual([false]);
     expect(exported.login.outcome).toBe("blocked-redirect");
+  });
+});
+
+describe("LB-ERK5-N1: K3/K5/K6 am kombinierten Guard und Netzfilter", () => {
+  const clean = new URL(root);
+  const [node, session] = clean.pathname.slice("/kdcs/".length).split("/");
+  const target = (path: string) => new URL(`/kdcs/${path}`, clean).href;
+
+  test.each([
+    ["Unterrahmen an exakter Wurzel", root, false],
+    ["Node länger als 64 Zeichen", target(`${"x".repeat(65)}/${session}/`), true],
+    ["gesperrtes Wort im Session-Segment", target(`${node}/logout/`), true],
+    ["leeres Session-Segment", target(`${node}//${session}/DSP`), true],
+  ] as const)("LB-ERK5-N1: %s passiert weder Guard noch Filter", async (_label, url, mainFrame) => {
+    let allowed: boolean[] = [];
+    const { exported } = await loginChain((control) => {
+      const byGuard = control.navigate(url, mainFrame);
+      const byFilter = control.send(url, "GET", mainFrame ? "mainFrame" : "subFrame");
+      allowed = [byGuard, byFilter];
+      control.close();
+    });
+    expect(allowed).toEqual([false, false]);
+    if (mainFrame) expect(exported.login.outcome).toBe("blocked-redirect");
+  });
+
+  test("LB-ERK5-N1 G1: das sichtbare Login sperrt den rohen Redirect und meldet den Halt", async () => {
+    let allowed = true;
+    const { exported } = await loginChain((control) => {
+      expect(control.receiveLocation(root)).toBe(true);
+      allowed = control.receiveLocation(root.replace(clean.host, `${clean.host}:443`));
+      control.close();
+    });
+    expect(allowed).toBe(false);
+    expect(exported.login.outcome).toBe("blocked-redirect");
+  });
+
+  test("LB-ERK5-N1 K5: nach Landung sperrt auch der Guard die vorher erlaubte saubere Wurzel", async () => {
+    let allowed: boolean[] = [];
+    await loginChain((control) => {
+      expect(control.navigate(root)).toBe(true);
+      expect(control.send(root, "GET", "mainFrame")).toBe(true);
+      control.contents.emit("did-navigate", {}, root, 200);
+      allowed = [control.navigate(root), control.send(root, "GET", "mainFrame")];
+    });
+    expect(allowed).toEqual([false, false]);
+  });
+
+  test("LB-ERK5-N1 F3: 200 am festen Rückleitungsendpunkt lässt das Login-Fenster offen", async () => {
+    const first = target(`${node}/2346?code=MARKER`);
+    let remainedOpen = false;
+    const { read, exported } = await loginChain((control) => {
+      expect(control.navigate(first)).toBe(true);
+      expect(control.send(first, "GET", "mainFrame")).toBe(true);
+      let closed = false;
+      LoginWindow.last?.once("closed", () => { closed = true; });
+      control.contents.emit("did-navigate", {}, first, 200);
+      remainedOpen = !closed;
+      if (remainedOpen) {
+        const last = target(`${node}/${session}/DSP`);
+        expect(control.navigate(last)).toBe(true);
+        expect(control.send(last, "GET", "mainFrame")).toBe(true);
+        control.contents.emit("did-navigate", {}, last, 200);
+      }
+    });
+    expect(remainedOpen).toBe(true);
+    expect(exported.login.landing).toBe("post-return");
+    expect(read[0]).toBe(root);
+    expect(read.every((url) => !url.includes("2346") && !url.includes("MARKER"))).toBe(true);
   });
 });
