@@ -222,13 +222,18 @@ export class SessionManager {
    */
   private login(reason: LoginReason, notAfter: Deadline, clock: Pick<Clock, "now">, lease: Lease | null, evidenceEpoch: number | null): Promise<Result<SessionStatus>> {
     this.logger?.log("session.login-start", {
-      reason, deadline: notAfter.at, lease: lease === null ? null : lease.end, ...(evidenceEpoch === null ? {} : { evidenceEpoch }),
+      reason, deadline: notAfter.at, lease: lease === null ? null : lease.end, job: lease === null ? null : lease.owner,
+      ...(evidenceEpoch === null ? {} : { evidenceEpoch }),
     });
     return Promise.resolve()
-      .then((): Promise<Result<SessionStatus>> => lease !== null && lease.aborted !== null
-        // Eine Schutzgrenze zwischen Zulassung und Port-Start bricht vor dem Start ab (kein Fenster, keine Anfrage, L3).
-        ? Promise.resolve({ ok: false, error: { code: "timeout", details: `renewal-${lease.aborted}` } })
-        : this.port.silentLogin(notAfter, clock, ...(lease === null ? [] as const : [lease.controller.signal] as const)))
+      .then((): Promise<Result<SessionStatus>> => {
+        if (lease !== null && lease.aborted !== null) {
+          // Eine Schutzgrenze zwischen Zulassung und Port-Start bricht vor dem Start ab (kein Fenster, keine Anfrage, L3).
+          this.logger?.log("session.login-cancelled", { job: lease.owner, cause: lease.aborted });
+          return Promise.resolve({ ok: false, error: { code: "timeout", details: `renewal-${lease.aborted}` } });
+        }
+        return this.port.silentLogin(notAfter, clock, ...(lease === null ? [] as const : [lease.controller.signal] as const));
+      })
       .catch((error: unknown): Result<never> => ({ ok: false, error: { code: "io", details: describeError(error) } }));
   }
 
@@ -509,7 +514,7 @@ export class SessionManager {
       case "silent-login":
         // N6: Auch ein unerwarteter Fehler im Login-Ablauf (z. B. beim Anwenden des Ergebnisses) lässt keinen
         // Wartenden offen und keine Ablehnung unbeobachtet.
-        void this.silentLogin().catch((error: unknown) => {
+        void this.runMachineLogin().catch((error: unknown) => {
           const details = describeError(error);
           this.logger?.log("session.login-exception", { error: details });
           if (this.machineLease !== null) this.releaseLease(this.machineLease, { kind: "kept", error: { code: "io", details } });
@@ -543,7 +548,7 @@ export class SessionManager {
     }
   }
 
-  private async silentLogin(): Promise<void> {
+  private async runMachineLogin(): Promise<void> {
     await Promise.resolve();
     const why = this.pendingReason;
     this.pendingReason = null;

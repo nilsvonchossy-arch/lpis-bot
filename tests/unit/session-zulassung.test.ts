@@ -1,0 +1,462 @@
+/**
+ * LB-34-AUDIT-N3 (OR-SESSION §4, D-260): Abnahmetests der Session-Zulassung. S1–S7 gezielt, S8 als Eigenschaftstest
+ * über zufällige Abläufe. S9 (Host) steht in `session-electron.test.ts`. Der Ablauf mit dem JobRunner (S1, S4) steht
+ * zusätzlich in `d098-erneuerung.test.ts`.
+ */
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, test } from "vitest";
+import { engineConfig } from "../../src/core/config.js";
+import { SessionManager, type LoginRequest } from "../../src/core/engine/session-manager.js";
+import { appSession } from "../../src/main/login-policy.js";
+import { deadlineAt, type Deadline, type Result, type SessionPort, type SessionStatus } from "../../src/core/ports.js";
+
+const site = "https://lpis.fake.test";
+const base = (n: number) => `${site}/kdcs/i/s${n}/`;
+const ok = (n: number, since: number): Result<SessionStatus> => ({ ok: true, value: { kind: "LOGGED_IN", baseUrl: base(n), since } });
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+const far = (at: number): Deadline => deadlineAt(at, "caller");
+const evidence = (epoch: number): LoginRequest => ({ reason: "logout-observed", evidence: { epoch, evidence: "logout-document" } });
+
+/** Steuerbarer Login-Port: jeder Aufruf wartet, bis der Test ihn beendet; ein Abbruch der Lease zählt als `close`. */
+function controlledPort() {
+  const calls: { notAfter: Deadline; signal: AbortSignal | undefined; finish(result: Result<SessionStatus>): void }[] = [];
+  let closes = 0;
+  const port: SessionPort = {
+    check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+    silentLogin: (notAfter, _clock, signal) => new Promise((resolve) => {
+      let done = false;
+      const finish = (result: Result<SessionStatus>) => {
+        if (done) return;
+        done = true;
+        resolve(result);
+      };
+      signal?.addEventListener("abort", () => {
+        closes += 1;
+        finish({ ok: false, error: { code: "timeout", details: "login-aborted" } });
+      }, { once: true });
+      calls.push({ notAfter, signal, finish });
+    }),
+  };
+  return { port, calls, closes: () => closes };
+}
+
+async function loggedInManager(start = 1000) {
+  let now = start;
+  const clock = { now: () => now, set: (value: number) => { now = value; } };
+  const control = controlledPort();
+  const events: { event: string; data?: Readonly<Record<string, unknown>> }[] = [];
+  const manager = new SessionManager(control.port, undefined, { log: (event, data) => void events.push({ event, data }) });
+  const first = manager.ensure("init", far(Infinity), clock, { reason: "initial" });
+  await flush();
+  control.calls[0]!.finish(ok(1, now));
+  expect(await first).toEqual({ ok: true, value: base(1) });
+  return { manager, clock, control, events };
+}
+
+const early = (clock: { now(): number }, jobId: string, cutoff: number) => ({
+  jobId, opening: 7, neededUntil: 1e9, ttl: 1800, margin: 60, deadline: deadlineAt(cutoff, "session-renewal"), clock,
+});
+
+describe("LB-34-AUDIT-N3 (OR-SESSION §4): Lease, Grund, transaktionale Erneuerung", () => {
+  test("S1 (R1): B's planmäßiger Login läuft (Lease frei), A geht als Sofortauftrag in FIRING → Fenster geschlossen, Ergebnis nie übernommen, Epoche gleich, A behält die alte Session", async () => {
+    const { manager, clock, control, events } = await loggedInManager();
+    const epoch = manager.epoch;
+    const transitions = events.filter((entry) => entry.event === "session.transition").length;
+    const renewing = manager.renewEarly(early(clock, "job-b", 1100));
+    await flush();
+    expect(control.calls).toHaveLength(2);
+    expect(control.calls[1]!.signal).toBeDefined();
+    clock.set(1005);
+    manager.enterProtection("job-a", clock.now());
+    // Der Host hat sein Fenster geschlossen (Abbruch), auch ein spätes Erfolgsergebnis ändert nichts mehr.
+    expect(control.closes()).toBe(1);
+    control.calls[1]!.finish(ok(2, clock.now()));
+    expect(await renewing).toMatchObject({ ok: false, error: { code: "timeout" } });
+    expect(manager.epoch).toBe(epoch);
+    expect(manager.snapshot()).toEqual({ baseUrl: base(1), epoch });
+    expect(manager.isCurrent(epoch)).toBe(true);
+    expect(events.map((entry) => entry.event)).toContain("session.scheduled-renewal-aborted");
+    expect(events.filter((entry) => entry.event === "session.transition")).toHaveLength(transitions);
+  });
+
+  test.each(["Ergebnis vor enterProtection", "enterProtection vor Ergebnis"])("S2: Port-Erfolg im selben Tick wie enterProtection (%s) → nie übernommen", async (order) => {
+    const { manager, clock, control } = await loggedInManager();
+    const epoch = manager.epoch;
+    const renewing = manager.renewEarly(early(clock, "job-b", 1100));
+    await flush();
+    clock.set(1010);
+    if (order === "Ergebnis vor enterProtection") {
+      control.calls[1]!.finish(ok(2, clock.now()));
+      manager.enterProtection("job-a", clock.now());
+    } else {
+      manager.enterProtection("job-a", clock.now());
+      control.calls[1]!.finish(ok(2, clock.now()));
+    }
+    expect(await renewing).toMatchObject({ ok: false });
+    expect(manager.snapshot()).toEqual({ baseUrl: base(1), epoch });
+  });
+
+  test("S3: Lease reichte in ein bekanntes künftiges Fenster → nicht gestartet, nichts entwertet", async () => {
+    const { manager, clock, control, events } = await loggedInManager();
+    const epoch = manager.epoch;
+    manager.protectRenewalFrom(clock.now() + engineConfig.loginMaxDuration - 1, "job-a");
+    expect(await manager.renewEarly(early(clock, "job-b", 1100))).toBeNull();
+    expect(await manager.renewScheduled({ jobId: "job-b", kind: "final-sync", deadline: far(1100), clock })).toBe("deferred");
+    await flush();
+    expect(control.calls).toHaveLength(1);
+    expect(manager.snapshot()).toEqual({ baseUrl: base(1), epoch });
+    expect(events.filter((entry) => entry.event === "session.scheduled-renewal-deferred").map((entry) => entry.data?.kind)).toEqual(["early", "final-sync"]);
+  });
+
+  test("S4 (R2): B's Früh-Erneuerung scheitert (Transport) → LOGGED_IN alte Epoche; C löst während A's FINAL_SYNC neu auf → kein Login-Start", async () => {
+    const { manager, clock, control } = await loggedInManager();
+    const epoch = manager.epoch;
+    const renewing = manager.renewEarly(early(clock, "job-b", 1100));
+    await flush();
+    control.calls[1]!.finish({ ok: false, error: { code: "io" } });
+    expect(await renewing).toMatchObject({ ok: false, error: { code: "io" } });
+    expect(manager.current).toMatchObject({ phase: "LOGGED_IN", baseUrl: base(1) });
+    expect(manager.loggedOutCause).toBeNull();
+    clock.set(1050);
+    manager.enterProtection("job-a", clock.now());
+    expect(await manager.ensure("job-c", far(1200), clock)).toEqual({ ok: true, value: base(1) });
+    await flush();
+    expect(control.calls).toHaveLength(2);
+    expect(manager.epoch).toBe(epoch);
+  });
+
+  test("S5: Logout-Seite der aktuellen Epoche in A's FIRING → Login sofort (AC-11), trotz fremder Fenster", async () => {
+    const { manager, clock, control } = await loggedInManager();
+    manager.enterProtection("job-a", clock.now());
+    manager.protectRenewalFrom(clock.now() + 5, "job-b");
+    const epoch = manager.epoch;
+    manager.reportExpired(epoch);
+    const recovering = manager.ensure("job-a", far(1200), clock, evidence(epoch));
+    await flush();
+    expect(control.calls).toHaveLength(2);
+    expect(control.calls[1]!.signal).toBeUndefined();
+    control.calls[1]!.finish(ok(2, clock.now()));
+    expect(await recovering).toEqual({ ok: true, value: base(2) });
+  });
+
+  test("S6: Logout-Beleg einer alten Epoche → planmäßig, im Schutzfenster verschoben; der Beleg der aktuellen Epoche dagegen startet sofort", async () => {
+    const { manager, clock, control, events } = await loggedInManager();
+    // Epoche 1 abgemeldet und erneuert (s2), dann Epoche 3 abgemeldet, Erholung scheitert: LOGGED_OUT mit Beleg 3.
+    const first = manager.ensure("job-a", far(1200), clock, evidence(1));
+    await flush();
+    control.calls[1]!.finish(ok(2, clock.now()));
+    await first;
+    const current = manager.epoch;
+    const failing = manager.ensure("job-a", far(1200), clock, evidence(current));
+    await flush();
+    control.calls[2]!.finish({ ok: false, error: { code: "io" } });
+    await failing;
+    expect(manager.current.phase).toBe("LOGGED_OUT");
+    expect(manager.loggedOutCause).toBe("logout-observed");
+    manager.enterProtection("job-a", clock.now());
+    expect(await manager.ensure("job-c", far(1200), clock, evidence(1))).toEqual({ ok: false, error: { code: "unavailable", details: "login-deferred" } });
+    await flush();
+    expect(control.calls).toHaveLength(3);
+    expect(events.filter((entry) => entry.event === "session.scheduled-renewal-deferred").map((entry) => entry.data?.kind)).toEqual(["login"]);
+    const recovering = manager.ensure("job-c", far(1200), clock, evidence(current));
+    await flush();
+    expect(control.calls).toHaveLength(4);
+    control.calls[3]!.finish(ok(3, clock.now()));
+    expect(await recovering).toEqual({ ok: true, value: base(3) });
+  });
+});
+
+describe("S7: eine Aufrufstelle des Login-Ports, kein Login-Start ohne Grund (statisch)", () => {
+  const root = fileURLToPath(new URL("../../src/", import.meta.url));
+  const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? files(path) : /\.(c?ts)$/.test(name) ? [path] : [];
+  });
+  const code = (path: string) => readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+
+  test("Login-Port: in der Engine genau ein Aufruf (SessionManager.login); außerhalb nur die Weiterleitung des Hosts an seinen Port", () => {
+    const calls = files(root).flatMap((path) => [...code(path).matchAll(/\.silentLogin\s*\(/g)].map(() => relative(root, path)));
+    expect(calls.sort()).toEqual(["core/engine/session-manager.ts", "host/engine-host.ts"]);
+    const manager = code(join(root, "core/engine/session-manager.ts"));
+    const login = manager.indexOf("private login(");
+    const call = manager.indexOf(".silentLogin(");
+    expect(login).toBeGreaterThan(0);
+    expect(call).toBeGreaterThan(login);
+    expect(manager.indexOf("\n  }\n", login)).toBeGreaterThan(call);
+    // Der Host leitet nur den Port weiter (EngineHost → SessionPort des Hauptprozesses), er ruft ihn nie selbst auf.
+    expect(code(join(root, "host/engine-host.ts"))).toMatch(/silentLogin: \(notAfter, clock, signal\) => after\(Promise\.resolve\(\)\.then\(\(\) => deps\.sessionPort\.silentLogin\(notAfter, clock, signal\)\)\)/);
+  });
+
+  test("Login-Start im Automaten nur in ensure nach der Grundprüfung; der Runner startet nie selbst, rebaseUrl übergibt keinen Grund", () => {
+    const manager = code(join(root, "core/engine/session-manager.ts"));
+    const requests = [...manager.matchAll(/type: "loginRequested"/g)];
+    expect(requests).toHaveLength(1);
+    const ensure = manager.indexOf("  ensure(");
+    const reason = manager.indexOf("this.reasonFor(request)", ensure);
+    expect(ensure).toBeGreaterThan(0);
+    expect(reason).toBeGreaterThan(ensure);
+    expect(requests[0]!.index).toBeGreaterThan(reason);
+    const runner = code(join(root, "core/engine/job-runner.ts"));
+    expect(runner).not.toMatch(/silentLogin|loginRequested|reportExpired/);
+    const rebase = runner.slice(runner.indexOf("const rebaseUrl = async (): Promise<boolean> => {"));
+    expect(rebase.length).toBeLessThan(runner.length);
+    expect(rebase.slice(0, rebase.indexOf("\n  };"))).toMatch(/return resolve\(\);$/);
+  });
+
+  test("eine Größe für die Höchstdauer: loginMaxDuration = Fensterfrist des Hosts; scheduledRenewalMinBudget entfällt", () => {
+    expect(appSession.hiddenTimeoutMs).toBe(engineConfig.loginMaxDuration * 1000);
+    expect(Object.keys(engineConfig)).not.toContain("scheduledRenewalMinBudget");
+  });
+
+  test("dynamisch: URL-Neuauflösung ohne Grund übernimmt die Session; ohne Session und mit fremdem Fenster startet sie keinen Login", async () => {
+    const { manager, clock, control } = await loggedInManager();
+    expect(await manager.ensure("job-c", far(1200), clock)).toEqual({ ok: true, value: base(1) });
+    manager.reportExpired(manager.epoch);
+    manager.enterProtection("job-a", clock.now());
+    expect(await manager.ensure("job-c", far(1200), clock)).toMatchObject({ ok: false, error: { details: "login-deferred" } });
+    await flush();
+    expect(control.calls).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// S8: Eigenschaftstest
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Deterministischer Zufall (mulberry32). */
+function rng(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+interface PortCall {
+  readonly id: number;
+  readonly start: number;
+  readonly notAfter: number;
+  readonly planned: boolean;
+  readonly owner: string | null;
+  readonly reason: string;
+  readonly evidenceEpoch: number | null;
+  readonly everLoggedIn: boolean;
+  end: number | null;
+  aborted: boolean;
+}
+
+/**
+ * Ein zufälliger Ablauf: 2–5 Aufträge (geplante mit angekündigtem Fenster und Früh-/Rückfall-Erneuerung, Sofortaufträge),
+ * Port mit Verzögerung, Fehler, Wurf, interaktivem Ergebnis und Abbruch, Logout-Belege aktueller und alter Epochen,
+ * URL-Neuauflösungen ohne Grund. Ereignisse laufen als Fortsetzungen nach zufällig vielen Mikroschritten (wie die
+ * `await`-Ketten des Runners), damit Prüfung und Übernahme mit einem Fensterbeginn verzahnt werden können.
+ */
+async function scenario(seed: number) {
+  const random = rng(seed);
+  let now = 0;
+  const clock = { now: () => now };
+  const queue: { at: number; seq: number; run: () => void }[] = [];
+  let seq = 0;
+  const at = (time: number, run: () => void) => { queue.push({ at: time, seq: seq++, run }); };
+  const hops = async () => { for (let n = Math.floor(random() * 8); n > 0; n--) await Promise.resolve(); };
+
+  const calls: PortCall[] = [];
+  const bases = new Map<string, PortCall>();
+  const windows: { job: string; enter: number; release: number }[] = [];
+  const accepted = new Set<number>();
+  const violations: string[] = [];
+  let everLoggedIn = false;
+  let lastStart: { reason: string; owner: string | null; evidenceEpoch: number | null; lease: number | null } | null = null;
+  let phase = "UNKNOWN";
+  let lastExpiredEvidenceOk = false;
+  const honorDeadline = random() < 0.7;
+
+  const port: SessionPort = {
+    check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+    silentLogin: (notAfter, _clock, signal) => {
+      const start = lastStart;
+      lastStart = null;
+      if (start === null) violations.push(`Port ohne login-start bei ${now}`);
+      const call: PortCall = {
+        id: calls.length + 1, start: now, notAfter: notAfter.at, planned: signal !== undefined, owner: start?.owner ?? null,
+        reason: start?.reason ?? "?", evidenceEpoch: start?.evidenceEpoch ?? null, everLoggedIn, end: null, aborted: false,
+      };
+      calls.push(call);
+      if ((start?.lease !== null) !== call.planned) violations.push(`Lease und Signal passen nicht (Aufruf ${call.id})`);
+      const roll = random();
+      if (roll < 0.05) {
+        call.end = now;
+        throw new Error("synchroner Wurf");
+      }
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = (result: Result<SessionStatus>) => {
+          if (done) return;
+          done = true;
+          call.end = now;
+          resolve(result);
+        };
+        signal?.addEventListener("abort", () => {
+          call.aborted = true;
+          finish({ ok: false, error: { code: "timeout", details: "login-aborted" } });
+        }, { once: true });
+        const delay = random() * 45;
+        const deliver = honorDeadline ? Math.min(now + delay, notAfter.at) : now + delay;
+        const result: Result<SessionStatus> = deliver < now + delay ? { ok: false, error: { code: "timeout", details: "hidden-timeout" } }
+          : roll < 0.65 ? { ok: true, value: { kind: "LOGGED_IN", baseUrl: base(call.id), since: deliver } }
+          : roll < 0.8 ? { ok: false, error: { code: "io" } }
+          : roll < 0.88 ? { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } }
+          : { ok: true, value: { kind: "LOGGED_IN", baseUrl: manager.snapshot().baseUrl ?? base(call.id), since: deliver } };
+        at(deliver, () => {
+          if (result.ok && result.value.kind === "LOGGED_IN") bases.set(result.value.baseUrl, call);
+          finish(result);
+        });
+      });
+    },
+  };
+  const logger = {
+    log: (event: string, data?: Readonly<Record<string, unknown>>) => {
+      if (event === "session.login-start") {
+        if (lastStart !== null) violations.push(`zwei login-start ohne Port bei ${now}`);
+        lastStart = {
+          reason: String(data?.reason), owner: typeof data?.job === "string" ? data.job : null,
+          evidenceEpoch: typeof data?.evidenceEpoch === "number" ? data.evidenceEpoch : null, lease: typeof data?.lease === "number" ? data.lease : null,
+        };
+      }
+      if (event === "session.login-cancelled") lastStart = null;
+      if (event === "session.transition") {
+        const next = String(data?.phase);
+        // (d): LOGGED_IN wird nur über eine angenommene Abmeldung (expired) verlassen, nie durch einen planmäßigen Fehlschlag.
+        if (phase === "LOGGED_IN" && next !== "LOGGED_IN" && !(data?.event === "expired" && lastExpiredEvidenceOk)) {
+          violations.push(`(d) LOGGED_IN verlassen durch ${String(data?.event)} bei ${now}`);
+        }
+        if (next === "LOGGED_IN") everLoggedIn = true;
+        phase = next;
+      }
+    },
+  };
+  const manager = new SessionManager(port, undefined, logger);
+  const quiet = (promise: Promise<unknown>) => void promise.catch(() => undefined);
+  /** Beleg wie im Runner: Epoche der gelesenen Seite; angenommen nur, wenn sie die aktuelle einer Session ist. */
+  const submitEvidence = (job: string, epoch: number) => {
+    const fresh = manager.current.phase === "LOGGED_IN" && epoch === manager.epoch;
+    if (fresh) accepted.add(epoch);
+    lastExpiredEvidenceOk = fresh;
+    quiet(manager.ensure(job, deadlineAt(now + 20 + random() * 100, "fire-deadline"), clock, evidence(epoch)));
+    lastExpiredEvidenceOk = false;
+  };
+
+  quiet(manager.ensure("init", deadlineAt(1e6, "caller"), clock, { reason: "initial" }));
+  const jobs = 2 + Math.floor(random() * 4);
+  for (let j = 0; j < jobs; j++) {
+    const job = `job-${j}`;
+    const immediate = random() < 0.3;
+    const enter = 20 + random() * 300;
+    const release = enter + 5 + random() * 40;
+    windows.push({ job, enter, release });
+    if (immediate) {
+      at(enter, () => void hops().then(() => {
+        const leave = manager.enterProtection(job, now);
+        at(release, () => leave());
+      }));
+    } else {
+      const announce = Math.max(1, enter - 30 - random() * 200);
+      at(announce, () => {
+        const leaveAnnounced = manager.protectRenewalFrom(enter, job);
+        at(release, () => leaveAnnounced());
+      });
+      at(enter, () => void hops().then(() => {
+        const leave = manager.enterProtection(job, now);
+        at(release, () => leave());
+        if (random() < 0.5) {
+          quiet(manager.renewScheduled({ jobId: job, kind: random() < 0.5 ? "final-sync" : "retry", deadline: deadlineAt(now + 60, "fire-deadline"), clock }));
+        }
+      }));
+      for (let k = 0; k < 2; k++) {
+        const when = announce + random() * Math.max(0, enter - announce);
+        at(when, () => void hops().then(() => quiet(manager.renewEarly({
+          jobId: job, opening: j, neededUntil: 1e9, ttl: 1800, margin: 60, deadline: deadlineAt(enter - 1, "session-renewal"), clock,
+        }))));
+      }
+    }
+    for (let k = 0; k < 2; k++) {
+      at(random() * 400, () => void hops().then(() => {
+        const roll = random();
+        if (roll < 0.4) submitEvidence(job, manager.epoch);
+        else if (roll < 0.7) submitEvidence(job, Math.max(0, manager.epoch - 1 - Math.floor(random() * 3)));
+        else quiet(manager.ensure(job, deadlineAt(now + 30 + random() * 100, "fire-deadline"), clock));
+      }));
+    }
+  }
+  at(150 + random() * 200, () => {
+    if (manager.current.phase === "INTERACTIVE_REQUIRED" || manager.awaitingUserLogin) manager.userLoggedIn(base(9000 + seed), now);
+  });
+
+  let seen = manager.snapshot().baseUrl;
+  for (let guard = 0; queue.length > 0 && guard < 2000; guard++) {
+    queue.sort((left, right) => left.at - right.at || left.seq - right.seq);
+    const time = queue[0]!.at;
+    now = Math.max(now, time);
+    // Alle Ereignisse desselben Zeitpunkts im selben Tick, erst danach die Mikroschritte (S2 im Großen).
+    while (queue.length > 0 && queue[0]!.at <= time) queue.shift()!.run();
+    for (let n = 0; n < 3; n++) await flush();
+    const current = manager.snapshot().baseUrl;
+    if (current !== null && current !== seen) {
+      const origin = bases.get(current);
+      // (b): keine Epoche aus einer abgebrochenen oder abgelaufenen Lease; planmäßig nie über einen fremden Fensterbeginn.
+      if (origin?.planned === true) {
+        if (origin.aborted || origin.end === null || origin.end > origin.notAfter) violations.push(`(b) Pfad aus Lease ${origin.id} übernommen (abgebrochen ${origin.aborted}, Ende ${origin.end}, Frist ${origin.notAfter})`);
+        for (const window of windows) {
+          if (window.job !== origin.owner && window.enter > origin.start && window.enter < now) violations.push(`(b) Lease ${origin.id} nach Fensterbeginn ${window.job} übernommen`);
+        }
+      }
+    }
+    seen = current;
+  }
+
+  for (const call of calls) {
+    // (a): kein planmäßiges Login-Intervall schneidet ein fremdes Schutzfenster.
+    if (call.planned) {
+      const end = call.end ?? Number.POSITIVE_INFINITY;
+      for (const window of windows) {
+        if (window.job !== call.owner && call.start < window.release && window.enter < end) {
+          violations.push(`(a) Lease ${call.id} [${call.start}, ${end}] schneidet ${window.job} [${window.enter}, ${window.release}]`);
+        }
+      }
+    }
+    // (c): jeder Start hat einen Grund; logout-observed nur mit Beleg der aktuellen Epoche; initial nur ohne frühere Session.
+    if (!["initial", "user-visible", "logout-observed", "planned"].includes(call.reason)) violations.push(`(c) Aufruf ${call.id} ohne Grund`);
+    if (call.reason === "logout-observed" && (call.evidenceEpoch === null || !accepted.has(call.evidenceEpoch))) {
+      violations.push(`(c) Aufruf ${call.id} logout-observed mit Beleg ${call.evidenceEpoch}, angenommen ${[...accepted].join(",")}`);
+    }
+    if (call.reason === "initial" && call.everLoggedIn) violations.push(`(c) Aufruf ${call.id} initial nach früherer Session`);
+    if ((call.reason === "planned") !== call.planned) violations.push(`(c) Aufruf ${call.id}: Grund ${call.reason}, Lease ${call.planned}`);
+  }
+  return { violations, calls };
+}
+
+describe("S8: Eigenschaftstest über ≥ 500 zufällige Abläufe (OR-SESSION §4 a–d)", () => {
+  test("kein planmäßiges Login-Intervall in einem fremden Schutzfenster, keine Übernahme aus abgebrochener/abgelaufener Lease, jeder Start mit Grund, kein LOGGED_OUT aus planmäßigem Fehlschlag", async () => {
+    const failures: string[] = [];
+    let planned = 0;
+    let aborted = 0;
+    let observed = 0;
+    for (let seed = 1; seed <= 500; seed++) {
+      const { violations, calls } = await scenario(seed);
+      planned += calls.filter((call) => call.planned).length;
+      aborted += calls.filter((call) => call.aborted).length;
+      observed += calls.filter((call) => call.reason === "logout-observed").length;
+      failures.push(...violations.map((violation) => `Lauf ${seed}: ${violation}`));
+    }
+    expect(failures.slice(0, 20)).toEqual([]);
+    // Die Abläufe erreichen die geprüften Fälle tatsächlich.
+    expect(planned).toBeGreaterThan(200);
+    expect(aborted).toBeGreaterThan(20);
+    expect(observed).toBeGreaterThan(100);
+  }, 120_000);
+});

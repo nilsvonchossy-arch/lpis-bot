@@ -927,3 +927,57 @@ test("LB-TTL1: nach dem Erneuerungslimit fährt die versteckte Login-Kette nicht
   await expect(pending).resolves.toMatchObject({ ok: false, error: { details: "early-renewal-deadline" } });
   expect(window.isDestroyed()).toBe(true);
 });
+
+describe("LB-34-AUDIT-N3 S9 (OR-SESSION §3.2): Abbruch der Lease im versteckten Fenster", () => {
+  const renewal = (at = 1030) => ({ at, reason: "session-renewal" as const });
+  const settled = async <T>(pending: Promise<T>) => Promise.race([pending, Promise.resolve("offen" as const)]);
+
+  test("Abbruch schließt das Fenster sofort; späte did-navigate-Ereignisse ändern nichts; der Login-Platz ist frei", async () => {
+    const session = await setup();
+    const clock = { now: () => clockMs / 1000 };
+    const controller = new AbortController();
+    const removed = vi.spyOn(controller.signal, "removeEventListener");
+    const pending = session.port.silentLogin(renewal(), clock, controller.signal);
+    const window = lastWindow();
+    expect(step(window.webContents, `${lpis}/lpis`)).toBe(true);
+    controller.abort("protection-entered");
+    expect(await settled(pending)).toEqual({ ok: false, error: { code: "timeout", details: "login-aborted" } });
+    expect(window.destroyed).toBe(true);
+    expect(removed).toHaveBeenCalledWith("abort", expect.any(Function));
+    // Späte Ereignisse des abgebrochenen Fensters: keine Landung, kein zweites Ergebnis, kein Protokoll einer Landung.
+    window.webContents.emit("did-navigate", {}, root, 200);
+    window.webContents.emit("did-stop-loading");
+    vi.advanceTimersByTime(policy.appSession.hiddenSettleMs + policy.appSession.hiddenTimeoutMs);
+    const results = logs.filter((entry) => entry.event === "session.hidden-result");
+    expect(results.map((entry) => (entry.fields as { reason: string }).reason)).toEqual(["aborted"]);
+    // Der Platz ist frei: ein neuer Login öffnet ein neues Fenster statt „session-busy“.
+    const next = session.port.silentLogin(OPEN, ANY_TIME);
+    expect(lastWindow()).not.toBe(window);
+    lastWindow().close();
+    await expect(next).resolves.toMatchObject({ ok: false, error: { details: "window-closed" } });
+  });
+
+  test("schon abgebrochene Lease → kein Fenster, keine Anfrage", async () => {
+    const session = await setup();
+    const before = FakeWindow.all.length;
+    const controller = new AbortController();
+    controller.abort("protection-entered");
+    const result = await session.port.silentLogin(renewal(), { now: () => clockMs / 1000 }, controller.signal);
+    expect(result).toEqual({ ok: false, error: { code: "timeout", details: "login-aborted" } });
+    expect(FakeWindow.all.length).toBe(before);
+  });
+
+  test("regulärer Abschluss räumt den Abbruch-Listener; ein späterer Abbruch ändert nichts", async () => {
+    const session = await setup();
+    const controller = new AbortController();
+    const removed = vi.spyOn(controller.signal, "removeEventListener");
+    const pending = session.port.silentLogin(renewal(), { now: () => clockMs / 1000 }, controller.signal);
+    const contents = lastWindow().webContents;
+    step(contents, `${lpis}/lpis`);
+    step(contents, root, 200);
+    await expect(pending).resolves.toEqual({ ok: true, value: { kind: "LOGGED_IN", baseUrl: root, since: 1_000 } });
+    expect(removed).toHaveBeenCalledWith("abort", expect.any(Function));
+    controller.abort("protection-entered");
+    expect(logs.filter((entry) => entry.event === "session.hidden-result")).toHaveLength(1);
+  });
+});

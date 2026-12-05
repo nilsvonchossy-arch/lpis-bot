@@ -85,9 +85,9 @@ function opening(seconds: number): PageOpening {
   if (value === null) throw new RangeError("keine volle Minute");
   return value;
 }
-function groups(id: number, action: ButtonAction, enabled: boolean, opensAt: number, alert: string | null = null): PageSnapshot {
+function groups(id: number, action: ButtonAction, enabled: boolean, opensAt: number | null, alert: string | null = null): PageSnapshot {
   return {
-    kind: "GROUPS", snapshotId: id, opensAt: opening(opensAt), alert,
+    kind: "GROUPS", snapshotId: id, opensAt: opensAt === null ? null : opening(opensAt), alert,
     rowsByLv: { "9001": { lv: "9001", free: 5, button: rowControl(action, enabled) } },
   };
 }
@@ -96,12 +96,13 @@ interface Load { readonly url: string; readonly at: number }
 
 function setup(options: {
   start: number;
-  opensFor: (url: string) => number;
+  /** Öffnung laut Seite; `null` = offen ohne „ab …“ (Sofortauftrag). */
+  opensFor: (url: string) => number | null;
   /** Seite offen ab (Standard: Öffnung). */
   openFrom?: (url: string) => number;
   /** Ladefehler (Netz) für diesen Aufruf? */
   failLoad?: (url: string, now: number) => boolean;
-  login: (index: number, now: number) => Result<SessionStatus> | Promise<Result<SessionStatus>>;
+  login: (index: number, now: number, signal?: AbortSignal) => Result<SessionStatus> | Promise<Result<SessionStatus>>;
   /** Dauer je HTTP-Date-Stichprobe (Standard 0,02 s). */
   sampleDelay?: number;
 }) {
@@ -116,12 +117,12 @@ function setup(options: {
       clock.advance(0.03);
       if (options.failLoad?.(url, clock.time)) return { ok: false, error: { code: "io" } };
       const opens = options.opensFor(url);
-      return { ok: true, value: groups(loads.length, "register", clock.time >= (options.openFrom?.(url) ?? opens), opens) };
+      return { ok: true, value: groups(loads.length, "register", clock.time >= (options.openFrom?.(url) ?? opens ?? 0), opens) };
     }),
     scan: async () => {
       const last = loads.at(-1);
       const opens = options.opensFor(last?.url ?? "");
-      return { ok: true, value: groups(loads.length, "register", clock.time >= (options.openFrom?.(last?.url ?? "") ?? opens), opens) };
+      return { ok: true, value: groups(loads.length, "register", clock.time >= (options.openFrom?.(last?.url ?? "") ?? opens ?? 0), opens) };
     },
     clickAndWait: (target, admit) => viaAdmission(admit, () => {
       clicks.push(clock.time);
@@ -132,10 +133,10 @@ function setup(options: {
   };
   const port: SessionPort = {
     check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
-    silentLogin: async (deadline) => {
+    silentLogin: async (deadline, _clock, signal) => {
       logins.push(clock.time);
       loginDeadlines.push(deadline.at);
-      return options.login(logins.length, clock.time);
+      return options.login(logins.length, clock.time, signal);
     },
   };
   const transport: TimeTransport = {
@@ -162,7 +163,11 @@ function setup(options: {
   });
   const later = (at: number, spec: JobSpec, opensAt: number, extra: Partial<JobTimeline> = {}) =>
     clock.sleepUntil(at).then(() => run(spec, opensAt, extra));
-  return { later, loginDeadlines, clock, session, loads, clicks, logins, notices, events, codeTimes, eventTimes, run };
+  /** Sofortauftrag („Jetzt anmelden“, ohne bekannte Öffnung) ab `at`. */
+  const now = (at: number, spec: JobSpec) => clock.sleepUntil(at).then(() => runJob(spec, {
+    clock, page, session, clockService, sink, logger, timeline,
+  }));
+  return { later, now, loginDeadlines, clock, session, loads, clicks, logins, notices, events, codeTimes, eventTimes, run };
 }
 
 const base = (index: number) => `${site}/kdcs/i/s${index}/`;
@@ -408,4 +413,42 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
     expect(env.eventTimes("job.session-changed").filter((at) => at > T - 45)).toEqual([]);
     expect(b.state.phase).toBe("REGISTERED");
   });
+
+  test("LB-34-AUDIT-N3 S1 (R1) im Ablauf: B's Früh-Erneuerung läuft, A startet als Sofortauftrag → B's Fenster geschlossen, nie übernommen, A feuert mit der alten Session", async () => {
+    let closes = 0;
+    const env = setup({
+      start: T - 920,
+      // A's Seite ist offen ohne „ab …“ (Sofortauftrag), B's öffnet zur Öffnung T.
+      opensFor: (url) => (url.includes(specA.sppId) ? null : T),
+      login: async (index, now, signal) => {
+        if (index !== 2) return loggedIn(index === 1 ? T - 1640 : now, index);
+        // B's planmäßiger Login: hängt 25 s, bricht beim Abbruch der Lease sofort ab (Host schließt das Fenster).
+        return new Promise<Result<SessionStatus>>((resolve) => {
+          signal?.addEventListener("abort", () => { closes += 1; resolve({ ok: false, error: { code: "timeout", details: "login-aborted" } }); }, { once: true });
+          void env.clock.sleepUntil(now + 25).then(() => resolve(loggedIn(env.clock.time, 2)));
+        });
+      },
+    });
+    const epochs: { at: number; epoch: number }[] = [];
+    const watch = setInterval(() => epochs.push({ at: env.clock.time, epoch: env.session.epoch }), 0);
+    let a: Awaited<ReturnType<typeof env.run>>;
+    try {
+      [, a] = await drive(env.clock, Promise.all([env.run(specB, T), env.now(T - 290, specA)]));
+    } finally {
+      clearInterval(watch);
+    }
+    expect(env.logins[1]).toBeCloseTo(T - 300, 0);
+    expect(closes).toBe(1);
+    const aborted = env.events.filter((entry) => entry.event === "session.scheduled-renewal-aborted");
+    expect(aborted.map((entry) => entry.data?.cause)).toEqual(["protection-entered"]);
+    expect(aborted[0]!.at).toBeCloseTo(T - 290, 0);
+    expect(a.state.phase).toBe("REGISTERED");
+    const aLoads = env.loads.filter((load) => load.url.includes(specA.sppId));
+    expect(aLoads.length).toBeGreaterThan(0);
+    expect(aLoads.every((load) => load.url.includes("/s1/"))).toBe(true);
+    expect(env.loads.some((load) => load.url.includes("/s2/"))).toBe(false);
+    expect(env.clicks[0]!).toBeLessThan(T - 280);
+    expect(new Set(epochs.filter((entry) => entry.at >= T - 300 && entry.at <= env.clicks[0]!).map((entry) => entry.epoch)).size).toBe(1);
+  });
 });
+
