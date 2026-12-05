@@ -95,10 +95,18 @@ describe("Einstellungen und Verlauf", () => {
   test(`Verlauf: angehängt, ungültige Zeilen übersprungen, Rotation nach ${historyLimit}`, async () => {
     const dir = fresh();
     const store = createAppStore(dir);
-    for (let index = 0; index < historyLimit + 3; index++) {
+    const file = join(dir, storeFiles.history);
+    // LB-FLAKY1: Die ersten Einträge laufen über den Store (Datei anlegen, anhängen); den Rest bis kurz vor die Grenze
+    // schreibt der Test direkt im selben Zeilenformat (sonst 500 einzelne Anhänge, je mit vollem Lesen der Datei).
+    for (let index = 0; index < 3; index++) expect((await store.appendHistory(entry(index))).ok).toBe(true);
+    const prefilled = Array.from({ length: historyLimit - 4 }, (_, offset) => `${JSON.stringify(entry(offset + 3))}\n`).join("");
+    writeFileSync(file, `${readFileSync(file, "utf8")}${prefilled}`);
+    // Eintrag 499 füllt genau bis zur Grenze (keine Rotation), 500–502 überschreiten sie: je eine Rotation.
+    for (let index = historyLimit - 1; index < historyLimit + 3; index++) {
       expect((await store.appendHistory(entry(index))).ok).toBe(true);
+      expect(readFileSync(file, "utf8").split("\n").filter((line) => line !== "")).toHaveLength(Math.min(index + 1, historyLimit));
     }
-    writeFileSync(join(dir, storeFiles.history), `${readFileSync(join(dir, storeFiles.history), "utf8")}kaputt\n{"at":1}\n`);
+    writeFileSync(file, `${readFileSync(file, "utf8")}kaputt\n{"at":1}\n`);
     const read = await store.readHistory();
     if (!read.ok) throw new Error("read");
     expect(read.value).toHaveLength(historyLimit);
