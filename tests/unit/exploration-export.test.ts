@@ -8,7 +8,7 @@ import { build } from "vite";
 import { describe, expect, test, vi } from "vitest";
 import { inspectionWithObservationsScript } from "../../src/core/lpis/exploration-dom.js";
 import type { InspectElement, InspectNode } from "../../src/core/lpis/exploration-projection.js";
-import { isLpisReturnPath, isOidcReturn } from "../../src/main/exploration-policy.js";
+import { canLoadLoginRequest, canNavigateLogin, isLpisReturnPath, isOidcReturn } from "../../src/main/exploration-policy.js";
 import type {
   attachExploration as AttachExploration, canReadHost as CanReadHost, commandFrom as CommandFrom,
   createReadTransport as CreateReadTransport, saveJson as SaveJson,
@@ -1463,6 +1463,33 @@ describe("LB-ERK3-N2 (GP20 F1, F3, F4-Rest)", () => {
   });
 
   test.each([
+    ["/KDCS/ Session", `https://lpis.wu.ac.at/KDCS/PRIVATE-INSTANCE/PRIVATE-SESSION/?${oidcQuery}`, "session"],
+    ["/Kdcs/…/logout/", `https://lpis.wu.ac.at/Kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/logout/?${oidcQuery}`, undefined],
+  ] as const)("ERG F1: %s an Guard und Filter, mit und ohne Bestätigung", (_name, url, shape) => {
+    expect(isLpisReturnPath(url)).toBe(shape);
+    const confirmed = shape !== undefined;
+    expect(canNavigateLogin(url, true, true)).toBe(confirmed);
+    expect(canLoadLoginRequest(url, "GET", "mainFrame", true)).toBe(confirmed);
+    // ohne Bestätigung (Basiszweig): nie, in keiner Schreibweise
+    expect(canNavigateLogin(url, true)).toBe(false);
+    expect(canLoadLoginRequest(url, "GET", "mainFrame")).toBe(false);
+  });
+
+  test("ERG F1: /Kdcs/…/logout/ als belegte bach-id-Weiterleitung → Guard und Filter sperren, nichts gezählt", async () => {
+    const back = `https://lpis.wu.ac.at/Kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/logout/?${oidcQuery}`;
+    let outcomes: boolean[] = [];
+    const { exported } = await loginChain(({ send, navigate, close }) => {
+      outcomes = [navigate(back), send(back, "GET", "mainFrame")];
+      close();
+    });
+    expect(outcomes).toEqual([false, false]);
+    expect(exported.login.returns.count).toBe(0);
+    expect(exported.blocked.filter((entry) => entry.lpisPath === "kdcs-other").map((entry) => entry.kdcsShape))
+      .toEqual(expect.arrayContaining(["forbidden-token"]));
+  });
+
+  test.each([
+    ["Wagenrücklauf", `https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/st\rart?${oidcQuery}`],
     ["Tabulator", `https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/st\tart?${oidcQuery}`],
     ["Zeilenumbruch", `https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/\nstart?${oidcQuery}`],
   ] as const)("F4-Rest: %s in der Rohform → gesperrt, obwohl der Parser ihn entfernt", (_name, raw) => {

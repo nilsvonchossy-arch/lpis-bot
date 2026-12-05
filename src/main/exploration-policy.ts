@@ -77,7 +77,8 @@ function isLpisLoginPath(url: URL, oidcReturn = false): boolean {
   if (!url.search) return true;
   // LB-ERK3-N1 F1 (D-211): Eine OIDC-Rückleitung auf `/kdcs/` – auch auf den exakten Session-Pfad – läuft nie über
   // diesen alten Zweig, sondern nur über `isLpisReturnPath` mit Herkunft und Zähler (Bedingungen 3, 6, 7).
-  return oidcReturn && !isKdcsPath(url) && oidcReturnKind(url) !== undefined;
+  // LB-ERK3-N2-ERG (PR-39-N1): Positivliste – die alte OIDC-Freigabe gilt nur für die Einstiegspfade.
+  return oidcReturn && (url.pathname === "/lpis" || url.pathname === "/lpispd") && oidcReturnKind(url) !== undefined;
 }
 
 /**
