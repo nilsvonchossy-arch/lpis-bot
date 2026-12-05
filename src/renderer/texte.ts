@@ -72,6 +72,8 @@ export const texts = {
     "session.hide-login-window": "Angemeldet. Der Auftrag läuft weiter.",
     "session.data-cleared": "Die gespeicherten Anmeldedaten wurden gelöscht.",
     "session.invalid-transition": "Interner Ablauffehler bei der LPIS-Anmeldung.",
+    // D-197 (OR-POST §2): gesperrtes Absenden in einem Kurs-Tab; in FIRING meldet der Host zusätzlich „Klick verhindert“.
+    "session.submit-blocked": "Platzhirsch hat ein Absenden in LPIS gesperrt, das nicht von einem freigegebenen Klick kam. Es wurde nichts gesendet.",
   },
   /** Auftragsliste (LB-40c-A): Anzeige der Wartelistenposition und Hinweise beim Anlegen bzw. Starten. */
   jobList: {
@@ -85,6 +87,15 @@ export const texts = {
       "opening-passed": "Diese Öffnung ist schon vorbei. Möglich ist nur noch „Jetzt anmelden“.",
       "too-many-jobs": `Es laufen schon ${parallelJobs} Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sicher auslösen.`,
     },
+  },
+  /** Sichtbares Login-Fenster der App (UI-3-H2 §4 Punkt 3); ohne Adressen und ohne Session-Pfad. */
+  login: {
+    title: "Platzhirsch · Bei LPIS anmelden",
+    halted: "Anmeldung angehalten",
+    blocked: "Die Anmeldung wollte auf eine Seite außerhalb von WU und Microsoft-Login wechseln. Platzhirsch hat das gestoppt. Bitte schließe das Fenster und versuche es noch einmal.",
+    idle: "Im Login-Fenster ist lange nichts passiert. Platzhirsch hat die Anmeldung angehalten. Bitte schließe das Fenster und starte die Anmeldung neu.",
+    ok: "OK",
+    failed: "Platzhirsch · Login-Seite konnte nicht geladen werden",
   },
   greeting: "Hallo, Platzhirsch!",
   exploration: {
