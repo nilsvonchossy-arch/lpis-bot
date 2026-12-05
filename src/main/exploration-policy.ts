@@ -62,9 +62,44 @@ export function canNavigateLogin(value: string, mainFrame = false): boolean {
  * mit `oidcReturn` (nur GET-Hauptframe im Login-Fenster) zusätzlich mit OIDC-Rückleitungs- oder -Fehler-Query.
  */
 function isLpisLoginPath(url: URL, oidcReturn = false): boolean {
-  if (url.pathname !== "/lpis" && url.pathname !== "/lpispd" && !sessionPath.test(url.pathname)) return false;
+  if (!isLpisLoginTarget(url)) return false;
   if (!url.search) return true;
-  return oidcReturn && !url.hash && isLoginReturnQuery(url.search);
+  return oidcReturn && oidcReturnKind(url) !== undefined;
+}
+
+function isLpisLoginTarget(url: URL): boolean {
+  return url.pathname === "/lpis" || url.pathname === "/lpispd" || sessionPath.test(url.pathname);
+}
+
+/**
+ * Einzige Stelle der OIDC-Rückleitungsregel (P-004): LPIS-Ursprung, Login-Pfad, kein Fragment, Query `oidc-only`
+ * (Erfolg) oder `oidc-error` (Fehlerantwort). Gilt für das Login-Fenster (D-135) und die Probe (OR-ERK2).
+ */
+function oidcReturnKind(url: URL): "success" | "error" | undefined {
+  if (url.origin !== lpisOrigin || !isLpisLoginTarget(url) || url.hash) return undefined;
+  const kind = loginReturnQuery(url.search);
+  return kind === "oidc-only" ? "success" : kind === "oidc-error" ? "error" : undefined;
+}
+
+/** OR-ERK2 Grenze 4: Rückleitung mit `state`/`session_state`/`code`/`iss` (ohne Fehlerschlüssel). */
+export function isOidcReturn(value: string): boolean {
+  const url = httpsUrl(value);
+  return url !== undefined && oidcReturnKind(url) === "success";
+}
+
+/**
+ * OR-ERK2 Grenze 7: LPIS-Adresse mit irgendeinem OIDC-Schlüssel in der Query (Rückleitung, Fehlerantwort oder gemischt).
+ * Der Lese-Transport liest so eine Adresse nie ohne ausdrückliche Kennzeichnung.
+ */
+export function carriesOidcQuery(value: string): boolean {
+  const url = httpsUrl(value);
+  return url?.origin === lpisOrigin && loginReturnQuery(url.search).startsWith("oidc");
+}
+
+/** OR-ERK2 Grenze 5: OIDC-Fehlerantwort auf einem LPIS-Login-Pfad; wird nie geladen. */
+export function isOidcErrorReturn(value: string): boolean {
+  const url = httpsUrl(value);
+  return url !== undefined && oidcReturnKind(url) === "error";
 }
 
 /**

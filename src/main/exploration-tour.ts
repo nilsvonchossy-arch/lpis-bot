@@ -2,12 +2,19 @@ import type { CollectedPage, StructureNavigation } from "../core/lpis/exploratio
 import type { ExplorationPage, ProbeResult } from "../shared/exploration.js";
 import { limits, parseStructure, type ExplorationExportV3, type PageStructure } from "../shared/exploration-schema.js";
 import { observeAlert } from "./exploration-anonymizer.js";
-import { canNavigateLogin, getSessionRoot, lpisEntry, readOnlyUrl } from "./exploration-policy.js";
+import {
+  canNavigateLogin, getSessionRoot, isOidcErrorReturn, isOidcReturn, lpisEntry, loginLandingRoot, readOnlyUrl,
+} from "./exploration-policy.js";
 
 export interface ReadRequest {
   readonly url: string;
   readonly method: "GET";
   readonly redirect: "manual";
+  /**
+   * OR-ERK2 Grenze 7: nur die Probe setzt das, nur für genau eine Keycloak-Rückleitung. Der Transport lässt die URL
+   * dann trotz strenger Lese-Schranke zu, liest aber nur Status und Location, nie den Inhalt (Grenze 6).
+   */
+  readonly oidcReturn?: true;
 }
 
 export interface ReadResponse {
@@ -126,18 +133,47 @@ interface SessionProbe {
   readonly root?: string;
 }
 
+const keycloakHost = "bach-id.wu.ac.at";
+
+async function inspectRoot(transport: ReadTransport, root: string, visitedLogin: boolean): Promise<SessionProbe> {
+  const inspection = await inspectPage(transport, root);
+  return inspection?.navigation.studyPlan ? { result: visitedLogin ? "silent" : "direct", root } : { result: "unavailable" };
+}
+
+/**
+ * Folgt nur GET-Weiterleitungen (L1: nur `Location` der Antworten, kein selbst gebauter Request), höchstens 12 Schritte.
+ * OR-ERK2: Eine OIDC-Rückleitung zu LPIS wird nur als direkte 3xx-Location von Keycloak geladen, höchstens einmal je
+ * Probe, gekennzeichnet (`oidcReturn`); von ihr zählen nur Status und Location. Eine OIDC-Fehlerantwort wird nie geladen
+ * und ergibt `manual-required`. Adressen bleiben nur in dieser Funktion (`visited`), nie in Ergebnis oder Fehlern.
+ */
 export async function probeSession(transport: ReadTransport): Promise<SessionProbe> {
   let url = lpisEntry;
+  let from: string | undefined;
   let visitedLogin = false;
+  let oidcJumps = 0;
   const visited = new Set<string>();
-  while (visited.size < 12 && !visited.has(url) && canNavigateLogin(url)) {
+  while (visited.size < 12 && !visited.has(url)) {
+    if (!canNavigateLogin(url)) {
+      const fromKeycloak = from === keycloakHost;
+      if (isOidcErrorReturn(url) && fromKeycloak) return { result: "manual-required" };
+      // Gezählt hat die Location schon der Transport (nur Hostklasse und Diagnose, nie die Adresse).
+      if (!isOidcReturn(url) || !fromKeycloak || oidcJumps > 0) return { result: "unavailable" };
+      oidcJumps++;
+      visited.add(url);
+      const back = await transport.request({ url, method: "GET", redirect: "manual", oidcReturn: true });
+      if (back.status >= 300 && back.status < 400 && back.location) {
+        from = new URL(url).hostname;
+        url = new URL(back.location, url).href;
+        continue;
+      }
+      const landing = back.status === 200 ? loginLandingRoot(url) : undefined;
+      return landing ? inspectRoot(transport, landing, true) : { result: "unavailable" };
+    }
     visited.add(url);
     const root = getSessionRoot(url);
-    if (root) {
-      const inspection = await inspectPage(transport, root);
-      return inspection?.navigation.studyPlan ? { result: visitedLogin ? "silent" : "direct", root } : { result: "unavailable" };
-    }
-    visitedLogin ||= /^(?:bach-id\.wu\.ac\.at|login\.(?:microsoftonline\.com|microsoft\.com|live\.com))$/.test(new URL(url).hostname);
+    if (root) return inspectRoot(transport, root, visitedLogin);
+    from = new URL(url).hostname;
+    visitedLogin ||= /^(?:bach-id\.wu\.ac\.at|login\.(?:microsoftonline\.com|microsoft\.com|live\.com))$/.test(from);
     const response = await requestPage(transport, url);
     if (response.status < 300 || response.status >= 400 || !response.location) {
       return { result: response.status === 200 && visitedLogin ? "manual-required" : "unavailable" };

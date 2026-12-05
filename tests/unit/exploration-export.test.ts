@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Script } from "node:vm";
 import { build } from "vite";
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { inspectionWithObservationsScript } from "../../src/core/lpis/exploration-dom.js";
 import type { InspectElement, InspectNode } from "../../src/core/lpis/exploration-projection.js";
 import type {
@@ -783,4 +783,161 @@ test("F5 (LB-45b): aktiver Testnetzriegel steht sichtbar im Titel von Haupt- und
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+describe("LB-46-N2/OR-ERK2: Lese-Transport und Probe mit Keycloak-Rückleitung", () => {
+  const oidc = "code=MARKER-CODE&state=MARKER-STATE&session_state=MARKER-SESSION-STATE&iss=https%3A%2F%2Fbach-id.wu.ac.at%2Frealms%2Fwu";
+  const back = `https://lpis.wu.ac.at/lpis?${oidc}`;
+  const landing = `${root}?${oidc}`;
+  const keycloak = "https://bach-id.wu.ac.at/realms/wu/protocol/openid-connect/auth?prompt=none&state=MARKER-STATE";
+
+  /** Netz wie Chromium: jede net.request läuft durch isRead; Antworten je URL; protokolliert gelesene Bodys. */
+  function network(routes: Record<string, { status: number; location?: string; html?: string }>, gate: () => ReturnType<typeof CreateReadTransport>) {
+    const seen: [string, boolean][] = [];
+    const bodies: string[] = [];
+    electron.request.mockImplementation(({ url }) => {
+      const request = new EventEmitter();
+      return Object.assign(request, {
+        setHeader() {},
+        abort() { request.emit("close"); },
+        end() {
+          const read = gate().isRead({ url, method: "GET" });
+          seen.push([url, read]);
+          const route = routes[url];
+          if (!read || !route) {
+            request.emit("error", new Error("net::ERR_BLOCKED_BY_CLIENT"));
+          } else if (route.location) {
+            request.emit("redirect", route.status, "GET", route.location);
+          } else {
+            const response = Object.assign(new EventEmitter(), { statusCode: route.status, headers: { "content-type": "text/html" } });
+            request.emit("response", response);
+            // Gelesen hat nur, wer selbst auf Daten hört (get liest den Inhalt sonst nicht).
+            if (response.listenerCount("data") > 0) bodies.push(url);
+            response.emit("data", Buffer.from(route.html ?? ""));
+            response.emit("end");
+          }
+          request.emit("close");
+        },
+      });
+    });
+    return { seen, bodies };
+  }
+
+  test("P5: ohne Kennzeichnung bricht der Filter die Rückleitung ab; mit Kennzeichnung nur genau diese URL, ohne Inhalt", async () => {
+    const { createReadTransport } = await loadModule();
+    const refused = vi.fn<(url: string) => void>();
+    let gate: ReturnType<typeof CreateReadTransport> | undefined;
+    const { seen, bodies } = network({ [landing]: { status: 200, html: "<p>MARKER-HTML</p>" } }, () => gate!);
+    const browser = { getUserAgent: () => "" } as unknown as Parameters<typeof CreateReadTransport>[0];
+    gate = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], refused);
+    const request = (url: string, oidcReturn?: true) => gate!.transport.request({ url, method: "GET", redirect: "manual", ...(oidcReturn ? { oidcReturn } : {}) });
+
+    await expect(request(landing), "Rundgang ohne Kennzeichnung").rejects.toThrow("Exploration request failed");
+    const reply = await request(landing, true);
+    expect(reply).toEqual({ status: 200 });
+    expect(bodies).toEqual([]);
+    // Kennzeichnung hilft keiner URL außerhalb der Regel.
+    for (const url of [`${landing}&x=1`, `https://lpis.wu.ac.at/lpis?error=x&state=y`, "https://evil.example/?code=a"]) {
+      await expect(request(url, true), url).rejects.toThrow("Exploration request failed");
+    }
+    expect(seen).toEqual([[landing, false], [landing, true], [`${landing}&x=1`, false], ["https://lpis.wu.ac.at/lpis?error=x&state=y", false], ["https://evil.example/?code=a", false]]);
+    // Ungekennzeichnet liest der Transport keine LPIS-Adresse mit OIDC-Schlüsseln, auch gemischt oder als Fehlerantwort.
+    seen.length = 0;
+    for (const url of [`${landing}&x=1`, "https://lpis.wu.ac.at/lpis?error=x&state=y", `${root}DLVO?SPP=1&code=a`]) {
+      await expect(request(url), url).rejects.toThrow("Exploration request failed");
+    }
+    expect(seen.every(([, read]) => !read)).toBe(true);
+    // Nach dem Request gilt die Kennzeichnung nicht mehr.
+    expect(gate.isRead({ url: landing, method: "GET" })).toBe(false);
+    expect(refused).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["302 auf die Session-Wurzel", { [back]: { status: 302, location: root } }, back],
+    ["200 auf dem Session-Pfad mit Query", { [landing]: { status: 200, html: "<p>MARKER-HTML</p>" } }, landing],
+  ] as const)("P1/P2/P6 über IPC: stiller Re-Login %s → silent, Markerwerte nirgends", async (_name, extra, oidcTarget) => {
+    const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
+    try {
+      const output = join(directory, "export.json");
+      const reportPath = join(directory, "erkundung-zwischenstand.json");
+      electron.getPath.mockReturnValue(directory);
+      electron.showSaveDialog.mockResolvedValue({ canceled: false, filePath: output });
+      electron.console.mockClear();
+      electron.openLogin.mockImplementation((contents) => contents.emit("did-navigate", {}, root, 200));
+      const { attachExploration } = await loadModule();
+      const mainFrame = {};
+      const webContents = { mainFrame, executeJavaScriptInIsolatedWorld: isolatedWorld({ PLAN: planNodes }) };
+      // Der Filter der App entscheidet wie in Chromium (onBeforeRequest der Session).
+      const decisions: [string, boolean][] = [];
+      const { seen, bodies } = network({
+        [root]: { status: 200, html: "PLAN" },
+        "https://lpis.wu.ac.at/lpis": { status: 302, location: keycloak },
+        [keycloak]: { status: 302, location: oidcTarget },
+        ...extra,
+      }, () => ({
+        transport: undefined as never,
+        isRead: (details) => {
+          let allowed = false;
+          electron.onBeforeRequest.mock.lastCall![0]({ ...details, resourceType: "other" }, ({ cancel }) => { allowed = !cancel; });
+          decisions.push([details.url, allowed]);
+          return allowed;
+        },
+      }));
+      attachExploration({ webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0]);
+      const run = (command: ExplorationCommand) => electron.handle.mock.lastCall![1]({ sender: webContents, senderFrame: mainFrame }, command);
+      const states = [await run({ action: "login" }), await run({ action: "silent" }), await run({ action: "export" })];
+      const json = await readFile(output, "utf8");
+      const exported: ExplorationExportV3 = JSON.parse(json);
+      expect(exported.probes.silent?.result).toBe("silent");
+      expect(seen.filter(([url]) => url === oidcTarget)).toEqual([[oidcTarget, true]]);
+      expect(bodies).not.toContain(oidcTarget);
+      expect(exported.blocked).toEqual([]);
+      const surfaces = [json, await readFile(reportPath, "utf8"), JSON.stringify(states), JSON.stringify(electron.console.mock.calls)];
+      for (const surface of surfaces) {
+        for (const marker of ["MARKER", "code=", "state=", "wu.ac.at"]) expect(surface, marker).not.toContain(marker);
+      }
+      expect(foreignWords(exported)).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("P4/P6 über IPC: Rückleitung nicht von bach-id → unavailable, gezählt in blocked, ohne Adresse", async () => {
+    const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
+    try {
+      const output = join(directory, "export.json");
+      electron.getPath.mockReturnValue(directory);
+      electron.showSaveDialog.mockResolvedValue({ canceled: false, filePath: output });
+      electron.openLogin.mockImplementation((contents) => contents.emit("did-navigate", {}, root, 200));
+      const { attachExploration } = await loadModule();
+      const mainFrame = {};
+      const webContents = { mainFrame, executeJavaScriptInIsolatedWorld: isolatedWorld({ PLAN: planNodes }) };
+      const { seen } = network({
+        [root]: { status: 200, html: "PLAN" },
+        "https://lpis.wu.ac.at/lpis": { status: 302, location: back },
+      }, () => ({
+        transport: undefined as never,
+        isRead: (details) => {
+          let allowed = false;
+          electron.onBeforeRequest.mock.lastCall![0]({ ...details, resourceType: "other" }, ({ cancel }) => { allowed = !cancel; });
+          return allowed;
+        },
+      }));
+      attachExploration({ webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0]);
+      const run = (command: ExplorationCommand) => electron.handle.mock.lastCall![1]({ sender: webContents, senderFrame: mainFrame }, command);
+      await run({ action: "login" });
+      await run({ action: "silent" });
+      await run({ action: "export" });
+      const json = await readFile(output, "utf8");
+      const exported: ExplorationExportV3 = JSON.parse(json);
+      expect(exported.probes.silent?.result).toBe("unavailable");
+      expect(seen.map(([url]) => url)).not.toContain(back);
+      expect(exported.blocked).toEqual([
+        { hostClass: "lpis", resource: "other", method: "GET", lpisPath: "lpis", query: "oidc-only", otherKind: "n-a", count: 1 },
+      ]);
+      expect(json).not.toMatch(/MARKER|code=|state=/);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

@@ -5,7 +5,8 @@ import { inspectionScript } from "../../src/core/lpis/exploration-dom.js";
 import { createStructureCollector, type CollectedPage } from "../../src/core/lpis/exploration-structure.js";
 import { limits, vocabulary } from "../../src/shared/exploration-schema.js";
 import {
-  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginReturnQuery, loginLandingRoot, loginReturnQuery,
+  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginReturnQuery, isOidcErrorReturn, isOidcReturn,
+  loginLandingRoot, loginReturnQuery,
   lpisEntry, readOnlyUrl,
 } from "../../src/main/exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadRequest, type ReadResponse } from "../../src/main/exploration-tour.js";
@@ -278,5 +279,125 @@ describe("LB-46/OR-ERK1 §1–2: OIDC-Rückleitung von Keycloak zu LPIS, eng fre
   test("Lese-Schranke unverändert: canReadHost-Grundlage nimmt keine Adresse mit OIDC-Query", () => {
     for (const url of allowed) expect(canNavigateLogin(url), url).toBe(false);
     expect(readOnlyUrl(root, `?${oidc}`, "plan")).toBeUndefined();
+  });
+});
+
+describe("LB-46-N2/OR-ERK2: Probe folgt der Keycloak-Rückleitung", () => {
+  const keycloak = "https://bach-id.wu.ac.at/realms/wu/protocol/openid-connect/auth?client_id=lpis&prompt=none&state=MARKER-STATE";
+  const oidc = "code=MARKER-CODE&state=MARKER-STATE&session_state=0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b&iss=https%3A%2F%2Fbach-id.wu.ac.at%2Frealms%2Fwu";
+  const back = `${lpisEntry}?${oidc}`;
+
+  /** Fake-Ablauf: Antworten je URL, protokolliert jeden Request mit Kennzeichnung und jede verweigerte Adresse. */
+  function fake(routes: Record<string, ReadResponse>) {
+    const requests: ReadRequest[] = [];
+    const collected: string[] = [];
+    const transport = {
+      async request(request: ReadRequest) {
+        requests.push(request);
+        return routes[request.url] ?? { status: 404 };
+      },
+      async collect(html: string) {
+        collected.push(html);
+        return study;
+      },
+    };
+    return { transport, requests, collected };
+  }
+  const flagged = (requests: ReadRequest[]) => requests.filter((request) => request.oidcReturn).map(({ url }) => url);
+
+  test("P1: /lpis → bach-id 302 → /lpis?code&state&session_state&iss → 302 → Session-Wurzel → silent", async () => {
+    const { transport, requests, collected } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: back },
+      [back]: { status: 302, location: root },
+      [root]: { status: 200, html: fixture },
+    });
+    expect(await probeSession(transport)).toEqual({ result: "silent", root });
+    expect(requests.map(({ url }) => url)).toEqual([lpisEntry, keycloak, back, root]);
+    expect(flagged(requests)).toEqual([back]);
+    expect(collected).toEqual([fixture]);
+  });
+
+  test("P2: LPIS antwortet 200 auf dem Session-Pfad mit Query → silent, gelesen wird nur die saubere Wurzel", async () => {
+    const landing = `${root}?${oidc}`;
+    const { transport, requests, collected } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: landing },
+      [landing]: { status: 200, html: "<p>MARKER-HTML</p>" },
+      [root]: { status: 200, html: fixture },
+    });
+    expect(await probeSession(transport)).toEqual({ result: "silent", root });
+    expect(requests.map(({ url }) => url)).toEqual([lpisEntry, keycloak, landing, root]);
+    expect(flagged(requests)).toEqual([landing]);
+    // Von der Rückleitung zählen nur Status und Location: ihr Inhalt geht nie in collect.
+    expect(collected).toEqual([fixture]);
+  });
+
+  test("P3: Fehlerantwort von bach-id → manual-required, kein Request an die LPIS-Fehler-URL", async () => {
+    const error = `https://lpis.wu.ac.at/lpispd?error=login_required&error_description=MARKER&state=MARKER-STATE`;
+    const { transport, requests } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: error },
+    });
+    expect(await probeSession(transport)).toEqual({ result: "manual-required" });
+    expect(requests.map(({ url }) => url)).toEqual([lpisEntry, keycloak]);
+  });
+
+  test.each([
+    ["Location von LPIS statt bach-id", { [lpisEntry]: { status: 302, location: back } }, [lpisEntry]],
+    ["Location von Microsoft", {
+      [lpisEntry]: { status: 302, location: "https://login.microsoftonline.com/common/oauth2/authorize" },
+      "https://login.microsoftonline.com/common/oauth2/authorize": { status: 302, location: back },
+    }, [lpisEntry, "https://login.microsoftonline.com/common/oauth2/authorize"]],
+    ["zweiter OIDC-Sprung", {
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: back },
+      [back]: { status: 302, location: `https://lpis.wu.ac.at/lpispd?${oidc}` },
+    }, [lpisEntry, keycloak, back]],
+    ["fremder Schlüssel", {
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: `${back}&WLDEL=1` },
+    }, [lpisEntry, keycloak]],
+    ["Fehlerantwort nicht von bach-id", {
+      [lpisEntry]: { status: 302, location: "https://lpis.wu.ac.at/lpis?error=login_required" },
+    }, [lpisEntry]],
+    ["Rückleitung antwortet 200 außerhalb des Session-Pfads", {
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: back },
+      [back]: { status: 200, html: "<p>MARKER-HTML</p>" },
+    }, [lpisEntry, keycloak, back]],
+  ] as const)("P4: %s → unavailable", async (_name, routes, expected) => {
+    const { transport, requests, collected } = fake(routes as Record<string, ReadResponse>);
+    expect(await probeSession(transport)).toEqual({ result: "unavailable" });
+    expect(requests.map(({ url }) => url)).toEqual(expected);
+    expect(collected).toEqual([]);
+  });
+
+  test("Grenze 9: höchstens 12 Schritte bleiben", async () => {
+    const hop = (index: number) => `https://bach-id.wu.ac.at/hop${index}`;
+    const routes: Record<string, ReadResponse> = { [lpisEntry]: { status: 302, location: hop(0) } };
+    for (let index = 0; index < 20; index++) routes[hop(index)] = { status: 302, location: hop(index + 1) };
+    const { transport, requests } = fake(routes);
+    expect(await probeSession(transport)).toEqual({ result: "unavailable" });
+    expect(requests).toHaveLength(12);
+  });
+
+  test("Rundgang und Idle-Probe kennzeichnen nie", async () => {
+    const { transport, requests } = fake({ [root]: { status: 200, html: fixture } });
+    await runReadOnlyTour(root, transport);
+    await probeIdleSession(root, transport);
+    expect(flagged(requests)).toEqual([]);
+  });
+
+  test("Policy: isOidcReturn nur Erfolg, isOidcErrorReturn nur Fehler, beide nur auf LPIS-Login-Pfaden", () => {
+    expect(isOidcReturn(back)).toBe(true);
+    expect(isOidcReturn(`${root}?${oidc}`)).toBe(true);
+    expect(isOidcReturn(`https://lpis.wu.ac.at/lpis?error=x&state=y`)).toBe(false);
+    expect(isOidcErrorReturn(`https://lpis.wu.ac.at/lpis?error=x&state=y`)).toBe(true);
+    expect(isOidcErrorReturn(back)).toBe(false);
+    for (const url of [`${back}#x`, `${back}&x=1`, `https://lpis.wu.ac.at/x?${oidc}`, `https://bach-id.wu.ac.at/lpis?${oidc}`, "kein url"]) {
+      expect(isOidcReturn(url), url).toBe(false);
+      expect(isOidcErrorReturn(url), url).toBe(false);
+    }
   });
 });

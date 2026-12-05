@@ -12,7 +12,10 @@ import {
   emptyExport, limits, parseExport, saturate, type BlockedRequest, type ExplorationExportV3, type HostClass,
 } from "../shared/exploration-schema.js";
 import { blockedDiagnosis, hostClass, observeProbe } from "./exploration-anonymizer.js";
-import { canLoadLoginRequest, canNavigateLogin, chromeUserAgent, lpisEntry, loginLandingRoot } from "./exploration-policy.js";
+import {
+  canLoadLoginRequest, canNavigateLogin, carriesOidcQuery, chromeUserAgent, isOidcErrorReturn, isOidcReturn, lpisEntry,
+  loginLandingRoot,
+} from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
 const config = {
@@ -108,7 +111,8 @@ export function commandFrom(value: unknown): ExplorationCommand | undefined {
   }
 }
 
-function get(browser: Session, url: string): Promise<ReadResponse> {
+/** `readBody: false` (OR-ERK2 Grenze 6): nur Status und Location, der Inhalt wird nie gelesen. */
+function get(browser: Session, url: string, readBody = true): Promise<ReadResponse> {
   const request = net.request({
     url, session: browser, credentials: "include", method: "GET", redirect: "manual", cache: "no-store",
   });
@@ -132,7 +136,7 @@ function get(browser: Session, url: string): Promise<ReadResponse> {
       const type = headers["content-type"];
       const htmlPage = typeof type === "string" && /^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(type);
       const sessionPage = url.startsWith("https://lpis.wu.ac.at/kdcs/");
-      if (status !== 200 || !htmlPage || !sessionPage) {
+      if (status !== 200 || !htmlPage || !sessionPage || !readBody) {
         resolve({ status });
         request.abort();
         return;
@@ -178,19 +182,30 @@ interface RequestDetails {
  * genau sie gerade vom Transport kommt (GET, ohne Fenster) und ihr Host die Schranke besteht. Sonst bricht der
  * Filter sie ab, `get` scheitert und der Aufrufer meldet den Schritt als fehlgeschlagen (L5).
  */
+/** OR-ERK2: Rückleitung oder Fehlerantwort als Location einer Keycloak-Antwort (nur dann entscheidet die Probe). */
+function isKeycloakReturn(from: string, target: string): boolean {
+  return URL.parse(from)?.hostname === "bach-id.wu.ac.at" && (isOidcReturn(target) || isOidcErrorReturn(target));
+}
+
 export function createReadTransport(browser: Session, window: Pick<BrowserWindow, "webContents">, refused: (url: string) => void) {
   let pendingRead: string | undefined;
+  let pendingOidc = false;
   const transport: ReadTransport = {
-    async request({ url }) {
+    async request({ url, oidcReturn }) {
       pendingRead = url;
+      // OR-ERK2 Grenze 7: Kennzeichnung nur für genau diesen Request; sie lässt dann nur die Rückleitung zu.
+      pendingOidc = oidcReturn === true;
       try {
-        const reply = await get(browser, url);
-        if (reply.location && !canNavigateLogin(reply.location)) {
-          refused(reply.location);
+        const reply = await get(browser, url, !pendingOidc);
+        // Eine OIDC-Location von Keycloak entscheidet die Probe (folgen, manual-required oder `refuse`).
+        const target = reply.location === undefined ? undefined : URL.parse(reply.location, url)?.href;
+        if (target && !canNavigateLogin(target) && !isKeycloakReturn(url, target)) {
+          refused(target);
         }
         return reply;
       } finally {
         pendingRead = undefined;
+        pendingOidc = false;
       }
     },
     async collect(html) {
@@ -200,7 +215,9 @@ export function createReadTransport(browser: Session, window: Pick<BrowserWindow
     },
   };
   const isRead = (details: RequestDetails) =>
-    pendingRead === details.url && details.method === "GET" && details.webContentsId === undefined && canReadHost(details.url);
+    pendingRead === details.url && details.method === "GET" && details.webContentsId === undefined &&
+    // OR-ERK2 Grenze 7: gekennzeichnet nur genau die Rückleitung; ungekennzeichnet nie eine LPIS-Adresse mit OIDC-Query.
+    (pendingOidc ? isOidcReturn(details.url) : canReadHost(details.url) && !carriesOidcQuery(details.url));
   return { transport, isRead };
 }
 
@@ -526,7 +543,9 @@ export function attachExploration(window: BrowserWindow): void {
                 const response = await transport.request(request);
                 if (response.location) {
                   const redirect = URL.parse(response.location, request.url);
-                  if (redirect) recordMainStep(redirect.href, canNavigateLogin(redirect.href));
+                  if (redirect) {
+                    recordMainStep(redirect.href, canNavigateLogin(redirect.href) || (isKeycloakReturn(request.url, redirect.href) && isOidcReturn(redirect.href)));
+                  }
                 }
                 return response;
               },
