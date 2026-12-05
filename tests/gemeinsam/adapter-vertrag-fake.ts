@@ -1,0 +1,116 @@
+import { describe, expect, test, vi } from "vitest";
+import { engineConfig } from "../../src/core/config.js";
+import type { PageSnapshot } from "../../src/core/lpis/model.js";
+import type { NavigationAdmission, PageAdapter, Result } from "../../src/core/ports.js";
+import { fixtureAdmission } from "./admission.js";
+import { courseUrl as url, type FakeCdp } from "./fake-cdp.js";
+
+/**
+ * Gemeinsamer PageAdapter-Vertrag gegen Fake-CDP (OR-SHELL §7.1, UI-3-H1): Parameter ist die Adapter-Fabrik, damit
+ * Playwright- und Electron-Adapter dieselben Fälle bestehen. Der Chromium-Vertrag (`adapter-vertrag.ts`) bleibt die
+ * Abnahme gegen echten Browser; hier läuft er ohne Browser in jeder Umgebung.
+ */
+export interface FakeHarness {
+  readonly adapter: PageAdapter & { readonly state: { readonly poisoned: boolean; readonly replacements: number } };
+  fake(index?: number): FakeCdp;
+  tabCount(): number;
+  /** Renderer bzw. Tab abstürzen lassen (Playwright `crash`, Electron `render-process-gone`). */
+  crash(index?: number): void;
+  /** Wie oft der Tab bzw. das Fenster geschlossen wurde. */
+  closed(index?: number): number;
+  /** Noch angemeldete Ereignis-Handler am Transport des Tabs. */
+  listeners(index?: number): number;
+}
+export type HarnessFactory = (setup?: (fake: FakeCdp, index: number) => void) => FakeHarness;
+
+function recordingAdmit(order: string[]): NavigationAdmission {
+  return () => {
+    order.push("admit");
+    queueMicrotask(() => order.push("microtask"));
+    return { ok: true, value: { start: () => order.push("start") } };
+  };
+}
+
+export function adapterVertragFake(name: string, make: HarnessFactory): void {
+  describe(`PageAdapter-Vertrag (Fake-CDP): ${name}`, () => {
+    test("Zulassung, Buchung und Page.navigate ohne Unterbrechung, dann Snapshot", async () => {
+      const order: string[] = [];
+      const h = make((fake) => {
+        fake.behave["Page.navigate"] = (params, self) => { order.push("send"); return self.standard("Page.navigate", params); };
+      });
+      const result = await h.adapter.loadAndScan(url, recordingAdmit(order));
+      expect(result.ok && result.value.kind).toBe("GROUPS");
+      expect(order).toEqual(["admit", "start", "send", "microtask"]);
+      expect(h.tabCount()).toBe(1);
+    });
+
+    test("Zulassung abgelehnt → kein Page.navigate, Fehler unverändert, Tab bleibt", async () => {
+      const h = make();
+      const refused = await h.adapter.loadAndScan(url, () => ({ ok: false, error: { code: "invalid-state", details: "session-brake" } }));
+      expect(refused).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+      expect(h.fake().calls).not.toContain("Page.navigate");
+      expect(h.adapter.state).toEqual({ poisoned: false, replacements: 0 });
+    });
+
+    test("Page.navigate mit errorText → io (gebucht, laut)", async () => {
+      const h = make((fake) => { fake.behave["Page.navigate"] = () => ({ frameId: "f", errorText: "net::ERR_CONNECTION_REFUSED" }); });
+      let started = 0;
+      const result = await h.adapter.loadAndScan(url, () => ({ ok: true, value: { start: () => { started += 1; } } }));
+      expect(result).toEqual({ ok: false, error: { code: "io", details: "Page.navigate: net::ERR_CONNECTION_REFUSED" } });
+      expect(started).toBe(1);
+    });
+
+    test("Page.navigate antwortet nie → nach dem Budget unclear-start, Tab ersetzt, alter Tab geschlossen und abgemeldet", async () => {
+      vi.useFakeTimers();
+      try {
+        const h = make((fake, index) => { if (index === 0) fake.behave["Page.navigate"] = () => new Promise(() => undefined); });
+        let settled: Result<PageSnapshot> | null = null;
+        void h.adapter.loadAndScan(url, fixtureAdmission).then((result) => { settled = result; });
+        await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+        expect(settled).toEqual({ ok: false, error: { code: "invalid-state", details: "unclear-start" } });
+        expect(h.adapter.state.poisoned).toBe(true);
+        vi.useRealTimers();
+        expect((await h.adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+        expect(h.tabCount()).toBe(2);
+        expect(h.closed(0)).toBe(1);
+        expect(h.listeners(0)).toBe(0);
+        expect(h.fake(0).calls.filter((call) => call === "Page.navigate")).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test("Absturz beim Absenden → crashed", async () => {
+      const h = make();
+      h.fake().behave["Page.navigate"] = () => { h.crash(0); throw new Error("Target crashed"); };
+      expect(await h.adapter.loadAndScan(url, fixtureAdmission)).toEqual({ ok: false, error: { code: "crashed" } });
+    });
+
+    test("scan() auf demselben Dokument behält die Snapshot-Kennung", async () => {
+      const h = make();
+      const loaded = await h.adapter.loadAndScan(url, fixtureAdmission);
+      const scanned = await h.adapter.scan();
+      if (!loaded.ok || loaded.value.kind !== "GROUPS" || !scanned.ok || scanned.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+      expect(scanned.value.snapshotId).toBe(loaded.value.snapshotId);
+    });
+
+    test("Klick (Modus fake): genau ein Klick, neues Dokument, neue Snapshot-Kennung", async () => {
+      const h = make();
+      const loaded = await h.adapter.loadAndScan(url, fixtureAdmission);
+      if (!loaded.ok || loaded.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+      const clicked = await h.adapter.clickAndWait({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" }, fixtureAdmission);
+      expect(clicked.ok && clicked.value.kind).toBe("GROUPS");
+      expect(clicked.ok && clicked.value.kind === "GROUPS" && clicked.value.snapshotId).not.toBe(loaded.value.snapshotId);
+      expect(h.fake().clicks).toBe(1);
+    });
+
+    test("zweiter Aufruf während eines laufenden → busy", async () => {
+      const h = make((fake) => { fake.autoLoad = false; });
+      const first = h.adapter.loadAndScan(url, fixtureAdmission);
+      expect(await h.adapter.scan()).toEqual({ ok: false, error: { code: "busy" } });
+      await vi.waitFor(() => expect(h.fake().calls).toContain("Page.navigate"));
+      h.fake().loaded();
+      expect((await first).ok).toBe(true);
+    });
+  });
+}
