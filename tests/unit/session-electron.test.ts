@@ -4,8 +4,10 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { Script } from "node:vm";
 import { build } from "vite";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import type { createElectronSession as CreateElectronSession, LoginTexts } from "../../src/main/session-electron.cjs";
+import type { Result } from "../../src/core/ports.js";
+import type { SubmitPermitter } from "../../src/shared/submit-permit.js";
 import * as exploration from "../../src/main/exploration-policy.js";
 import * as policy from "../../src/main/login-policy.js";
 
@@ -127,16 +129,15 @@ const lastWindow = () => {
 };
 
 let logs: { event: string; fields: unknown }[] = [];
-let now = 1_000;
 let clockMs = 0;
 let submitEvents: { webContentsId: number; reason: string }[] = [];
 async function setup() {
   const create = await load();
   logs = [];
   submitEvents = [];
-  clockMs = 10_000;
+  clockMs = 1_000_000;
   return create({
-    texts, now: () => now, nowMs: () => clockMs, logger: { log: (event, fields) => void logs.push({ event, fields }) },
+    texts, now: () => clockMs / 1000, logger: { log: (event, fields) => void logs.push({ event, fields }) },
     onSubmitBlocked: (event) => void submitEvents.push(event),
   });
 }
@@ -490,6 +491,158 @@ describe("Einmalige Klick-Erlaubnis für Formular-POST (OR-POST §2–§4, D-197
   });
 });
 
+describe("Gemeinsame Permitter-Schnittstelle, GET widerruft (D-198, PR-33-ERG M1)", () => {
+  const tab = 601;
+  const submit = `${root}DLVO?SPP=123`;
+  const post = (webContentsId = tab) => request({ url: submit, method: "POST", resourceType: "mainFrame", webContentsId });
+  const get = (resourceType = "mainFrame", webContentsId = tab) => request({ url: submit, method: "GET", resourceType, webContentsId });
+
+  test("Typ: die Session ist ein SubmitPermitter; eine Ablehnung ist ein Result, kein Wahrheitswert", async () => {
+    const session = await setup();
+    const permitter: SubmitPermitter = session;
+    expectTypeOf(permitter.permitSubmit).returns.toEqualTypeOf<Result<void>>();
+    expectTypeOf(permitter.permitSubmit).returns.not.toEqualTypeOf<boolean>();
+    // @ts-expect-error Result<void> darf nicht als boolean gelesen werden (PR-33-ERG M1).
+    const misuse: boolean = permitter.permitSubmit(tab, clockMs + 60_000);
+    void misuse;
+    const refused = permitter.permitSubmit(tab, clockMs + 60_000);
+    expect(refused).toEqual({ ok: false, error: { code: "busy", details: "permit-open" } });
+    expect(refused.ok).toBe(false);
+  });
+
+  test("ein neuer Hauptrahmen-GET widerruft die offene Erlaubnis; Unterressourcen und XHR nicht", async () => {
+    const session = await setup();
+    session.permitSubmit(tab, clockMs + 60_000);
+    expect(get("script")).toBe(true);
+    expect(get("xhr")).toBe(true);
+    expect(get("subFrame")).toBe(true);
+    expect(get("mainFrame")).toBe(true);
+    expect(logs).toContainEqual({ event: "session.permit-revoked", fields: undefined });
+    expect(post()).toBe(false);
+    expect(submitEvents).toEqual([{ webContentsId: tab, reason: "no-permit" }]);
+    // Sofort eine neue Erlaubnis für den frischen Versuch (kein Warten bis zum Ablauf, PR-33-ERG Beleg 2).
+    expect(session.permitSubmit(tab, clockMs + 60_000).ok).toBe(true);
+    expect(post()).toBe(true);
+  });
+
+  test("ein Hauptrahmen-GET eines anderen Tabs widerruft nicht", async () => {
+    const session = await setup();
+    session.permitSubmit(tab, clockMs + 60_000);
+    expect(get("mainFrame", tab + 1)).toBe(true);
+    expect(post()).toBe(true);
+  });
+
+  test("revokeSubmit: danach neue Erlaubnis sofort möglich; idempotent, auch ohne offene Erlaubnis", async () => {
+    const session = await setup();
+    session.permitSubmit(tab, clockMs + 60_000);
+    session.revokeSubmit(tab);
+    session.revokeSubmit(tab);
+    session.revokeSubmit(999);
+    expect(post()).toBe(false);
+    expect(session.permitSubmit(tab, clockMs + 60_000)).toEqual({ ok: true, value: undefined });
+    expect(post()).toBe(true);
+    expect(logs.filter((entry) => entry.event === "session.permit-revoked")).toHaveLength(1);
+  });
+
+  test("Zeitbasis: monotone Engine-Uhr in ms; Kappe auf die Feuerfrist und auf das Fenster", async () => {
+    const session = await setup();
+    // Feuerfrist 500 ms nach jetzt (Engine-Uhr): bei +501 ms abgelaufen, obwohl das Fenster 3 s wäre.
+    session.permitSubmit(tab, clockMs + 500);
+    clockMs += 501;
+    expect(post()).toBe(false);
+    expect(submitEvents.at(-1)?.reason).toBe("expired");
+    // Feuerfrist weit weg (z. B. falsche Zeitbasis wie Date.now): die Session kappt selbst auf das Fenster.
+    session.permitSubmit(tab, Date.now() + 10 ** 9);
+    clockMs += policy.appSession.submitPermitWindowMs + 1;
+    expect(post()).toBe(false);
+    expect(submitEvents.at(-1)?.reason).toBe("expired");
+    // Eine Frist auf einer anderen, kleineren Zeitbasis (performance.now) liegt in der Vergangenheit → abgelehnt.
+    expect(session.permitSubmit(tab, 5_000)).toEqual({ ok: false, error: { code: "unavailable", details: "permit-invalid" } });
+  });
+});
+
+describe("PR-33 G2/G3, PR-33-ERG G1", () => {
+  test("G2: 503 auf der Landung → nicht angemeldet (check und interaktiv)", async () => {
+    const session = await setup();
+    const pending = session.port.check();
+    const contents = lastWindow().webContents;
+    step(contents, `${lpis}/lpis`);
+    expect(step(contents, root, 503)).toBe(true);
+    contents.emit("did-stop-loading");
+    vi.advanceTimersByTime(policy.appSession.hiddenSettleMs);
+    await expect(pending).resolves.toEqual({ ok: true, value: { kind: "LOGGED_OUT" } });
+
+    const login = session.openLogin();
+    const window = lastWindow();
+    const view = window.views[0]?.webContents;
+    if (!view) throw new Error("keine Ansicht");
+    step(view, root, 503);
+    expect(window.destroyed).toBe(false);
+    window.close();
+    await expect(login).resolves.toEqual({ kind: "closed-by-user" });
+  });
+
+  test("G3: wirft die Entscheidung (unlesbare Anfrage), wird gesperrt, ohne dass der Filter ausfällt", async () => {
+    await setup();
+    const hostile = Object.defineProperty({ method: "GET", resourceType: "mainFrame", webContentsId: 5 }, "url", {
+      get: () => { throw new Error("unlesbar"); }, enumerable: true,
+    }) as Details;
+    expect(request(hostile)).toBe(false);
+    expect(request({ url: `${root}DLVO?SPP=1`, method: "GET", resourceType: "mainFrame", webContentsId: 5 })).toBe(true);
+  });
+
+  test("G3: Berechtigungen der Partition abgelehnt (Prüfung und Anfrage)", async () => {
+    await setup();
+    const check = fakeSession.setPermissionCheckHandler.mock.calls.at(-1)?.[0] as () => boolean;
+    expect(check()).toBe(false);
+    const respond = vi.fn();
+    (fakeSession.setPermissionRequestHandler.mock.calls.at(-1)?.[0] as (c: unknown, p: unknown, r: (a: boolean) => void) => void)({}, "notifications", respond);
+    expect(respond).toHaveBeenCalledWith(false);
+  });
+
+  test("G3: Seitentitel wird unterdrückt (Host im Titel bleibt der Echtheitshinweis)", async () => {
+    const session = await setup();
+    void session.openLogin();
+    const window = lastWindow();
+    const event = { preventDefault: vi.fn() };
+    window.emit("page-title-updated", event, "Gefälschter Titel");
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    window.close();
+  });
+
+  test("G3: Zählgrenze 999 je Klasse", async () => {
+    const session = await setup();
+    for (let index = 0; index < 1_005; index++) request({ url: "https://evil.example/x", method: "GET", resourceType: "image", webContentsId: 3 });
+    expect(session.blocked()).toEqual([{ target: "other", method: "GET", resourceType: "image", count: 999 }]);
+  });
+
+  test("ERG G1: Verbotsmuster in jeder Schreibweise, in URL und Formular", async () => {
+    const session = await setup();
+    for (const url of [`${root}ABMELDEN`, `${root}DLVO?x=Austragen`, `${root}wlDel?SPP=1`, `${root}DLVO?LvDeL_1=1`]) {
+      session.permitSubmit(7, clockMs + 60_000);
+      expect(request({ url, method: "POST", resourceType: "mainFrame", webContentsId: 7 })).toBe(false);
+      session.revokeSubmit(7);
+      expect(request({ url, method: "GET", resourceType: "mainFrame", webContentsId: 7 })).toBe(false);
+    }
+    session.permitSubmit(7, clockMs + 60_000);
+    expect(request({ url: `${root}DLVO`, method: "POST", resourceType: "mainFrame", webContentsId: 7, uploadData: [{ bytes: new TextEncoder().encode("WlDeL_9=1") }] } as Details)).toBe(false);
+    expect(policy.hasForbiddenAction("ABMELD")).toBe(true);
+    expect(policy.hasForbiddenAction("anmelden")).toBe(false);
+  });
+
+  test("ERG G1: Dekodierfehler gilt als verdächtig (URL und Formular)", async () => {
+    const session = await setup();
+    expect(policy.hasForbiddenAction("x=%E0%A4%A")).toBe(true);
+    expect(policy.hasForbiddenAction("x=%41")).toBe(false);
+    session.permitSubmit(7, clockMs + 60_000);
+    expect(request({ url: `${root}DLVO?x=%E0%A4%A`, method: "POST", resourceType: "mainFrame", webContentsId: 7 })).toBe(false);
+    expect(submitEvents.at(-1)?.reason).toBe("forbidden");
+    expect(request({ url: `${root}DLVO`, method: "POST", resourceType: "mainFrame", webContentsId: 7, uploadData: [{ bytes: new TextEncoder().encode("x=%E0%A4%A") }] } as Details)).toBe(false);
+    expect(submitEvents.at(-1)?.reason).toBe("body");
+    expect(request({ url: `${root}DLVO?x=%E0%A4%A`, method: "GET", resourceType: "mainFrame", webContentsId: 7 })).toBe(false);
+  });
+});
+
 describe("Policy (login-policy.ts)", () => {
   test("Re-Export: exploration-policy liefert dieselben Funktionen wie login-policy", () => {
     expect(Object.keys(exploration).sort()).toEqual(Object.keys(policy).sort());
@@ -508,7 +661,8 @@ describe("Policy (login-policy.ts)", () => {
       .replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
     const imports = [...source.matchAll(/\bfrom\s*["']([^"']+)["']|\brequire\s*\(\s*["']([^"']+)["']\s*\)|\bimport\s*\(\s*["']([^"']+)["']/g)]
       .map((match) => match[1] ?? match[2] ?? match[3]);
-    expect(imports.sort()).toEqual(["../core/ports.js", "./login-policy.js", "electron"]);
+    expect(imports.sort()).toEqual(["../core/ports.js", "../shared/submit-permit.js", "./login-policy.js", "electron"]);
+    expect(source).toMatch(/import type \{ SubmitPermitter \} from "\.\.\/shared\/submit-permit\.js"/);
     expect(source).toMatch(/import type \{[^}]*\} from "\.\.\/core\/ports\.js"/);
     const policySource = readFileSync(fileURLToPath(new URL("../../src/main/login-policy.ts", import.meta.url)), "utf8");
     expect([...policySource.matchAll(/\bfrom\s*["']([^"']+)["']/g)].map((match) => match[1]).sort())

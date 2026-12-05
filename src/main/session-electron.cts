@@ -16,6 +16,7 @@
  */
 import { BrowserWindow, session as electronSession, WebContentsView, dialog, type Session, type WebContents } from "electron";
 import type { Logger, Result, SessionPort, SessionStatus } from "../core/ports.js";
+import type { SubmitPermitter } from "../shared/submit-permit.js";
 import {
   appSession, canLoadCourseRequest, canLoadLoginRequest, canNavigateLogin, chromeUserAgent, courseSubmitCheck,
   hasForbiddenAction, isClockProbeRequest, loginLandingRoot, lpisEntry, lpisOrigin, requestClass, type SubmitBlockReason,
@@ -44,7 +45,10 @@ export interface BlockedCount {
 
 export interface ElectronSessionOptions {
   readonly texts: LoginTexts;
-  /** Engine-Uhr in Unix-Sekunden für `since`. */
+  /**
+   * Monotone Engine-Uhr in Sekunden (P-009): für `since` und, in Millisekunden umgerechnet, für die Klick-Erlaubnis
+   * (`untilMonoMs` liegt auf derselben Uhr, D-198).
+   */
   readonly now: () => number;
   readonly logger?: Logger;
   readonly parent?: BrowserWindow;
@@ -53,20 +57,18 @@ export interface ElectronSessionOptions {
    * (`session.submit-blocked`). Nur Tab-Kennung und Grund, nie Adresse oder Formularfelder.
    */
   readonly onSubmitBlocked?: (event: { readonly webContentsId: number; readonly reason: SubmitBlockReason }) => void;
-  /** Monotone Uhr in Millisekunden für die Klick-Erlaubnis (Standard `performance.now()`); `untilMs` gilt auf ihr. */
-  readonly nowMs?: () => number;
+
   /** Nur Tests: Partition statt `persist:wu`. */
   readonly session?: Session;
 }
 
-export interface ElectronSession {
+/**
+ * Session der App. Als `SubmitPermitter` (D-198): Erlaubnis gültig bis `min(jetzt + submitPermitWindowMs, untilMonoMs)`
+ * für genau einen POST dieses Tabs; je Tab höchstens eine offene Erlaubnis, eine zweite wird laut abgelehnt; jeder neue
+ * Hauptrahmen-GET des Tabs widerruft sie.
+ */
+export interface ElectronSession extends SubmitPermitter {
   readonly port: SessionPort;
-  /**
-   * Einmalige Klick-Erlaubnis (OR-POST §2): nur der Electron-Adapter ruft sie, nach `admit` und positivem click-guard,
-   * unmittelbar vor dem Klickskript. Gültig bis `min(jetzt + submitPermitWindowMs, untilMs)` (Feuerfrist der Bindung)
-   * für genau einen POST dieses Tabs. Je Tab höchstens eine offene Erlaubnis; eine zweite wird laut abgelehnt.
-   */
-  permitSubmit(webContentsId: number, untilMs: number): Result<void>;
   openLogin(): Promise<InteractiveLoginResult>;
   blocked(): readonly BlockedCount[];
 }
@@ -131,7 +133,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
   const loginSteps = new Map<number, MainStep>();
   const stopped = new Set<number>();
   const counts = new Map<string, BlockedCount>();
-  const nowMs = options.nowMs ?? (() => performance.now());
+  const nowMs = () => options.now() * 1000;
   /** Offene Klick-Erlaubnis je Kurs-Tab (Ablauf auf `nowMs`) und Tabs, deren Erlaubnis schon verbraucht ist. */
   const permits = new Map<number, number>();
   const consumed = new Set<number>();
@@ -159,6 +161,10 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
     consumed.add(id);
     log("session.submit-allowed");
     return "allow";
+  }
+
+  function revokeSubmit(webContentsId: number): void {
+    if (permits.delete(webContentsId)) log("session.permit-revoked");
   }
 
   function permitSubmit(webContentsId: number, untilMs: number): Result<void> {
@@ -200,6 +206,8 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
     }
     if (id === undefined) return verdict(isClockProbeRequest(details.url, details.method));
     if (details.method !== "GET") return submitVerdict(id, details);
+    // D-198: Ein neuer Hauptrahmen-GET ist ein neuer Versuch; eine noch offene Erlaubnis gilt nicht für ihn.
+    if (details.resourceType === "mainFrame") revokeSubmit(id);
     return verdict(canLoadCourseRequest(details.url, details.method, details.resourceType));
   }
 
@@ -210,7 +218,13 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
     } catch {
       verdict = "block";
     }
-    if (verdict === "block") count(details);
+    if (verdict === "block") {
+      try {
+        count(details);
+      } catch {
+        // Auch eine unlesbare Anfrage bleibt gesperrt; die Zählung darf den Filter nicht stören.
+      }
+    }
     respond({ cancel: verdict !== "allow" });
   });
 
@@ -395,6 +409,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       silentLogin: () => navigateHidden("silent"),
     },
     permitSubmit,
+    revokeSubmit,
     openLogin,
     blocked: () => [...counts.values()],
   };
