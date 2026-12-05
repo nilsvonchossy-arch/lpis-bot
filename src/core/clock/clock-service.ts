@@ -133,13 +133,18 @@ export class ClockService {
    * (web, ntp, ntp-clamped, local). Ohne trip-Messung (Rückfallwert) wirft es nicht; die Warnung `trip-default`
    * steht dann schon in der Messung (Port und Ergebnis) und wird hier zusätzlich protokolliert (L5).
    */
-  fireAt(opensAt: Opening, sync: Pick<MeasuredSync, "offset" | "trip" | "uncertainty" | "tripOrigin">, fireUrl: string): number {
+  fireAt(
+    opensAt: Opening,
+    sync: Pick<MeasuredSync, "offset" | "trip" | "uncertainty" | "tripOrigin">,
+    fireUrl: string,
+    arrivalOffset?: number,
+  ): number {
     if (sync.tripOrigin === null) {
       this.logger?.log("clock.trip-default", { fireUrl });
     } else if (!originMatches(sync.tripOrigin, fireUrl)) {
       throw new RangeError("Clock trip was measured against a different host");
     }
-    return fireAt(opensAt, sync);
+    return fireAt(opensAt, sync, arrivalOffset);
   }
 
   /**

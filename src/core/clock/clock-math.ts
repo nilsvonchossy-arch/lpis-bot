@@ -1,4 +1,4 @@
-import { clockConfig } from "../config.js";
+import { clockConfig, engineConfig } from "../config.js";
 import type { HttpDateSample, NtpSample } from "../ports.js";
 
 interface OffsetBounds {
@@ -305,12 +305,55 @@ export function driftExceeded(previous: Pick<ClockSync, "offset">, current: Pick
   return Math.abs(current.offset - previous.offset) > clockConfig.driftWarnThreshold;
 }
 
+/**
+ * Feuerzeitpunkt auf der lokalen Uhr: Öffnung in Serverzeit, minus Offset und Hinweg, plus Unsicherheit und
+ * Ankunftsversatz (D-052 (2)(a); Standard `clockConfig.arrivalOffset` = +20 ms, gleich safetyMargin).
+ */
 export function fireAt(
   opensAt: number,
   { offset, trip, uncertainty }: Pick<ClockSync, "offset" | "trip" | "uncertainty">,
+  arrivalOffset: number = clockConfig.arrivalOffset,
 ): number {
   if (![opensAt, offset, trip, uncertainty].every(Number.isFinite) || trip < 0 || uncertainty < 0) {
     throw new RangeError("Invalid clock values");
   }
-  return opensAt - offset - trip / 2 + uncertainty + clockConfig.safetyMargin;
+  if (!Number.isFinite(arrivalOffset) || arrivalOffset < -engineConfig.openingSendLead) {
+    throw new RangeError("arrivalOffset outside the opening send lead");
+  }
+  return opensAt - offset - trip / 2 + uncertainty + arrivalOffset;
+}
+
+/** Messwerte für den adaptiven Modus: Ladezeit eines Keepalive- bzw. Mess-Reloads und RTT, beides in Sekunden. */
+export interface ArrivalSample {
+  readonly loadTime: number;
+  readonly rtt: number;
+}
+
+/** Parameter des Ankunftsversatzes (Ausschnitt aus `clockConfig`). */
+export interface ArrivalConfig {
+  readonly arrivalOffset: number;
+  readonly adaptiveArrival: boolean;
+  readonly adaptiveThreshold: number;
+  readonly adaptiveLeadShare: number;
+  readonly adaptiveMaxLead: number;
+}
+
+/**
+ * Adaptiver Ankunftsversatz (D-052 (2)(b)): ohne Freischaltung oder Messung der feste `arrivalOffset`. Mit
+ * Freischaltung und Verarbeitungszeit (Ladezeit − RTT) über der Schwelle ein Vorlauf von
+ * min(Anteil × Ladezeit, adaptiveMaxLead, openingSendLead), sonst `arrivalOffset`. Ungültige Messung → fester Wert.
+ */
+export function adaptiveArrivalOffset(
+  sample: ArrivalSample | null,
+  config: ArrivalConfig = clockConfig,
+  sendLead: number = engineConfig.openingSendLead,
+): number {
+  if (!config.adaptiveArrival || !sample || !Number.isFinite(sample.loadTime) || !Number.isFinite(sample.rtt) ||
+    sample.loadTime < 0 || sample.rtt < 0) {
+    return config.arrivalOffset;
+  }
+  if (sample.loadTime - sample.rtt <= config.adaptiveThreshold) {
+    return config.arrivalOffset;
+  }
+  return -Math.min(config.adaptiveLeadShare * sample.loadTime, config.adaptiveMaxLead, sendLead);
 }

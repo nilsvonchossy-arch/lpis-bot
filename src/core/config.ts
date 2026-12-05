@@ -26,6 +26,21 @@ export const clockConfig = {
   edgeLead: 0.01,
   /** NTP-Versuche insgesamt (04 §4.2). */
   ntpAttempts: 4,
+  /**
+   * Ankunftsversatz (D-052 (2)(a), LB-20): Soll-Ankunft des Fire-Loads relativ zur Öffnung in Sekunden. Positiv =
+   * nach der Öffnung (Standard +20 ms wie AC-25/04 §4.3, gleich safetyMargin), negativ = Vorlauf (Hypothese H-A).
+   * Untergrenze −openingSendLead (Invariante des Zählfensters). Den Standard umzustellen ist Stufe 2 (D-052 (2)(d)).
+   */
+  arrivalOffset: 0.02,
+  /**
+   * Adaptiver Modus (D-052 (2)(b)), Standard aus: Liegt die gemessene Verarbeitungszeit (Ladezeit − RTT) über
+   * `adaptiveThreshold`, gilt Vorlauf = min(adaptiveLeadShare × Ladezeit, adaptiveMaxLead, openingSendLead), sonst
+   * `arrivalOffset`.
+   */
+  adaptiveArrival: false,
+  adaptiveThreshold: 1,
+  adaptiveLeadShare: 0.5,
+  adaptiveMaxLead: 2,
   /** Präzises Warten: ab fireAt minus diesem Wert aktiv auf der monotonen Uhr warten (04 §4.3: 30–50 ms). */
   spinLead: 0.04,
   /** Ergebnisse jünger als dieser Wert dürfen wiederverwendet werden (04 §4.2). */
