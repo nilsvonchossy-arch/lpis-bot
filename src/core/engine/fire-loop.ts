@@ -3,7 +3,7 @@ import { describeError } from "./describe-error.js";
 import type { ClockWarning } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
 import type { Classification } from "../lpis/classify.js";
-import type { PageSnapshot } from "../lpis/model.js";
+import type { PageClass, PageSnapshot } from "../lpis/model.js";
 import { deadlineAt, isNetworkError, type Clock, type FireLastAnswer, type Logger, type Result } from "../ports.js";
 import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
 import { isUnclearStart, nextLoadAt, retryPause, type CourseTarget, type RequestGate } from "./request-gate.js";
@@ -24,12 +24,21 @@ export interface FireJob {
   readonly clicksByGroup?: Readonly<Record<string, number>>;
   /** Meldet jeden ausgelösten Klick (der JobRunner führt `clicksByGroup` im Zustand). */
   readonly onClick?: (lv: string) => void;
+  /** OR-SESSION-C §3: unerwartete Seite im Feuern (erfolgloser Versuch, normales Backoff); der Runner warnt laut. */
+  readonly onUnexpectedPage?: (pageClass: PageClass) => void;
 }
+
+type LoggedOutPage = Extract<PageSnapshot, { kind: "LOGGED_OUT" }>;
 
 export type FireResult =
   /** Zeile zeigt Fixplatz bzw. Warteliste; `classification` stammt aus `evaluateDocument` (AC-09, K1.2). */
   | { readonly kind: "REGISTERED" | "WAITLISTED"; readonly lv: string; readonly classification: Classification }
-  | { readonly kind: "NEVER_OPENED" | "GAVE_UP" | "LAYOUT" | "LOGGED_OUT" }
+  | { readonly kind: "NEVER_OPENED" | "GAVE_UP" | "LAYOUT" }
+  /**
+   * Ausgeloggt (Erholung beim Runner). `page`: das positiv erkannte Dokument (Quelle des Belegs, OR-SESSION-C); `null`
+   * bei `session-changed` (nie ein Beleg, nur Neuauflösung).
+   */
+  | { readonly kind: "LOGGED_OUT"; readonly page: LoggedOutPage | null }
   /** Session-Fehlerbremse ausgelöst (D-049 a): keine Navigation mehr, laut anhalten (L5). */
   | { readonly kind: "SESSION_BRAKE" }
   /** GP11 R1: Der Adapter hat ohne Zulassung möglicherweise geladen (Vertragsbruch): keine Navigation mehr, laut anhalten. */
@@ -109,7 +118,19 @@ export async function runFireLoop(
     logger?.log("fire.verdict", { context, kind: verdict.kind });
     switch (verdict.kind) {
       case "logged-out":
-        return { kind: "LOGGED_OUT" };
+        return { kind: "LOGGED_OUT", page: snapshot.kind === "LOGGED_OUT" ? snapshot : null };
+      case "unexpected":
+        logger?.log("fire.unexpected-page", { context, pageClass: verdict.pageClass });
+        if (context === "click-response") {
+          // B10: Nach einem ausgelösten Klick ohne erkennbare Antwortseite gilt der Ausgang als unklar (kein zweiter Klick).
+          return { kind: "CLICK_REFUSED", lv: [...tries.keys()].at(-1) ?? job.groups[0] ?? "", reason: "click-outcome-unknown" };
+        }
+        try {
+          job.onUnexpectedPage?.(verdict.pageClass);
+        } catch (error) {
+          logger?.log("fire.notify-failed", { error: describeError(error) });
+        }
+        return null;
       case "layout":
         return { kind: "LAYOUT" };
       case "busy":
@@ -160,7 +181,7 @@ export async function runFireLoop(
       // N2 (LB-40b-N3): Session erneuert, Klick vor dem Auslösen abgelehnt; der Runner löst die URL neu auf.
       tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
       logger?.log("fire.session-changed", { lv: verdict.lv, at: "submit" });
-      return { kind: "LOGGED_OUT" };
+      return { kind: "LOGGED_OUT", page: null };
     }
     if (!after.ok && (after.error.code === "timeout" || after.error.code === "invalid-state") && after.error.details === "late-start") {
       // F5 (OR-N3 §1.6): Frist zwischen Prüfung und Zulassung verstrichen. Sicherer Abbruch vor dem Klick: kein Klick
@@ -216,7 +237,7 @@ export async function runFireLoop(
     if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-changed") {
       // N2: Die alte Kurs-URL wird nicht geladen; der Runner löst sie neu auf (laut und weiter).
       logger?.log("fire.session-changed", { at: "load" });
-      return report({ kind: "LOGGED_OUT" });
+      return report({ kind: "LOGGED_OUT", page: null });
     }
     const context: DocumentContext = gate.lastSettledBusy ? "after-busy" : "initial";
     if (gate.stats.loads === busyBefore) {

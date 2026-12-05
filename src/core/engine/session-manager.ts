@@ -17,11 +17,9 @@ interface LoginWaiter {
  * deren Abmeldung eine gelesene Seite zeigte; `initial` nur ohne bisherige Session; alles andere ist `planned`.
  */
 export type LoginReason = "initial" | "user-visible" | "logout-observed" | "planned";
-export interface LogoutEvidence {
-  /** Epoche, zu der die gelesene Logout- bzw. Login-Seite gehört (Kurs-URL der Epoche, N2). */
-  readonly epoch: number;
-  readonly evidence: "logout-document" | "login-document";
-}
+/** Beleg (OR-SESSION-C): entsteht nur in `session-evidence.ts` (Klassifikation), hier nur verwendet. */
+import type { LogoutEvidence } from "../lpis/session-evidence.js";
+export type { LogoutEvidence };
 /**
  * Was ein Aufrufer von `ensure` als Grund vorlegt. Ohne Angabe ist es eine URL-Neuauflösung (D-260, LB-34-AUDIT-N5):
  * Sie übernimmt nur eine bestehende Session oder tritt einem laufenden Login bei und startet nie einen Login.

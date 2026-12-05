@@ -1,7 +1,8 @@
 import { safeLogger } from "./safe-logger.js";
 import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig, maxSessionTtl, type SessionTtlMode } from "../config.js";
-import type { PageSnapshot } from "../lpis/model.js";
+import type { PageClass, PageSnapshot } from "../lpis/model.js";
+import { logoutEvidence } from "../lpis/session-evidence.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
 import { deadlineAt, earlier, expired, isNetworkError, type Clock, type Deadline, type EngineEventSink, type FireLastAnswer, type Logger, type PageAdapter, type PortError, type Result } from "../ports.js";
 import { evaluateDocument } from "./evaluate-document.js";
@@ -110,6 +111,7 @@ export interface JobRunReport {
 export const courseUrl = (baseUrl: string, sppId: string) => `${baseUrl}DLVO?SPP=${encodeURIComponent(sppId)}`;
 
 type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
+type LoggedOut = Extract<PageSnapshot, { kind: "LOGGED_OUT" }>;
 
 /** Endzustand aus Feuer-Schleife und Klassifikation der Zielzeile (K7-3, AC-09). */
 export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string | null; alert: string | null; position?: WaitlistPosition | null } {
@@ -414,8 +416,15 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     }
     return base.ok;
   };
-  /** Logout-Beleg der Epoche, zu der die gelesene (ausgeloggte) Seite gehört (N2, OR-SESSION §3.1). */
-  const logoutSeen = (): LoginRequest => ({ reason: "logout-observed", evidence: { epoch: target.epoch, evidence: "logout-document" } });
+  /**
+   * OR-SESSION-C §1: Logout-Beleg nur aus einem positiv erkannten Dokument (`classifyDocument`) mit der Epoche der
+   * Anfrage (`target.epoch`, mit der das Gate sie zugelassen hat). Ohne erkanntes Dokument (z. B. `session-changed`,
+   * verlorene Session aus dem Zustand) gibt es keinen Beleg, nur die Neuauflösung (D-260).
+   */
+  const logoutSeen = (page: PageSnapshot | null): LoginRequest | undefined => {
+    const evidence = logoutEvidence(page, target.epoch);
+    return evidence === null ? undefined : { reason: "logout-observed", evidence };
+  };
   /** Session wurde erneuert oder verlassen (OR-N3 §1.5): laut und weiter, neue URL (die alte wird nie geladen). */
   const rebaseUrl = async (): Promise<boolean> => {
     logger?.log("job.session-changed", { from: target.epoch, to: session.epoch });
@@ -491,20 +500,20 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     if (!first.ok || first.value.kind !== "LOGGED_OUT") {
       return first;
     }
-    return (await resolve(logoutSeen())) ? loadGate(target, "prep", prepDeadline()) : first;
+    return (await resolve(logoutSeen(first.value))) ? loadGate(target, "prep", prepDeadline()) : first;
   };
   /**
    * Session-Erholung aus einer aktiven Phase (AC-11): NEEDS_ATTENTION mit Alarm, Re-Login über den SessionManager
    * (bei interaktivem Login wartet er auf den Nutzer), neue Kurs-URL, dann `resume` zurück (PREFLIGHT bzw. FIRING).
    */
-  const recover = async (reason: AttentionReason): Promise<boolean> => {
+  const recover = async (reason: AttentionReason, page: PageSnapshot | null): Promise<boolean> => {
     stopGuard();
     if (!step({ type: "problem", reason })) {
       return false;
     }
     // N2: Die ausgeloggte Seite gehört zur Epoche der URL; ist die Session schon erneuert, bleibt sie gültig (ein Beleg
     // einer älteren Epoche entwertet nichts und startet keinen Login, OR-SESSION §3.1).
-    if (!(await resolve(logoutSeen()))) {
+    if (!(await resolve(logoutSeen(page)))) {
       return false;
     }
     return step({ type: "resume" });
@@ -601,7 +610,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           if (expired()) {
             return "done";
           }
-          if (!(await recover("login"))) {
+          if (!(await recover("login", loaded.value))) {
+            return "failed";
+          }
+          continue;
+        case "unexpected":
+          // OR-SESSION-C §3: wie ein erfolgloser Versuch (laut, Folgezähler), der nächste Load im regulären Takt.
+          if (!unexpectedPage(verdict.pageClass, "recovering")) {
             return "failed";
           }
           continue;
@@ -639,11 +654,29 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     return "failed";
   };
   /**
+   * OR-SESSION-C §3 (laut und weiter, L5): Antwort außerhalb des Session-Präfixes ohne Beleg. Keine Entwertung, kein
+   * Login; der nächste Load folgt dem regulären Takt (kein Zusatz-Request, L3). Folgezähler wie D-113: die erste
+   * Abweichung warnt, ab der zweiten in Folge NEEDS_ATTENTION mit Alarm (`layout`, Details `unexpected-page`).
+   * Liefert false, wenn der Auftrag angehalten wurde.
+   */
+  let unexpectedPages = 0;
+  const unexpectedPage = (pageClass: PageClass, at: string): boolean => {
+    unexpectedPages += 1;
+    logger?.log("job.unexpected-page", { at, pageClass, count: unexpectedPages });
+    if (unexpectedPages >= 2) {
+      step({ type: "problem", reason: "layout", details: "unexpected-page" });
+      return false;
+    }
+    notify("info", "job.unexpected-page");
+    return true;
+  };
+  /**
    * Prüfung einer schon geladenen Seite vor dem Feuern (Preflight, Keepalive, FINAL_SYNC; 04 §9, L5): Netzfehler,
    * Layout, fehlende Wunsch-LV und verschobene Öffnung → NEEDS_ATTENTION (laut). Lädt selbst nichts (L3).
-   * Liefert die Seite, „logged-out“ (Erholung beim Aufrufer) oder null (Problem gemeldet).
+   * Liefert die Seite, die ausgeloggte Seite (Erholung beim Aufrufer, sie ist die Quelle des Belegs), „unexpected“
+   * (OR-SESSION-C §3: laut und weiter im regulären Takt) oder null (Problem gemeldet).
    */
-  const checkPage = (loaded: Result<PageSnapshot> | "suppressed", opensAt: Opening | null): Groups | "logged-out" | "suppressed" | null => {
+  const checkPage = (loaded: Result<PageSnapshot> | "suppressed", opensAt: Opening | null): Groups | LoggedOut | "unexpected" | "suppressed" | null => {
     if (loaded === "suppressed") {
       return loaded;
     }
@@ -660,12 +693,16 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     }
     const snapshot = loaded.value;
     if (snapshot.kind === "LOGGED_OUT") {
-      return "logged-out";
+      return snapshot;
+    }
+    if (snapshot.kind === "UNEXPECTED_PAGE") {
+      return unexpectedPage(snapshot.pageClass, state.phase) ? "unexpected" : null;
     }
     if (snapshot.kind !== "GROUPS") {
       step({ type: "problem", reason: "layout", details: snapshot.kind });
       return null;
     }
+    unexpectedPages = 0;
     if (!spec.groups.some((lv) => snapshot.rowsByLv[lv])) {
       step({ type: "problem", reason: "lv-missing" });
       return null;
@@ -695,11 +732,16 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         networkFailures = 0;
       }
       const checked = checkPage(loaded, opensAt);
-      if (checked === "logged-out") {
-        if (!(await recover("login"))) {
+      if (checked !== null && typeof checked === "object" && checked.kind === "LOGGED_OUT") {
+        if (!(await recover("login", checked))) {
           return null;
         }
         continue;
+      }
+      if (checked === "unexpected") {
+        // OR-SESSION-C §3: laut und weiter wie ein ungeprüfter Preflight (D-173); der nächste Takt prüft erneut.
+        logger?.log("job.preflight-unchecked", { reason: "unexpected-page", note: "Inhalt seit dem ersten Load nicht neu geprüft" });
+        return "unchecked";
       }
       return checked;
     }
@@ -888,8 +930,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         if (kept === "suppressed") {
           break;
         }
-        if (kept === "logged-out") {
-          if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
+        if (kept === "unexpected") {
+          // OR-SESSION-C §3: keine Aktivität bestätigt, kein Login; nächster Keepalive im regulären Takt.
+          continue;
+        }
+        if (kept.kind === "LOGGED_OUT") {
+          if (!(await recover("login", kept)) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
             return;
           }
         } else if (loaded !== "suppressed") {
@@ -1008,7 +1054,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (last === null) {
         return;
       }
-      if (last === "logged-out") {
+      // OR-SESSION-C §3: unerwartete Seite im FINAL_SYNC → laut (checkPage), weiter in die Feuer-Schleife.
+      if (typeof last === "object" && last.kind === "LOGGED_OUT") {
         // GP17 F3-Rest: Liefert der FINAL_SYNC-Reload LOGGED_OUT erst nach der Feuerfrist (langsame Navigation, BUSY),
         // gibt es keinen Login-Einstieg mehr: laut abschließen wie in der Feuerphase (K1/K2).
         if (clock.now() >= anchor.fireDeadline) {
@@ -1017,7 +1064,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           }
           return;
         }
-        if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" }) || !step({ type: "finalSyncDue" })) {
+        if (!(await recover("login", last)) || !(await preflight(opensAt)) || !step({ type: "preflightOk" }) || !step({ type: "finalSyncDue" })) {
           return;
         }
       }
@@ -1090,6 +1137,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
     }
     // Feuer-Schleife; ausgeloggt → Erholung und weiter mit derselben Frist (S14–S16).
+    let firingUnexpected = 0;
     for (;;) {
       if (!lostBeforeFire) {
         const previous: FireReport | null = fire;
@@ -1097,6 +1145,11 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           {
             target, groups: spec.groups, fireAt: anchor.start, waitlist: spec.waitlist, clockWarnings: sync.warnings,
             clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
+            // OR-SESSION-C §3: im Feuern ein erfolgloser Versuch (Backoff der Schleife); laut, einmal je Feuerlauf.
+            onUnexpectedPage: (pageClass) => {
+              logger?.log("job.unexpected-page", { at: "FIRING", pageClass, count: ++firingUnexpected });
+              if (firingUnexpected === 1) notify("info", "job.unexpected-page");
+            },
           },
           gate, clock, () => Promise.resolve(), logger,
         );
@@ -1120,7 +1173,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           step({ type: "problem", reason: "login" });
           return;
         }
-      } else if (!(await recover("login"))) {
+      } else if (!(await recover("login", fire?.result.kind === "LOGGED_OUT" ? fire.result.page : null))) {
         // D-056: nach der Erholung nie direkt feuern, sondern über RECOVERING mit Mini-Vorprüfung.
         return;
       }

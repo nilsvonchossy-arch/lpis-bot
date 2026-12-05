@@ -4,9 +4,10 @@ import { engineConfig } from "../core/config.js";
 import { describeError } from "../core/engine/describe-error.js";
 import { checkClick } from "../core/lpis/click-guard.js";
 import type { ClickMode } from "../core/lpis/click-signatures.js";
-import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
+import { courseClickScript, courseScanScript, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
+import { classifyDocument } from "../core/lpis/session-evidence.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
-import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
+import { sessionBaseOf } from "../core/lpis/session-path.js";
 import { unclearStart } from "../core/engine/request-gate.js";
 import { safeLogger } from "../core/engine/safe-logger.js";
 import type { ClickTiming, Logger, OperationLimit, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
@@ -378,20 +379,21 @@ export class PlaywrightPageAdapter implements PageAdapter {
    * das Token des bisherigen Snapshots, bleibt die Kennung (scan() auf demselben Dokument).
    */
   private async read(op: Operation, tab: CdpTab, document: DocumentRef): Promise<Result<PageSnapshot>> {
-    // Ausgeloggt, wenn das Dokument nicht mehr zur erwarteten Session gehört (Login-Kette, neue Session).
-    if (leftSession(tab.currentUrl, this.base)) {
-      this.current = { kind: "LOGGED_OUT" };
-      this.currentToken = null;
-      this.currentDocument = null;
-      return { ok: true, value: this.current };
-    }
     const candidate = `pz-${this.nextId}-${randomUUID()}`;
     const { token, scan } = await tab.evaluate<{ token: string; scan: CourseScan }>(op, document, courseScanScript(candidate));
     op.phase = "scanned";
+    // OR-SESSION-C §2: erst scannen, dann einordnen; eine Pfadabweichung allein ist nie „ausgeloggt“.
     const id = token !== candidate && token === this.currentToken && this.current?.kind === "GROUPS"
       ? this.current.snapshotId
       : this.nextId++;
-    const snapshot: PageSnapshot = snapshotFromScan(scan, id);
+    const facts = tab.documentFacts(document);
+    const snapshot: PageSnapshot = classifyDocument({ url: tab.currentUrl, chain: facts.chain, status: facts.status, expectedBase: this.base, scan }, id);
+    if (snapshot.kind !== "GROUPS") {
+      this.current = snapshot;
+      this.currentToken = null;
+      this.currentDocument = null;
+      return { ok: true, value: snapshot };
+    }
     this.current = snapshot;
     this.currentToken = token;
     this.currentDocument = document;

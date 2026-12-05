@@ -59,7 +59,7 @@ describe("Klicksperre (L1, L2), dünn", () => {
 
   test.each([
     { name: "ohne Dokument", snapshot: null, last: null, wish: target("1001"), reason: "no-groups-page" },
-    { name: "auf ausgeloggter Seite", snapshot: { kind: "LOGGED_OUT" } as const, last: null, wish: target("1001"), reason: "no-groups-page" },
+    { name: "auf ausgeloggter Seite", snapshot: { kind: "LOGGED_OUT", evidence: "login-document" } as const, last: null, wish: target("1001"), reason: "no-groups-page" },
     { name: "auf veraltetem Dokument", snapshot: current, last: null, wish: target("1001", "register", 6), reason: "stale-snapshot" },
     { name: "zweimal auf demselben Dokument", snapshot: current, last: 7, wish: target("1001"), reason: "already-clicked" },
     { name: "für eine fremde LV", snapshot: current, last: null, wish: target("9999"), reason: "unknown-lv" },

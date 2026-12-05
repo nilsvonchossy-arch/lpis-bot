@@ -53,6 +53,11 @@ export interface GroupRow {
   readonly ambiguous?: "duplicate-lv";
 }
 
+/** Art des positiv erkannten Dokuments hinter einem Logout-Beleg (OR-SESSION-C §1). */
+export type DocumentEvidence = "login-document" | "logout-document";
+/** Grobe Einordnung einer unerwarteten Seite, ohne URL-Werte (OR-SESSION-C §3, P-003). */
+export type PageClass = "lpis-info" | "lpis-error" | "lpis-other" | "foreign";
+
 export type PageSnapshot =
   | {
     readonly kind: "GROUPS";
@@ -68,7 +73,13 @@ export type PageSnapshot =
     readonly rowsByLv: Readonly<Partial<Record<string, GroupRow>>>;
     readonly alert: string | null;
   }
-  | { readonly kind: "LOGGED_OUT" }
+  /**
+   * Ausgeloggt, nur mit positiv erkanntem Dokument (OR-SESSION-C §1). Entsteht ausschließlich in `classifyDocument`
+   * (`session-evidence.ts`); eine bloße Pfadabweichung ist nie LOGGED_OUT, sondern `UNEXPECTED_PAGE`.
+   */
+  | { readonly kind: "LOGGED_OUT"; readonly evidence: DocumentEvidence }
+  /** Antwort außerhalb des Session-Präfixes ohne Beleg (OR-SESSION-C §3); Auswahlwert ohne URL (P-003). */
+  | { readonly kind: "UNEXPECTED_PAGE"; readonly pageClass: PageClass }
   | { readonly kind: "BUSY" }
   | { readonly kind: "NO_TABLE" };
 

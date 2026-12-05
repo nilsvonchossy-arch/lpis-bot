@@ -219,6 +219,20 @@ interface RequestWillBeSent {
   readonly frameId?: string;
   readonly type?: string;
   readonly request?: { readonly method?: string };
+  /** OR-SESSION-C §1 a: vorige Station einer Weiterleitung des Dokuments. */
+  readonly redirectResponse?: { readonly url?: string };
+}
+/** `Network.responseReceived` (nur Status des Hauptframe-Dokuments, OR-SESSION-C §2). */
+interface ResponseReceived {
+  readonly loaderId?: string;
+  readonly frameId?: string;
+  readonly type?: string;
+  readonly response?: { readonly status?: number };
+}
+/** Weiterleitungskette und Status eines Hauptframe-Dokuments, soweit gemeldet (OR-SESSION-C). */
+export interface DocumentFacts {
+  readonly chain: readonly string[];
+  readonly status: number | null;
 }
 interface ContextDestroyed {
   readonly executionContextId?: number;
@@ -264,6 +278,8 @@ export class CdpTab {
    */
   private readonly posts = new Map<string, number>();
   private postSeq = 0;
+  /** OR-SESSION-C: `loaderId` → Weiterleitungskette (vorige Stationen) und Status des Hauptframe-Dokuments. */
+  private readonly documents = new Map<string, { chain: string[]; status: number | null }>();
   /** Hauptframe-Navigationen seit dem Aktivieren (eigene und selbst ausgelöste). */
   navigations = 0;
   crashed = false;
@@ -298,6 +314,10 @@ export class CdpTab {
     });
     on("Network.requestWillBeSent", (params) => {
       const request = params as RequestWillBeSent;
+      const facts = this.documentEntry(request);
+      if (facts !== null && request.redirectResponse?.url !== undefined) {
+        facts.chain.push(request.redirectResponse.url);
+      }
       if (request.type !== "Document" || request.request?.method !== "POST" || !request.loaderId) {
         return;
       }
@@ -309,6 +329,13 @@ export class CdpTab {
         this.posts.delete(this.posts.keys().next().value ?? request.loaderId);
       }
       this.emit({ kind: "post", loaderId: request.loaderId });
+    });
+    on("Network.responseReceived", (params) => {
+      const response = params as ResponseReceived;
+      const facts = this.documentEntry(response);
+      if (facts !== null && typeof response.response?.status === "number") {
+        facts.status = response.response.status;
+      }
     });
     on("Runtime.executionContextDestroyed", (params) => {
       const id = (params as ContextDestroyed).executionContextId;
@@ -336,6 +363,24 @@ export class CdpTab {
   /** Aktuelle Adresse des Hauptframes (aus `frameNavigated`). */
   get currentUrl(): string {
     return this.url;
+  }
+
+  /** Weiterleitungskette und Status eines Dokuments (leer bzw. null, wenn nicht gemeldet). */
+  documentFacts(document: DocumentRef): DocumentFacts {
+    const facts = this.documents.get(document.loaderId);
+    return { chain: [...(facts?.chain ?? [])], status: facts?.status ?? null };
+  }
+
+  private documentEntry(event: { readonly type?: string; readonly loaderId?: string; readonly frameId?: string }): { chain: string[]; status: number | null } | null {
+    if (event.type !== "Document" || !event.loaderId) return null;
+    if (this.mainFrame !== null && event.frameId !== undefined && event.frameId !== this.mainFrame) return null;
+    let facts = this.documents.get(event.loaderId);
+    if (facts === undefined) {
+      facts = { chain: [], status: null };
+      this.documents.set(event.loaderId, facts);
+      if (this.documents.size > 64) this.documents.delete(this.documents.keys().next().value ?? event.loaderId);
+    }
+    return facts;
   }
 
   /** Aktives Dokument des Hauptframes, falls bekannt. */

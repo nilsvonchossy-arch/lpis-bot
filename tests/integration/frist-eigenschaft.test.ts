@@ -97,7 +97,7 @@ async function runOnce(random: () => number) {
         h.clock.time += prep ? random() * 40 : random() * 0.5;
         // Ausgeloggte Seite nur in HOLDING (Keepalive, Erholung mit Login); der erste Load bleibt unverändert.
         const holding = startedAt > opensAt - engineConfig.preflightBefore + 1;
-        const answer: Result<PageSnapshot> = prep && holding && result.ok && random() < loggedOutChance ? { ok: true, value: { kind: "LOGGED_OUT" } } : result;
+        const answer: Result<PageSnapshot> = prep && holding && result.ok && random() < loggedOutChance ? { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } } : result;
         if (answer.ok && h.clock.time > calledAt + limit.budgetMs / 1000) lateOk.push(h.clock.time);
         return answer;
       },

@@ -268,7 +268,7 @@ describe("Feuer-Schleife", () => {
 
   test("ausgeloggt, Layoutfehler, Warteseite und Ladefehler", async () => {
     const cases: [Result<PageSnapshot>[], string][] = [
-      [[{ ok: true, value: { kind: "LOGGED_OUT" } }], "LOGGED_OUT"],
+      [[{ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } }], "LOGGED_OUT"],
       [[{ ok: true, value: { kind: "NO_TABLE" } }], "LAYOUT"],
       [[{ ok: true, value: { kind: "BUSY" } }, { ok: false, error: { code: "timeout" } }, { ok: true, value: { kind: "NO_TABLE" } }], "LAYOUT"],
     ];
@@ -348,7 +348,7 @@ describe("Feuer-Schleife", () => {
   test("eigene Wartefunktion für das präzise Warten wird genutzt", async () => {
     const clock = new JumpClock(1000);
     const waits: number[] = [];
-    const { page } = adapter(clock, () => ({ ok: true, value: { kind: "LOGGED_OUT" } }), () => ({ ok: false, error: { code: "io" } }));
+    const { page } = adapter(clock, () => ({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } }), () => ({ ok: false, error: { code: "io" } }));
     await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock, async (deadline) => {
       waits.push(deadline);
       await clock.sleepUntil(deadline);

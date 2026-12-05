@@ -235,7 +235,7 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
   });
 
   test("Preflight bleibt trotz Erholung ausgeloggt → NEEDS_ATTENTION login", async () => {
-    const env = setup({ load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : { kind: "LOGGED_OUT" } }) });
+    const env = setup({ load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : { kind: "LOGGED_OUT", evidence: "login-document" } }) });
     const report = await run(env);
     expect(report.state.phase).toBe("NEEDS_ATTENTION");
     expect(report.state.attention?.reason).toBe("login");
@@ -243,7 +243,7 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
 
   test("Erholung scheitert (Login unmöglich) → bleibt NEEDS_ATTENTION", async () => {
     const env = setup({
-      load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : { kind: "LOGGED_OUT" } }),
+      load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : { kind: "LOGGED_OUT", evidence: "login-document" } }),
       login: (index) => (index === 1 ? { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s1/`, since: 1_000_000 } } : { ok: false, error: { code: "io" } }),
     });
     const report = await run(env);
@@ -253,7 +253,7 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
 
   test("erste Seite ausgeloggt → Erholung vor der Validierung, neue Kurs-URL", async () => {
     const env = setup({
-      load: (index, _url, now) => ({ ok: true, value: index === 0 ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", now >= opensAt, opensAt) }),
+      load: (index, _url, now) => ({ ok: true, value: index === 0 ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", now >= opensAt, opensAt) }),
       click: (target) => ({ ok: true, value: groups(99, "unregister", true, opensAt, "Testanmeldung erfolgreich.") }),
     });
     const report = await run(env);
@@ -268,7 +268,7 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
       load: (index, _url, now) => {
         if (index > 0 && !finalSyncSeen && now >= opensAt - 45 && now < opensAt) {
           finalSyncSeen = true;
-          return { ok: true, value: { kind: "LOGGED_OUT" } };
+          return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
         }
         return { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) };
       },
@@ -339,7 +339,7 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
 
   test("D-056: Seite bleibt nach dem Re-Login ausgeloggt → Erholung scheitert laut (NEEDS_ATTENTION), kein endloses Erholen", async () => {
     const env = setup({
-      load: (index, _url, now) => ({ ok: true, value: now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      load: (index, _url, now) => ({ ok: true, value: now >= opensAt ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
       login: (index) => {
         return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: 0 } };
       },
@@ -367,7 +367,7 @@ describe("outcomeOf: Endzustand aus Feuer-Schleife und Zielzeile (K7-3, AC-09)",
     ["aufgegeben", report({ kind: "GAVE_UP" }), "GAVE_UP"],
     ["Layout", report({ kind: "LAYOUT" }), "UNCLEAR"],
     ["verweigert", report({ kind: "CLICK_REFUSED", lv: "9001", reason: "ambiguous-button" }), "UNCLEAR"],
-    ["ausgeloggt (letzter Ausweg)", report({ kind: "LOGGED_OUT" }), "UNCLEAR"],
+    ["ausgeloggt (letzter Ausweg)", report({ kind: "LOGGED_OUT", page: null }), "UNCLEAR"],
   ] as const)("%s", (_name, fire, outcome) => {
     expect(outcomeOf(fire).outcome).toBe(outcome);
   });
@@ -392,7 +392,7 @@ describe("D-056: RECOVERING → FIRING", () => {
       click: () => {
         clicks += 1;
         registered = true; // der Klick ging durch …
-        return { ok: true, value: { kind: "LOGGED_OUT" } }; // … aber die Antwort zeigt die Login-Seite
+        return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } }; // … aber die Antwort zeigt die Login-Seite
       },
     });
     const report = await run(env);
@@ -409,7 +409,7 @@ describe("D-056: RECOVERING → FIRING", () => {
       load: (index, _url, now) => {
         if (firingStarted(now) && !loggedOutOnce) {
           loggedOutOnce = true;
-          return { ok: true, value: { kind: "LOGGED_OUT" } };
+          return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
         }
         return { ok: true, value: groups(index + 1, clicks > 0 ? "unregister" : "register", firingStarted(now), opensAt, clicks > 0 ? "Testanmeldung erfolgreich." : null) };
       },
@@ -434,7 +434,7 @@ describe("D-056: RECOVERING → FIRING", () => {
       load: (index, _url, now) => {
         if (firingStarted(now) && !loggedOut) {
           loggedOut = true;
-          return { ok: true, value: { kind: "LOGGED_OUT" } };
+          return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
         }
         return { ok: true, value: loggedOut ? page : groups(index + 1, "register", false, opensAt) };
       },
@@ -453,7 +453,7 @@ describe("D-056: RECOVERING → FIRING", () => {
   test("Erholung scheitert (kein stiller Login) → laut NEEDS_ATTENTION, kein Klick", async () => {
     let clicks = 0;
     const env = setup({
-      load: (index, _url, now) => ({ ok: true, value: now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      load: (index, _url, now) => ({ ok: true, value: now >= opensAt ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
       click: () => {
         clicks += 1;
         return { ok: false, error: { code: "io" } };
@@ -473,7 +473,7 @@ describe("D-056: RECOVERING → FIRING", () => {
       load: (index, _url, now) => {
         if (clicks === 2 && !loggedOut) {
           loggedOut = true;
-          return { ok: true, value: { kind: "LOGGED_OUT" } };
+          return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
         }
         return { ok: true, value: groups(index + 1, "register", firingStarted(now), opensAt) };
       },
@@ -579,7 +579,7 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
   test("GP5: verzögerter stiller Login dauert über das Fensterende → nach dem Login 0 Kursnavigationen, GAVE_UP mit Alarm", async () => {
     let loginDone = -1;
     const env = setup({
-      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
       login: (index) => {
         if (index >= 2) env.clock.advance(200);
         loginDone = env.urls.length;
@@ -600,7 +600,7 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
   test("H1 (PR-17): zweites LOGGED_OUT in der Erholung, zweiter Re-Login über das Fensterende → 0 Navigationen danach, GAVE_UP mit recovery-deadline", async () => {
     let loginDone = -1;
     const env = setup({
-      load: (index, url, now) => ({ ok: true, value: (url.includes("/s1/") && now >= opensAt) || url.includes("/s2/") ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      load: (index, url, now) => ({ ok: true, value: (url.includes("/s1/") && now >= opensAt) || url.includes("/s2/") ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
       login: (index) => {
         if (index >= 3) env.clock.advance(200);
         loginDone = env.urls.length;
@@ -622,7 +622,7 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     let clicks = 0;
     const env = setup({
       load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }),
-      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT" } }; },
+      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } }; },
       login: (index) => {
         if (index >= 2) env.clock.advance(200);
         loginDone = env.urls.length;
@@ -686,7 +686,7 @@ describe("LB-42b-N1: werfender Logger (R4) und echter interaktiver Login nach Fr
   test("GP5: echter interaktiver Übergang (INTERACTIVE_REQUIRED, userLoggedIn nach Fristende) → 0 Kursnavigationen danach, GAVE_UP", async () => {
     const marks = { done: -1 };
     const env = setup({
-      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
       login: (index) => interactive(env, 2, marks)(index),
     });
     const report = await run(env);
@@ -701,7 +701,7 @@ describe("LB-42b-N1: werfender Logger (R4) und echter interaktiver Login nach Fr
   test("GP5: Recovery-Load erneut ausgeloggt, nächster (interaktiver) Login kehrt erst nach Fristende zurück → 0 Navigationen danach, GAVE_UP", async () => {
     const marks = { done: -1 };
     const env = setup({
-      load: (index, url, now) => ({ ok: true, value: (url.includes("/s1/") && now >= opensAt) || url.includes("/s2/") ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      load: (index, url, now) => ({ ok: true, value: (url.includes("/s1/") && now >= opensAt) || url.includes("/s2/") ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
       login: (index) => interactive(env, 3, marks)(index),
     });
     const report = await run(env);
@@ -716,7 +716,7 @@ describe("LB-42b-N1: werfender Logger (R4) und echter interaktiver Login nach Fr
 describe("LB-40b R2: ein Fristanker für Feuer-Schleife, Erholung und Gate-Fenster", () => {
   test("Versatz 5 s: Re-Login endet 122,5 s nach der Öffnung → Erholung lädt noch (Frist Anker + 120 s), keine zweite, kürzere Frist", async () => {
     const env = setup({
-      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", false, opensAt) }),
+      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
       login: (index) => {
         if (index >= 2) env.clock.time = opensAt + 122.5;
         return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
@@ -842,7 +842,7 @@ describe("LB-40c-A (OR-40c Teil A): Preflight, Keepalive-Log, Signatur, Position
     let clicks = 0;
     const env = setup({
       load: (index, url, now) => (url.includes("/s2/") && clicks > 0 ? waitlisted("3 / 40") : ok(index, now)),
-      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT" } }; },
+      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } }; },
     });
     const report = await run(env);
     expect(report.phases).toContain("RECOVERING");
@@ -860,12 +860,12 @@ describe("LB-40c-A (OR-40c Teil A): Preflight, Keepalive-Log, Signatur, Position
         if (url.includes("/s2/")) {
           // Erholungs-Load: Antwort LOGGED_OUT kommt erst nach Fristende (giveUpAfter).
           if (slow) { slow = false; env.clock.advance(200); }
-          return { ok: true, value: { kind: "LOGGED_OUT" } };
+          return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
         }
-        if (!withClick && firing(now)) return { ok: true, value: { kind: "LOGGED_OUT" } };
+        if (!withClick && firing(now)) return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
         return ok(index, now);
       },
-      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT" } }; },
+      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } }; },
     });
     const report = await run(env);
     expect(clicks).toBe(withClick ? 1 : 0);
@@ -879,7 +879,7 @@ describe("LB-40c-A (OR-40c Teil A): Preflight, Keepalive-Log, Signatur, Position
     let afterRecovery = -1;
     const env = setup({
       load: (index, url, now) => {
-        if (url.includes("/s1/") && firing(now)) return { ok: true, value: { kind: "LOGGED_OUT" } };
+        if (url.includes("/s1/") && firing(now)) return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
         if (url.includes("/s2/")) {
           afterRecovery = index;
           return { ok: true, value: groups(index + 1, "register", true, opensAt + 3600) };
@@ -946,8 +946,8 @@ describe("LB-40c-A-N1 (GP15): erste Seite, Frist vor Login-Einstieg", () => {
   ] as const)("F3: verzögert zurückgegebenes session-changed in der Erholung nach Fristende → kein rebaseUrl, kein Login, %s", async (_name, withClick, phase, code) => {
     let clicks = 0;
     const env = setup({
-      load: (index, url, now) => (!withClick && url.includes("/s1/") && now >= opensAt ? { ok: true, value: { kind: "LOGGED_OUT" } } : { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
-      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT" } }; },
+      load: (index, url, now) => (!withClick && url.includes("/s1/") && now >= opensAt ? { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } } : { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } }; },
     });
     const original = env.page.loadAndScan;
     let delayed = false;
@@ -1072,7 +1072,7 @@ describe("LB-40c-A-N3 (GP17 F3-Rest, PR-28 G4/G5): Feuerfrist vor jedem Login-Ei
         admitted.value.start();
         env.clock.advance(300);
         loginsAtHit = env.logins();
-        return { ok: true, value: { kind: "LOGGED_OUT" } };
+        return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
       }
       return original(url, admit, limit);
     };
@@ -1095,7 +1095,7 @@ describe("LB-40c-A-N3 (GP17 F3-Rest, PR-28 G4/G5): Feuerfrist vor jedem Login-Ei
     env.page.loadAndScan = async (url, admit, limit) => {
       if (!hit && env.clock.time >= opensAt - timeline.finalSyncBefore) {
         hit = true;
-        return viaAdmission(admit, () => ({ ok: true, value: { kind: "LOGGED_OUT" } }));
+        return viaAdmission(admit, () => ({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } }));
       }
       return original(url, admit, limit);
     };
@@ -1166,11 +1166,11 @@ describe("LB-40c-A-N3 (GP17 F3-Rest, PR-28 G4/G5): Feuerfrist vor jedem Login-Ei
         }
         if (stage === 0 && now >= opensAt - timeline.finalSyncBefore) {
           stage = 1;
-          return { ok: true, value: { kind: "LOGGED_OUT" } };
+          return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
         }
         if (stage === 1) {
           stage = 2;
-          return { ok: true, value: { kind: "LOGGED_OUT" } };
+          return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
         }
         if (stage === 2) {
           stage = 3;
@@ -1305,7 +1305,7 @@ describe("LB-40c-A-N5 (OR-GP18 §5): Frist als Wert im Runner", () => {
     let loadsAtLogin = -1;
     const env = setup({
       // Keepalive in HOLDING sieht eine ausgeloggte Seite (alte Session s1).
-      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now > opensAt - 500 && now < opensAt - 100 ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", now >= opensAt, opensAt) }),
+      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now > opensAt - 500 && now < opensAt - 100 ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", now >= opensAt, opensAt) }),
       click: registered,
       login: (index) => {
         if (index >= 2) {
@@ -1431,7 +1431,7 @@ describe("LB-40c-A-N7 (PR-41 M-1, G-1, G-3): Vorbereitungs-Loads enden vor Z", (
     return { prep, fireLoads };
   };
   const loggedOutIn = (from: number, to: number) => (index: number, url: string, now: number): Result<PageSnapshot> =>
-    ({ ok: true, value: url.includes("/s1/") && now >= from && now < to ? { kind: "LOGGED_OUT" } : groups(index + 1, "register", now >= opensAt, opensAt) });
+    ({ ok: true, value: url.includes("/s1/") && now >= from && now < to ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", now >= opensAt, opensAt) });
   /** Zweiter Login endet kurz vor der Öffnung (stiller Login unter Last). */
   const slowRelogin = (env: () => ReturnType<typeof setup>) => (index: number): Result<SessionStatus> => {
     if (index >= 2) env().clock.time = Math.max(env().clock.time, opensAt - 10);
@@ -1439,7 +1439,7 @@ describe("LB-40c-A-N7 (PR-41 M-1, G-1, G-3): Vorbereitungs-Loads enden vor Z", (
   };
 
   test.each([1, 2])("LB-40c-A-N8 M-1-Rest: GET %i beim Start E − 10 s hängt und endet vor Z.start − 2 s", async (hangsAt) => {
-    const env = setup({ load: () => ({ ok: true, value: { kind: "LOGGED_OUT" } }) });
+    const env = setup({ load: () => ({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } }) });
     env.clock.time = opensAt - 10;
     let attempts = 0;
     const seen = watch(env, () => ++attempts === hangsAt);

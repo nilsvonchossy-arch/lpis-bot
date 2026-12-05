@@ -56,7 +56,8 @@ describe("FireGate im JobRunner (LB-40b)", () => {
       onEvent: (event) => {
         if (event === "fire.gate-closed" && oldBase === null) {
           oldBase = h.session.current.baseUrl;
-          h.session.reportExpired();
+          // LB-34-AUDIT-N6 (OR-SESSION-C §2): Verlust mit Beleg eines anderen Auftrags (Logout-Seite der aktuellen Epoche).
+          void h.session.ensure("job-x", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: h.session.epoch, evidence: "logout-document" } });
         }
       },
     });
@@ -134,7 +135,8 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
         // LB-51: Andere Tabs haben das Session-Limit verbraucht (Historie im Fenster), die Bremse löst aus.
         brake.register("job-x", Symbol("andere Tabs"), key, () => Array.from({ length: 150 }, () => fireAt));
         expect(brake.admit(key, { start: fireAt - 1, end: fireAt + 1 })).toBe(false);
-        h.session.reportExpired();
+        // LB-34-AUDIT-N6 (OR-SESSION-C §2): Verlust mit Beleg eines anderen Auftrags (Logout-Seite der aktuellen Epoche).
+        void h.session.ensure("job-x", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: h.session.epoch, evidence: "logout-document" } });
         await h.clock.sleepUntil(fireAt);
         return released(fireAt);
       },
@@ -308,7 +310,7 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
         if (loads === 3) {
           // Erster Keepalive: Seite ausgeloggt, die Erholung dauert 20 s (Re-Login).
           await h.clock.sleepUntil(h.clock.time + 20);
-          return { ok: true, value: { kind: "LOGGED_OUT" } };
+          return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
         }
         return result;
       },

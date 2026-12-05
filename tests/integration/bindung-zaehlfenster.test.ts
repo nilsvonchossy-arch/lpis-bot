@@ -290,7 +290,9 @@ describe("LB-51 Z4 (F3): Session-Epoche", () => {
       if (Number.isNaN(expiredAt) && env.clock.time >= opensAt - 1) {
         oldBase = env.session.current.baseUrl ?? "";
         expiredAt = env.clock.time;
-        env.session.reportExpired();
+        // LB-34-AUDIT-N6 (OR-SESSION-C §2): Ein Verlust nur aus dem Zustand ist kein Beleg; ein anderer Auftrag sieht die
+        // Logout-Seite und erholt sich mit Beleg der aktuellen Epoche.
+        void env.session.ensure("job-x", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: env.session.epoch, evidence: "logout-document" } });
       }
     });
     const report = await runJob(specOf("job-a", "9001"), {
@@ -299,10 +301,14 @@ describe("LB-51 Z4 (F3): Session-Epoche", () => {
     expect(oldBase).not.toBe("");
     expect(env.server.filter((entry) => entry.at >= expiredAt && entry.url.startsWith(oldBase))).toHaveLength(0);
     expect(env.server.some((entry) => entry.at >= expiredAt)).toBe(true);
-    // Abgelehnt am Navigationspunkt (laut), danach Erholung mit neuem Login (AC-11, laut) und neue URL.
+    // Abgelehnt am Navigationspunkt (laut), danach neue URL. LB-34-AUDIT-N6 (Regel-6-Meldung): Die Erholung hat der
+    // Auftrag mit dem Beleg gemacht; job-a übernimmt die neue Session laut (`job.session-changed`) statt selbst einen
+    // Login zu starten (ein Verlust nur aus dem Zustand ist kein Beleg, OR-SESSION-C §2).
     expect(env.events.map(({ event }) => event)).toContain("gate.session-changed");
-    expect(env.codes("job-a")).toContain("job.attention.login");
-    expect(report.phases).toContain("RECOVERING");
+    expect(env.codes("job-a")).toContain("job.session-changed");
+    const fresh = env.session.current.baseUrl ?? "";
+    expect(fresh).not.toBe(oldBase);
+    expect(env.server.some((entry) => entry.at >= expiredAt && entry.url.startsWith(fresh))).toBe(true);
   });
 
   test("während LOGGING_IN: alte Epoche wird abgelehnt, auch nach dem neuen Login", async () => {
