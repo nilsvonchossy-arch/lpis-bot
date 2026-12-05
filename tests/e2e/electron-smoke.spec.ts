@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
 import { inspectionScript } from "../../src/core/lpis/exploration-dom.js";
 import { structureScript, type CollectedPage } from "../../src/core/lpis/exploration-structure.js";
@@ -111,20 +112,36 @@ test("Erkundungsexport v3: structureScript im Isolated World ergibt eine gültig
 
 // LB-45 (Weg B, E-024): Start aus dem App-Bündel (dist + minimale package.json, ohne node_modules), so wie Nils es mit
 // dem offiziellen Electron-Binary startet. Setzt `npm run build` voraus (im CI-Job vor diesem Test).
-test("Start aus Bündel: electron <app-bundle> --erkundung zeigt die LPIS-Erkundung", async ({}, testInfo) => {
-  const bundle = testInfo.outputPath("app-bundle");
-  const assembled = spawnSync(process.execPath, ["scripts/app-bundle.mjs", bundle], { encoding: "utf8" });
-  expect(assembled.status, assembled.stderr).toBe(0);
-  expect(existsSync(join(bundle, "node_modules"))).toBe(false);
-  const application = await launch([bundle, "--erkundung"]);
+// LB-45c (F4 aus LB-W1-GP5): Das Bündel entsteht in einem neuen Ordner unter os.tmpdir(), also außerhalb des Checkouts.
+// Node sucht Pakete in node_modules aller Elternordner; im Checkout fände ein neuer Paketimport die CI-Abhängigkeiten
+// und der Test bliebe grün, obwohl das Bündel bei Nils scheiterte. Geprüft wird deshalb auch die Elternkette.
+test("Start aus Bündel: electron <app-bundle> --erkundung zeigt die LPIS-Erkundung", async () => {
+  // realpath: macOS liefert os.tmpdir() über den Link /var → /private/var, Windows ggf. als 8.3-Kurzname.
+  const outside = realpathSync.native(mkdtempSync(join(tmpdir(), "platzhirsch-bundle-")));
+  const bundle = join(outside, "app-bundle");
   try {
-    const window = await application.firstWindow();
-    await expect(window.getByRole("heading", { name: "LPIS-Erkundung" })).toBeVisible();
-    await expect(window).toHaveTitle("Platzhirsch");
-    expect(await application.evaluate(({ app }) => app.getAppPath())).toBe(bundle);
-    expect(await blockedIn(application)).toEqual([]);
+    const checkout = realpathSync.native(process.cwd());
+    const fromCheckout = relative(checkout.toLowerCase(), bundle.toLowerCase());
+    expect(fromCheckout.startsWith("..") || isAbsolute(fromCheckout), `${bundle} liegt im Checkout ${checkout}`).toBe(true);
+    const assembled = spawnSync(process.execPath, ["scripts/app-bundle.mjs", bundle], { encoding: "utf8" });
+    expect(assembled.status, assembled.stderr).toBe(0);
+    for (let dir = bundle; ; dir = dirname(dir)) {
+      expect(existsSync(join(dir, "node_modules")), `node_modules in ${dir}`).toBe(false);
+      if (dirname(dir) === dir) break;
+    }
+    const application = await launch([bundle, "--erkundung"]);
+    try {
+      const window = await application.firstWindow();
+      await expect(window.getByRole("heading", { name: "LPIS-Erkundung" })).toBeVisible();
+      await expect(window).toHaveTitle("Platzhirsch");
+      expect(await application.evaluate(({ app }) => app.getAppPath())).toBe(bundle);
+      expect(await blockedIn(application)).toEqual([]);
+    } finally {
+      await application.close();
+    }
   } finally {
-    await application.close();
+    // Nur der eigene, eben angelegte Temp-Ordner dieses Tests.
+    rmSync(outside, { recursive: true, force: true });
   }
 });
 
