@@ -1,4 +1,5 @@
-import type { ElectronDebugger, ElectronTab, ElectronTabs, SubmitPermission, SubmitPermitter } from "../../src/adapters/electron-page-adapter.js";
+import type { ElectronDebugger, ElectronTab, ElectronTabs, SubmitPermission } from "../../src/adapters/electron-page-adapter.js";
+import type { SubmitPermitter } from "../../src/shared/submit-permit.js";
 import type { Result } from "../../src/core/ports.js";
 import { FakeCdp } from "./fake-cdp.js";
 

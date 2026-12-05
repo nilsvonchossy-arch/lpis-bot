@@ -6,10 +6,12 @@ import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcom
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
 import { unclearStart } from "../core/engine/request-gate.js";
+import { describeError } from "../core/engine/describe-error.js";
 import { safeLogger } from "../core/engine/safe-logger.js";
 import type { Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
+import type { SubmitPermitter } from "../shared/submit-permit.js";
 import {
-  CdpTab, classifyLoadAbort, describeFailure, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers,
+  CdpTab, classifyLoadAbort, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers,
 } from "./cdp-operation.js";
 
 /**
@@ -130,17 +132,7 @@ export function debuggerTransport(tab: ElectronTab): CdpTransport {
   };
 }
 
-/**
- * Klick-Erlaubnis des Netzfilters (OR-POST §2, D-197, D-198). Lokale Spiegelung der gemeinsamen Deklaration aus
- * `src/shared/submit-permit.ts` (worker-4, UI-3-H2-N2); beim Anschluss auf den Import umstellen. `untilMonoMs` auf der
- * monotonen Uhr (P-009); der Filter kappt selbst auf jetzt + 3 s. Ablehnung als `Result` (nie als Wahrheitswert lesen).
- */
-export interface SubmitPermitter {
-  permitSubmit(webContentsId: number, untilMonoMs: number): Result<void>;
-  revokeSubmit(webContentsId: number): void;
-}
-
-/** Klick-Erlaubnis für den Adapter: Netzfilter und Feuerfrist der Bindung (Engine-Uhr in ms, vom Host aus dem Runner). */
+/** Klick-Erlaubnis für den Adapter (Typ `SubmitPermitter` aus `src/shared/submit-permit.ts`, D-198): Netzfilter und Feuerfrist der Bindung (Engine-Uhr in ms, vom Host aus dem Runner). */
 export interface SubmitPermission {
   readonly permitter: SubmitPermitter;
   /**
@@ -214,7 +206,7 @@ export class ElectronPageAdapter implements PageAdapter {
         if (error instanceof OperationAborted && error.cause === "crashed") {
           throw error;
         }
-        this.logger?.log("adapter.cdp-unavailable", { error: describeFailure(error) });
+        this.logger?.log("adapter.cdp-unavailable", { error: describeError(error) });
         return { ok: false, error: { code: "timeout", details: "not-started" } };
       }
       let refusal: PortError | null = null;
@@ -275,7 +267,7 @@ export class ElectronPageAdapter implements PageAdapter {
           try {
             this.submit.permitter.revokeSubmit(id);
           } catch (error) {
-            this.logger?.log("adapter.submit-revoke-failed", { error: describeFailure(error) });
+            this.logger?.log("adapter.submit-revoke-failed", { error: describeError(error) });
           }
         }
       };
@@ -292,7 +284,7 @@ export class ElectronPageAdapter implements PageAdapter {
         try {
           permit = this.submit.permitter.permitSubmit(this.contents.id, this.submit.untilMonoMs());
         } catch (error) {
-          permit = { ok: false, error: { code: "io", details: describeFailure(error) } };
+          permit = { ok: false, error: { code: "io", details: describeError(error) } };
         }
         if (!permit.ok) {
           booking.refusal = { code: "invalid-state", details: "submit-permit-refused" };
@@ -368,7 +360,7 @@ export class ElectronPageAdapter implements PageAdapter {
         this.disposeTab();
         void Promise.resolve()
           .then(() => this.tabs.close(contents))
-          .catch((error: unknown) => this.logger?.log("adapter.tab-close-failed", { error: describeFailure(error) }));
+          .catch((error: unknown) => this.logger?.log("adapter.tab-close-failed", { error: describeError(error) }));
       }
     });
   }
@@ -377,7 +369,7 @@ export class ElectronPageAdapter implements PageAdapter {
     if (this.poisoned) {
       const old = this.contents;
       this.disposeTab();
-      void this.tabs.close(old).catch((error: unknown) => this.logger?.log("adapter.tab-close-failed", { error: describeFailure(error) }));
+      void this.tabs.close(old).catch((error: unknown) => this.logger?.log("adapter.tab-close-failed", { error: describeError(error) }));
       const fresh = await op.race(Promise.resolve().then(() => this.tabs.replace(old)));
       this.contents = fresh;
       this.watchContents(fresh);
@@ -424,7 +416,7 @@ export class ElectronPageAdapter implements PageAdapter {
       this.dialogs.push(String((params as { message?: unknown }).message ?? ""));
       void Promise.resolve()
         .then(() => transport.send("Page.handleJavaScriptDialog", { accept: false }))
-        .catch((error: unknown) => this.logger?.log("adapter.dialog-dismiss-failed", { error: describeFailure(error) }));
+        .catch((error: unknown) => this.logger?.log("adapter.dialog-dismiss-failed", { error: describeError(error) }));
     });
   }
 
@@ -441,7 +433,7 @@ export class ElectronPageAdapter implements PageAdapter {
       // Abmelden wirft nie in den Ergebnisweg.
     }
     this.dialogWatch = null;
-    tab.dispose(DISPOSE_LIMIT_MS, (error) => this.logger?.log("adapter.cdp-dispose-failed", { error: describeFailure(error) }));
+    tab.dispose(DISPOSE_LIMIT_MS, (error) => this.logger?.log("adapter.cdp-dispose-failed", { error: describeError(error) }));
   }
 
   private async read(op: Operation, tab: CdpTab, document: DocumentRef): Promise<Result<PageSnapshot>> {
@@ -531,7 +523,7 @@ export class ElectronPageAdapter implements PageAdapter {
     if (phase !== "before-admit" && cause !== "document-changed") {
       this.poisoned = true;
     }
-    this.logger?.log("adapter.operation-aborted", { kind, phase, cause, error: describeFailure(error) });
+    this.logger?.log("adapter.operation-aborted", { kind, phase, cause, error: describeError(error) });
     return result;
   }
 }
