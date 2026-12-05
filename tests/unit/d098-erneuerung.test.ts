@@ -18,6 +18,8 @@ import { rowControl } from "../gemeinsam/row-control.js";
 /** Virtuelle Engine-Uhr: Schläfer wachen in zeitlicher Reihenfolge auf; `drive` springt zum nächsten Wecker, sobald alles ruht. */
 class VirtualClock implements Clock {
   private alarms: { at: number; wake: () => void }[] = [];
+  /** LB-FLAKY2: Beobachter je virtuellem Zeitschritt (deterministische Abtastung statt Echtzeit-Intervall). */
+  observe?: (time: number) => void;
   constructor(public time: number) {}
   now(): number {
     this.advance(0.0001);
@@ -45,6 +47,7 @@ class VirtualClock implements Clock {
   }
   advance(seconds: number): void {
     this.time += seconds;
+    this.observe?.(this.time);
     const due = this.alarms.filter((alarm) => alarm.at <= this.time).sort((left, right) => left.at - right.at);
     this.alarms = this.alarms.filter((alarm) => alarm.at > this.time);
     for (const alarm of due) alarm.wake();
@@ -478,13 +481,16 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
         });
       },
     });
+    // LB-FLAKY2: Die Epoche wird bei jedem virtuellen Zeitschritt abgetastet. Vorher tastete ein Echtzeit-`setInterval`
+    // ab; das Fenster T−300 bis zum Klick vergeht in virtueller Zeit oft in unter 1 ms Echtzeit, dann blieb die Menge
+    // leer (Größe 0 statt 1, belegt in 4 von 40 Läufen an d050387, Zeile 500).
     const epochs: { at: number; epoch: number }[] = [];
-    const watch = setInterval(() => epochs.push({ at: env.clock.time, epoch: env.session.epoch }), 0);
+    env.clock.observe = (at) => epochs.push({ at, epoch: env.session.epoch });
     let a: Awaited<ReturnType<typeof env.run>>;
     try {
       [, a] = await drive(env.clock, Promise.all([env.run(specB, T), env.now(T - 290, specA)]));
     } finally {
-      clearInterval(watch);
+      env.clock.observe = undefined;
     }
     expect(env.logins[1]).toBeCloseTo(T - 300, 0);
     expect(closes).toBe(1);
@@ -497,7 +503,11 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
     expect(aLoads.every((load) => load.url.includes("/s1/"))).toBe(true);
     expect(env.loads.some((load) => load.url.includes("/s2/"))).toBe(false);
     expect(env.clicks[0]!).toBeLessThan(T - 280);
-    expect(new Set(epochs.filter((entry) => entry.at >= T - 300 && entry.at <= env.clicks[0]!).map((entry) => entry.epoch)).size).toBe(1);
+    const window = epochs.filter((entry) => entry.at >= T - 300 && entry.at <= env.clicks[0]!);
+    // Abtastung im Fenster vorhanden (Login-Start, Abbruch, A's Loads und Klick), Epoche durchgehend dieselbe.
+    expect(window.length).toBeGreaterThan(10);
+    expect(window.some((entry) => entry.at >= T - 290 && entry.at <= T - 289)).toBe(true);
+    expect(new Set(window.map((entry) => entry.epoch)).size).toBe(1);
   });
 
   test("LB-34-AUDIT-N5 (GP41 F2, D-260): Neuauflösung nach fremdem Logout ohne Erholung, ohne fremde Sperre → kein Login-Start", async () => {
