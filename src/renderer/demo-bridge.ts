@@ -217,7 +217,7 @@ export class DemoBridge implements AppBridge {
 
   private handle<C extends AppCommandType>(type: C, payload: AppCommands[C]["payload"]): AppReply<C> {
     // Die Typprüfung bindet `payload` an `type`; zur Laufzeit wird nur gelesen, was der Befehl braucht.
-    const input: { readonly id?: string; readonly draft?: JobDraft } = payload;
+    const input: { readonly id?: string; readonly draft?: JobDraft; readonly jobId?: string | null } = payload;
     switch (type) {
       case "app.snapshot":
         return ok<C>(this.snapshot());
@@ -232,6 +232,13 @@ export class DemoBridge implements AppBridge {
         return ok<C>(this.session);
       case "job.create":
         return input.draft ? this.create<C>(input.draft) : fail<C>({ code: "invalid-payload" });
+      // T5 (UI-5b): Im Klickdummy nur der Ton; Benachrichtigung und Fenster nach vorn macht erst der Host.
+      case "alarm.test":
+        this.emit({ type: "alarm.sound", sound: "alarm" });
+        return ok<C>({});
+      case "alarm.acknowledge":
+        this.emit({ type: "alarm.sound", sound: null });
+        return ok<C>({});
     }
     const current = this.jobs.find((entry) => entry.id === input.id);
     if (!current) {

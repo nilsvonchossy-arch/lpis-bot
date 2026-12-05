@@ -2,8 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { AppSnapshot, JobView } from "../../src/shared/app-bridge.js";
 import { createDemoBridge, demoNow } from "../../src/renderer/demo-bridge.js";
 import {
-  alarmTarget, appendProtocol, applyEvent, cardView, historyJobs, moveItem, nextOpening, protocolLimit, usedPlanPoints, viennaToUnix,
-} from "../../src/renderer/app/logik.js";
+  alarmTarget, appendProtocol, applyEvent, cardView, historyJobs, moveItem, nextOpening, protocolLimit, usedPlanPoints, viennaToUnix, applyPower } from "../../src/renderer/app/logik.js";
 
 /** UI-4: reine Logik der Oberfläche mit Demo-Daten (P-003). */
 async function demoSnapshot(): Promise<AppSnapshot> {
@@ -142,4 +141,21 @@ describe("Übersicht, Verlauf, Editor", () => {
     expect(viennaToUnix("2027-10-31T12:00")).toBe(Date.UTC(2027, 9, 31, 11, 0, 0) / 1000);
     for (const bad of ["", "2027-13-01T10:00", "2027-01-28 14:00", "2027-01-28T25:00", "abc"]) expect(viennaToUnix(bad), bad).toBeNull();
   });
+});
+
+test("UI-5b: Strom-/Netzhinweise: zeigen, entfernen, „wieder da“ ersetzt „weg“, Fremdereignisse ändern nichts", () => {
+  const show = (code: "battery-low" | "battery-unknown" | "network-lost" | "network-back") => ({ type: "power.changed", kind: "show", code }) as const;
+  const clear = (code: "battery-low" | "battery-unknown" | "network-lost" | "network-back") => ({ type: "power.changed", kind: "clear", code }) as const;
+  let codes = applyPower([], show("battery-unknown"));
+  codes = applyPower(codes, show("network-lost"));
+  expect(codes).toEqual(["battery-unknown", "network-lost"]);
+  codes = applyPower(codes, clear("network-lost"));
+  codes = applyPower(codes, show("network-back"));
+  expect(codes).toEqual(["battery-unknown", "network-back"]);
+  codes = applyPower(codes, show("network-lost"));
+  expect(codes).toEqual(["battery-unknown", "network-lost"]);
+  codes = applyPower(codes, show("battery-unknown"));
+  expect(codes).toEqual(["network-lost", "battery-unknown"]);
+  expect(applyPower(codes, { type: "alarm.sound", sound: null })).toBe(codes);
+  expect(applyPower(codes, clear("battery-unknown"))).toEqual(["network-lost"]);
 });

@@ -3,7 +3,7 @@
  * Zustand aus Ereignissen, Aussagen und Knöpfe je Auftragskarte, nächste Öffnung, Verlauf, Wiener Zeit.
  */
 import type { JobPhase } from "../../core/engine/job-machine.js";
-import type { AppEvent, AppSnapshot, JobHint, JobView, NoticeLevel } from "../../shared/app-bridge.js";
+import type { AppEvent, AppSnapshot, JobHint, JobView, NoticeLevel, PowerCode } from "../../shared/app-bridge.js";
 import { phaseLook, type Tone } from "./format.js";
 
 export const activePhases: readonly JobPhase[] = ["ARMED", "PREFLIGHT", "HOLDING", "FINAL_SYNC", "FIRING", "RECOVERING"];
@@ -30,8 +30,21 @@ export function applyEvent(snapshot: AppSnapshot, event: AppEvent): AppSnapshot 
       return { ...snapshot, clock: { ...event.clock, serverOffset: event.serverOffset } };
     case "notify":
     case "job.finished":
+    case "alarm.sound":
+    case "power.changed":
       return snapshot;
   }
+}
+
+/**
+ * Aktive Strom-/Netzhinweise (T5, AC-14). `network-back` ist ein einmaliger Hinweis: Er ersetzt `network-lost` und
+ * verschwindet beim nächsten Netzhinweis oder nach Ablauf (die Oberfläche entfernt ihn mit `clear`).
+ */
+export function applyPower(codes: readonly PowerCode[], event: AppEvent): readonly PowerCode[] {
+  if (event.type !== "power.changed") return codes;
+  const network = event.code === "network-lost" || event.code === "network-back";
+  const rest = codes.filter((code) => code !== event.code && !(network && (code === "network-lost" || code === "network-back")));
+  return event.kind === "show" ? [...rest, event.code] : rest;
 }
 
 export type CardAction = "runNow" | "arm" | "openLogin" | "disarm" | "stop" | "result" | "details" | "edit" | "remove";

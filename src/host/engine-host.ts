@@ -69,6 +69,8 @@ export interface EngineHostDeps {
   readonly createScheduler?: (deps: SchedulerDepsWithPhase) => Scheduler;
   /** Standby (power.cts): `true`, sobald ein Auftrag scharf ist oder läuft; `false`, wenn keiner mehr. */
   readonly onActiveChange?: (active: boolean) => void;
+  /** T5 (UI-5b): Alarm-Treiber (`alarm-electron.ts`) für Bestätigung und Testalarm; ohne ihn `unavailable`. */
+  readonly alarms?: { acknowledge(jobId: string | null): void; test(): void };
 }
 
 interface HostJob {
@@ -237,7 +239,7 @@ export class EngineHost {
     return reply as AppReply<C>;
   }
 
-  private async dispatch(type: AppCommandType, payload: { id?: string; draft?: JobDraft }): Promise<Result<unknown, Failure["error"]>> {
+  private async dispatch(type: AppCommandType, payload: { id?: string; draft?: JobDraft; jobId?: string | null }): Promise<Result<unknown, Failure["error"]>> {
     switch (type) {
       case "app.snapshot":
         return { ok: true, value: this.snapshot() };
@@ -267,6 +269,14 @@ export class EngineHost {
         this.emit({ type: "plan.updated", plan: loaded.value });
         return { ok: true, value: loaded.value };
       }
+      case "alarm.acknowledge":
+        if (!this.deps.alarms) return fail({ code: "unavailable" });
+        this.deps.alarms.acknowledge(payload.jobId ?? null);
+        return { ok: true, value: {} };
+      case "alarm.test":
+        if (!this.deps.alarms) return fail({ code: "unavailable" });
+        this.deps.alarms.test();
+        return { ok: true, value: {} };
     }
   }
 

@@ -186,10 +186,42 @@ export const entwurfTexte = {
       saved: (file: string) => `Messdaten gespeichert als ${file}. Schick diese Datei an das Team.`,
       demoNote: "Im Klickdummy sind die Werte erfunden.",
     },
+    testAlarm: {
+      title: "Alarm testen",
+      text: "Spielt den Alarm einmal ab: Benachrichtigung, Fenster nach vorn und Ton. So prüfst du vor einer Öffnung, ob du ihn hörst und siehst. Laufende Aufträge ändert der Test nicht.",
+      start: "Alarm testen",
+      sent: "Testalarm gesendet. Hast du den Ton gehört und die Benachrichtigung gesehen? Wenn nicht: Ton und Mitteilungen deines Systems für Platzhirsch prüfen.",
+      failed: "Der Testalarm ging nicht. Bitte Platzhirsch neu starten und erneut testen.",
+    },
   },
   alarm: {
     title: "Platzhirsch braucht dich",
-    acknowledge: "Verstanden",
+    acknowledge: "Bestätigen",
+  },
+  /** Strom- und Netzhinweise (T5, AC-14, UI-5b); Symbol und Text, nie nur Farbe. */
+  powerLabel: "Hinweise zu Strom und Netz",
+  power: {
+    "battery-low": "Akku unter 20 %. Bitte das Netzteil anschließen, damit der Rechner bis zur Öffnung wach bleibt.",
+    "battery-unknown": "Der Rechner läuft auf Akku, den Akkustand kann Platzhirsch nicht lesen. Bitte das Netzteil anschließen.",
+    "network-lost": "Keine Internetverbindung. Deine Aufträge bleiben scharf, aber ohne Verbindung kann Platzhirsch dich nicht anmelden.",
+    "network-back": "Die Internetverbindung ist wieder da.",
+  },
+  /**
+   * OS-Benachrichtigung (T5, AC-16, UI-5b): Der Host schlägt hier nach (`AlarmTexts`). Keine LPIS-Texte, keine Namen:
+   * Die Benachrichtigung kann auf dem Sperrbildschirm stehen. „Kein Platz“ klingt nicht nach Erfolg (D-205).
+   */
+  osNotification: {
+    title: "Platzhirsch",
+    fallback: "Platzhirsch braucht dich. Bitte die App öffnen.",
+    bodies: {
+      "job.result.success": "Angemeldet: Fixplatz erhalten.",
+      "job.result.waitlist": "Auf der Warteliste eingetragen.",
+      "job.result.no-place": "Kein Platz erhalten. Details in der App.",
+      "job.result.gave-up": "Die Gruppe wurde nicht geöffnet. Platzhirsch hat ohne Klick aufgehört.",
+      "job.result.unclear": "Das Ergebnis ist unklar. Bitte selbst in LPIS nachsehen.",
+      "job.result.missed": "Eine Öffnung ist verpasst. Bitte die App öffnen.",
+      "settings.test-alarm": "Das ist ein Testalarm. Wenn du ihn siehst, funktionieren die Benachrichtigungen.",
+    } as Readonly<Record<string, string>>,
   },
   errors: {
     "invalid-payload": "Die Eingabe war unvollständig. Bitte die Felder prüfen.",

@@ -23,6 +23,9 @@ const commandCases: { [C in AppCommandType]: readonly [AppCommands[C]["payload"]
   "job.runNow": [{ id: "job-1" }, {}],
   "session.openLogin": [{}, badEmpty],
   "plan.load": [{}, badEmpty],
+  // UI-5b: Bestätigung trägt nur eine Auftrags-ID oder null; der Testalarm nichts.
+  "alarm.acknowledge": [{ jobId: "job-1" }, { jobId: "/kdcs/1/2" }],
+  "alarm.test": [{}, badEmpty],
 };
 
 test("Typprüfung: Guards und App-Bridge stimmen in beide Richtungen überein", () => {
@@ -102,7 +105,7 @@ test("alle Demo-Zustände (Snapshot, Karten, Ereignisse) erfüllen den Vertrag",
 });
 
 test("Ereignisse: jedes Ereignis ist bekannt, zusätzliche Felder und ein Session-Pfad im Ergebnis werden abgelehnt", () => {
-  expect(appEventTypes.length).toBe(8);
+  expect(appEventTypes.length).toBe(10);
   const finished = {
     type: "job.finished", result: { jobId: "job-1", outcome: "WAITLISTED", lv: "9001", alert: "Demo", position: { position: 3, total: 14 }, clockWarnings: [] },
   };
@@ -119,6 +122,18 @@ test("Ereignisse: jedes Ereignis ist bekannt, zusätzliche Felder und ein Sessio
     ok: false, error: "invalid-payload",
   });
   expect(validateEvent({ type: "job.removed", id: "job-1", [Symbol("x")]: 1 })).toEqual({ ok: false, error: "invalid-payload" });
+});
+
+test("UI-5b: Ton- und Strom-Ereignisse tragen nur geschlossene Werte", () => {
+  expect(validateCommand({ type: "alarm.acknowledge", payload: { jobId: null } }).ok).toBe(true);
+  expect(validateCommand({ type: "alarm.acknowledge", payload: {} })).toEqual({ ok: false, error: "invalid-payload" });
+  for (const sound of ["success", "no-place", "gave-up", "alarm", null]) {
+    expect(validateEvent({ type: "alarm.sound", sound }).ok).toBe(true);
+  }
+  expect(validateEvent({ type: "alarm.sound", sound: "file:///C:/alarm.wav" })).toEqual({ ok: false, error: "invalid-payload" });
+  expect(validateEvent({ type: "power.changed", kind: "show", code: "battery-unknown" }).ok).toBe(true);
+  expect(validateEvent({ type: "power.changed", kind: "show", code: "battery-low", percent: 12 })).toEqual({ ok: false, error: "invalid-payload" });
+  expect(validateEvent({ type: "power.changed", kind: "toggle", code: "network-lost" })).toEqual({ ok: false, error: "invalid-payload" });
 });
 
 test("PR-31 M1: attention.details ist ein geschlossener Kurzwert (id), kein freier Text", async () => {

@@ -8,7 +8,7 @@ import { clockWarningLevels, type ClockWarning } from "../core/clock/clock-math.
 import { attentionReasons, jobOutcomes, jobPhases } from "../core/engine/job-machine.js";
 import type { Result } from "../core/ports.js";
 import {
-  appCommandTypes, appEventTypes, type AppCommands, type AppCommandType, type AppEvent,
+  alarmSounds, appCommandTypes, appEventTypes, powerCodes, type AppCommands, type AppCommandType, type AppEvent,
 } from "./app-bridge.js";
 
 type Guard<T> = (value: unknown) => value is T;
@@ -110,6 +110,8 @@ const commands = {
   "job.runNow": byId,
   "session.openLogin": empty,
   "plan.load": empty,
+  "alarm.acknowledge": shape({ jobId: nullable(id) }),
+  "alarm.test": empty,
 } as const satisfies Readonly<Record<AppCommandType, Guard<unknown>>>;
 
 const jobView = shape({
@@ -161,6 +163,8 @@ const events = {
   "session.changed": shape({ session: sessionView }),
   "limits.changed": shape({ limits: limitsView }),
   "plan.updated": shape({ plan: planView }),
+  "alarm.sound": shape({ sound: nullable(oneOf(...alarmSounds)) }),
+  "power.changed": shape({ kind: oneOf("show", "clear"), code: oneOf(...powerCodes) }),
 } as const satisfies Readonly<Record<AppEvent["type"], Guard<unknown>>>;
 
 /** Antworten der Befehle (Erfolgsfall), damit auch der Rückweg nur Vertragsdaten trägt. */
@@ -175,6 +179,8 @@ const replies = {
   "job.runNow": jobView,
   "session.openLogin": sessionView,
   "plan.load": planView,
+  "alarm.acknowledge": empty,
+  "alarm.test": empty,
 } as const satisfies Readonly<Record<AppCommandType, Guard<unknown>>>;
 
 export type IpcCommand = { [C in AppCommandType]: { readonly type: C; readonly payload: AppCommands[C]["payload"] } }[AppCommandType];

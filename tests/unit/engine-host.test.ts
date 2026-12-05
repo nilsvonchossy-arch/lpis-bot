@@ -32,7 +32,7 @@ const draft = (sppId: string, opensAt: number | null = opening) => ({ sppId, gro
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 function setup(stored: readonly StoredJob[] | null = null, start = opening - 3600,
-  mode: { env?: Record<string, string>; lpisBaseUrl?: string; createScheduler?: never; openLogin?: never; loadPlan?: never } = {}) {
+  mode: { env?: Record<string, string>; lpisBaseUrl?: string; createScheduler?: never; openLogin?: never; loadPlan?: never; alarms?: never } = {}) {
   const clock = new FakeClock(start);
   const events: AppEvent[] = [];
   const logs: { event: string; fields: unknown }[] = [];
@@ -478,5 +478,20 @@ describe("Aufwachen aus dem Standby (D-177)", () => {
     await tick();
     await tick();
     expect(runs.map(({ spec }) => spec.id)).toEqual([id]);
+  });
+});
+
+describe("UI-5b: Alarm-Befehle der Oberfläche", () => {
+  test("alarm.acknowledge und alarm.test gehen an den Alarm-Treiber; ohne Treiber `unavailable`", async () => {
+    const calls: unknown[] = [];
+    const alarms = { acknowledge: (jobId: string | null) => calls.push(["ack", jobId]), test: () => calls.push(["test"]) };
+    const { host } = setup(null, opening - 3600, { alarms: alarms as never });
+    await expect(host.invoke("alarm.acknowledge", { jobId: "job-1" })).resolves.toEqual({ ok: true, value: {} });
+    await expect(host.invoke("alarm.acknowledge", { jobId: null })).resolves.toEqual({ ok: true, value: {} });
+    await expect(host.invoke("alarm.test", {})).resolves.toEqual({ ok: true, value: {} });
+    expect(calls).toEqual([["ack", "job-1"], ["ack", null], ["test"]]);
+    const bare = setup();
+    await expect(bare.host.invoke("alarm.test", {})).resolves.toEqual({ ok: false, error: { code: "unavailable" } });
+    await expect(bare.host.invoke("alarm.acknowledge", { jobId: null })).resolves.toEqual({ ok: false, error: { code: "unavailable" } });
   });
 });

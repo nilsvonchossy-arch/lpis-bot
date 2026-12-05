@@ -142,14 +142,28 @@ export interface AppCommands {
   "job.runNow": { readonly payload: { readonly id: string }; readonly reply: JobView };
   "session.openLogin": { readonly payload: Record<never, never>; readonly reply: SessionView };
   "plan.load": { readonly payload: Record<never, never>; readonly reply: PlanView };
+  /**
+   * T5 (AC-16, UI-5b): Der Nutzer bestätigt im Alarm-Dialog. `jobId` = bestätigter Auftrag; `null` bestätigt alle.
+   * Der Wiederholungston endet erst, wenn kein Alarm mehr offen ist (`AlarmPolicy.acknowledge`).
+   */
+  "alarm.acknowledge": { readonly payload: { readonly jobId: string | null }; readonly reply: Record<never, never> };
+  /** T5 (AC-16 Unterkriterium): Testalarm aus den Einstellungen, einmal Benachrichtigung, Fenster nach vorn und Ton. */
+  "alarm.test": { readonly payload: Record<never, never>; readonly reply: Record<never, never> };
 }
 
 export type AppCommandType = keyof AppCommands;
 
 export const appCommandTypes = [
   "app.snapshot", "job.create", "job.update", "job.delete", "job.arm", "job.disarm", "job.stop", "job.runNow",
-  "session.openLogin", "plan.load",
+  "session.openLogin", "plan.load", "alarm.acknowledge", "alarm.test",
 ] as const satisfies readonly AppCommandType[];
+
+/** Töne der Alarm-Politik (`src/main/t5/alarm-policy.ts`, UI-5a); der Renderer erzeugt sie selbst (WebAudio). */
+export const alarmSounds = ["success", "no-place", "gave-up", "alarm"] as const;
+export type AlarmSoundName = (typeof alarmSounds)[number];
+/** Hinweise der Strom-/Netz-Politik (`src/main/t5/power-policy.ts`, UI-5a). */
+export const powerCodes = ["battery-low", "battery-unknown", "network-lost", "network-back"] as const;
+export type PowerCode = (typeof powerCodes)[number];
 
 /** Fehler eines Befehls; die Oberfläche zeigt dazu den Text `texts.notify[...]` bzw. eine Feldmeldung. */
 export type AppCommandError =
@@ -196,13 +210,17 @@ export type AppEvent =
   | { readonly type: "clock.changed"; readonly clock: ClockPayload; readonly serverOffset: number | null }
   | { readonly type: "session.changed"; readonly session: SessionView }
   | { readonly type: "limits.changed"; readonly limits: LimitsView }
-  | { readonly type: "plan.updated"; readonly plan: PlanView };
+  | { readonly type: "plan.updated"; readonly plan: PlanView }
+  /** T5: Ton abspielen; `null` beendet einen laufenden Alarmton (Bestätigung). */
+  | { readonly type: "alarm.sound"; readonly sound: AlarmSoundName | null }
+  /** T5: Strom-/Netzhinweis zeigen oder entfernen (AC-14). `network-back` kommt nur als einmaliges `show`. */
+  | { readonly type: "power.changed"; readonly kind: "show" | "clear"; readonly code: PowerCode };
 
 export type AppEventType = AppEvent["type"];
 
 export const appEventTypes = [
   "job.changed", "job.removed", "notify", "job.finished", "clock.changed", "session.changed", "limits.changed",
-  "plan.updated",
+  "plan.updated", "alarm.sound", "power.changed",
 ] as const satisfies readonly AppEventType[];
 
 /** Die API, die der Preload als `window.platzhirsch` bereitstellt (UI-3-H4) und `demo-bridge` nachbildet. */
