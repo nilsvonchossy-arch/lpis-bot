@@ -1,69 +1,34 @@
 import { expect, test, vi } from "vitest";
-import { validateCommand, validateEvent, type IpcCommand, type IpcEvent } from "../../src/shared/ipc-contract.js";
+import type { AppCommands, AppCommandType, AppEvent } from "../../src/shared/app-bridge.js";
+import { appCommandTypes, appEventTypes } from "../../src/shared/app-bridge.js";
+import { contractMatches, validateCommand, validateEvent, validateReply } from "../../src/shared/ipc-contract.js";
+import { createDemoBridge } from "../../src/renderer/demo-bridge.js";
 
-type Cases<M extends { type: string; payload: unknown }> = {
-  [T in M as T["type"]]: readonly [T["payload"], unknown];
-};
-
-const draft = { programId: "demo", sppId: "900001", groups: ["9001", "9002"], policy: { waitlist: "none" } } as const;
-const job = { ...draft, id: "job-1", opensAt: null };
+/**
+ * D-179 (UI-3-H4): `ipc-contract.ts` prüft zur Laufzeit die Typen aus `app-bridge.ts`. Umgestellt von der alten Skizze
+ * (LB-T2a), deren Befehle und Ereignisse es im Vertrag nicht mehr gibt; die Guard-Eigenschaften (geschlossene Objekte,
+ * keine Getter, unbekannte Typen, Hülle) sind unverändert geprüft.
+ */
+const draft = { sppId: "900001", groups: ["9001", "9002"], waitlist: "none", opensAt: null } as const;
 const badEmpty = { unexpected: true };
 
-const commandCases = {
+const commandCases: { [C in AppCommandType]: readonly [AppCommands[C]["payload"], unknown] } = {
+  "app.snapshot": [{}, badEmpty],
+  "job.create": [{ draft }, { draft: { ...draft, groups: ["9001", "9001"] } }],
+  "job.update": [{ id: "job-1", draft: { ...draft, opensAt: 1_800_000_000 } }, { id: "job-1", draft: { ...draft, opensAt: Infinity } }],
+  "job.delete": [{ id: "job-1" }, { id: "../job-1" }],
+  "job.arm": [{ id: "job-1" }, { id: 1 }],
+  "job.disarm": [{ id: "job-1" }, { id: "" }],
+  "job.stop": [{ id: "job-1" }, { id: "job-1", force: true }],
+  "job.runNow": [{ id: "job-1" }, {}],
   "session.openLogin": [{}, badEmpty],
-  "session.logout": [{}, badEmpty],
-  "session.status": [{}, badEmpty],
-  "plan.refresh": [{}, badEmpty],
-  "plan.get": [{}, badEmpty],
-  "job.create": [draft, { ...draft, groups: ["9001", "9001"] }],
-  "job.update": [job, { ...job, opensAt: Infinity }],
-  "job.delete": [job, draft],
-  "job.list": [{}, badEmpty],
-  "job.arm": [{ id: "job-1" }, { id: "../job-1" }],
-  "job.disarm": [{ id: "job-1" }, { id: 1 }],
-  "job.runNow": [{ id: "job-1" }, { id: "" }],
-  "run.check": [{ ids: ["job-1"] }, { ids: [] }],
-  "run.dry": [{ ids: ["job-1", "job-2"] }, { ids: ["job-1", "job-1"] }],
-  "clock.measure": [{}, badEmpty],
-  "settings.get": [{}, badEmpty],
-  "settings.update": [
-    { theme: "dark", notifications: { sound: false }, overrides: { keepaliveEvery: 120 } },
-    { overrides: { keepaliveEvery: 119 } },
-  ],
-  "notify.test": [{}, badEmpty],
-  "diagnostics.export": [{ includeHtml: false }, { includeHtml: "false" }],
-  "data.deleteAll": [{}, badEmpty],
-} satisfies Cases<IpcCommand>;
-
-const group = { lv: "9001", free: null, button: null };
-const plan = {
-  programs: [{ id: "demo", name: "Teststudium" }],
-  planPoints: [{ programId: "demo", sppId: "900001", type: "PI", name: "Test", depth: 0 }],
-  groups: [{ ...group, sppId: "900001", capacity: 25 }],
-  fetchedAt: 1_767_225_600,
+  "plan.load": [{}, badEmpty],
 };
-const eventCases = {
-  "session.changed": [{ state: "LOGGED_IN", since: 20 }, { state: "OK", since: 20 }],
-  "plan.updated": [plan, { ...plan, groups: [{ ...group, sppId: "900001", free: -1 }] }],
-  "job.changed": [
-    { id: "job-1", state: "ARMED", message: "Demo", groups: [group] },
-    { id: "job-1", state: "ARMED", message: "Demo", groups: [{ ...group, button: { action: "wrong" } }] },
-  ],
-  "run.timeline": [
-    { runId: "run-1", event: { kind: "load", at: 20, fields: { trip: 0.05 } } },
-    { runId: "run-1", event: { kind: "load", at: 20, fields: { trip: { invalid: true } } } },
-  ],
-  "run.finished": [
-    { runId: "run-1", results: [{ jobId: "job-1", state: "WAITLISTED", waitlistPosition: 2 }] },
-    { runId: "run-1", results: [{ jobId: "job-1", state: "FIRING" }] },
-  ],
-  "clock.changed": [
-    { offset: -0.02, uncertainty: 0.01, trip: 0.02, source: "ntp", at: 20 },
-    { offset: 0, uncertainty: -0.01, trip: 0.02, source: "web", at: 20 },
-  ],
-  notice: [{ level: "alarm", text: "Demo", action: "session.openLogin" }, { level: "alarm", text: "Demo", action: "https://example.invalid" }],
-  "update.status": [{ available: false, version: null, notes: "" }, { available: "false", version: null, notes: "" }],
-} satisfies Cases<IpcEvent>;
+
+test("Typprüfung: Guards und App-Bridge stimmen in beide Richtungen überein", () => {
+  expect(contractMatches).toBe(true);
+  expect(Object.keys(commandCases).sort()).toEqual([...appCommandTypes].sort());
+});
 
 test.each(Object.entries(commandCases))("%s akzeptiert den gültigen Befehl und verwirft ungültige Daten", (type, [valid, invalid]) => {
   const message = { type, payload: valid };
@@ -71,18 +36,29 @@ test.each(Object.entries(commandCases))("%s akzeptiert den gültigen Befehl und 
   expect(validateCommand({ type, payload: invalid })).toEqual({ ok: false, error: "invalid-payload" });
 });
 
-test.each(Object.entries(eventCases))("%s akzeptiert das gültige Event und verwirft ungültige Daten", (type, [valid, invalid]) => {
-  const message = { type, payload: valid };
-  expect(validateEvent(message)).toEqual({ ok: true, value: message });
-  expect(validateEvent({ type, payload: invalid })).toEqual({ ok: false, error: "invalid-payload" });
+test("Entwurf: zusätzliche Felder, falsche Wartelistenregel, leere oder doppelte Gruppen, Session-Pfad als ID → abgelehnt", () => {
+  for (const bad of [
+    { ...draft, baseUrl: "https://lpis.example/kdcs/1/2/" },
+    { ...draft, waitlist: "inOrder" },
+    { ...draft, groups: [] },
+    { ...draft, groups: ["12345"] },
+    { ...draft, sppId: "/kdcs/1/2" },
+    { ...draft, opensAt: -1 },
+  ]) {
+    expect(validateCommand({ type: "job.create", payload: { draft: bad } })).toEqual({ ok: false, error: "invalid-payload" });
+  }
 });
 
-test("weist unbekannte Typen, falsche Richtung und unvollständige Hüllen ab", () => {
+test("weist unbekannte Typen, alte Befehle, falsche Richtung und unvollständige Hüllen ab", () => {
   expect(validateCommand({ type: "__proto__", payload: {} })).toEqual({ ok: false, error: "unknown-type" });
-  expect(validateCommand({ type: "notice", payload: {} })).toEqual({ ok: false, error: "unknown-type" });
-  expect(validateEvent({ type: "plan.get", payload: {} })).toEqual({ ok: false, error: "unknown-type" });
-  expect(validateCommand({ type: "plan.get" })).toEqual({ ok: false, error: "invalid-envelope" });
-  expect(validateCommand({ type: "plan.get", payload: {}, extra: true })).toEqual({ ok: false, error: "invalid-envelope" });
+  expect(validateCommand({ type: "data.deleteAll", payload: {} })).toEqual({ ok: false, error: "unknown-type" });
+  expect(validateCommand({ type: "notify", payload: {} })).toEqual({ ok: false, error: "unknown-type" });
+  expect(validateEvent({ type: "job.arm", id: "job-1" })).toEqual({ ok: false, error: "unknown-type" });
+  expect(validateCommand({ type: "plan.load" })).toEqual({ ok: false, error: "invalid-envelope" });
+  expect(validateCommand({ type: "plan.load", payload: {}, extra: true })).toEqual({ ok: false, error: "invalid-envelope" });
+  expect(validateCommand(Object.assign(Object.create({ polluted: true }), { type: "plan.load", payload: {} }))).toEqual({
+    ok: false, error: "invalid-envelope",
+  });
 });
 
 test("führt Getter in Hülle, Objekten und Listen nicht aus", () => {
@@ -90,9 +66,71 @@ test("führt Getter in Hülle, Objekten und Listen nicht aus", () => {
   expect(validateCommand(Object.defineProperty({ payload: {} }, "type", { get: getter }))).toEqual({
     ok: false, error: "invalid-envelope",
   });
-  const payload = Object.defineProperty({}, "includeHtml", { get: getter });
-  expect(validateCommand({ type: "diagnostics.export", payload })).toEqual({ ok: false, error: "invalid-payload" });
-  const ids = Object.defineProperty(["job-1"], 0, { get: getter });
-  expect(validateCommand({ type: "run.dry", payload: { ids } })).toEqual({ ok: false, error: "invalid-payload" });
+  expect(validateCommand({ type: "job.arm", payload: Object.defineProperty({}, "id", { get: getter, enumerable: true }) })).toEqual({
+    ok: false, error: "invalid-payload",
+  });
+  const groups = Object.defineProperty(["9001"], 0, { get: getter });
+  expect(validateCommand({ type: "job.create", payload: { draft: { ...draft, groups } } })).toEqual({ ok: false, error: "invalid-payload" });
   expect(getter).not.toHaveBeenCalled();
+});
+
+test("alle Demo-Zustände (Snapshot, Karten, Ereignisse) erfüllen den Vertrag", async () => {
+  const bridge = createDemoBridge();
+  const events: AppEvent[] = [];
+  bridge.subscribe((event) => events.push(event));
+  const reply = await bridge.invoke("app.snapshot", {});
+  if (!reply.ok) throw new Error(reply.error.code);
+  expect(validateReply("app.snapshot", reply.value)).toBe(true);
+  expect(reply.value.jobs.length).toBeGreaterThan(5);
+  for (const job of reply.value.jobs) {
+    expect(validateEvent({ type: "job.changed", job })).toEqual({ ok: true, value: { type: "job.changed", job } });
+  }
+  // Ein Planpunkt aus dem Demo-Plan, der noch keinen Auftrag hat.
+  const plan = await bridge.invoke("plan.load", {});
+  if (!plan.ok) throw new Error(plan.error.code);
+  expect(validateReply("plan.load", plan.value)).toBe(true);
+  const free = plan.value.planPoints.find((point) => !reply.value.jobs.some((job) => job.sppId === point.sppId));
+  if (!free) throw new Error("kein freier Demo-Planpunkt");
+  const created = await bridge.invoke("job.create", {
+    draft: { sppId: free.sppId, groups: [free.groups[0]?.lv ?? "9901"], waitlist: "firstChoice", opensAt: free.opensAt ?? 1_900_000_000 },
+  });
+  if (!created.ok) throw new Error(created.error.code);
+  expect(validateReply("job.create", created.value)).toBe(true);
+  for (const event of events) {
+    expect(validateEvent(event).ok).toBe(true);
+  }
+});
+
+test("Ereignisse: jedes Ereignis ist bekannt, zusätzliche Felder und ein Session-Pfad im Ergebnis werden abgelehnt", () => {
+  expect(appEventTypes.length).toBe(8);
+  const finished = {
+    type: "job.finished", result: { jobId: "job-1", outcome: "WAITLISTED", lv: "9001", alert: "Demo", position: { position: 3, total: 14 }, clockWarnings: [] },
+  };
+  expect(validateEvent(finished).ok).toBe(true);
+  expect(validateEvent({ ...finished, result: { ...finished.result, outcome: "WATCHING" } })).toEqual({ ok: false, error: "invalid-payload" });
+  expect(validateEvent({ ...finished, result: { ...finished.result, baseUrl: "https://lpis.example/kdcs/1/2/" } })).toEqual({
+    ok: false, error: "invalid-payload",
+  });
+  expect(validateEvent({ type: "session.changed", session: { phase: "LOGGED_IN", since: 1, baseUrl: "x" } })).toEqual({
+    ok: false, error: "invalid-payload",
+  });
+  expect(validateEvent({ type: "notify", notice: { source: "job", jobId: "job-1", level: "alarm", code: "job.missed" } }).ok).toBe(true);
+  expect(validateEvent({ type: "notify", notice: { source: "job", jobId: "job-1", level: "alarm", code: "Freitext mit Leerzeichen" } })).toEqual({
+    ok: false, error: "invalid-payload",
+  });
+  expect(validateEvent({ type: "job.removed", id: "job-1", [Symbol("x")]: 1 })).toEqual({ ok: false, error: "invalid-payload" });
+});
+
+test("PR-31 M1: attention.details ist ein geschlossener Kurzwert (id), kein freier Text", async () => {
+  const bridge = createDemoBridge();
+  const reply = await bridge.invoke("app.snapshot", {});
+  if (!reply.ok) throw new Error(reply.error.code);
+  const base = reply.value.jobs[0];
+  if (!base) throw new Error("kein Demo-Auftrag");
+  const withDetails = (details: string | null) => ({ type: "job.changed", job: { ...base, phase: "NEEDS_ATTENTION", attention: { reason: "layout", details } } });
+  expect(validateEvent(withDetails("NO_TABLE")).ok).toBe(true);
+  expect(validateEvent(withDetails(null)).ok).toBe(true);
+  for (const bad of ["page.goto: net::ERR_ABORTED at https://lpis.example/kdcs/bach-s12/A1B2C3/", "zwei Wörter", ""]) {
+    expect(validateEvent(withDetails(bad))).toEqual({ ok: false, error: "invalid-payload" });
+  }
 });

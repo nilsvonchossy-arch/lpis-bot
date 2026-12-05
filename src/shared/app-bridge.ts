@@ -1,0 +1,248 @@
+/**
+ * App-Bridge (UI-0): Vertrag zwischen Engine-Host (Main-Prozess, UI-3) und Oberfläche (Renderer, UI-1/UI-4).
+ * Nur Typen, Konstanten und eine reine Abbildung der Engine-Ereignisse; Doku: docs/architektur/ipc-vertrag.md.
+ *
+ * - Der Renderer spricht nur über `window.platzhirsch` (Preload, OR-SHELL §5) bzw. im Browser über `demo-bridge`.
+ *   Der Hauptprozess prüft jede Nutzlast zur Laufzeit gegen diese Typen (`ipc-contract.ts`, D-179).
+ * - Texte stehen nie im Vertrag: Meldungen tragen nur einen Schlüssel aus `src/renderer/texte.ts` (P-004, AC-22).
+ *   Einzige Ausnahme ist `alert`, der LPIS-Originaltext (AC-09), der unverändert angezeigt wird.
+ * - Zeitpunkte sind Unix-Sekunden. Öffnungen und Ergebnisse in LPIS-Serverzeit; angezeigt wird in Europe/Vienna (P-009).
+ * - Die Ereignistypen spiegeln `EngineNotice` aus `src/core/ports.ts` lesend (`toAppEvent`). Ändert sich dort etwas,
+ *   bricht die Typprüfung hier, nicht erst im Renderer.
+ */
+import type { ClockWarning } from "../core/clock/clock-math.js";
+import type { AttentionReason, JobOutcome, JobPhase, ValidationProblem } from "../core/engine/job-machine.js";
+import type { SessionPhase } from "../core/engine/session-machine.js";
+import { engineConfig } from "../core/config.js";
+import type { EngineNotice, Result } from "../core/ports.js";
+
+/** Höchstzahl der Aufträge je Öffnung (E-031, D-172); eine Stelle: `engineConfig.maxJobsPerOpening` (P-004). */
+export const maxJobsPerOpeningDefault = engineConfig.maxJobsPerOpening;
+
+/** Unter dieser Restzeit bis zur Öffnung warnt die Oberfläche beim Scharfschalten (OR-40c §3 H6). */
+export const tooCloseSeconds = 60;
+
+export type NoticeLevel = "info" | "result" | "alarm";
+export type WaitlistRule = "firstChoice" | "none";
+export type WaitlistPosition = { readonly position: number; readonly total: number };
+
+// ---------------------------------------------------------------------------------------------------------------
+// Daten, die der Renderer anzeigt
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Eingabe beim Anlegen oder Ändern (04 §1, `JobSpec` ohne `id`). LV-Nummern in Wunschreihenfolge. */
+export interface JobDraft {
+  readonly sppId: string;
+  readonly groups: readonly string[];
+  readonly waitlist: WaitlistRule;
+  /** Manuell gesetzte exakte Öffnung (D-047); `null`: der minutengenaue Wert der Kursseite gilt. */
+  readonly opensAt: number | null;
+}
+
+/** Gründe für NEEDS_ATTENTION, deckungsgleich mit der Engine (seit LB-40c-A, fa657cc). */
+export type AppAttentionReason = AttentionReason;
+
+/** Hinweise ohne Zustandswechsel, die die Karte zusätzlich zeigt. */
+export type JobHint =
+  /** Öffnung weniger als `tooCloseSeconds` entfernt (H6). */
+  | "too-close"
+  /** Für die Öffnung sind schon `maxJobsPerOpening` Aufträge scharf (D-172); dieser kann nicht scharf werden. */
+  | "opening-full";
+
+export interface JobView {
+  readonly id: string;
+  readonly sppId: string;
+  /** Planpunkt-Name aus dem eigenen Studienplan (Anzeige); keine Daten anderer Personen. */
+  readonly title: string;
+  readonly groups: readonly string[];
+  readonly waitlist: WaitlistRule;
+  readonly opensAt: number | null;
+  readonly opensAtSource: "page" | "manual" | null;
+  readonly phase: JobPhase;
+  /** „Jetzt anmelden“ (AC-26) läuft oder lief. */
+  readonly immediate: boolean;
+  readonly attention: { readonly reason: AppAttentionReason; readonly details: string | null } | null;
+  readonly outcome: {
+    readonly outcome: JobOutcome;
+    readonly lv: string | null;
+    /** Wartelistenposition (AC-07, LB-41); `null`, wenn LPIS keine zeigt. */
+    readonly position: WaitlistPosition | null;
+    /** LPIS-Originaltext (AC-09). */
+    readonly alert: string | null;
+  } | null;
+  /** Letzte Meldung zu diesem Auftrag (Text-Schlüssel). */
+  readonly lastNotice: { readonly level: NoticeLevel; readonly code: string } | null;
+  readonly hints: readonly JobHint[];
+}
+
+export interface SessionView {
+  readonly phase: SessionPhase;
+  /** Seit wann der Zustand gilt (Unix-Sekunden); `null`, wenn unbekannt. */
+  readonly since: number | null;
+}
+
+/** Uhrstatus aus der letzten Messung (`EngineNotice` `clock-warnings`) plus Offset für den Countdown. */
+export interface ClockView {
+  readonly measuredAt: number | null;
+  readonly warnings: readonly ClockWarning[];
+  readonly visible: readonly ClockWarning[];
+  readonly alarm: boolean;
+  /** LPIS-Serverzeit minus PC-Zeit in Sekunden; `null` vor der ersten Messung. Liefert der Host, nicht die Engine. */
+  readonly serverOffset: number | null;
+}
+
+export interface LimitsView {
+  readonly maxJobsPerOpening: number;
+  /** Scharfe bzw. laufende Aufträge je Öffnung, nach `opensAt` sortiert. */
+  readonly openings: readonly { readonly opensAt: number; readonly jobs: number }[];
+}
+
+export interface PlanGroup {
+  readonly lv: string;
+  readonly free: number | null;
+  readonly capacity: number | null;
+  readonly waitlist: number | null;
+}
+
+export interface PlanPoint {
+  readonly sppId: string;
+  readonly title: string;
+  readonly opensAt: number | null;
+  readonly groups: readonly PlanGroup[];
+}
+
+export interface PlanView {
+  readonly fetchedAt: number;
+  readonly planPoints: readonly PlanPoint[];
+}
+
+/** Gesamtzustand beim Start der Oberfläche; danach kommen nur Ereignisse. */
+export interface AppSnapshot {
+  readonly jobs: readonly JobView[];
+  readonly session: SessionView;
+  readonly clock: ClockView;
+  readonly limits: LimitsView;
+  readonly plan: PlanView | null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Befehle (Renderer → Main)
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface AppCommands {
+  "app.snapshot": { readonly payload: Record<never, never>; readonly reply: AppSnapshot };
+  "job.create": { readonly payload: { readonly draft: JobDraft }; readonly reply: JobView };
+  "job.update": { readonly payload: { readonly id: string; readonly draft: JobDraft }; readonly reply: JobView };
+  "job.delete": { readonly payload: { readonly id: string }; readonly reply: { readonly id: string } };
+  "job.arm": { readonly payload: { readonly id: string }; readonly reply: JobView };
+  "job.disarm": { readonly payload: { readonly id: string }; readonly reply: JobView };
+  /** Stoppt einen laufenden Auftrag (auch während FIRING); Folgezustand bestimmt die Engine. */
+  "job.stop": { readonly payload: { readonly id: string }; readonly reply: JobView };
+  /** „Jetzt anmelden“ (AC-26): nur auf ausdrücklichen Nutzerwunsch, z. B. nach MISSED oder bei offener Anmeldung. */
+  "job.runNow": { readonly payload: { readonly id: string }; readonly reply: JobView };
+  "session.openLogin": { readonly payload: Record<never, never>; readonly reply: SessionView };
+  "plan.load": { readonly payload: Record<never, never>; readonly reply: PlanView };
+}
+
+export type AppCommandType = keyof AppCommands;
+
+export const appCommandTypes = [
+  "app.snapshot", "job.create", "job.update", "job.delete", "job.arm", "job.disarm", "job.stop", "job.runNow",
+  "session.openLogin", "plan.load",
+] as const satisfies readonly AppCommandType[];
+
+/** Fehler eines Befehls; die Oberfläche zeigt dazu den Text `texts.notify[...]` bzw. eine Feldmeldung. */
+export type AppCommandError =
+  | { readonly code: "invalid-payload" }
+  | { readonly code: "unknown-job"; readonly id: string }
+  /** Der Zustandsautomat lehnt den Übergang ab (`JobRejection` `invalid-transition`). */
+  | { readonly code: "invalid-transition"; readonly phase: JobPhase }
+  /** Validierung fehlgeschlagen (`JobRejection` `guard-failed`), Probleme je Feld. */
+  | { readonly code: "guard-failed"; readonly problems: readonly ValidationProblem[] }
+  /** Fünfergrenze der Öffnung erreicht (D-172). */
+  | { readonly code: "opening-full"; readonly opensAt: number; readonly limit: number }
+  /**
+   * Die Aufträge dieser Öffnung laufen schon (Engine-Lauf gestartet, UI-3-H4). Ein weiterer Auftrag kann nicht mehr
+   * beitreten, weil Wartepunkt, Zählfenster und Bremse einer Öffnung gemeinsam sind (D-109, D-128, D-049 a).
+   */
+  | { readonly code: "opening-running"; readonly opensAt: number }
+  /** Die Öffnung ist schon verstrichen (ab Beginn des Zählfensters); möglich ist nur „Jetzt anmelden“ (AC-26). */
+  | { readonly code: "opening-passed"; readonly opensAt: number }
+  /** Höchstzahl gleichzeitiger Aufträge (`engineConfig.maxParallelJobs`, AC-10) erreicht. */
+  | { readonly code: "too-many-jobs"; readonly limit: number }
+  /** Host oder LPIS nicht erreichbar (z. B. Studienplan ohne Session). */
+  | { readonly code: "unavailable" };
+
+export type AppReply<C extends AppCommandType> = Result<AppCommands[C]["reply"], AppCommandError>;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Ereignisse (Main → Renderer)
+// ---------------------------------------------------------------------------------------------------------------
+
+type EngineNotify = Extract<EngineNotice, { kind: "notify" }>;
+type EngineFinished = Extract<EngineNotice, { kind: "job-finished" }>;
+type EngineClock = Extract<EngineNotice, { kind: "clock-warnings" }>;
+
+/** Meldung mit Text-Schlüssel, deckungsgleich mit `EngineNotice` `notify` (seit LB-40c-A). */
+export type NotifyPayload = Omit<EngineNotify, "kind">;
+export type FinishedPayload = Omit<EngineFinished, "kind" | "outcome"> & { readonly outcome: JobOutcome };
+export type ClockPayload = Omit<EngineClock, "kind">;
+
+export type AppEvent =
+  | { readonly type: "job.changed"; readonly job: JobView }
+  | { readonly type: "job.removed"; readonly id: string }
+  | { readonly type: "notify"; readonly notice: NotifyPayload }
+  | { readonly type: "job.finished"; readonly result: FinishedPayload }
+  | { readonly type: "clock.changed"; readonly clock: ClockPayload; readonly serverOffset: number | null }
+  | { readonly type: "session.changed"; readonly session: SessionView }
+  | { readonly type: "limits.changed"; readonly limits: LimitsView }
+  | { readonly type: "plan.updated"; readonly plan: PlanView };
+
+export type AppEventType = AppEvent["type"];
+
+export const appEventTypes = [
+  "job.changed", "job.removed", "notify", "job.finished", "clock.changed", "session.changed", "limits.changed",
+  "plan.updated",
+] as const satisfies readonly AppEventType[];
+
+/** Die API, die der Preload als `window.platzhirsch` bereitstellt (UI-3-H4) und `demo-bridge` nachbildet. */
+export interface AppBridge {
+  invoke<C extends AppCommandType>(type: C, payload: AppCommands[C]["payload"]): Promise<AppReply<C>>;
+  /** Liefert ab sofort alle Ereignisse; die Rückgabe meldet ab. */
+  subscribe(listener: (event: AppEvent) => void): () => void;
+}
+
+const knownOutcomes: Readonly<Record<JobOutcome, true>> = {
+  REGISTERED: true, WAITLISTED: true, ALREADY_REGISTERED: true, NEVER_OPENED: true, GAVE_UP: true, UNCLEAR: true,
+};
+
+function isOutcome(value: string): value is JobOutcome {
+  return Object.hasOwn(knownOutcomes, value);
+}
+
+/**
+ * Bildet ein Engine-Ereignis auf das App-Ereignis ab (für den Host, UI-3). Ein unbekanntes `outcome` wird nicht still
+ * angezeigt, sondern als `UNCLEAR` mit Alarm gemeldet (L5, AC-09: „unklar“ immer mit Alarm).
+ */
+export function toAppEvent(notice: EngineNotice, serverOffset: number | null = null): readonly AppEvent[] {
+  switch (notice.kind) {
+    case "notify": {
+      const { kind: _kind, ...rest } = notice;
+      return [{ type: "notify", notice: rest }];
+    }
+    case "clock-warnings": {
+      const { kind: _kind, ...rest } = notice;
+      return [{ type: "clock.changed", clock: rest, serverOffset }];
+    }
+    case "job-finished": {
+      const { kind: _kind, outcome, ...rest } = notice;
+      if (isOutcome(outcome)) {
+        return [{ type: "job.finished", result: { ...rest, outcome } }];
+      }
+      return [
+        { type: "job.finished", result: { ...rest, outcome: "UNCLEAR" } },
+        { type: "notify", notice: { source: "job", jobId: notice.jobId, level: "alarm", code: "job.outcome.UNCLEAR" } },
+      ];
+    }
+  }
+}
