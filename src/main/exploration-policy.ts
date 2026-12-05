@@ -212,6 +212,9 @@ export function canLoadLoginChain(value: string, method: string, resourceType: s
  * `/kdcs/<node>/2346` ist der feste Rückleitungsendpunkt. Den frischen Load der gebildeten Wurzel prüft der
  * Rundgang streng (`getSessionRoot`); scheitert er, endet er laut (`session-root-failed`).
  */
+/** Reserviertes zweites Segment unter `/kdcs/<node>/`: fester Rückleitungsendpunkt der OIDC-Rückleitung, nie eine Session. */
+const loginReturnEndpoint = "2346";
+
 export function loginChainRoot(value: string): string | undefined {
   if (!isLpisLoginChain(value)) return undefined;
   const url = new URL(value);
@@ -220,8 +223,10 @@ export function loginChainRoot(value: string): string | undefined {
   const tail = url.pathname.slice("/kdcs/".length);
   const [node, session, page] = (tail.endsWith("/") ? tail.slice(0, -1) : tail).split("/");
   if (!node || !session) return undefined;
-  // Die exakte bisherige Session-Wurzel bleibt gültig. Der feste Rückleitungsendpunkt ist keine Session.
-  if (!page && (session === "2346" || !sessionPath.test(url.pathname) ||
+  // GP26 F3-Rest: Der feste Rückleitungsendpunkt ist in keiner Tiefe eine Session (`/kdcs/<node>/2346/<x>` bildet keine Wurzel).
+  if (session === loginReturnEndpoint) return undefined;
+  // Die exakte bisherige Session-Wurzel bleibt gültig.
+  if (!page && (!sessionPath.test(url.pathname) ||
     (url.search !== "" && loginReturnQuery(url.search) !== "oidc-only"))) return undefined;
   return `${url.origin}${url.pathname.slice(0, "/kdcs/".length)}${node}/${session}/`;
 }

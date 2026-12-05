@@ -530,6 +530,21 @@ describe("LB-46-N3 (GP7): Probe nach dem OIDC-Sprung, Budget, Fragmenttrenner, L
     expect(requests).toHaveLength(3);
   });
 
+  test("LB-ERK5-N2 (GP26 F3-Rest): 200 tiefer unter dem festen Endpunkt liefert keine Wurzel, kein GET auf /2346/", async () => {
+    const endpoint = new URL("../2346", root).href;
+    const first = `${endpoint}?${oidc}`;
+    const deeper = `${endpoint}/DSP`;
+    const { transport, requests } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: first },
+      [first]: { status: 302, location: deeper },
+      [deeper]: { status: 200 },
+      [`${endpoint}/`]: { status: 200, html: fixture },
+    });
+    expect((await probeSession(transport)).result).toBe("unavailable");
+    expect(requests).not.toContain(`${endpoint}/`);
+  });
+
   test("F5: ungültige Location → unavailable ohne Ausnahme, kein Rohwert", async () => {
     const { transport } = fake({ [lpisEntry]: { status: 302, location: "https://[MARKER-CODE" } });
     await expect(probeSession(transport)).resolves.toEqual({ result: "unavailable" });

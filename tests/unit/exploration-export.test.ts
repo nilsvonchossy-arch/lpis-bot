@@ -1627,6 +1627,32 @@ describe("LB-ERK5-N1: K3/K5/K6 am kombinierten Guard und Netzfilter", () => {
     expect(allowed).toEqual([false, false]);
   });
 
+  test("LB-ERK5-N2 (GP26 F3-Rest): 200 tiefer unter dem festen Endpunkt (/<node>/2346/<x>) bildet keine Wurzel, Fenster bleibt offen", async () => {
+    const first = target(`${node}/2346?code=MARKER`);
+    const deeper = target(`${node}/2346/DSP`);
+    let remainedOpen = false;
+    const { read, exported } = await loginChain((control) => {
+      expect(control.navigate(first)).toBe(true);
+      expect(control.send(first, "GET", "mainFrame")).toBe(true);
+      control.contents.emit("did-navigate", {}, first, 302);
+      const deeperAllowed = control.navigate(deeper) && control.send(deeper, "GET", "mainFrame");
+      let closed = false;
+      LoginWindow.last?.once("closed", () => { closed = true; });
+      if (deeperAllowed) control.contents.emit("did-navigate", {}, deeper, 200);
+      remainedOpen = !closed;
+      if (remainedOpen) {
+        const last = target(`${node}/${session}/DSP`);
+        expect(control.navigate(last)).toBe(true);
+        expect(control.send(last, "GET", "mainFrame")).toBe(true);
+        control.contents.emit("did-navigate", {}, last, 200);
+      }
+    });
+    expect(remainedOpen).toBe(true);
+    expect(read[0]).toBe(root);
+    expect(read.every((url) => !url.includes("2346"))).toBe(true);
+    expect(exported.login.landing).toBe("post-return");
+  });
+
   test("LB-ERK5-N1 F3: 200 am festen Rückleitungsendpunkt lässt das Login-Fenster offen", async () => {
     const first = target(`${node}/2346?code=MARKER`);
     let remainedOpen = false;
