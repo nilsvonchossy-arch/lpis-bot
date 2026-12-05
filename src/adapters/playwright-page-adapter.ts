@@ -7,6 +7,7 @@ import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcom
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
 import { unclearStart } from "../core/engine/request-gate.js";
+import { safeLogger } from "../core/engine/safe-logger.js";
 import type { Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
 
 /** Antwort von `Page.navigate` (Chrome DevTools Protocol): Fehler stehen in `errorText`, nicht in einer Ausnahme. */
@@ -61,9 +62,15 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private cdpClosed = false;
   /** GP13 F2: `DOMContentLoaded` je Dokument (`frameId/loaderId`) aus `Page.lifecycleEvent` der eigenen Session. */
   private readonly loadedDocuments = new Set<string>();
-  private readonly documentWaiters = new Map<string, () => void>();
+  /** Offene Warter je Dokument; jeder endet: geladen, mit Fehler bei Zeitablauf oder beim Verwerfen der Session (GP14 R1). */
+  private readonly documentWaiters = new Map<string, { readonly resolve: () => void; readonly reject: (error: Error) => void }>();
+  /** GP14 R3: zuletzt übernommenes Dokument (Loader) je Frame aus der eigenen Session (`frameNavigated`, Lebenszyklus `init`). */
+  private readonly activeLoaders = new Map<string, string>();
+  /** GP14 R2: Diagnose wirft nie in den Halt- oder Fehlerpfad. */
+  private readonly logger: Logger | undefined;
 
-  constructor(private readonly page: Page, private readonly logger?: Logger, private readonly mode: ClickMode = "live") {
+  constructor(private readonly page: Page, logger?: Logger, private readonly mode: ClickMode = "live") {
+    this.logger = safeLogger(logger);
     page.on("crash", () => { this.didCrash = true; });
     page.on("framenavigated", (frame) => {
       if (frame === page.mainFrame()) {
@@ -140,9 +147,11 @@ export class PlaywrightPageAdapter implements PageAdapter {
         const ready = await limit.within(Promise.all([this.documentLoaded(response.frameId, response.loaderId), loaded]));
         if (ready === TIMED_OUT) {
           // Navigation bestätigt, Dokument nicht rechtzeitig geladen: Zeitüberschreitung wie bei goto (gebucht).
+          // GP14 R1: offenen Warter beenden und die Session verwerfen (vor der nächsten Zulassung neu angelegt).
+          this.dropSession();
           return { ok: false, error: { code: "timeout", details: "Page.navigate: domcontentloaded" } };
         }
-        return this.read();
+        return this.read({ frameId: response.frameId, loaderId: response.loaderId });
       } finally {
         limit.clear();
       }
@@ -153,10 +162,12 @@ export class PlaywrightPageAdapter implements PageAdapter {
    * GP13 F1/F3: Nach dem Absenden ist offen, ob der Browser navigiert. Der Start bleibt gebucht, das Gate erhält den
    * eigenen Fehler `unclear-start` (der Runner hält laut an), die Session wird verworfen.
    */
-  private unclear(reason: "send-rejected" | "no-response", error: unknown): Result<PageSnapshot> {
-    this.logger?.log("adapter.navigate-unclear", { reason, error: error instanceof Error ? error.message : error === null ? "" : String(error) });
+  private unclear(reason: "send-rejected" | "no-response" | "loader-replaced", error: unknown): Result<PageSnapshot> {
+    // GP14 R2: erst Halt festlegen (Session verwerfen, Ergebnis), dann Diagnose; ein Logger kann daran nichts ändern.
     this.dropSession();
-    return { ok: false, error: unclearStart };
+    const result: Result<PageSnapshot> = { ok: false, error: unclearStart };
+    this.logger?.log("adapter.navigate-unclear", { reason, error: error instanceof Error ? error.message : error === null ? "" : String(error) });
+    return result;
   }
 
   private dropSession(): void {
@@ -164,7 +175,13 @@ export class PlaywrightPageAdapter implements PageAdapter {
     this.cdp = undefined;
     this.cdpClosed = false;
     this.loadedDocuments.clear();
+    this.activeLoaders.clear();
+    // GP14 R1: keine verwaisten Promises; jeder Warter endet mit Fehler.
+    const waiters = [...this.documentWaiters.values()];
     this.documentWaiters.clear();
+    for (const waiter of waiters) {
+      waiter.reject(new Error("CDP-Session verworfen"));
+    }
     if (session) {
       void session.detach().catch(() => undefined);
     }
@@ -176,7 +193,9 @@ export class PlaywrightPageAdapter implements PageAdapter {
     if (this.loadedDocuments.delete(key)) {
       return Promise.resolve();
     }
-    return new Promise((resolve) => this.documentWaiters.set(key, resolve));
+    const loaded = new Promise<void>((resolve, reject) => this.documentWaiters.set(key, { resolve, reject }));
+    void loaded.catch(() => undefined);
+    return loaded;
   }
 
   /**
@@ -185,20 +204,37 @@ export class PlaywrightPageAdapter implements PageAdapter {
    */
   private async prepareNavigation(timeout: number): Promise<void> {
     const limit = budget(timeout);
+    let pending: CDPSession | null = null;
     try {
-      const session = await limit.within(this.page.context().newCDPSession(this.page));
+      const creating = this.page.context().newCDPSession(this.page);
+      const session = await limit.within(creating);
       if (session === TIMED_OUT) {
+        // GP14 R1: eine später doch gelieferte Session sofort wieder abbauen.
+        void creating.then((late) => late.detach(), () => undefined).catch(() => undefined);
         throw new Error("newCDPSession: Zeitgrenze");
       }
+      pending = session;
+      session.on("Page.frameNavigated", (event) => {
+        if (this.cdp === session && event.frame.parentId === undefined && event.frame.loaderId) {
+          this.activeLoaders.set(event.frame.id, event.frame.loaderId);
+        }
+      });
       session.on("Page.lifecycleEvent", (event) => {
-        if (this.cdp !== session || event.name !== "DOMContentLoaded") {
+        if (this.cdp !== session) {
+          return;
+        }
+        if (event.name === "init") {
+          this.activeLoaders.set(event.frameId, event.loaderId);
+          return;
+        }
+        if (event.name !== "DOMContentLoaded") {
           return;
         }
         const key = `${event.frameId}/${event.loaderId}`;
         const waiter = this.documentWaiters.get(key);
         if (waiter) {
           this.documentWaiters.delete(key);
-          waiter();
+          waiter.resolve();
         } else if (this.loadedDocuments.add(key).size > 64) {
           this.loadedDocuments.delete(this.loadedDocuments.values().next().value ?? key);
         }
@@ -215,6 +251,10 @@ export class PlaywrightPageAdapter implements PageAdapter {
       }
     } catch (error) {
       this.cdp = null;
+      // GP14 R1: angelegte, aber nicht aktivierte Session abbauen.
+      if (pending) {
+        void pending.detach().catch(() => undefined);
+      }
       this.logger?.log("adapter.cdp-unavailable", { error: error instanceof Error ? error.message : String(error) });
     } finally {
       limit.clear();
@@ -291,15 +331,24 @@ export class PlaywrightPageAdapter implements PageAdapter {
    * Liest das aktuelle Dokument. Ein Dokument ohne Token ist neu und bekommt eine neue Snapshot-Kennung; trägt es
    * das Token des bisherigen Snapshots, bleibt die Kennung (scan() auf demselben Dokument).
    */
-  private async read(): Promise<Result<PageSnapshot>> {
+  private async read(expected?: { readonly frameId: string; readonly loaderId: string }): Promise<Result<PageSnapshot>> {
     // Ausgeloggt, wenn das Dokument nicht mehr zur erwarteten Session gehört (Login-Kette, neue Session).
     if (leftSession(this.page.url(), this.base)) {
       this.current = { kind: "LOGGED_OUT" };
       this.currentToken = null;
       return { ok: true, value: this.current };
     }
+    // GP14 R3: Nach Page.navigate gehört der Snapshot nur dann zur ausgelösten Navigation, wenn ihr Loader vor und nach
+    // dem Lesen noch das aktive Dokument des Frames ist; sonst nichts verwerten, laut anhalten (gebuchter Start).
+    const replaced = () => expected !== undefined && (this.activeLoaders.get(expected.frameId) ?? expected.loaderId) !== expected.loaderId;
+    if (replaced()) {
+      return this.unclear("loader-replaced", null);
+    }
     const candidate = `pz-${this.nextId}-${randomUUID()}`;
     const { token, scan }: { token: string; scan: CourseScan } = await this.page.evaluate(courseScanScript(candidate));
+    if (replaced()) {
+      return this.unclear("loader-replaced", null);
+    }
     const id = token !== candidate && token === this.currentToken && this.current?.kind === "GROUPS"
       ? this.current.snapshotId
       : this.nextId++;
