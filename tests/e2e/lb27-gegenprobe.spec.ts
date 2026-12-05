@@ -200,11 +200,13 @@ const shiftOpening = (html: string) => html.replace(/ab (\d{2}\.\d{2}\.\d{4}) (\
 const withoutTable = (html: string) => html.replace(/<table class="b3k-data">[\s\S]*?<\/table>/, "");
 
 // Plan 5 · N-2: in HOLDING (Keepalive) und FINAL_SYNC (letzter Reload): Öffnung verschoben, Tabelle weg, Server gestoppt.
+// D-113 (LB-51-N2, GP10 F6): Server gestoppt ist ein reiner Netzfehler – laut (Warnung, ab dem zweiten Alarm), kein Stopp.
 for (const target of ["HOLDING", "FINAL_SYNC"] as const) {
   for (const variant of ["opening-changed", "layout", "network"] as const) {
-    test(`5 N-2 ${target}: ${variant} → NEEDS_ATTENTION ${variant}, danach kein GET`, async () => {
+    const expectation = variant === "network" ? "laut, kein Stopp (D-113)" : `NEEDS_ATTENTION ${variant}, danach kein GET`;
+    test(`5 N-2 ${target}: ${variant} → ${expectation}`, async () => {
       let disturbedAt = -1;
-      const { report, server, browserRequests } = await runCase({
+      const { report, codes, server, browserRequests } = await runCase({
         // FINAL_SYNC misst die Uhr erneut (mehrere Sekunden); mit zu kurzem finalSyncBefore läge der letzte Reload erst
         // nach der Öffnung (Seite ohne „ab …“). Deshalb dort eine längere Zeitachse.
         scenario: { ...loadScenario("S01"), opensInSec: target === "HOLDING" ? 40 : 70 },
@@ -228,6 +230,19 @@ for (const target of ["HOLDING", "FINAL_SYNC"] as const) {
         },
       });
       expect(disturbedAt).toBeGreaterThan(0);
+      expect(posts(server)).toBe(0);
+      if (variant === "network") {
+        // Kein Stopp wegen des Netzfehlers: Warnung, HOLDING weiter im Takt, FINAL_SYNC weiter ins Feuern.
+        expect(codes).toContain("job.attention.network");
+        expect(report.state.attention?.reason).not.toBe("network");
+        const after = browserRequests.filter((entry) => entry.phase === target && entry.method === "GET");
+        if (target === "HOLDING") {
+          expect(after.length).toBeGreaterThan(1);
+        } else {
+          expect(report.phases).toContain("FIRING");
+        }
+        return;
+      }
       expect(report.state.phase).toBe("NEEDS_ATTENTION");
       expect(report.state.attention).toMatchObject({ reason: variant, from: target });
       const disturbed = browserRequests.findIndex((entry) => entry.phase === target && entry.method === "GET");
