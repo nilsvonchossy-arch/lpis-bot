@@ -14,7 +14,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
  * 1. Quelle prüfen, bevor irgendetwas geschrieben wird: `dist` muss ein echter Ordner sein (lstat, kein Link). Jeder
  *    Eintrag darunter muss eine reguläre Datei oder ein echter Ordner sein; Links und Sondertypen brechen ab. Verboten
  *    sind auf jedem Pfadteil, ohne Rücksicht auf Groß- und Kleinschreibung: `node_modules`, Namen auf `.node`, Namen mit
- *    führendem Punkt (Dot-Dateien und -Ordner, F3) und Steuerzeichen oder `\` (sonst bräche das Format der Summenliste).
+ *    führendem Punkt (Dot-Dateien und -Ordner, F3) und Steuerzeichen oder `\` (sonst bräche das Format der Summenliste),
+ *    außerdem Testhaken (`test-hooks*`, `testhaken`, `dist-test`, GP33 F1: auch Altdateien eines inkrementellen Builds).
  *    Das gilt auch für leere Ordner.
  * 2. Ziel prüfen (F2): Es darf noch nicht existieren (auch kein leerer Ordner, keine Datei, kein Link) und darf weder
  *    gleich dem Repo noch ein Vorfahre davon sein, noch in `dist` liegen. Das Skript legt es neu an und löscht nie etwas.
@@ -47,6 +48,9 @@ function forbiddenName(name) {
   if (lower.endsWith(".node")) return "natives Modul (.node)";
   if (name.startsWith(".")) return "Dot-Datei oder -Ordner";
   if (/[\u0000-\u001f\u007f\\]/u.test(name)) return "Steuerzeichen oder Backslash im Namen";
+  // GP33 F1: Testhaken gehören nie ins Produkt, auch nicht als Altdateien eines inkrementellen Builds (früher
+  // dist/host/test-hooks*.js samt Maps) oder als hineinkopierter Test-Build.
+  if (/^test-?hooks/u.test(lower) || lower === "testhaken" || lower === "dist-test") return "Testhaken (nur im Test-Build dist-test)";
   return null;
 }
 

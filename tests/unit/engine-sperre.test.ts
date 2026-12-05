@@ -141,6 +141,17 @@ describe("Riegel D-191 (Nachfolger D-069): Engine nur über main.cts → src/hos
     ]);
   });
 
+  test.each([
+    ["r5-createrequire", ["indirekter Ladeweg createRequire", "indirekter Ladeweg createRequire"]],
+    ["r5-requirealias", ["indirekter Ladeweg require"]],
+    ["r5-modulerequire", ["indirekter Ladeweg .require("]],
+    ["r5-mainmodule", ["indirekter Ladeweg process.mainModule"]],
+  ] as const)("Gegenprobe R5 (GP33 F2): indirekter Loader %s → gefunden", (fixture, reasons) => {
+    expect(riegelProblems(riegel(fixture)).violations.map(({ rule, module, reason }) => ({ rule, module, reason }))).toEqual(
+      reasons.map((reason) => ({ rule: "R5", module: "src/main/exploration-electron.cts", reason })),
+    );
+  });
+
   test("Gegenprobe R5 (GP32 F1): die erlaubte Testhaken-Ladestelle gilt genau einmal; die zweite Kopie → gefunden", () => {
     expect(riegelProblems(riegel("r5-zweimal")).violations.map(({ rule, module, reason }) => ({ rule, module, reason }))).toEqual([
       { rule: "R5", module: "src/main/main.cts", reason: "berechneter Ladeweg import(pathToFileURL(join(__dirname, ...testHooksEntry)).href)" },
@@ -168,7 +179,13 @@ describe("Riegel D-191 (Nachfolger D-069): Engine nur über main.cts → src/hos
     expect(hostImport).toBeLessThan(hooksBranch);
     expect(main.indexOf("import(pathToFileURL(join(__dirname, ...testHooksEntry)).href)")).toBeGreaterThan(hooksBranch);
     // Die Moduswahl steht vor dem ersten Laden und entscheidet „--erkundung“ zuerst (start-modus.ts).
-    expect(main.indexOf("const mode = startMode(process.argv, underTest);")).toBeLessThan(hostBranch);
+    expect(main.indexOf("const mode = startMode(process.argv, underTest, ")).toBeGreaterThan(0);
+    expect(main.indexOf("const mode = startMode(process.argv, underTest, ")).toBeLessThan(hostBranch);
+    // GP33 N1: die Oberfläche lädt nur über loadRenderer, und der Start läuft über bootSequence (Fenster → wire → laden).
+    expect(main.match(/\.loadFile\(/g)).toHaveLength(1);
+    expect(main).toMatch(/function loadRenderer\(window: BrowserWindow\): Promise<void> \{\s*return window\.loadFile\(/);
+    expect(main).toMatch(/bootSequence\(mode, \{ openWindow, wire, load: loadRenderer \}\)/);
+    expect(main).not.toMatch(/\bwire\(\)\.catch/);
   });
 
   test("GP32 F1: Produkt-Build (tsconfig.electron.json: src/main, src/preload) erreicht keine Testhaken; der Test-Build ist getrennt", () => {
@@ -183,7 +200,13 @@ describe("Riegel D-191 (Nachfolger D-069): Engine nur über main.cts → src/hos
     expect(testConfig.include).toEqual(["src/testhaken"]);
     expect(testConfig.compilerOptions.outDir).toBe("dist-test");
     // Das Produktartefakt packt nur dist (Installer und Weg-B-Bündel).
-    expect(readFileSync(join(repo, "build/electron-builder.yml"), "utf8")).toMatch(/\nfiles:\n {2}- dist\/\*\*\/\*\n(?! {2}-)/);
+    // GP33 F1: Installer-Inventar = dist ohne Testhaken (auch keine Altdateien), nichts sonst.
+    const builder = readFileSync(join(repo, "build/electron-builder.yml"), "utf8");
+    const files = /\nfiles:\n((?: {2}(?:#.*|- .*)\n)+)/.exec(builder)?.[1] ?? "";
+    expect(files.split("\n").filter((line) => line.startsWith("  - ")).map((line) => line.slice(4))).toEqual([
+      "dist/**/*", '"!dist/**/test-hooks*"', '"!dist/**/testhaken/**"',
+    ]);
+    expect(electronConfig.include).not.toContain("src/testhaken");
   });
 
   test("Gegenprobe R4 · R2: zweite Datei importiert src/host (auch nur als Typ) → gefunden", () => {

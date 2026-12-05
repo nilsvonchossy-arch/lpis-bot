@@ -1,10 +1,10 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, net, Notification, powerMonitor, powerSaveBlocker, session } from "electron";
 import { attachExploration } from "./exploration-electron.cjs";
-import { startMode, testHooksEntry } from "./start-modus.js";
+import { bootSequence, checkoutMarker, startMode, testHooksEntry } from "./start-modus.js";
 import { installTestNetwork, testNetworkVariable } from "./test-netz.js";
 
 // Netzriegel nur für Tests (LB-CI2, D-077): wirkt nur mit PLATZHIRSCH_TESTNETZ=sperren und nicht gepackter App.
@@ -21,7 +21,8 @@ const debugRequested = debugSwitches.some((name) => app.commandLine.hasSwitch(na
   process.argv.some((argument) => /^--(?:remote-debugging-|inspect)/.test(argument));
 
 // GP32 F1: Moduswahl vor jedem Laden von Host oder Testhaken (beides nur per dynamischem Import, siehe unten).
-const mode = startMode(process.argv, underTest);
+// GP33 F1: Testhaken nur im Projekt-Checkout (Marker im App-Ordner), nie aus einem Bündel oder Installer.
+const mode = startMode(process.argv, underTest, underTest && existsSync(join(app.getAppPath(), checkoutMarker)));
 const exploration = mode === "exploration";
 
 /** Was der Test-Build der Haken bereitstellt (`src/testhaken/test-hooks-electron.ts`); bewusst ohne Typ-Import (R1c). */
@@ -65,7 +66,7 @@ if (underTest) {
 
 let mainWindow: BrowserWindow | null = null;
 
-function openWindow(): void {
+function openWindow(): BrowserWindow {
   const window = new BrowserWindow({
     width: 900,
     height: 640,
@@ -97,12 +98,18 @@ function openWindow(): void {
   if (exploration) {
     attachExploration(window);
   }
-
-  void window.loadFile(join(__dirname, "../renderer/index.html")).catch((error: unknown) => {
-    console.error(error);
-    app.exit(1);
-  });
+  return window;
 }
+
+/** Oberfläche laden (GP33 N1: erst nach dem Verdrahten, siehe `bootSequence`). */
+function loadRenderer(window: BrowserWindow): Promise<void> {
+  return window.loadFile(join(__dirname, "../renderer/index.html"));
+}
+
+const fail = (event: string) => (error: unknown) => {
+  logLine(event, { mode, error: error instanceof Error ? error.name : "unknown" });
+  app.exit(1);
+};
 
 if (debugRequested && !underTest) {
   console.error("Platzhirsch startet nicht mit Debug-Zugang (Remote-Debugging oder Inspect).");
@@ -120,7 +127,8 @@ if (debugRequested && !underTest) {
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      openWindow();
+      // Host und IPC sind schon verdrahtet (einmal je Prozess); nur Fenster und Oberfläche neu.
+      loadRenderer(openWindow()).catch(fail("app.load-failed"));
     }
   });
 
@@ -143,13 +151,9 @@ if (debugRequested && !underTest) {
       respond(false);
     });
     session.defaultSession.on("will-download", (event) => event.preventDefault());
-    openWindow();
-    // Engine-Host (UI-3) bzw. Testhaken: nie im Erkundungsmodus. Der Host liest beim Start nur den Store, kein Netz.
-    // Ein Fehler beim Laden scheitert laut (L5) und beendet die App.
-    wire().catch((error: unknown) => {
-      logLine("app.wiring-failed", { mode, error: error instanceof Error ? error.name : "unknown" });
-      app.exit(1);
-    });
+    // GP33 N1: Fenster → Host/Haken samt IPC-Handlern → Oberfläche laden. Nie im Erkundungsmodus verdrahtet. Ein
+    // Fehler beim Verdrahten oder Laden scheitert laut (L5) und beendet die App.
+    bootSequence(mode, { openWindow, wire, load: loadRenderer }).catch(fail("app.boot-failed"));
   });
 } else {
   app.quit();

@@ -17,7 +17,8 @@ import { exportedNames, filesUnder, loadProblems, packageNames, relativeImports,
  * - **R4** Gegenproben: `tests/fixtures/riegel/` verletzt jede Regel einzeln, der Walker muss jede finden.
  * - **R5** (GP32 F2) Geschlossener Graph: In jedem Modul des Sperrbereichs (alles, was die Walker oben erreichen) sind
  *   Ladeformen verboten, die der Walker nicht verfolgen kann: berechnete Spezifizierer, Template-Literale, `require` mit
- *   Variablen, nichtrelative interne Aliasse. Einzige Ausnahme, wörtlich: der Testhaken-Loader in `main.cts`
+ *   Variablen, nichtrelative interne Aliasse, indirekte Loader (GP33: `createRequire`, `require` als Wert,
+ *   `module.require`, `process.mainModule`, `Module._load`, `eval`, `new Function` …). Einzige Ausnahme, wörtlich: der Testhaken-Loader in `main.cts`
  *   (`allowedComputedLoads`), der nur den getrennten Test-Build `dist-test` lädt.
  *
  * Gleicher Walker wie bisher (nur `fs`/`path`, rekursiv über `import`, `import(…)`, `require(…)`, `export … from`, auch
@@ -155,7 +156,9 @@ export function riegelProblems(root: string, main = "src/main/main.cts") {
         continue;
       }
       violations.push({
-        rule: "R5", module, reason: problem.kind === "computed" ? `berechneter Ladeweg ${problem.text}` : `nichtrelativer Spezifizierer ${problem.text}`,
+        rule: "R5", module,
+        reason: problem.kind === "computed" ? `berechneter Ladeweg ${problem.text}`
+          : problem.kind === "indirect" ? `indirekter Ladeweg ${problem.text}` : `nichtrelativer Spezifizierer ${problem.text}`,
         chain: app.chainOf(path),
       });
     }

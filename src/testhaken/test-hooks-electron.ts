@@ -100,11 +100,14 @@ export function installTestHooks(electron: TestHookElectron, argv: readonly stri
   const installed: string[] = [];
   if (argv.includes("--h6")) {
     const tabs = testTabs(electron, logger);
+    // GP33 G1: Tabs erst beim ersten Bedarf des Läufers, also nach dessen Loopback-Prüfung (`assertLoopbackTarget`).
     const pages = (jobs: readonly HookJob[]) => {
-      const created = new Map<string, PageAdapter>(jobs.map((job) => [job.id, tabs.createTab(job.id)]));
+      const known = new Set(jobs.map((job) => job.id));
+      const created = new Map<string, PageAdapter>();
       return (id: string) => {
-        const page = created.get(id);
-        if (!page) throw new Error(`kein Tab für ${id}`);
+        if (!known.has(id)) throw new Error(`kein Tab für ${id}`);
+        const page = created.get(id) ?? tabs.createTab(id);
+        created.set(id, page);
         return page;
       };
     };

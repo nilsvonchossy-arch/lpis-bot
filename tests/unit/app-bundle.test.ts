@@ -66,6 +66,8 @@ describe("app-bundle: Normalfall und Inventar", () => {
     // Jede verteilte Datei außer der Liste selbst steht genau einmal darin, mit dem Hash ihres Inhalts im Bündel.
     expect(listed.map(([file]) => file)).toEqual(files.filter((file) => file !== "SHA256SUMS.txt"));
     for (const [file, hash] of listed) expect(hash, file).toBe(sha(join(target, file)));
+    // GP33 F1: Das Bündel trägt nie den Checkout-Marker; die App lädt dort keine Testhaken (start-modus.ts).
+    expect(files).not.toContain("tsconfig.electron-test.json");
     const manifest = JSON.parse(readFileSync(join(target, "package.json"), "utf8")) as Record<string, unknown>;
     expect(manifest).toEqual({ name: "platzhirsch", productName: "Platzhirsch", version: "0.0.1", type: "module", main: "dist/main/main.cjs" });
   });
@@ -145,6 +147,20 @@ describe("app-bundle F1: Links, Sondertypen und verbotene Namen vor dem Kopieren
   });
   test("Steuerzeichen im Namen (würde die Summenliste brechen)", () => {
     rejects((dist) => writeFileSync(join(dist, "renderer", "zeile\numbruch.js"), "x"), "Steuerzeichen");
+  });
+  test("GP33 F1: Altdateien der Testhaken aus einem inkrementellen Build (dist/host/test-hooks*.js, Maps) → Abbruch", () => {
+    rejects((dist) => {
+      mkdirSync(join(dist, "host"));
+      writeFileSync(join(dist, "host", "test-hooks-electron.js"), "x");
+      writeFileSync(join(dist, "host", "Test-Hooks.js.map"), "x");
+    }, "dist/host/Test-Hooks.js.map: Testhaken (nur im Test-Build dist-test)\ndist/host/test-hooks-electron.js: Testhaken (nur im Test-Build dist-test)");
+  });
+  test("GP33 F1: Testhaken-Ordner oder hineinkopierter Test-Build in dist → Abbruch", () => {
+    rejects((dist) => {
+      mkdirSync(join(dist, "testhaken"));
+      writeFileSync(join(dist, "testhaken", "x.js"), "x");
+    }, "dist/testhaken: Testhaken");
+    rejects((dist) => mkdirSync(join(dist, "dist-test")), "dist/dist-test: Testhaken");
   });
   test("alle Funde werden gemeinsam gemeldet", () => {
     rejects((dist) => {

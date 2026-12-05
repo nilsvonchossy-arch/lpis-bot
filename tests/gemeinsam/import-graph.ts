@@ -54,11 +54,28 @@ export function relativeImports(path: string): string[] {
  * (interne Aliasse wie `#…`, `src/…`, `@/…`, `~/…`, absolute Pfade). Liefert je Fund die Fundstelle im Quelltext.
  */
 export interface LoadProblem {
-  readonly kind: "computed" | "alias";
+  readonly kind: "computed" | "alias" | "indirect";
   readonly text: string;
 }
 
 const literalCall = /^\(\s*(["'])[^"'`]+\1\s*\)/;
+
+/**
+ * GP33 F2: indirekte Ladewege, die der Walker nicht verfolgen kann (laut statt ungeprüft): `createRequire`, `require`
+ * als Wert (Alias, `require.resolve`, `require.call`), Methodenaufruf `….require(…)` (`module.require`),
+ * `process.mainModule`, `Module._load`, `process.dlopen`, `import.meta.resolve`, `eval(…)`, `new Function(…)`.
+ */
+const indirectLoaders: readonly RegExp[] = [
+  /\bcreateRequire\b/g,
+  /(?<![.\w$])require\b(?!\s*\()/g,
+  /\.\s*require\s*\(/g,
+  /\bprocess\s*\.\s*mainModule\b/g,
+  /\bModule\s*\.\s*_load\b/g,
+  /\bprocess\s*\.\s*dlopen\b/g,
+  /\bimport\s*\.\s*meta\s*\.\s*resolve\b/g,
+  /(?<![.\w$])eval\s*\(/g,
+  /\bnew\s+Function\s*\(/g,
+];
 
 export function loadProblems(path: string, packages: ReadonlySet<string>): LoadProblem[] {
   const text = code(path);
@@ -78,6 +95,9 @@ export function loadProblems(path: string, packages: ReadonlySet<string>): LoadP
       }
       problems.push({ kind: "computed", text: `${match[1]}${rest.slice(0, end).trim()}` });
     }
+  }
+  for (const pattern of indirectLoaders) {
+    for (const found of text.matchAll(pattern)) problems.push({ kind: "indirect", text: found[0].replace(/\s+/g, "") });
   }
   const specifiers = importPatterns.flatMap((pattern) => [...text.matchAll(pattern)].map((found) => found[1] ?? ""));
   for (const specifier of specifiers) {

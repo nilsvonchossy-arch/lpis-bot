@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { startMode, testHooksEntry } from "../../src/main/start-modus.js";
+import { bootSequence, checkoutMarker, startMode, testHooksEntry } from "../../src/main/start-modus.js";
 import { installTestHooks, testPartition, testTabs, type TestHookElectron } from "../../src/testhaken/test-hooks-electron.js";
 import { fakeContents } from "../gemeinsam/fake-electron.js";
 
@@ -43,18 +43,25 @@ function fakeElectron() {
 
 describe("GP32 F1: Moduswahl vor dem Laden (Erkundung lädt keinen Host, Haken nur unter dem Testschalter)", () => {
   test("--erkundung gewinnt immer, auch mit Testschalter und Hakenschalter", () => {
-    expect(startMode([".", "--erkundung"], false)).toBe("exploration");
-    expect(startMode([".", "--erkundung", "--h6"], true)).toBe("exploration");
-    expect(startMode([".", "--adapter-vertrag", "--erkundung"], true)).toBe("exploration");
+    expect(startMode([".", "--erkundung"], false, true)).toBe("exploration");
+    expect(startMode([".", "--erkundung", "--h6"], true, true)).toBe("exploration");
+    expect(startMode([".", "--adapter-vertrag", "--erkundung"], true, true)).toBe("exploration");
   });
 
   test("Testschalter + --h6 bzw. --adapter-vertrag → nur Haken; ohne Testschalter nie", () => {
     for (const flag of ["--h6", "--adapter-vertrag"]) {
-      expect(startMode([".", flag], true)).toBe("test-hooks");
-      expect(startMode([".", flag], false)).toBe("host");
+      expect(startMode([".", flag], true, true)).toBe("test-hooks");
+      expect(startMode([".", flag], false, true)).toBe("host");
     }
-    expect(startMode(["."], true)).toBe("host");
-    expect(startMode(["."], false)).toBe("host");
+    expect(startMode(["."], true, true)).toBe("host");
+    expect(startMode(["."], false, true)).toBe("host");
+  });
+
+  test("GP33 F1: außerhalb des Projekt-Checkouts (Bündel, Installer) nie Haken, auch mit Testschalter und Hakenschalter", () => {
+    expect(checkoutMarker).toBe("tsconfig.electron-test.json");
+    for (const flag of ["--h6", "--adapter-vertrag"]) {
+      expect(startMode([".", flag], true, false)).toBe("host");
+    }
   });
 
   test("Haken kommen aus dem getrennten Test-Build dist-test, nie aus dist", () => {
@@ -126,5 +133,65 @@ describe("GP32 G1: Testhaken nur gegen dieselbe Loopback-Gegenstelle", () => {
       createTab: () => { tabs += 1; throw new Error("nicht erwartet"); },
     } as never)).rejects.toThrow("Loopback-Gegenstelle");
     expect(tabs).toBe(0);
+  });
+});
+
+describe("GP33 N1: Startreihenfolge Fenster → Verdrahtung (IPC) → Oberfläche", () => {
+  const recorder = () => {
+    const steps: string[] = [];
+    let finishWire: () => void = () => undefined;
+    return {
+      steps,
+      finishWire: () => finishWire(),
+      run: (mode: "host" | "test-hooks" | "exploration", wireFails = false) => bootSequence(mode, {
+        openWindow: () => { steps.push("window"); return "fenster"; },
+        wire: () => new Promise<void>((resolve, reject) => {
+          steps.push("wire-start");
+          finishWire = () => { steps.push("wire-done"); if (wireFails) reject(new Error("Laden fehlgeschlagen")); else resolve(); };
+        }),
+        load: async (window) => { steps.push(`load:${window}`); },
+      }),
+    };
+  };
+
+  test("verzögerte Host-Ladung: die Oberfläche lädt erst, wenn die Verdrahtung fertig ist", async () => {
+    const boot = recorder();
+    const done = boot.run("host");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boot.steps).toEqual(["window", "wire-start"]);
+    boot.finishWire();
+    await done;
+    expect(boot.steps).toEqual(["window", "wire-start", "wire-done", "load:fenster"]);
+  });
+
+  test("Testhaken genauso; Erkundung lädt ohne Verdrahtung; Fehler beim Verdrahten lädt nichts (laut)", async () => {
+    const hooks = recorder();
+    const done = hooks.run("test-hooks");
+    hooks.finishWire();
+    await done;
+    expect(hooks.steps).toEqual(["window", "wire-start", "wire-done", "load:fenster"]);
+    const exploration = recorder();
+    await exploration.run("exploration");
+    expect(exploration.steps).toEqual(["window", "load:fenster"]);
+    const broken = recorder();
+    const failed = broken.run("host", true);
+    broken.finishWire();
+    await expect(failed).rejects.toThrow("Laden fehlgeschlagen");
+    expect(broken.steps).toEqual(["window", "wire-start", "wire-done"]);
+  });
+});
+
+describe("GP33 G1: ungültige Zieladresse erzeugt keinen Tab", () => {
+  test("s18/engineProbe mit fremder Basis → laut, kein Testfenster", async () => {
+    for (const hook of ["s18", "engineProbe"] as const) {
+      const { electron, created } = fakeElectron();
+      installTestHooks(electron, [".", "--h6"]);
+      const hooks = globalThis.__platzhirschH6;
+      if (!hooks) throw new Error("keine Haken");
+      const target = { base: "https://lpis.example/", sessionBase: "https://lpis.example/kdcs/1/2/" };
+      const call = hook === "s18" ? hooks.s18({ ...target, jobs: 5 }) : hooks.engineProbe({ ...target, scenario: "S1", jobs: [{ id: "job-1", sppId: "900001", lv: "9001" }] });
+      await expect(call).rejects.toThrow("Loopback-Gegenstelle");
+      expect(created).toEqual([]);
+    }
   });
 });

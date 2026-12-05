@@ -5,6 +5,10 @@ directories:
   output: release
 files:
   - dist/**/*
+  # GP33 F1: Testhaken nie im Installer, auch nicht als Altdateien eines inkrementellen Builds (dist-test liegt ohnehin
+  # außerhalb von dist und wird nicht gepackt).
+  - "!dist/**/test-hooks*"
+  - "!dist/**/testhaken/**"
 artifactName: "${productName}-${version}-${arch}.${ext}"
 publish: null
 electronFuses:
