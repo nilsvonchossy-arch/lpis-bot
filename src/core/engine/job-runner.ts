@@ -126,6 +126,14 @@ export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string |
   }
 }
 
+/**
+ * Zeigt die Seite eine andere konkrete Öffnung als erwartet? Ohne Seitenwert kein Widerspruch. Eine Stelle für erste
+ * Seite, Preflight/Keepalive und Erholung (GP15 F1, GP3 F4); strenger Vergleich wie bisher in `checkPage`.
+ */
+function openingDiffers(expected: Opening, page: Opening | null): boolean {
+  return page !== null && page !== expected;
+}
+
 /** LB-41/D-114 (LB-40c-A): Wartelistenposition aus der Klassifikation; ohne Positionsfeld `null` (laut und weiter). */
 function positionOf(classification: Classification): WaitlistPosition | null {
   return classification.kind === "WAITLISTED" ? classification.position : null;
@@ -353,6 +361,25 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * `job.recovery-deadline` (K2, D-120); nach einem Klick UNCLEAR mit Alarm (K1, PR-17), weil der Klick durchgegangen
    * sein kann und ohne Nachsehen kein sicheres „kein Platz“ gilt.
    */
+  /**
+   * K1/K2 (LB-42b, GP3 F1, GP15 F3): Ist die Feuer-Frist vorbei, gibt es keinen weiteren Login-Einstieg (kein
+   * `rebaseUrl`, kein `recover`): mit Klick UNCLEAR, ohne Klick GAVE_UP, laut. Liefert `true`, wenn beendet.
+   */
+  const deadlinePassed = (clockWarnings: FireReport["clockWarnings"], deadline: number): boolean => {
+    if (clock.now() < deadline) {
+      return false;
+    }
+    const clicked = Object.values(state.clicksByGroup).some((count) => count > 0);
+    logger?.log("job.recovery-deadline", { over: clock.now() - deadline, clicked });
+    if (clicked) {
+      notify("alarm", "job.click-outcome-unknown");
+      finish("UNCLEAR", null, null, clockWarnings);
+    } else {
+      notify("alarm", "job.recovery-deadline");
+      finish("GAVE_UP", null, null, clockWarnings);
+    }
+    return true;
+  };
   const recoveryCheck = async (clockWarnings: FireReport["clockWarnings"], deadline: number, opensAt: Opening | null): Promise<"fire" | "done" | "failed"> => {
     // T1 (D-128): Die Bremse der Öffnung gilt auch hier (Fenster ab dem Anker aktiv): laut anhalten, keine Navigation.
     const braked = (loaded: Result<PageSnapshot>): boolean => {
@@ -363,21 +390,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       step({ type: "problem", reason: "load-brake" });
       return true;
     };
-    const expired = (): boolean => {
-      if (clock.now() < deadline) {
-        return false;
-      }
-      const clicked = Object.values(state.clicksByGroup).some((count) => count > 0);
-      logger?.log("job.recovery-deadline", { over: clock.now() - deadline, clicked });
-      if (clicked) {
-        notify("alarm", "job.click-outcome-unknown");
-        finish("UNCLEAR", null, null, clockWarnings);
-      } else {
-        notify("alarm", "job.recovery-deadline");
-        finish("GAVE_UP", null, null, clockWarnings);
-      }
-      return true;
-    };
+    const expired = (): boolean => deadlinePassed(clockWarnings, deadline);
     for (let attempt = 0; attempt < 2; attempt++) {
       if (expired()) {
         return "done";
@@ -390,6 +403,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         return "failed";
       }
       if (changed(loaded)) {
+        // GP15 F3: Auch ein verzögert gemeldeter Sessionwechsel prüft die Frist vor dem nächsten Login-Einstieg.
+        if (expired()) {
+          return "done";
+        }
         if (!(await rebaseUrl())) {
           step({ type: "problem", reason: "login" });
           return "failed";
@@ -437,7 +454,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
             return "failed";
           }
           // GP3 F4 (N-2): Zeigt die Seite eine andere Öffnungszeit, wird nicht weiter gefeuert (laut anhalten).
-          if (opensAt !== null && page.opensAt !== null && page.opensAt !== opensAt) {
+          if (opensAt !== null && openingDiffers(opensAt, page.opensAt)) {
             step({ type: "problem", reason: "opening-changed" });
             return "failed";
           }
@@ -481,7 +498,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       step({ type: "problem", reason: "lv-missing" });
       return null;
     }
-    if (opensAt !== null && snapshot.opensAt !== null && snapshot.opensAt !== opensAt) {
+    if (opensAt !== null && openingDiffers(opensAt, snapshot.opensAt)) {
       step({ type: "problem", reason: "opening-changed" });
       return null;
     }
@@ -552,6 +569,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       return;
     }
     const opensAt: Opening | null = explicit ?? snapshot?.opensAt ?? null;
+    if (explicit !== null && snapshot !== null && openingDiffers(explicit, snapshot.opensAt)) {
+      // GP15 F1: Die erste Seite zeigt eine andere Öffnung als der Auftrag. Nicht still mit `spec.opensAt` weiter, denn
+      // ein späterer ungeprüfter Preflight (D-173) könnte sie sonst nie mehr sehen: laut anhalten (opening-changed).
+      logger?.log("job.opening-mismatch", { at: "initial-load", expected: explicit, page: snapshot.opensAt });
+      step({ type: "halt", reason: "opening-changed", details: "initial-load" });
+      return;
+    }
     const conflicts = deps.conflicts?.() ?? [];
     if (!step({
       type: "validate",
@@ -741,6 +765,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // D-128 Punkt 5 (T6): Die Session wurde während des Wartens erneuert (anderer Auftrag, Nutzer). Die alte Kurs-URL
       // wird nie geladen: laut (Warnung), URL neu auflösen, Mini-Vorprüfung, dann weiter feuern.
       logger?.log("fire.session-changed", { from: target.epoch, to: session.epoch });
+      if (deadlinePassed(sync.warnings, deadline)) {
+        return;
+      }
       if (!(await rebaseUrl())) {
         step({ type: "problem", reason: "login" });
         return;
@@ -769,6 +796,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
       const renewed = !lostBeforeFire && session.current.phase === "LOGGED_IN" && !session.isCurrent(target.epoch);
       lostBeforeFire = false;
+      // GP15 F3: nach Fristende kein Login-Einstieg (verspätetes Aufwachen mit verlorener oder erneuerter Session).
+      if (deadlinePassed(fire?.clockWarnings ?? sync.warnings, deadline)) {
+        return;
+      }
       if (renewed) {
         // N2: Die Seite (bzw. die abgelehnte Navigation) gehörte zur alten Generation; die neue Session bleibt gültig.
         if (!(await rebaseUrl())) {

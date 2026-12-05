@@ -880,3 +880,62 @@ describe("LB-40c-A G1/G2 (PR-24b, Punkte 17/18): ungeklärter Start schon beim e
     expect(env.events).toContain("job.unclear-start");
   });
 });
+
+describe("LB-40c-A-N1 (GP15): erste Seite, Frist vor Login-Einstieg", () => {
+  test("F1: erste Seite zeigt eine andere Öffnung als spec.opensAt → laut angehalten (opening-changed), kein weiterer Load, auch wenn spätere Loads scheitern", async () => {
+    const env = setup({
+      load: (index, _url, now) => {
+        if (index === 0) return { ok: true, value: groups(1, "register", false, opensAt + 3600) };
+        return now < opensAt ? { ok: false, error: { code: "io" } } : { ok: true, value: groups(index + 1, "register", true, opensAt) };
+      },
+      click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt) }),
+    });
+    const report = await run(env, {}, { ...spec, opensAt: exactInstant(opensAt) });
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "opening-changed", from: "DRAFT", details: "initial-load" } });
+    expect(env.codes()).toContain("job.attention.opening-changed");
+    expect(env.urls).toHaveLength(1);
+    expect(report.phases).not.toContain("FIRING");
+  });
+
+  test("F1: erste Seite mit derselben Öffnung bzw. ohne Seitenwert → kein Halt", async () => {
+    for (const shown of [opensAt, null]) {
+      const env = setup({
+        load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, index === 0 ? shown : opensAt) }),
+        click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt) }),
+      });
+      const report = await run(env, {}, { ...spec, opensAt: exactInstant(opensAt) });
+      expect(report.state.phase, String(shown)).toBe("REGISTERED");
+    }
+  });
+
+  test.each([
+    ["mit Klick → UNCLEAR", true, "UNCLEAR", "job.click-outcome-unknown"],
+    ["ohne Klick → GAVE_UP", false, "GAVE_UP", "job.recovery-deadline"],
+  ] as const)("F3: verzögert zurückgegebenes session-changed in der Erholung nach Fristende → kein rebaseUrl, kein Login, %s", async (_name, withClick, phase, code) => {
+    let clicks = 0;
+    const env = setup({
+      load: (index, url, now) => (!withClick && url.includes("/s1/") && now >= opensAt ? { ok: true, value: { kind: "LOGGED_OUT" } } : { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT" } }; },
+    });
+    const original = env.page.loadAndScan;
+    let delayed = false;
+    env.page.loadAndScan = async (url, admit) => {
+      if (url.includes("/s2/") && !delayed) {
+        delayed = true;
+        // Die Session geht verloren, die Zulassung meldet session-changed; die Antwort kommt erst nach der Frist.
+        env.session.reportExpired();
+        const admitted = admit();
+        env.clock.advance(200);
+        return admitted.ok ? { ok: false, error: { code: "io" } } : { ok: false, error: admitted.error };
+      }
+      return original(url, admit);
+    };
+    const report = await run(env);
+    expect(delayed).toBe(true);
+    expect(clicks).toBe(withClick ? 1 : 0);
+    expect(env.logins()).toBe(2);
+    expect(env.events.filter((event) => event === "job.session-changed")).toEqual([]);
+    expect(report.state.phase).toBe(phase);
+    expect(env.codes()).toContain(code);
+  });
+});

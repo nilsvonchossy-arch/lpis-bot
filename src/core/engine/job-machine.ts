@@ -55,8 +55,11 @@ export const attentionReasons: readonly AttentionReason[] = [
   "unclear-start", "started-too-late",
 ];
 
-/** Gründe, die schon vor READY anhalten können (Ereignis `halt`, kein aktiver Zustand). */
-export type HaltReason = Extract<AttentionReason, "unclear-start" | "started-too-late">;
+/**
+ * Gründe, die schon vor READY anhalten können (Ereignis `halt`, kein aktiver Zustand). `opening-changed`: Die erste
+ * Seite zeigt eine andere Öffnung als der Auftrag (GP15 F1).
+ */
+export type HaltReason = Extract<AttentionReason, "unclear-start" | "started-too-late" | "opening-changed">;
 
 /** Textschlüssel des Alarms je Grund (P-004): eigene Schlüssel für die LB-40c-Gründe, sonst `job.attention.<grund>`. */
 export function attentionCode(reason: AttentionReason): string {
