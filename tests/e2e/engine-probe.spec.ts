@@ -182,4 +182,13 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
   }
   const hits = rows.filter((row) => row.inWindow && row.arrivalMs !== null && row.arrivalMs <= 60).length;
   console.log(`Treffer 0–60 ms: ${hits}/${rows.length}`);
+  // PR-22 T1 (LB-20 Teil B): Die Spec prüft selbst. Nie vor der Öffnung (jeder Lauf mit gemessener Ankunft ≥ 0 ms);
+  // AC-25 T0-3: ≥ 95 % der Läufe in 0–60 ms. Serie b30 erwartet laut D-037 Auflage 4 (b) nur „später, nie < 0“.
+  expect(rows.length).toBeGreaterThan(0);
+  const arrivals = rows.map((row) => row.arrivalMs);
+  expect(arrivals.every((arrival) => arrival !== null), "jeder Lauf mit gemessener Ankunft").toBe(true);
+  expect(Math.min(...arrivals.map((arrival) => arrival ?? -Infinity)), "min(arrival) ≥ 0").toBeGreaterThanOrEqual(0);
+  if (series !== "b30") {
+    expect(hits / rows.length, `Treffer 0–60 ms ${hits}/${rows.length}`).toBeGreaterThanOrEqual(0.95);
+  }
 });
