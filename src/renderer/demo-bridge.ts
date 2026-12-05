@@ -139,7 +139,7 @@ function demoJobs(now: number): JobView[] {
     },
     {
       id: "demo-gave-up", title: "Demo-Kurs Q · kein Platz", phase: "GAVE_UP", opensAt: past,
-      outcome: { outcome: "GAVE_UP", lv: null, position: null, alert: null },
+      outcome: { outcome: "GAVE_UP", lv: null, position: null, alert: null, endReason: "no-place" },
       notice: { level: "result", code: "job.outcome.GAVE_UP" },
     },
     {

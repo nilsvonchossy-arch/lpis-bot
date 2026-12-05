@@ -105,6 +105,16 @@ export const entwurfTexte = {
     GAVE_UP: "Kein Platz",
     UNCLEAR: "Unklar",
   },
+  /** PR-44 M2: GAVE_UP ohne Platzantwort (Abzeichen und Grund auf Karte, Ergebnis, Verlauf, Alarm). */
+  notRegistered: {
+    label: "Nicht angemeldet",
+    reasons: {
+      stopped: "Grund: Du hast den Auftrag gestoppt.",
+      "recovery-deadline": "Grund: Das Anmeldefenster ist abgelaufen, während die LPIS-Anmeldung erneuert wurde. Es gab keinen Klick.",
+      "too-late-for-login": "Grund: Für die LPIS-Anmeldung war es zu spät. Es gab keinen Klick.",
+      other: "Grund: Platzhirsch hat ohne Platzantwort von LPIS aufgehört. Bitte selbst in LPIS nachsehen.",
+    },
+  },
   editor: {
     titleNew: "Neuer Auftrag",
     titleEdit: "Auftrag bearbeiten",
@@ -217,6 +227,11 @@ export const entwurfTexte = {
       "job.result.success": "Angemeldet: Fixplatz erhalten.",
       "job.result.waitlist": "Auf der Warteliste eingetragen.",
       "job.result.no-place": "Kein Platz erhalten. Details in der App.",
+      // PR-44 M2: ohne Platzantwort nie „Kein Platz“, sondern „Nicht angemeldet“ mit Grund.
+      "job.result.not-registered.stopped": "Nicht angemeldet: Du hast den Auftrag gestoppt.",
+      "job.result.not-registered.recovery-deadline": "Nicht angemeldet: Das Anmeldefenster ist abgelaufen, während die LPIS-Anmeldung erneuert wurde.",
+      "job.result.not-registered.too-late-for-login": "Nicht angemeldet: Für die LPIS-Anmeldung war es zu spät.",
+      "job.result.not-registered.other": "Nicht angemeldet. Den Grund siehst du in der App.",
       "job.result.gave-up": "Die Gruppe wurde nicht geöffnet. Platzhirsch hat ohne Klick aufgehört.",
       "job.result.unclear": "Das Ergebnis ist unklar. Bitte selbst in LPIS nachsehen.",
       "job.result.missed": "Eine Öffnung ist verpasst. Bitte die App öffnen.",

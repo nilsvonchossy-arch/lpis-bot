@@ -11,6 +11,8 @@ type Tone = readonly [frequency: number, start: number, duration: number];
 /** „Kein Platz“ klingt bewusst nicht wie Erfolg (D-205): tief und fallend statt steigend. */
 export const soundPatterns: Readonly<Record<AlarmSoundName, readonly Tone[]>> = {
   success: [[660, 0, 0.15], [880, 0.18, 0.22]],
+  /** PR-44 M1: Warteliste ruhig und gleichbleibend (weder steigend wie Erfolg noch drängend wie Alarm). */
+  waitlist: [[523, 0, 0.22], [523, 0.34, 0.22]],
   "no-place": [[392, 0, 0.2], [294, 0.24, 0.32]],
   "gave-up": [[440, 0, 0.18], [349, 0.22, 0.26]],
   alarm: [[880, 0, 0.2], [880, 0.3, 0.2], [880, 0.6, 0.2], [988, 0.9, 0.35]],

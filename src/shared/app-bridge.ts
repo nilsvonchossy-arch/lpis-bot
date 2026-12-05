@@ -69,6 +69,11 @@ export interface JobView {
     readonly position: WaitlistPosition | null;
     /** LPIS-Originaltext (AC-09). */
     readonly alert: string | null;
+    /**
+     * PR-44 M2: Warum ein GAVE_UP endete. „Kein Platz“ nur bei `no-place`; fehlt der Wert (alter Stand, Stopp ohne
+     * Ergebnis), zeigt die Oberfläche „Nicht angemeldet“, nie „Kein Platz“.
+     */
+    readonly endReason?: EndReason | null;
   } | null;
   /** Letzte Meldung zu diesem Auftrag (Text-Schlüssel). */
   readonly lastNotice: { readonly level: NoticeLevel; readonly code: string } | null;
@@ -159,8 +164,40 @@ export const appCommandTypes = [
 ] as const satisfies readonly AppCommandType[];
 
 /** Töne der Alarm-Politik (`src/main/t5/alarm-policy.ts`, UI-5a); der Renderer erzeugt sie selbst (WebAudio). */
-export const alarmSounds = ["success", "no-place", "gave-up", "alarm"] as const;
+export const alarmSounds = ["success", "waitlist", "no-place", "gave-up", "alarm"] as const;
 export type AlarmSoundName = (typeof alarmSounds)[number];
+/**
+ * PR-44 M2 (PR-40 G1): Grund für das Ende eines GAVE_UP. Nur `no-place` ist eine Platzantwort („Kein Platz“); alle
+ * anderen heißen „Nicht angemeldet“ mit Grund.
+ */
+export const endReasons = ["no-place", "stopped", "recovery-deadline", "too-late-for-login", "other"] as const;
+export type EndReason = (typeof endReasons)[number];
+
+/** Meldungen, die ein GAVE_UP ohne Platzantwort erklären (Text-Schlüssel des Kerns bzw. Hosts). */
+const endReasonCodes: Readonly<Record<string, EndReason>> = {
+  "job.stopped-by-user": "stopped",
+  "job.recovery-deadline": "recovery-deadline",
+  "job.too-late-for-login": "too-late-for-login",
+  "job.started-too-late": "too-late-for-login",
+};
+
+/** Ergebnis-Meldungen (`job.outcome.*`) sagen nichts über den Grund; sie stehen nach dem Grund. */
+export const isOutcomeNotice = (code: string): boolean => code.startsWith("job.outcome.");
+
+/**
+ * Grund eines GAVE_UP aus der letzten Auftragsmeldung dieses Laufs vor dem Ergebnis (ohne `job.outcome.*`).
+ * Keine Meldung bzw. nur Info-Meldungen: Die Feuer-Schleife hat bis zur Frist versucht → `no-place`.
+ * Bekannte Gründe → ihr Wert. Jede andere Warnung oder jeder andere Alarm → `other` („Nicht angemeldet“), damit eine
+ * neue Abbruchursache nie still als „Kein Platz“ erscheint.
+ * ⚠️ Der Kern liefert im `job-finished` keinen Grund; diese Ableitung ersetzt ihn, bis er es tut.
+ */
+export function endReasonOf(notice: { readonly level: NoticeLevel; readonly code: string } | null): EndReason {
+  if (notice === null || isOutcomeNotice(notice.code)) return "no-place";
+  const known = endReasonCodes[notice.code];
+  if (known !== undefined) return known;
+  return notice.level === "info" ? "no-place" : "other";
+}
+
 /** Hinweise der Strom-/Netz-Politik (`src/main/t5/power-policy.ts`, UI-5a). */
 export const powerCodes = ["battery-low", "battery-unknown", "network-lost", "network-back"] as const;
 export type PowerCode = (typeof powerCodes)[number];

@@ -30,7 +30,7 @@ import { SessionManager } from "../core/engine/session-manager.js";
 import { exactInstant } from "../core/lpis/opening.js";
 import type { Clock, EngineEventSink, EngineNotice, Logger, PageAdapter, Result, SessionPort } from "../core/ports.js";
 import {
-  toAppEvent, tooCloseSeconds, type AppCommands, type AppCommandType, type AppEvent, type AppReply, type AppSnapshot,
+  endReasonOf, isOutcomeNotice, toAppEvent, tooCloseSeconds, type AppCommands, type AppCommandType, type AppEvent, type AppReply, type AppSnapshot,
   type ClockView, type JobDraft, type JobHint, type JobView, type LimitsView, type NoticeLevel, type PlanView,
   type SessionView,
 } from "../shared/app-bridge.js";
@@ -87,6 +87,8 @@ interface HostJob {
   attention: JobView["attention"];
   outcome: JobView["outcome"];
   lastNotice: { readonly level: NoticeLevel; readonly code: string } | null;
+  /** PR-44 M2: letzte Meldung dieses Laufs ohne `job.outcome.*` (Grund eines GAVE_UP); beim Start eines Laufs geleert. */
+  reasonNotice?: { readonly level: NoticeLevel; readonly code: string } | null;
   /**
    * PR-31 M2 (Ersatz bis zum Kern-Rückruf): Der Lauf hat den frühesten Feuerzeitpunkt (Z.start) erreicht. Gespeichert wird
    * dann mindestens FIRING, damit ein Absturz beim Neustart `job.interrupted-while-firing` ergibt, nie `job.missed`.
@@ -384,7 +386,7 @@ export class EngineHost {
     }
     const refused = this.admissible(job, job.opensAt);
     if (refused) return refused;
-    Object.assign(job, { phase: "ARMED", armedAt: this.lpisNow(), immediate: false, attention: null, outcome: null });
+    Object.assign(job, { phase: "ARMED", armedAt: this.lpisNow(), immediate: false, attention: null, outcome: null, reasonNotice: null });
     this.schedule(job, job.opensAt);
     this.persist();
     this.updateActive();
@@ -424,7 +426,7 @@ export class EngineHost {
     if ("ok" in job) return job;
     const refused = this.admissible(job, null);
     if (refused) return refused;
-    Object.assign(job, { phase: "PREFLIGHT", immediate: true, attention: null, outcome: null });
+    Object.assign(job, { phase: "PREFLIGHT", immediate: true, attention: null, outcome: null, reasonNotice: null });
     const run: Run = { key: `now:${id}`, opensAt: null, jobIds: [id], scheduler: null, wake: 0 };
     this.runs.set(run.key, run);
     this.startRun(run);
@@ -655,7 +657,7 @@ export class EngineHost {
       }
       if (notice.kind === "notify" && notice.jobId !== null) {
         const job = this.jobs.get(notice.jobId);
-        if (job) job.lastNotice = { level: notice.level, code: notice.code };
+        if (job) this.noteNotice(job, { level: notice.level, code: notice.code });
       }
       if (notice.kind === "job-finished") {
         this.recordResult(notice);
@@ -674,15 +676,21 @@ export class EngineHost {
     if (!job || finished?.type !== "job.finished") return;
     const { outcome, lv, alert } = finished.result;
     const position = finished.result.position ?? null;
-    job.outcome = { outcome, lv, position, alert };
+    // PR-44 M2: „Kein Platz“ nur, wenn keine Meldung dieses Laufs einen anderen Grund nennt.
+    job.outcome = { outcome, lv, position, alert, ...(outcome === "GAVE_UP" ? { endReason: endReasonOf(job.reasonNotice ?? null) } : {}) };
     void this.deps.store.appendHistory({ at: this.lpisNow(), jobId: job.id, sppId: job.sppId, outcome, lv, position, alert })
       .then((written) => {
         if (!written.ok) this.logger?.log("host.history-failed", { code: written.error.code, details: written.error.details ?? "" });
       });
   }
 
+  private noteNotice(job: HostJob, notice: { readonly level: NoticeLevel; readonly code: string }): void {
+    job.lastNotice = notice;
+    if (!isOutcomeNotice(notice.code)) job.reasonNotice = notice;
+  }
+
   private notifyJob(job: HostJob, level: NoticeLevel, code: string): void {
-    job.lastNotice = { level, code };
+    this.noteNotice(job, { level, code });
     this.emit({ type: "notify", notice: { source: "job", jobId: job.id, level, code } });
   }
 

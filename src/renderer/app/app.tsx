@@ -14,7 +14,7 @@ import {
   formatCountdown, formatDateTime, formatOffset, formatRelative, formatTime, formatTimeSeconds, noticeText, phaseLook, spokenCountdown,
 } from "./format.js";
 import {
-  alarmPhases, alarmTarget, appendProtocol, applyEvent, applyPower, attentionCode, cardView, historyJobs, moveItem, nextOpening,
+  alarmPhases, alarmTarget, appendProtocol, applyEvent, applyPower, attentionCode, cardView, gaveUpView, historyJobs, moveItem, nextOpening,
   terminalPhases, usedPlanPoints, viennaToUnix, type CardAction, type ProtocolEntry,
 } from "./logik.js";
 import { dryRunDefaults, type DryRunPort, type DryRunSummary } from "./trockenlauf.js";
@@ -72,14 +72,23 @@ function useNow(clock: () => number, frozen: boolean): number {
   return now;
 }
 
-function StateBadge({ phase }: { readonly phase: JobPhase }) {
-  const look = phaseLook[phase];
+/** PR-44 M2: GAVE_UP ohne Platzantwort heißt „Nicht angemeldet“ (eigenes Symbol, nie „Kein Platz“). */
+function StateBadge({ job }: { readonly job: JobView }) {
+  const look = phaseLook[job.phase];
+  const notRegistered = gaveUpView(job)?.place === false;
   return (
-    <span className={`badge tone-${look.tone}`}>
-      <span className="badge-symbol" aria-hidden="true">{look.symbol}</span>
-      {t.phases[phase]}
+    <span className={`badge tone-${look.tone}`} data-phase={job.phase} data-not-registered={notRegistered || undefined}>
+      <span className="badge-symbol" aria-hidden="true">{notRegistered ? "⊘" : look.symbol}</span>
+      {notRegistered ? t.notRegistered.label : t.phases[job.phase]}
     </span>
   );
+}
+
+/** Grund zu „Nicht angemeldet“ (PR-44 M2), sonst nichts. */
+function NotRegisteredReason({ job }: { readonly job: JobView }) {
+  const view = gaveUpView(job);
+  if (view === null || view.place) return null;
+  return <p className="notice tone-text-danger" data-end-reason={view.reason}>{t.notRegistered.reasons[view.reason]}</p>;
 }
 
 function Brand({ draft }: { readonly draft: boolean }) {
@@ -222,7 +231,7 @@ function JobCard({ job, actions, onAlarm }: { readonly job: JobView; readonly ac
     <article className={`card tone-edge-${look.tone}`} aria-labelledby={`job-${job.id}`}>
       <div className="card-head">
         <h3 id={`job-${job.id}`} className="card-title">{job.title}</h3>
-        <StateBadge phase={job.phase} />
+        <StateBadge job={job} />
       </div>
       <p className="card-groups">
         {job.groups.length > 0 ? job.groups.join(" › ") : <span className="muted">{t.jobs.noGroups}</span>}
@@ -240,6 +249,7 @@ function JobCard({ job, actions, onAlarm }: { readonly job: JobView; readonly ac
         </div>
       )}
       {job.outcome?.alert && <LpisText alert={job.outcome.alert} />}
+      <NotRegisteredReason job={job} />
       {view.notice && (
         <p className={`notice tone-text-${view.notice.tone}`} role={view.notice.alarm ? "alert" : undefined}>
           {noticeText(view.notice.code)}
@@ -486,7 +496,7 @@ function Result({ job, actions, timelines }: {
     <section className="panel result" aria-labelledby="result-title">
       <p className="muted">{t.result.title}</p>
       <h2 id="result-title" className="result-head" data-screen-heading tabIndex={-1}>
-        <StateBadge phase={job.phase} /> <span>{job.title}</span>
+        <StateBadge job={job} /> <span>{job.title}</span>
       </h2>
       {!finished && <p className="muted">{t.result.notFinished}</p>}
       {job.outcome?.lv && <p>{t.jobs.lv(job.outcome.lv)}{job.outcome.position && <> · <strong className="position">{t.jobs.position(job.outcome.position.position, job.outcome.position.total)}</strong></>}</p>}
@@ -495,6 +505,7 @@ function Result({ job, actions, timelines }: {
         const notice = job.phase === "UNCLEAR" ? null : cardView(job).notice;
         return notice && <p className={`notice tone-text-${notice.tone}`}>{noticeText(notice.code)}</p>;
       })()}
+      <NotRegisteredReason job={job} />
       {job.outcome?.alert && <LpisText alert={job.outcome.alert} />}
       {job.phase === "UNCLEAR" && (
         <div className="notice-box" role="alert">
@@ -526,7 +537,7 @@ function History({ snapshot, protocol, actions }: {
           <ul className="history-list">
             {done.map((job) => (
               <li key={job.id} className="history-row">
-                <StateBadge phase={job.phase} />
+                <StateBadge job={job} />
                 <span className="history-body">
                   <span className="history-title">{job.title}</span>
                   <span className="muted history-meta">
@@ -696,7 +707,7 @@ function Alarm({ job, actions, close }: { readonly job: JobView; readonly action
       <section className="alarm" role="alertdialog" aria-modal="true" aria-labelledby="alarm-title" aria-describedby="alarm-text">
         <p className="alarm-symbol" aria-hidden="true">!</p>
         <h2 id="alarm-title">{t.alarm.title}</h2>
-        <p className="alarm-job">{job.title} · <StateBadge phase={job.phase} /></p>
+        <p className="alarm-job">{job.title} · <StateBadge job={job} /></p>
         {code && <p id="alarm-text" className="alarm-text">{noticeText(code)}</p>}
         {job.outcome?.alert && <LpisText alert={job.outcome.alert} />}
         <div className="editor-actions">

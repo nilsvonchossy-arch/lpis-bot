@@ -4,6 +4,11 @@ const resultTextKeys = {
   success: "job.result.success",
   waitlist: "job.result.waitlist",
   "no-place": "job.result.no-place",
+  // PR-44 M2: GAVE_UP ohne Platzantwort heißt „Nicht angemeldet“ mit Grund, nie „Kein Platz“.
+  "not-registered-stopped": "job.result.not-registered.stopped",
+  "not-registered-recovery-deadline": "job.result.not-registered.recovery-deadline",
+  "not-registered-too-late-for-login": "job.result.not-registered.too-late-for-login",
+  "not-registered": "job.result.not-registered.other",
   unclear: "job.result.unclear",
   "gave-up": "job.result.gave-up",
   missed: "job.result.missed",
@@ -11,8 +16,12 @@ const resultTextKeys = {
 const testAlarmTextKey = "settings.test-alarm";
 
 export type AlarmResultKind = keyof typeof resultTextKeys;
-export type AlarmSound = "success" | "no-place" | "gave-up" | "alarm";
-export type AlarmSeverity = "result" | "warning" | "alarm";
+/** PR-44 M1: Warteliste hat einen eigenen ruhigen Ton und eine eigene Schwere (nicht wie Erfolg, nicht wie Alarm). */
+export type AlarmSound = "success" | "waitlist" | "no-place" | "gave-up" | "alarm";
+export type AlarmSeverity = "result" | "waitlist" | "warning" | "alarm";
+
+/** Alle Textschlüssel der Politik (Test „Schlüssel vollständig“, PR-38 G4). */
+export const alarmTextKeys: readonly string[] = [...Object.values(resultTextKeys), testAlarmTextKey];
 
 export type AlarmCommand =
   | { readonly kind: "notify"; readonly textKey: string; readonly severity: AlarmSeverity }
@@ -52,6 +61,19 @@ export class AlarmPolicy {
         return [
           { kind: "notify", textKey, severity: "result" },
           { kind: "playSound", sound: "gave-up" },
+        ];
+      case "not-registered-stopped":
+      case "not-registered-recovery-deadline":
+      case "not-registered-too-late-for-login":
+      case "not-registered":
+        return [
+          { kind: "notify", textKey, severity: "warning" },
+          { kind: "playSound", sound: "gave-up" },
+        ];
+      case "waitlist":
+        return [
+          { kind: "notify", textKey, severity: "waitlist" },
+          { kind: "playSound", sound: "waitlist" },
         ];
       default:
         return [

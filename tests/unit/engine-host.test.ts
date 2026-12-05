@@ -248,6 +248,28 @@ describe("Engine-Ereignisse", () => {
     expect(host.snapshot().jobs[0]?.outcome).toEqual({ outcome: "WAITLISTED", lv: "9001", position: { position: 3, total: 14 }, alert: "Demo-Text" });
   });
 
+  test("PR-44 M2: GAVE_UP trägt den Grund (Platzantwort nur ohne erklärende Meldung), gespeichert; neuer Lauf verwirft den alten Grund", async () => {
+    const { host, clock, writes } = setup();
+    const id = await created(host, "900001");
+    await host.invoke("job.arm", { id });
+    clock.advanceTo(startAt);
+    await tick();
+    await tick();
+    const run = runs[0];
+    if (!run) throw new Error("kein Lauf");
+    const gaveUp: EngineNotice = { kind: "job-finished", jobId: id, outcome: "GAVE_UP", lv: null, alert: null, clockWarnings: [] };
+    run.deps.sink?.report({ kind: "notify", source: "job", jobId: id, level: "alarm", code: "job.recovery-deadline" });
+    run.deps.sink?.report({ kind: "notify", source: "job", jobId: id, level: "result", code: "job.outcome.GAVE_UP" });
+    run.deps.sink?.report(gaveUp);
+    expect(host.snapshot().jobs[0]?.outcome).toMatchObject({ outcome: "GAVE_UP", endReason: "recovery-deadline" });
+    await host.persist();
+    expect(writes.at(-1)?.jobs[0]?.outcome).toMatchObject({ endReason: "recovery-deadline" });
+    // Nur Info-Meldungen (Feuer-Schleife bis zur Frist): echte Platzantwort.
+    run.deps.sink?.report({ kind: "notify", source: "job", jobId: id, level: "info", code: "job.network-warning" });
+    run.deps.sink?.report(gaveUp);
+    expect(host.snapshot().jobs[0]?.outcome).toMatchObject({ endReason: "no-place" });
+  });
+
   test("unbekanntes Ergebnis wird UNCLEAR mit Alarm (L5, AC-09); ein werfender Empfänger stört die Engine nicht", async () => {
     const { host, clock, notices } = setup();
     const id = await created(host, "900001");

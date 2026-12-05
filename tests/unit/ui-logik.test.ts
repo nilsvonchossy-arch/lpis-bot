@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { AppSnapshot, JobView } from "../../src/shared/app-bridge.js";
 import { createDemoBridge, demoNow } from "../../src/renderer/demo-bridge.js";
 import {
-  alarmTarget, appendProtocol, applyEvent, cardView, historyJobs, moveItem, nextOpening, protocolLimit, usedPlanPoints, viennaToUnix, applyPower } from "../../src/renderer/app/logik.js";
+  alarmTarget, appendProtocol, applyEvent, cardView, gaveUpView, historyJobs, moveItem, nextOpening, protocolLimit, usedPlanPoints, viennaToUnix, applyPower } from "../../src/renderer/app/logik.js";
 
 /** UI-4: reine Logik der Oberfläche mit Demo-Daten (P-003). */
 async function demoSnapshot(): Promise<AppSnapshot> {
@@ -158,4 +158,42 @@ test("UI-5b: Strom-/Netzhinweise: zeigen, entfernen, „wieder da“ ersetzt „
   expect(codes).toEqual(["network-lost", "battery-unknown"]);
   expect(applyPower(codes, { type: "alarm.sound", sound: null })).toBe(codes);
   expect(applyPower(codes, clear("battery-unknown"))).toEqual(["network-lost"]);
+});
+
+describe("PR-44 M2 · Karte: „Kein Platz“ nur bei echter Platzantwort", () => {
+  const gaveUp = async (patch: Partial<JobView>): Promise<JobView> => ({ ...byId(await demoSnapshot(), "demo-gave-up"), ...patch });
+  const outcome = (endReason?: JobView["outcome"] extends infer O ? O extends { endReason?: infer R } ? R : never : never) =>
+    ({ outcome: "GAVE_UP" as const, lv: null, position: null, alert: null, ...(endReason === undefined ? {} : { endReason }) });
+
+  test("Host meldet Platzantwort → „Kein Platz“ mit der Meldung", async () => {
+    const job = await gaveUp({ outcome: outcome("no-place") });
+    expect(gaveUpView(job)).toEqual({ place: true });
+    expect(cardView(job).notice?.code).toBe("job.outcome.GAVE_UP");
+  });
+
+  test.each(["recovery-deadline", "too-late-for-login", "stopped", "other"] as const)("Host meldet %s → „Nicht angemeldet“ + Grund, keine „Kein Platz“-Meldung", async (reason) => {
+    const job = await gaveUp({ outcome: outcome(reason), lastNotice: { level: "result", code: "job.outcome.GAVE_UP" } });
+    expect(gaveUpView(job)).toEqual({ place: false, reason });
+    expect(cardView(job).notice).toBeNull();
+  });
+
+  test("Stopp ohne Ergebnis (outcome null) → Grund aus der letzten Meldung", async () => {
+    const job = await gaveUp({ outcome: null, lastNotice: { level: "alarm", code: "job.stopped-by-user" } });
+    expect(gaveUpView(job)).toEqual({ place: false, reason: "stopped" });
+  });
+
+  test("ohne Angabe des Hosts (älterer Stand) und ohne verwertbare Meldung → nie „Kein Platz“", async () => {
+    for (const job of [
+      await gaveUp({ outcome: outcome() }),
+      await gaveUp({ outcome: outcome(null), lastNotice: { level: "result", code: "job.outcome.GAVE_UP" } }),
+      await gaveUp({ outcome: null, lastNotice: null }),
+      await gaveUp({ outcome: null, lastNotice: { level: "info", code: "job.session-changed" } }),
+    ]) {
+      expect(gaveUpView(job)).toEqual({ place: false, reason: "other" });
+    }
+  });
+
+  test("andere Endzustände sind nicht betroffen", async () => {
+    expect(gaveUpView({ ...(await gaveUp({})), phase: "WAITLISTED" })).toBeNull();
+  });
 });

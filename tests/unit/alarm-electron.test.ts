@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { AlarmDriver, observingEmit, type NotificationOptions } from "../../src/host/alarm-electron.js";
-import { ALARM_REPEAT_MS } from "../../src/main/t5/alarm-policy.js";
+import { ALARM_REPEAT_MS, alarmTextKeys } from "../../src/main/t5/alarm-policy.js";
 import type { AppEvent } from "../../src/shared/app-bridge.js";
 import { validateEvent } from "../../src/shared/ipc-contract.js";
 import { entwurfTexte } from "../../src/renderer/app/entwurf-texte.js";
@@ -71,7 +71,8 @@ describe("UI-5b · Alarm an Electron", () => {
   test.each([
     ["REGISTERED", "job.result.success", "normal", "success"],
     ["ALREADY_REGISTERED", "job.result.success", "normal", "success"],
-    ["WAITLISTED", "job.result.waitlist", "normal", "success"],
+    // PR-44 M1: eigener ruhiger Ton statt „success“ (Erwartung bewusst geändert).
+    ["WAITLISTED", "job.result.waitlist", "normal", "waitlist"],
     ["GAVE_UP", "job.result.no-place", "normal", "no-place"],
     ["NEVER_OPENED", "job.result.gave-up", "normal", "gave-up"],
   ] as const)("Ergebnis %s → eine stille Benachrichtigung, ein Ton, kein Fenster nach vorn, kein Takt", (outcome, key, urgency, sound) => {
@@ -191,5 +192,92 @@ describe("UI-5b · Alarm an Electron", () => {
     h.driver.acknowledge("A");
     expect(sent).toHaveLength(1);
     for (const event of h.emitted) expect(validateEvent(event).ok).toBe(true);
+  });
+});
+
+const notice = (jobId: string, code: string, level: "info" | "result" | "alarm" = "alarm"): AppEvent => ({
+  type: "notify", notice: { source: "job", jobId, level, code },
+});
+const changed = (id: string, phase: "ARMED" | "PREFLIGHT" | "FIRING" | "GAVE_UP"): AppEvent => ({
+  type: "job.changed",
+  job: {
+    id, sppId: "900001", title: "Demo-Kurs", groups: ["9001"], waitlist: "none", opensAt: null, opensAtSource: null, phase,
+    immediate: false, attention: null, outcome: null, lastNotice: null, hints: [],
+  },
+});
+const bodies = entwurfTexte.osNotification.bodies;
+
+describe("PR-44 M1 · Warteliste eigener ruhiger Ton", () => {
+  test("WAITLISTED: Ton „waitlist“, kein Erfolgston, kein Alarm, kein Fenster nach vorn, normale Dringlichkeit", () => {
+    const h = harness();
+    h.driver.observe(finished("A", "WAITLISTED"));
+    expect(h.sounds()).toEqual(["waitlist"]);
+    expect(h.notifications[0]?.urgency).toBe("normal");
+    expect(h.windowCalls).toEqual([]);
+    expect(h.timer()).toBeNull();
+    expect(validateEvent(h.emitted.find((event) => event.type === "alarm.sound")).ok).toBe(true);
+  });
+});
+
+describe("PR-44 M2 · „Kein Platz“ nur bei echter Platzantwort", () => {
+  test("GAVE_UP ohne vorherige Meldung (Feuer-Schleife bis zur Frist) → „Kein Platz“", () => {
+    const h = harness();
+    h.driver.observe(notice("A", "job.session-changed", "info"));
+    h.driver.observe(notice("A", "job.outcome.GAVE_UP", "result"));
+    h.driver.observe(finished("A", "GAVE_UP"));
+    expect(h.notifications.map((entry) => entry.body)).toEqual([bodies["job.result.no-place"]]);
+    expect(h.sounds()).toEqual(["no-place"]);
+  });
+
+  test.each([
+    ["job.recovery-deadline", "job.result.not-registered.recovery-deadline"],
+    ["job.too-late-for-login", "job.result.not-registered.too-late-for-login"],
+    ["job.stopped-by-user", "job.result.not-registered.stopped"],
+    ["job.unbekannter-abbruch", "job.result.not-registered.other"],
+  ])("GAVE_UP nach %s → „Nicht angemeldet“ + Grund, nie „Kein Platz“ (Text und Ton)", (code, key) => {
+    const h = harness();
+    h.driver.observe(notice("A", code));
+    // Wie im Host: Die Ergebnis-Meldung kommt nach dem Grund und vor `job.finished`.
+    h.driver.observe(notice("A", "job.outcome.GAVE_UP", "result"));
+    h.driver.observe(finished("A", "GAVE_UP"));
+    const bodiesShown = h.notifications.map((entry) => entry.body);
+    expect(bodiesShown).toContain(bodies[key]);
+    expect(bodiesShown).not.toContain(bodies["job.result.no-place"]);
+    expect(bodies[key]).toMatch(/^Nicht angemeldet/);
+    expect(h.sounds()).not.toContain("no-place");
+    expect(h.sounds()).not.toContain("success");
+  });
+
+  test("Grund gilt nur für den eigenen Auftrag und nur bis zu dessen Ergebnis", () => {
+    const h = harness();
+    h.driver.observe(notice("A", "job.recovery-deadline"));
+    h.driver.observe(finished("B", "GAVE_UP"));
+    h.driver.observe(finished("A", "GAVE_UP"));
+    h.driver.observe(finished("A", "GAVE_UP"));
+    const results = h.notifications.map((entry) => entry.body).filter((body) => body !== entwurfTexte.osNotification.fallback);
+    expect(results).toEqual([bodies["job.result.no-place"], bodies["job.result.not-registered.recovery-deadline"], bodies["job.result.no-place"]]);
+  });
+
+  test("neuer Lauf (Wechsel aus GAVE_UP nach ARMED) verwirft den alten Grund; Phasenwechsel im Lauf nicht", () => {
+    const h = harness();
+    h.driver.observe(changed("A", "GAVE_UP"));
+    h.driver.observe(notice("A", "job.recovery-deadline"));
+    h.driver.observe(changed("A", "ARMED"));
+    h.driver.observe(finished("A", "GAVE_UP"));
+    h.driver.observe(changed("A", "ARMED"));
+    h.driver.observe(notice("A", "job.recovery-deadline"));
+    // Die Phase im Host hinkt nach: erneutes ARMED im selben Lauf darf den Grund nicht löschen.
+    h.driver.observe(changed("A", "ARMED"));
+    h.driver.observe(changed("A", "FIRING"));
+    h.driver.observe(finished("A", "GAVE_UP"));
+    const results = h.notifications.map((entry) => entry.body).filter((body) => body !== entwurfTexte.osNotification.fallback);
+    expect(results).toEqual([bodies["job.result.no-place"], bodies["job.result.not-registered.recovery-deadline"]]);
+  });
+});
+
+describe("PR-38 G4 · Schlüssel vollständig", () => {
+  test("jeder Textschlüssel der Alarm-Politik hat einen Text der OS-Benachrichtigung", () => {
+    const missing = alarmTextKeys.filter((key) => typeof bodies[key] !== "string" || bodies[key].length === 0);
+    expect(missing).toEqual([]);
   });
 });

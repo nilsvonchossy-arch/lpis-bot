@@ -3,7 +3,10 @@
  * Zustand aus Ereignissen, Aussagen und Knöpfe je Auftragskarte, nächste Öffnung, Verlauf, Wiener Zeit.
  */
 import type { JobPhase } from "../../core/engine/job-machine.js";
-import type { AppEvent, AppSnapshot, JobHint, JobView, NoticeLevel, PowerCode } from "../../shared/app-bridge.js";
+import {
+  endReasonOf, isOutcomeNotice, type AppEvent, type AppSnapshot, type EndReason, type JobHint, type JobView, type NoticeLevel,
+  type PowerCode,
+} from "../../shared/app-bridge.js";
 import { phaseLook, type Tone } from "./format.js";
 
 export const activePhases: readonly JobPhase[] = ["ARMED", "PREFLIGHT", "HOLDING", "FINAL_SYNC", "FIRING", "RECOVERING"];
@@ -77,10 +80,27 @@ function noticeTone(level: NoticeLevel, phase: JobPhase): Tone {
   return "neutral";
 }
 
+/**
+ * PR-44 M2 (PR-40 G1): GAVE_UP ist nur dann „Kein Platz“, wenn der Host eine Platzantwort festgestellt hat
+ * (`endReason: "no-place"`). Sonst „Nicht angemeldet“ mit Grund; ohne Angabe des Hosts gilt die letzte Meldung,
+ * ohne verwertbare Meldung `other`. Nie wird aus fehlender Information „Kein Platz“.
+ */
+export type GaveUpView = { readonly place: true } | { readonly place: false; readonly reason: Exclude<EndReason, "no-place"> };
+
+export function gaveUpView(job: JobView): GaveUpView | null {
+  if (job.phase !== "GAVE_UP") return null;
+  const stated = job.outcome?.endReason ?? null;
+  if (stated === "no-place") return { place: true };
+  const derived = stated ?? (job.lastNotice !== null && !isOutcomeNotice(job.lastNotice.code) ? endReasonOf(job.lastNotice) : "other");
+  return { place: false, reason: derived === "no-place" ? "other" : derived };
+}
+
 export function cardView(job: JobView): CardView {
   const source = job.lastNotice ?? (job.attention ? { level: "alarm" as const, code: attentionCode(job.attention.reason) } : null);
   const duplicate = source !== null && job.hints.some((hint) => sameStatement[hint] === source.code);
-  const notice = source === null || duplicate ? null : {
+  // „Nicht angemeldet“: Der Grund steht als eigene Zeile; die letzte Meldung (oft „Kein Platz erhalten …“) entfällt.
+  const notRegistered = gaveUpView(job)?.place === false;
+  const notice = source === null || duplicate || notRegistered ? null : {
     code: source.code, tone: noticeTone(source.level, job.phase), alarm: source.level === "alarm",
   };
   const actions: CardAction[] = [];

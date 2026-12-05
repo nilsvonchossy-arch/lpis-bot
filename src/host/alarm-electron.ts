@@ -11,9 +11,11 @@
  * (P-004); der Treiber kennt nur Textschlüssel.
  */
 import type { Logger } from "../core/ports.js";
-import type { JobOutcome } from "../core/engine/job-machine.js";
-import type { AlarmSoundName, AppEvent } from "../shared/app-bridge.js";
-import { AlarmPolicy, type AlarmClock, type AlarmCommand, type AlarmResultKind, type AlarmSound } from "../main/t5/alarm-policy.js";
+import type { JobOutcome, JobPhase } from "../core/engine/job-machine.js";
+import { endReasonOf, isOutcomeNotice, type AlarmSoundName, type AppEvent, type EndReason, type NoticeLevel } from "../shared/app-bridge.js";
+import {
+  AlarmPolicy, type AlarmClock, type AlarmCommand, type AlarmResultKind, type AlarmSeverity, type AlarmSound,
+} from "../main/t5/alarm-policy.js";
 import { errorKind } from "./details.js";
 
 // Typprüfung: Die Tonnamen des Vertrags und der Politik sind dieselben (sonst bricht `tsc`).
@@ -65,23 +67,37 @@ export interface AlarmDriverDeps {
   readonly logger?: Logger;
 }
 
-/** Ergebnis der Engine → Ergebnisart der Politik. „Kein Platz“ ist nie ein Erfolg (D-205). */
-const resultKinds: Readonly<Record<JobOutcome, AlarmResultKind>> = {
+/**
+ * Ergebnis der Engine → Ergebnisart der Politik. „Kein Platz“ ist nie ein Erfolg (D-205). GAVE_UP hängt vom Grund ab
+ * (PR-44 M2, `gaveUpKinds`).
+ */
+const resultKinds: Readonly<Record<Exclude<JobOutcome, "GAVE_UP">, AlarmResultKind>> = {
   REGISTERED: "success",
   ALREADY_REGISTERED: "success",
   WAITLISTED: "waitlist",
-  GAVE_UP: "no-place",
   // Nicht geöffnet: aufgegeben ohne Klick (kein Alarm, nur Meldung und Ton).
   NEVER_OPENED: "gave-up",
   UNCLEAR: "unclear",
 };
 
-/** Meldungen, die schon über `job.finished` als Ergebnis gemeldet werden (sonst käme der Alarm doppelt). */
-const resultNoticePrefix = "job.outcome.";
+/** Phasen eines laufenden Laufs (ein Wechsel zwischen ihnen beginnt keinen neuen Lauf). */
+const runningPhases: ReadonlySet<JobPhase> = new Set(["ARMED", "PREFLIGHT", "HOLDING", "FINAL_SYNC", "FIRING", "RECOVERING"]);
+
+/** PR-44 M2: „Kein Platz“ nur bei echter Platzantwort; sonst „Nicht angemeldet“ mit Grund. */
+const gaveUpKinds: Readonly<Record<EndReason, AlarmResultKind>> = {
+  "no-place": "no-place",
+  stopped: "not-registered-stopped",
+  "recovery-deadline": "not-registered-recovery-deadline",
+  "too-late-for-login": "not-registered-too-late-for-login",
+  other: "not-registered",
+};
 
 export class AlarmDriver {
   private readonly policy: AlarmPolicy;
   private repeatHandle: unknown = null;
+  /** PR-44 M2: letzte Meldung je Auftrag ohne `job.outcome.*` (Grund eines GAVE_UP), bis zu seinem Ergebnis. */
+  private readonly reasons = new Map<string, { readonly level: NoticeLevel; readonly code: string }>();
+  private readonly phases = new Map<string, JobPhase>();
 
   constructor(private readonly deps: AlarmDriverDeps) {
     this.policy = new AlarmPolicy(deps.clock);
@@ -91,8 +107,33 @@ export class AlarmDriver {
   observe(event: AppEvent): void {
     try {
       if (event.type === "job.finished") {
-        this.run(this.policy.result(event.result.jobId, resultKinds[event.result.outcome]));
-      } else if (event.type === "notify" && event.notice.level === "alarm" && !event.notice.code.startsWith(resultNoticePrefix)) {
+        const { jobId, outcome } = event.result;
+        const kind = outcome === "GAVE_UP" ? gaveUpKinds[endReasonOf(this.reasons.get(jobId) ?? null)] : resultKinds[outcome];
+        this.reasons.delete(jobId);
+        this.run(this.policy.result(jobId, kind));
+        return;
+      }
+      if (event.type === "job.changed") {
+        // Ein neuer Lauf beginnt (Wechsel aus einem ruhenden Zustand nach ARMED/PREFLIGHT): alte Gründe gelten nicht mehr.
+        // Nur beim Wechsel, nicht bei jeder Wiederholung: Die Phase im Host kann während des Laufs nachhinken.
+        const { id, phase } = event.job;
+        const previous = this.phases.get(id);
+        this.phases.set(id, phase);
+        if ((phase === "ARMED" || phase === "PREFLIGHT") && (previous === undefined || !runningPhases.has(previous))) {
+          this.reasons.delete(id);
+        }
+        return;
+      }
+      if (event.type === "job.removed") {
+        this.phases.delete(event.id);
+        this.reasons.delete(event.id);
+        return;
+      }
+      if (event.type === "notify" && event.notice.jobId !== null && !isOutcomeNotice(event.notice.code)) {
+        this.reasons.set(event.notice.jobId, { level: event.notice.level, code: event.notice.code });
+      }
+      // Meldungen `job.outcome.*` kommen schon über `job.finished` als Ergebnis (sonst käme der Alarm doppelt).
+      if (event.type === "notify" && event.notice.level === "alarm" && !isOutcomeNotice(event.notice.code)) {
         // Alarme ohne Auftrag (Session, Öffnung) laufen unter ihrer Quelle; bestätigt wird dann mit `null` (alle).
         this.run(this.policy.attention(event.notice.jobId ?? `source:${event.notice.source}`, event.notice.code));
       }
@@ -151,7 +192,7 @@ export class AlarmDriver {
     }
   }
 
-  private notify(textKey: string, severity: "result" | "warning" | "alarm"): void {
+  private notify(textKey: string, severity: AlarmSeverity): void {
     const create = this.deps.createNotification;
     if (!create) {
       this.deps.logger?.log("alarm.notification-unsupported", { severity });

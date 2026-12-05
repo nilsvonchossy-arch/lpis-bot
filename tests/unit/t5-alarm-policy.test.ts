@@ -19,13 +19,19 @@ const stop = [{ kind: "stopSound" }];
 describe("T5 · Alarm-Politik", () => {
   test.each([
     ["success", "result", "success"],
-    ["waitlist", "result", "success"],
+    // PR-44 M1 (PR-38 G3): Warteliste eigener ruhiger Ton und eigene Schwere statt „success“ (Erwartung bewusst geändert).
+    ["waitlist", "waitlist", "waitlist"],
     ["no-place", "warning", "no-place"],
     ["gave-up", "result", "gave-up"],
-  ] as const)("%s meldet genau einmal mit passender Schwere und Ton", (kind, severity, sound) => {
+    // PR-44 M2: GAVE_UP ohne Platzantwort → „Nicht angemeldet“ mit Grund, Warnung, nie der „Kein Platz“-Ton.
+    ["not-registered-stopped", "warning", "gave-up", "job.result.not-registered.stopped"],
+    ["not-registered-recovery-deadline", "warning", "gave-up", "job.result.not-registered.recovery-deadline"],
+    ["not-registered-too-late-for-login", "warning", "gave-up", "job.result.not-registered.too-late-for-login"],
+    ["not-registered", "warning", "gave-up", "job.result.not-registered.other"],
+  ] as const)("%s meldet genau einmal mit passender Schwere und Ton", (kind, severity, sound, key?: string) => {
     const { policy, advanceBy } = harness();
     expect(policy.result("A", kind)).toEqual([
-      { kind: "notify", textKey: `job.result.${kind}`, severity },
+      { kind: "notify", textKey: key ?? `job.result.${kind}`, severity },
       { kind: "playSound", sound },
     ]);
     advanceBy(ALARM_REPEAT_MS);
@@ -122,5 +128,17 @@ describe("T5 · Alarm-Politik", () => {
     advanceBy(1);
     expect(policy.repeat()).toEqual(ring);
     expect(policy.acknowledge("A")).toEqual(stop);
+  });
+});
+
+describe("PR-44 M1 · Warteliste", () => {
+  test("Warteliste klingt weder wie Erfolg noch wie Alarm und hat eine eigene Schwere", () => {
+    const { policy } = harness();
+    const commands = policy.result("A", "waitlist");
+    expect(commands).toContainEqual({ kind: "playSound", sound: "waitlist" });
+    expect(commands).not.toContainEqual(expect.objectContaining({ sound: "success" }));
+    expect(commands).not.toContainEqual(expect.objectContaining({ sound: "alarm" }));
+    expect(commands).not.toContainEqual({ kind: "bringToFront" });
+    expect(commands.find((command) => command.kind === "notify")).toMatchObject({ severity: "waitlist" });
   });
 });
