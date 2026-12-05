@@ -86,13 +86,14 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
 
     loadAndScan(url: string, admit: NavigationAdmission) {
       return this.exclusive(async () => {
-        // A3: Markierung nur für genau diesen Load verbrauchen (auch wenn er nicht zugelassen wird).
-        const keepalive = keepaliveDue.delete(this.headers["x-fake-job"] ?? "");
         // D-128: wie der echte Adapter Zulassung und Buchung unmittelbar vor der Navigation.
         const admitted = admit();
         if (!admitted.ok) {
+          // GP15 F4: Markierung bleibt für den tatsächlich gestarteten Keepalive (z. B. nach Neuauflösung der URL).
           return { ok: false, error: admitted.error } as const;
         }
+        // A3: Markierung erst mit dem zugelassenen Load verbrauchen.
+        const keepalive = keepaliveDue.delete(this.headers["x-fake-job"] ?? "");
         admitted.value.start();
         this.base = sessionBaseOf(url);
         await this.show(url, "GET", "", keepalive ? { "x-fake-purpose": "keepalive" } : {});

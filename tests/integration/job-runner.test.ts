@@ -184,3 +184,34 @@ describe("LB-40c-A A3 (D-115): Keepalive-Header und Sanftheitszähler des Fake",
     expect(h.fake.getGentleness().some((entry) => !entry.passed && (entry.jobMinKeepaliveGapMs ?? Infinity) < 120_000)).toBe(true);
   });
 });
+
+describe("LB-40c-A-N1 F4 (GP15): Keepalive-Markierung nach Neuauflösung der URL", () => {
+  test("erster Keepalive-Versuch wegen Sessionwechsel abgelehnt, nach Neuauflösung geladen → der geladene Keepalive trägt den Header", async () => {
+    const h = engineHarness(scenario("S01", { opensInSec: 900 }));
+    const real = h.newPage("job-1");
+    let renewed = false;
+    const page = {
+      ...real,
+      loadAndScan: async (url: string, admit: Parameters<typeof real.loadAndScan>[1]) => {
+        if (!renewed && h.events.at(-1) === "job.keepalive") {
+          renewed = true;
+          // Ein anderer Auftrag erneuert die Session: die alte Kurs-URL wird abgelehnt (session-changed).
+          h.session.reportExpired();
+          await h.session.ensure("job-x");
+        }
+        return real.loadAndScan(url, admit);
+      },
+      scan: () => real.scan(),
+      clickAndWait: (target: Parameters<typeof real.clickAndWait>[0], admit: Parameters<typeof real.clickAndWait>[1]) => real.clickAndWait(target, admit),
+    };
+    const report = await runJob({ id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" }, {
+      clock: h.clock, page, session: h.session, clockService: h.clockService, sink: h.sink, logger: h.logger,
+      timeline: { preflightBefore: 600, keepaliveEvery: 120, finalSyncBefore: 45 },
+    });
+    expect(renewed).toBe(true);
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(h.events).toContain("job.session-changed");
+    const marked = h.fake.getRequests().filter((entry) => entry.keepalive === true);
+    expect(marked).toHaveLength(h.events.filter((event) => event === "job.keepalive").length);
+  });
+});
