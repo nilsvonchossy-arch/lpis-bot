@@ -213,6 +213,13 @@ interface LifecycleEvent {
   readonly loaderId?: string;
   readonly name?: string;
 }
+/** `Network.requestWillBeSent` (nur die Felder für die Zuordnung der Klickantwort, R3). */
+interface RequestWillBeSent {
+  readonly loaderId?: string;
+  readonly frameId?: string;
+  readonly type?: string;
+  readonly request?: { readonly method?: string };
+}
 interface ContextDestroyed {
   readonly executionContextId?: number;
 }
@@ -236,7 +243,7 @@ export type NavigateOutcome =
 export type ClickScriptOutcome<T> =
   | { readonly kind: "stale" }
   | { readonly kind: "refused" }
-  | { readonly kind: "done"; readonly value: T; readonly engineTime?: (rendererMs: number) => number };
+  | { readonly kind: "done"; readonly value: T; readonly postMark: number; readonly engineTime?: (rendererMs: number) => number };
 
 /**
  * Zustand eines Tabs über CDP (adapterunabhängig): aktives Dokument des Hauptframes, geladene Dokumente, eine isolierte
@@ -251,6 +258,12 @@ export class CdpTab {
   private readonly contexts = new Map<string, number>();
   private readonly hooks = new Set<(event: TabEvent) => void>();
   private readonly unsubscribe: (() => void)[] = [];
+  /**
+   * R3 (OR-POST): Dokument-POSTs des Hauptframes, `loaderId` → laufende Nummer. Eine Klickantwort zählt nur, wenn ihr
+   * Dokument zu einem POST nach dem Absenden des Klickskripts gehört.
+   */
+  private readonly posts = new Map<string, number>();
+  private postSeq = 0;
   /** Hauptframe-Navigationen seit dem Aktivieren (eigene und selbst ausgelöste). */
   navigations = 0;
   crashed = false;
@@ -282,6 +295,20 @@ export class CdpTab {
         }
         this.emit({ kind: "loaded", loaderId: event.loaderId });
       }
+    });
+    on("Network.requestWillBeSent", (params) => {
+      const request = params as RequestWillBeSent;
+      if (request.type !== "Document" || request.request?.method !== "POST" || !request.loaderId) {
+        return;
+      }
+      if (this.mainFrame !== null && request.frameId !== undefined && request.frameId !== this.mainFrame) {
+        return;
+      }
+      this.posts.set(request.loaderId, ++this.postSeq);
+      if (this.posts.size > 64) {
+        this.posts.delete(this.posts.keys().next().value ?? request.loaderId);
+      }
+      this.emit({ kind: "post", loaderId: request.loaderId });
     });
     on("Runtime.executionContextDestroyed", (params) => {
       const id = (params as ContextDestroyed).executionContextId;
@@ -322,6 +349,8 @@ export class CdpTab {
       this.transport.send("Page.enable"),
       this.transport.send("Page.setLifecycleEventsEnabled", { enabled: true }),
       this.transport.send("Runtime.enable"),
+      // R3: Dokument-Anfragen sehen (POST der Klicknavigation und ihr `loaderId`).
+      this.transport.send("Network.enable"),
     ]));
     const tree = await op.race(this.transport.send("Page.getFrameTree")) as FrameTree;
     const frame = tree.frameTree?.frame;
@@ -466,6 +495,7 @@ export class CdpTab {
       return { kind: "refused" };
     }
     op.phase = "click-sent";
+    const postMark = this.postSeq;
     const sent = this.transport.send("Runtime.evaluate", { contextId: context, expression, returnByValue: true, timeout: op.budgetMs });
     const result = await op.race(sent) as { result?: { value?: unknown }; exceptionDetails?: { text?: string } };
     // Der Klick selbst wechselt das Dokument: ab hier ist ein neuer Loader bzw. ein zerstörter Kontext erwartet.
@@ -474,15 +504,23 @@ export class CdpTab {
     if (result.exceptionDetails) {
       throw new Error(`Runtime.evaluate: ${result.exceptionDetails.text ?? "Skriptfehler"}`);
     }
-    return { kind: "done", value: result.result?.value as T, ...(engineTime ? { engineTime } : {}) };
+    return { kind: "done", value: result.result?.value as T, postMark, ...(engineTime ? { engineTime } : {}) };
   }
 
-  /** Wartet nach einem Klick auf ein neues Dokument des Hauptframes (anderer `loaderId`) und dessen Ladeereignis. */
-  async nextDocument(op: Operation, previous: DocumentRef): Promise<DocumentRef> {
-    const document = await op.race(new Promise<DocumentRef>((resolve) => {
+  /**
+   * Wartet nach einem Klick auf ein neues Dokument des Hauptframes (anderer `loaderId`) und dessen Ladeereignis.
+   * R3 (OR-POST): Mit `postMark` gilt nur ein Dokument, dessen `loaderId` zu einem Dokument-POST nach dem Absenden gehört;
+   * ein anderes geladenes Dokument (konkurrierende Navigation ohne Zuordnung) bricht ab: Ausgang unklar, kein Klick mehr.
+   */
+  async nextDocument(op: Operation, previous: DocumentRef, postMark?: number): Promise<DocumentRef> {
+    const document = await op.race(new Promise<DocumentRef>((resolve, reject) => {
       const check = () => {
         const active = this.activeDocument;
         if (active && active.loaderId !== previous.loaderId && this.loaded.has(active.loaderId)) {
+          if (postMark !== undefined && !((this.posts.get(active.loaderId) ?? Number.NEGATIVE_INFINITY) > postMark)) {
+            reject(new OperationAborted("document-changed", "click-foreign-document"));
+            return true;
+          }
           resolve(active);
           return true;
         }
@@ -648,6 +686,7 @@ export class CdpTab {
 type TabEvent =
   | { readonly kind: "loaded"; readonly loaderId: string }
   | { readonly kind: "switched"; readonly loaderId: string | null }
+  | { readonly kind: "post"; readonly loaderId: string }
   | { readonly kind: "context-destroyed"; readonly contextId: number }
   | { readonly kind: "crashed" }
   | { readonly kind: "closed" };

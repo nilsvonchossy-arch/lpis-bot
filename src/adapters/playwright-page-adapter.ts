@@ -43,9 +43,17 @@ export interface PlaywrightAdapterOptions {
   /** Budget je Vorgang (Standard `navTimeout`); nur Tests verkürzen es. */
   readonly budgetMs?: number;
   readonly timers?: OperationTimers;
+  /**
+   * OR-GP18 R1: Besitzer des Browser-Kontexts erfährt, dass ein entsorgter Tab sein Schließen nicht in der Zeitgrenze
+   * bestätigt hat (`tab.close-unconfirmed`, laut und weiter).
+   */
+  readonly onCloseUnconfirmed?: (page: Page, reason: string) => void;
 }
 
 type CallKind = "load" | "scan" | "click";
+
+/** R3: Nach dem Klick lud ein Dokument ohne Zuordnung zum Klick-POST (konkurrierende Navigation). */
+const foreignAnswer = (error: unknown): boolean => error instanceof OperationAborted && error.detail === "click-foreign-document";
 
 /**
  * PageAdapter für Tests mit Playwright-Chromium (04 §2), aufgebaut auf `cdp-operation` (OR-40d, D-184): ein Vorgang
@@ -72,6 +80,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private tab: CdpTab | null = null;
   /** OR-40d §1.4: Nach einem Abbruch ab dem Absenden wird der Tab vor dem nächsten Aufruf ersetzt. */
   private poisoned = false;
+  /** OR-GP18 R1: Vergifteter Tab ist schon entsorgt (Schließen angestoßen); der nächste Aufruf braucht nur den Ersatz. */
+  private retired = false;
   private replacements = 0;
   /**
    * PR-32 A-G4: Frisch ersetzter Tab ohne eigenes Dokument (about:blank). `scan()` liefert dann „kein Dokument“
@@ -219,7 +229,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
         const outcomeLimit = timing.clicked(clicked.engineTime(clickedAtMs));
         op.setBudget(Math.min(this.budgetMs, outcomeLimit.budgetMs));
       }
-      const next = await tab.nextDocument(op, document);
+      // R3 (OR-POST): Klickantwort ist nur das Dokument der POST-Navigation, die dieser Klick ausgelöst hat.
+      const next = await tab.nextDocument(op, document, clicked.postMark);
       return this.read(op, tab, next);
     }, limit);
   }
@@ -256,16 +267,20 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private async ready(op: Operation): Promise<CdpTab> {
     if (this.poisoned) {
       const old = this.page;
-      this.disposeTab();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      void Promise.race([old.close(), new Promise((resolve) => { timer = setTimeout(resolve, DISPOSE_LIMIT_MS); })])
-        .then(() => clearTimeout(timer), (error: unknown) => {
-          clearTimeout(timer);
-          this.logger?.log("adapter.tab-close-failed", { error: describeError(error) });
-        });
+      this.retire();
       const replace = this.options.replaceTab ?? ((page: Page) => page.context().newPage());
-      const fresh = await op.race(Promise.resolve().then(() => replace(old)));
+      const creating = Promise.resolve().then(() => replace(old));
+      let delivered = false;
+      // R1: Ein erst nach dem Vorgang (Budget, Abbruch) gelieferter Ersatz-Tab schließt sich selbst.
+      op.defer(() => {
+        if (!delivered) {
+          void creating.then((late) => this.closePage(late, "late-replacement"), () => undefined);
+        }
+      });
+      const fresh = await op.race(creating);
+      delivered = true;
       this.page = fresh;
+      this.retired = false;
       this.watchPage(fresh);
       this.didCrash = false;
       this.poisoned = false;
@@ -304,6 +319,48 @@ export class PlaywrightPageAdapter implements PageAdapter {
       }
     }
     return this.tab;
+  }
+
+  /**
+   * OR-GP18 R1: Vergifteten Tab sofort nach Feststellung des Ergebnisses entsorgen (CDP-Session und Seite), nicht erst
+   * beim Folgeaufruf. Einmal je Vergiftung.
+   */
+  private retire(): void {
+    if (this.retired) {
+      return;
+    }
+    this.retired = true;
+    this.disposeTab();
+    this.closePage(this.page, "poisoned");
+  }
+
+  /** Seite schließen mit eigener Zeitgrenze; nicht bestätigt (Fehler oder Zeitgrenze) → laut melden und weiter. */
+  private closePage(page: Page, reason: string): void {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unconfirmed = (detail: string) => {
+      this.logger?.log("tab.close-unconfirmed", { reason, detail });
+      try {
+        this.options.onCloseUnconfirmed?.(page, reason);
+      } catch (error) {
+        this.logger?.log("adapter.close-report-failed", { error: describeError(error) });
+      }
+    };
+    let closing: Promise<unknown>;
+    try {
+      closing = Promise.resolve(page.close());
+    } catch (error) {
+      closing = Promise.reject(error);
+    }
+    void Promise.race([
+      closing.then(() => "closed" as const),
+      new Promise<"limit">((resolve) => { timer = setTimeout(() => resolve("limit"), DISPOSE_LIMIT_MS); }),
+    ]).then((outcome) => {
+      clearTimeout(timer);
+      if (outcome === "limit") unconfirmed("limit");
+    }, (error: unknown) => {
+      clearTimeout(timer);
+      unconfirmed(describeError(error));
+    });
   }
 
   private disposeTab(): void {
@@ -359,13 +416,18 @@ export class PlaywrightPageAdapter implements PageAdapter {
       const budget = limit !== undefined ? Math.min(this.budgetMs, Math.max(0, limit.budgetMs)) : this.budgetMs;
       const op = new Operation(budget, this.options.timers);
       this.lastOperation = op;
-      return await op.run(async () => {
+      const result = await op.run(async () => {
         try {
           return await run(op);
         } catch (error) {
           return this.failure(op, error, kind);
         }
       });
+      // R1: Ergebnis steht fest → vergifteten Tab sofort entsorgen (Ersatz erst beim nächsten Aufruf, im Vorgang).
+      if (this.poisoned) {
+        this.retire();
+      }
+      return result;
     } finally {
       this.busy = false;
     }
@@ -382,7 +444,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
       // Klickskript gesendet: Ausgang unklar, das Gate meldet click-outcome-unknown (D-122). Davor: sicherer Abbruch.
       result = phase === "before-admit"
         ? { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }
-        : { ok: false, error: { code: cause === "budget" ? "timeout" : "io", details: `click-${cause}` } };
+        : { ok: false, error: { code: cause === "budget" ? "timeout" : "io", details: foreignAnswer(error) ? "click-foreign-document" : `click-${cause}` } };
     } else if (kind === "scan") {
       // Lesen ohne Navigation: Dokumentwechsel = Selbst-Navigation in Arbeit (B1, das Gate liest weiter).
       result = cause === "document-changed" || phase === "before-admit"

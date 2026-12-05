@@ -589,7 +589,8 @@ describe("LB-40c-A-N8 F4: Klickfrist im Renderer", () => {
               clock.advance(engineConfig.navTimeout - 5);
               resolve(result);
               setTimeout(() => {
-                const loader = self.commit(url);
+                // LB-40e-N1 R3: Klickantwort = Dokument des Klick-POST (wie Chromium).
+                const loader = self.commit(url, "POST");
                 self.dom = groupsDocument({ prefix: "LVDEL", label: "abmelden" });
                 self.loaded(loader);
               }, 0);
@@ -606,5 +607,113 @@ describe("LB-40c-A-N8 F4: Klickfrist im Renderer", () => {
     expect(report.result).toMatchObject({ kind: "REGISTERED" });
     expect(gate.stats.submits).toBe(1);
     expect(adapter.openTabHooks).toBe(0);
+  });
+});
+
+describe("LB-40e-N1 R1: vergifteter Tab sofort entsorgt (OR-GP18 Zeile 2)", () => {
+  /** Ein Load, der nach dem Absenden am Budget abbricht (Dokument lädt nie) → Tab vergiftet. */
+  const poisonedLoad = async (extra: Partial<PlaywrightAdapterOptions> = {}, logger?: Logger, closeNever = false) => {
+    vi.useFakeTimers();
+    const { adapter, tabs } = adapterWith((fake, index) => { if (index === 0) fake.autoLoad = false; }, logger, extra);
+    if (closeNever) (tabs[0]!.page as unknown as { close: () => Promise<void> }).close = () => new Promise(() => undefined);
+    const pending = adapter.loadAndScan(url, fixtureAdmission);
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+    expect(await pending).toEqual({ ok: false, error: { code: "timeout", details: "domcontentloaded" } });
+    return { adapter, tabs };
+  };
+  afterEach(() => { vi.useRealTimers(); });
+
+  test("nach dem Ergebnis sofort geschlossen (Seite und CDP-Session), ohne Folgeaufruf; Ersatz erst beim nächsten Aufruf", async () => {
+    const { adapter, tabs } = await poisonedLoad();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tabs[0]!.closed()).toBe(1);
+    expect(tabs[0]!.fake.closeCalls).toBe(1);
+    expect(tabs[0]!.fake.listenerCount).toBe(0);
+    expect(tabs).toHaveLength(1);
+    expect(adapter.state).toEqual({ poisoned: true, replacements: 0 });
+    vi.useRealTimers();
+    expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+    expect(tabs).toHaveLength(2);
+    // Nicht doppelt geschlossen.
+    expect(tabs[0]!.closed()).toBe(1);
+    expect(adapter.state).toEqual({ poisoned: false, replacements: 1 });
+  });
+
+  test("Schließen nicht bestätigt (hängt) → nach der eigenen Zeitgrenze laut: tab.close-unconfirmed an Protokoll und Kontextbesitzer", async () => {
+    const events: string[] = [];
+    const reported: string[] = [];
+    await poisonedLoad({ onCloseUnconfirmed: (_page, reason) => reported.push(reason) }, { log: (event) => events.push(event) }, true);
+    expect(events).not.toContain("tab.close-unconfirmed");
+    await vi.advanceTimersByTimeAsync(5_000 + 1);
+    expect(events).toContain("tab.close-unconfirmed");
+    expect(reported).toEqual(["poisoned"]);
+  });
+
+  test("Ersatz-Tab kommt erst nach dem Vorgang (Budget) → schließt sich selbst, kein Leck", async () => {
+    vi.useFakeTimers();
+    const first = fakePage();
+    const late = fakePage();
+    const cdp = new FakeCdp();
+    cdp.autoLoad = false;
+    let deliver!: () => void;
+    const lateTab = new Promise<void>((resolve) => { deliver = resolve; });
+    const adapter = new PlaywrightPageAdapter(first.page, undefined, "fake", {
+      transportFor: async () => cdp.transport(),
+      budgetMs: 1_000,
+      replaceTab: async () => { await lateTab; return late.page; },
+    });
+    const poisoning = adapter.loadAndScan(url, fixtureAdmission);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect((await poisoning).ok).toBe(false);
+    expect(adapter.state.poisoned).toBe(true);
+    const second = adapter.loadAndScan(url, fixtureAdmission);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(await second).toEqual({ ok: false, error: { code: "timeout", details: "not-started" } });
+    expect(late.closed()).toBe(0);
+    deliver();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(late.closed()).toBe(1);
+  });
+});
+
+describe("LB-40e-N1 R3: Klickantwort nur aus der POST-Navigation des Klicks (OR-GP18, OR-POST)", () => {
+  test("konkurrierende Navigation ohne POST-Zuordnung lädt nach dem Klick → click-outcome-unknown, kein zweiter Klick", async () => {
+    const tabs = fakeTabs();
+    const tab = tabs.tabs[0]!;
+    tab.fake.navigateOnClick = false;
+    tab.fake.behave["Runtime.evaluate"] = (params, fake) => {
+      const before = fake.clicks;
+      const value = fake.evaluate(params);
+      if (fake.clicks > before) {
+        // Fremdes Dokument (z. B. Selbst-Navigation, GET) zuerst; die POST-Antwort käme danach.
+        setTimeout(() => {
+          fake.loaded(fake.commit(url, "GET"));
+          setTimeout(() => fake.loaded(fake.commit(url, "POST")), 0);
+        }, 0);
+      }
+      return value;
+    };
+    const events: string[] = [];
+    const clock = new JumpClock(1000);
+    const adapter = new PlaywrightPageAdapter(tabs.first, { log: (event) => events.push(event) }, "fake", tabs.options);
+    const gate = boundGate(adapter, clock, { fireAt: 1000 }).gate;
+    const report = await runFireLoop({ target: course(url), groups: ["9001"], fireAt: 1000, waitlist: "none" }, gate, clock);
+    expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "click-outcome-unknown" });
+    expect(gate.stats.submits).toBe(1);
+    expect(tab.fake.clicks).toBe(1);
+    expect(events).toContain("adapter.operation-aborted");
+  });
+
+  test("direkt am Adapter: fremdes Dokument → io/click-foreign-document; Dokument des Klick-POST → angenommen", async () => {
+    for (const method of ["GET", "POST"] as const) {
+      const { adapter, fake } = adapterWith((cdp) => { cdp.postOnClick = method === "POST"; });
+      const loaded = await adapter.loadAndScan(url, fixtureAdmission);
+      expect(loaded.ok && loaded.value.kind).toBe("GROUPS");
+      const snapshot = loaded.ok && loaded.value.kind === "GROUPS" ? loaded.value : null;
+      const clicked = await adapter.clickAndWait({ snapshotId: snapshot!.snapshotId, lv: "9001", action: "register" }, fixtureAdmission);
+      expect(fake().clicks).toBe(1);
+      if (method === "GET") expect(clicked).toEqual({ ok: false, error: { code: "io", details: "click-foreign-document" } });
+      else expect(clicked.ok).toBe(true);
+    }
   });
 });
