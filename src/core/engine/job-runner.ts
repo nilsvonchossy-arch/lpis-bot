@@ -333,6 +333,21 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * Vorbereitungs-Loads (das Gate verkürzt nach Zweck weiter).
    */
   const notAfter = (): Deadline => deadlineAt(binding.latestFireDeadline(), "fire-deadline");
+  /** Beginn dieses Laufs; entscheidet, ob ein Vorbereitungs-Load nach Plan vor der Öffnung liegt (PR-41 M-1). */
+  const runStartedAt = clock.now();
+  /**
+   * PR-41 M-1 (OR-N5 Auflage 2): Frist eines Vorbereitungs-Loads. Ist das Zählfenster bekannt und hat der Lauf vor
+   * Z.start − tabReplaceReserve begonnen (normaler Zeitplan), endet jeder Vorbereitungs-Load spätestens dort, auch aus der
+   * Erholung in HOLDING oder FINAL_SYNC; der Tab ist dann für den ersten Fire-Load frei. Den langen Rahmen bis `notAfter`
+   * bekommen nur Läufe, die erst danach beginnen (Z3: Seite schon offen, spät angelegter Auftrag).
+   */
+  const prepDeadline = (): Deadline => {
+    const zoneStart = binding.window()?.start;
+    if (zoneStart === undefined || runStartedAt >= zoneStart - engineConfig.tabReplaceReserve) {
+      return notAfter();
+    }
+    return earlier(notAfter(), deadlineAt(zoneStart - engineConfig.tabReplaceReserve, "final-sync"));
+  };
   /**
    * OR-GP18 §2.4: Session-Einstieg nach der Feuerfrist abgelehnt → laut und anhalten. Vor dem Scharfschalten (Entwurf,
    * READY) wie ein zu später Start (NEEDS_ATTENTION `started-too-late`), sonst `tooLate` (GAVE_UP bzw. UNCLEAR nach
@@ -347,9 +362,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (state.phase === "NEEDS_ATTENTION") {
         step({ type: "resume" });
       }
-      if (deadlinePassed(clockService.latest?.warnings ?? [], notAfter().at)) {
-        throw new JobEnded();
-      }
+      // PR-41 G-3: immer terminal. `ensure` lehnt erst ab der Frist ab, die Uhr steht also an oder hinter ihr; liefe sie
+      // dennoch davor (andere Uhrquelle), endet der Lauf trotzdem laut über K1/K2 statt in einer offenen Phase.
+      deadlinePassed(clockService.latest?.warnings ?? [], Math.min(notAfter().at, clock.now()));
+      throw new JobEnded();
     }
     if (state.phase === "DRAFT" || state.phase === "READY") {
       step({ type: "halt", reason: "started-too-late" });
@@ -432,7 +448,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * Fire-Load ersetzt ihn); ein Timeout des Adapters nach der Zulassung ist ein Netzfehler (F6). Session gewechselt:
    * neue URL, ein weiterer Versuch.
    */
-  const prepLoad = async (until: Deadline = notAfter()): Promise<Result<PageSnapshot> | "suppressed"> => {
+  const prepLoad = async (until: Deadline = prepDeadline()): Promise<Result<PageSnapshot> | "suppressed"> => {
     for (let attempt = 0; ; attempt++) {
       // `until` (OR-FS §3.2, OR-GP18): Frist für Start, Adapter-Budget, Warteseite und Annahme; das Gate kürzt auf Z.start.
       const loaded = await loadGate(target, "prep", until);

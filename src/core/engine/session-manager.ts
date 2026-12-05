@@ -87,6 +87,9 @@ export class SessionManager {
       };
       this.waiters.set(jobId, [...(this.waiters.get(jobId) ?? []), accept]);
       // (b) Wecker an der Frist (Echtzeit-Rest der Engine-Frist); maßgeblich bleibt die Prüfung gegen die Uhr in `accept`.
+      // PR-41 G-4: Der Wecker nutzt Echtzeit; in Produktion ist die Engine-Uhr monoton und echt (P-009). Feuert er zu früh
+      // (Engine-Uhr noch vor der Frist), wird er nicht neu gestellt: Das Warten endet dann erst mit dem Login-Ergebnis,
+      // das (c) nach der Frist verwirft. Kein Fehlerpfad, nur längeres Warten.
       const rest = (notAfter.at - clock.now()) * 1000;
       // Nur bis zur Timer-Grenze von 2^31 − 1 ms; eine fernere Frist prüft die Annahme gegen die Uhr.
       if (Number.isFinite(rest) && rest < 2_147_483_647) {
