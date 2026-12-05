@@ -15,4 +15,6 @@ export default defineConfig({
   testIgnore: electronRequested ? [] : ["**/electron-smoke.spec.ts"],
   workers: 1,
   fullyParallel: false,
+  // PR-55 H3: auf CI die Namen jedes Falls im Log (sonst nur Punkte), z. B. beide F2-Fälle des Rauchtests (D-250).
+  reporter: process.env.CI ? [["list"]] : "list",
 });

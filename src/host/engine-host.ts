@@ -388,14 +388,16 @@ export class EngineHost {
     if ("ok" in asked) return asked;
     const confirmed = this.revisions.get(id) ?? 0;
     if (this.deps.confirmDelete && !(await this.deps.confirmDelete(asked.title))) return fail({ code: "cancelled" });
-    // Während der Rückfrage kann der Auftrag gelöscht oder scharf geschaltet worden sein: erneut prüfen.
-    const job = this.idle(id);
-    if ("ok" in job) return job;
-    // GP32 F3: bearbeitet (oder scharf und wieder entschärft) → nicht die bestätigte Fassung; nichts löschen.
+    // Während der Rückfrage gelöscht → unknown-job.
+    if (!this.jobs.has(id)) return fail({ code: "unknown-job", id });
+    // GP32 F3 / PR-55 H2: bearbeitet, gestartet (auch noch laufend) oder scharf und wieder entschärft → nicht die
+    // bestätigte Fassung; nichts löschen. Vor der Laufprüfung, damit die Antwort den Grund nennt.
     if ((this.revisions.get(id) ?? 0) !== confirmed) {
       this.logger?.log("host.delete-stale", { job: id });
       return fail({ code: "stale" });
     }
+    const job = this.idle(id);
+    if ("ok" in job) return job;
     this.jobs.delete(id);
     this.revisions.delete(id);
     this.lastSent.delete(id);

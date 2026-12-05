@@ -574,7 +574,8 @@ describe("UI-3-ANSCHLUSS: GP24 G1 (Plan im Host begrenzt), G2 (Löschen bestäti
     await tick();
     expect((await host.invoke("job.arm", { id })).ok).toBe(true);
     release(true);
-    expect(await pending).toEqual({ ok: false, error: { code: "invalid-transition", phase: "ARMED" } });
+    // PR-55 H2: Die Fassungsprüfung steht vor der Laufprüfung; Scharfschalten ist eine neue Fassung → stale (nicht gelöscht).
+    expect(await pending).toEqual({ ok: false, error: { code: "stale" } });
     expect(host.snapshot().jobs.map((job) => job.id)).toEqual([id]);
   });
 
@@ -719,6 +720,22 @@ describe("GP33 (UI-3-ANSCHLUSS-N2): F3 jeder Lauf ist eine neue Fassung", () => 
     run.finish({ phase: "GAVE_UP" });
     await tick();
     await tick();
+    release(true);
+    expect(await pending).toEqual({ ok: false, error: { code: "stale" } });
+    expect(host.snapshot().jobs.map((job) => job.id)).toEqual([id]);
+  });
+
+  test("PR-55 H2: Jetzt anmelden startet während des Löschdialogs, ohne Phasenwechsel aus dem Kern und ohne Laufende → stale", async () => {
+    let release: (value: boolean) => void = () => undefined;
+    const { host } = setup(null, opening - 3600, {
+      confirmDelete: (() => new Promise<boolean>((resolve) => { release = resolve; })) as never,
+    } as never);
+    await host.start();
+    const id = await created(host, "900001");
+    const pending = host.invoke("job.delete", { id });
+    await tick();
+    expect((await host.invoke("job.runNow", { id })).ok).toBe(true);
+    // Sofort bestätigen: kein Kern-Rückruf, kein finishJob – nur runNow selbst kann die Fassung erhöht haben.
     release(true);
     expect(await pending).toEqual({ ok: false, error: { code: "stale" } });
     expect(host.snapshot().jobs.map((job) => job.id)).toEqual([id]);

@@ -16,6 +16,9 @@ import { lpisEntry } from "../../src/main/exploration-policy.js";
 const launch = (args: string[]) =>
   electron.launch({ args, env: { ...process.env, PLATZHIRSCH_TESTNETZ: "sperren" } });
 type ElectronApp = Awaited<ReturnType<typeof launch>>;
+/** D-250 F2: Marker des Host-Moduls im Hauptprozess (nur ein Boolean). */
+const hostLoaded = (application: ElectronApp) =>
+  application.evaluate(() => Reflect.get(globalThis, "__platzhirschHostLoaded") === true);
 /** Abgebrochene Anfragen laut Riegel im Hauptprozess; null, wenn der Riegel nicht aktiv ist. */
 const blockedIn = (application: ElectronApp) =>
   application.evaluate(() => (globalThis.__platzhirschTestnetz ? [...globalThis.__platzhirschTestnetz.blocked] : null));
@@ -142,6 +145,8 @@ test("Start aus Bündel: electron <app-bundle> --erkundung zeigt die LPIS-Erkund
       await expect(window.getByRole("heading", { name: "LPIS-Erkundung" })).toBeVisible();
       await expect(window).toHaveTitle("Platzhirsch");
       expect(await application.evaluate(({ app }) => app.getAppPath())).toBe(bundle);
+      // PR-55 H3 / D-250 F2: auch aus dem Bündel lädt die Erkundung keinen Host.
+      expect(await hostLoaded(application)).toBe(false);
       expect(await blockedIn(application)).toEqual([]);
     } finally {
       await application.close();
@@ -196,8 +201,6 @@ test("Gegenprobe: login unter dem Testschalter → Anfrage an lpisEntry abgebroc
  * `__platzhirschHostLoaded`. Im Erkundungsstart darf das nie geschehen, auch nicht nach dem Öffnen des Login-Fensters
  * (unter aktivem Riegel, gleiche Vorbedingung wie die Gegenprobe oben, D-077). Gegenprobe: Produktstart → gesetzt.
  */
-const hostLoaded = (application: ElectronApp) =>
-  application.evaluate(() => Reflect.get(globalThis, "__platzhirschHostLoaded") === true);
 
 test("D-250 F2: Erkundung lädt keinen Host (Marker nicht gesetzt, auch nach dem Login-Fenster)", async () => {
   const application = await launch([".", "--erkundung"]);
