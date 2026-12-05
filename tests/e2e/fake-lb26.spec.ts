@@ -7,6 +7,7 @@ import { ClockService } from "../../src/core/clock/clock-service.js";
 import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { runJob, type JobTimeline } from "../../src/core/engine/job-runner.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
+import { exactInstant } from "../../src/core/lpis/opening.js";
 import { sessionBaseOf } from "../../src/core/lpis/session-path.js";
 import type { EngineNotice, SessionPort, TimeTransport } from "../../src/core/ports.js";
 
@@ -18,6 +19,7 @@ test.setTimeout(2 * 60 * 1000);
 
 async function run(scenario: Scenario, timeline?: JobTimeline) {
   const fake = await startFakeLpis({ scenario });
+  const exact = scenario.openingAlignment === "exact";
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ extraHTTPHeaders: { "x-fake-job": "job-1", "x-fake-tab": "tab-1" } });
@@ -50,7 +52,9 @@ async function run(scenario: Scenario, timeline?: JobTimeline) {
     const session = new SessionManager(sessionPort, sink);
     const clockService = new ClockService(clock, transport, clockProbeFor(`${fake.baseUrl}/`), [], undefined, sink);
     const report = await runJob(
-      { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" },
+      // Exakte Öffnung (nicht auf voller Minute): Der Fake zeigt dann „ab hh:mm:ss“, das der Parser laut ablehnt (D-047,
+      // LB-35 Z4). Wie in der App kommt der genaue Zeitpunkt deshalb aus dem Auftrag.
+      { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice", ...(exact ? { opensAt: exactInstant(fake.opensAtMs / 1000) } : {}) },
       { clock, page: new PlaywrightPageAdapter(page, undefined, "fake"), session, clockService, sink, logger, ...(timeline ? { timeline } : {}) },
     );
     const requests = fake.getRequests().filter((entry) => entry.path.includes("DLVO"));
