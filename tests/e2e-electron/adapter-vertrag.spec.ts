@@ -1,6 +1,6 @@
 import { _electron as electron, expect, test } from "@playwright/test";
 import type { ContractCase as CaseResult } from "../../src/testhaken/test-hooks-vertrag.js";
-import { hookValue, hostWired, notWiredReason, type HookAnswer } from "./anschluss-status.js";
+import { hookValue, hostWired, notWiredReason, waitForHooks, type HookAnswer } from "./anschluss-status.js";
 
 /**
  * UI-3-H1 (vorbereitet, läuft erst in CI mit Electron, P-008): ElectronPageAdapter gegen den PageAdapter-Vertrag in
@@ -25,6 +25,7 @@ test("ElectronPageAdapter erfüllt den PageAdapter-Vertrag in echtem Electron (b
     env: { ...process.env, PLATZHIRSCH_TESTNETZ: "sperren" },
   });
   try {
+    await waitForHooks(application, ["__platzhirschAdapterVertrag"]);
     const results = hookValue(await application.evaluate(async (): Promise<HookAnswer<readonly CaseResult[]>> => {
       const hook = globalThis.__platzhirschAdapterVertrag;
       return hook ? { value: await hook() } : { missing: "__platzhirschAdapterVertrag" };

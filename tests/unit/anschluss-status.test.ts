@@ -1,6 +1,6 @@
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
-import { hostWired, hookValue } from "../e2e-electron/anschluss-status.js";
+import { hostWired, hookValue, waitForHooks } from "../e2e-electron/anschluss-status.js";
 import { wiringProblems } from "../gemeinsam/anschluss-statik.js";
 
 /** D-204 (PR-36 M1/E1): Marke `hostWired` und `src/main/main.cts` stimmen überein; Electron-Specs nie still übersprungen. */
@@ -28,5 +28,24 @@ describe("Anschluss-Marke hostWired (D-204)", () => {
     expect(() => hookValue({ missing: "__platzhirschAdapterVertrag" }))
       .toThrow("Testhaken __platzhirschAdapterVertrag fehlt (Host nicht angeschlossen, obwohl hostWired = true)");
     expect(hookValue({ value: [1, 2] })).toEqual([1, 2]);
+  });
+});
+
+describe("LB-ESPEC1: waitForHooks wartet auf die asynchron gesetzten Haken (main.cts wire nach whenReady)", () => {
+  // Attrappe der ElectronApplication: führt die Funktion hier aus (wie im Hauptprozess).
+  const app = { evaluate: <R, A>(fn: (electron: unknown, arg: A) => R | Promise<R>, arg: A) => Promise.resolve(fn(undefined, arg)) };
+  const scope = globalThis as unknown as Record<string, unknown>;
+
+  test("Haken erscheint 200 ms nach dem Start → kein Fehler", async () => {
+    setTimeout(() => { scope.__especSpät = () => undefined; }, 200);
+    try {
+      await expect(waitForHooks(app, ["__especSpät"], 5_000)).resolves.toBeUndefined();
+    } finally {
+      delete scope.__especSpät;
+    }
+  });
+
+  test("Haken bleibt aus → laut mit Namen, nach der Frist", async () => {
+    await expect(waitForHooks(app, ["__especNie"], 300)).rejects.toThrow("Testhaken __especNie fehlt");
   });
 });

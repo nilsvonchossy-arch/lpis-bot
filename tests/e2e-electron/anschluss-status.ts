@@ -23,3 +23,28 @@ export function hookValue<T>(answer: HookAnswer<T>): T {
   }
   return answer.value;
 }
+
+/** Was `waitForHooks` von der Electron-Anwendung braucht (Playwright `ElectronApplication`). */
+interface EvaluatingApp {
+  evaluate<R, A>(fn: (electron: unknown, arg: A) => R | Promise<R>, arg: A): Promise<R>;
+}
+
+/**
+ * LB-ESPEC1 (CI 47557893353): `electron.launch` kehrt um `app.whenReady` zurück; die Haken setzt `main.cts` aber erst
+ * danach (`wire()` lädt den Test-Build per dynamischem Import). Ein `evaluate` unmittelbar nach dem Start fand sie deshalb
+ * noch nicht. Hier wird im Hauptprozess bis `timeoutMs` auf alle Haken gewartet; fehlt danach einer, wirft `hookValue`
+ * laut (D-204), nie still.
+ */
+export async function waitForHooks(application: EvaluatingApp, names: readonly string[], timeoutMs = 30_000): Promise<void> {
+  const answer = await application.evaluate(async (_electron, options: { names: readonly string[]; timeoutMs: number }): Promise<HookAnswer<true>> => {
+    const scope = globalThis as unknown as Record<string, unknown>;
+    const missing = () => options.names.filter((name) => scope[name] === undefined);
+    const until = Date.now() + options.timeoutMs;
+    while (missing().length > 0 && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const left = missing();
+    return left.length > 0 ? { missing: left.join(", ") } : { value: true };
+  }, { names, timeoutMs });
+  hookValue(answer);
+}

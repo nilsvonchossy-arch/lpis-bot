@@ -1,5 +1,5 @@
 import { _electron as electron, expect, test } from "@playwright/test";
-import { hostWired, notWiredReason } from "./anschluss-status.js";
+import { hostWired, notWiredReason, waitForHooks } from "./anschluss-status.js";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
 import { evaluateZ1, fakeSessionBase } from "../gemeinsam/h6-auswertung.js";
@@ -27,6 +27,7 @@ test("H6 Z1: zwei Aufträge, später Anker → Server = Gate je Auftrag, ≤ 15 
   const fake = await startFakeLpis({ scenario });
   const application = await electron.launch({ args: [".", "--h6"], env: { ...process.env, PLATZHIRSCH_TESTNETZ: "sperren" } });
   try {
+    await waitForHooks(application, ["__platzhirschH6"]);
     const report = await application.evaluate(async (_electron, options) => {
       const hooks = globalThis.__platzhirschH6;
       if (!hooks) throw new Error("Testhaken __platzhirschH6 fehlt (Host nicht angeschlossen)");

@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
-import { hostWired, notWiredReason } from "./anschluss-status.js";
+import { hostWired, notWiredReason, waitForHooks } from "./anschluss-status.js";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
 import {
@@ -42,16 +42,35 @@ test(`H6 S18: ${jobs} Aufträge derselben Öffnung, ${s18Runs} Läufe → Staffe
   const application = await electron.launch({ args: [".", "--h6"], env: { ...process.env, PLATZHIRSCH_TESTNETZ: "sperren" } });
   const runs: S18Run[] = [];
   try {
+    await waitForHooks(application, ["__platzhirschH6"]);
     const electronVersion = await application.evaluate(({ app }) => app.getVersion());
     await application.evaluate(installLagProbe);
     for (let index = 0; index < s18Runs; index++) {
       const fake = await startFakeLpis({ scenario: scenarioFor(jobs) });
       try {
+        // LB-ESPEC1: Der Lauf wird im Hauptprozess gehalten (globale Referenz) und hat eine Frist. So kann sein Promise
+        // nicht still eingesammelt werden; überschreitet er die Frist, nennt der Fehler die letzten Engine-Ereignisse.
         const run = await application.evaluate(async (_electron, options) => {
           const hooks = globalThis.__platzhirschH6;
           if (!hooks) throw new Error("Testhaken __platzhirschH6 fehlt (Host nicht angeschlossen)");
-          return hooks.s18(options);
-        }, { base: fake.baseUrl, sessionBase: await fakeSessionBase(fake.baseUrl), jobs });
+          globalThis.__platzhirschH6Trace = [];
+          const scope = globalThis as typeof globalThis & { __h6Pending?: Promise<unknown> };
+          const pending = hooks.s18(options);
+          scope.__h6Pending = pending;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const overdue = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+              const last = (globalThis.__platzhirschH6Trace ?? []).slice(-40).map((entry) => `${entry.atMs} ${entry.event}${entry.phase ? ` ${entry.phase}` : ""}${entry.job ? ` ${entry.job}` : ""}`);
+              reject(new Error(`S18-Lauf nach ${options.limitMs} ms nicht fertig; letzte Engine-Ereignisse:\n${last.join("\n")}`));
+            }, options.limitMs);
+          });
+          try {
+            return await Promise.race([pending, overdue]);
+          } finally {
+            clearTimeout(timer);
+            scope.__h6Pending = undefined;
+          }
+        }, { base: fake.baseUrl, sessionBase: await fakeSessionBase(fake.baseUrl), jobs, limitMs: (openingInSec + 120) * 1000 });
         runs.push(run);
         // Je Lauf genau ein Kurs-GET je Auftrag um die Öffnung, keiner davor (wie scheduler.spec.ts).
         const near = fake.getRequests().filter((entry) => entry.method === "GET" && entry.path.includes("DLVO") && Math.abs(entry.relativeToOpeningMs) < 5000);

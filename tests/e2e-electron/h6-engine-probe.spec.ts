@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
-import { hostWired, notWiredReason } from "./anschluss-status.js";
+import { hostWired, notWiredReason, waitForHooks } from "./anschluss-status.js";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
 import { fakeSessionBase, type ProbeRun } from "../gemeinsam/h6-auswertung.js";
@@ -26,6 +26,7 @@ test("H6 ENGINE_PROBE im Electron-Trockenlauf (informativ): Ankunft relativ zur 
   const application = await electron.launch({ args: [".", "--h6"], env: { ...process.env, PLATZHIRSCH_TESTNETZ: "sperren" } });
   const results: ProbeRun[] = [];
   try {
+    await waitForHooks(application, ["__platzhirschH6"]);
     for (const scenario of scenarios) {
       const loaded = loadScenario(scenario);
       const fake = await startFakeLpis({ scenario: { ...loaded, opensInSec: openingInSec } });

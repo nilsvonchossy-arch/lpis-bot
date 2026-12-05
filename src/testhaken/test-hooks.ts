@@ -16,6 +16,31 @@ import { SessionManager } from "../core/engine/session-manager.js";
 import { engineConfig } from "../core/config.js";
 import type { Logger, NavigationAdmission, PageAdapter, SessionPort, TimeTransport } from "../core/ports.js";
 
+/**
+ * LB-ESPEC1 (CI 47557893353, S18: „Resulting promise was garbage collected“): Spur der letzten Engine-Ereignisse des
+ * Läufers (nur Ereignisname, Zeit und Phase/Auftrag aus dem Fake, keine Seiteninhalte, P-003). Die Spec liest sie, wenn
+ * ein Lauf seine Frist überschreitet, damit sichtbar wird, worauf die Engine wartete.
+ */
+export interface TraceEntry {
+  readonly atMs: number;
+  readonly event: string;
+  readonly phase?: string;
+  readonly job?: string;
+}
+declare global {
+  var __platzhirschH6Trace: TraceEntry[] | undefined;
+}
+const traceLimit = 200;
+function trace(event: string, fields?: Readonly<Record<string, unknown>>): void {
+  const list = (globalThis.__platzhirschH6Trace ??= []);
+  list.push({
+    atMs: Math.round(performance.now()), event,
+    ...(typeof fields?.phase === "string" ? { phase: fields.phase } : {}),
+    ...(typeof fields?.job === "string" ? { job: fields.job } : {}),
+  });
+  if (list.length > traceLimit) list.splice(0, list.length - traceLimit);
+}
+
 /** Zählfenster nach dem Anker (AC-08), aus der zentralen Konfiguration. */
 const windowSec = engineConfig.openingWindow;
 
@@ -102,6 +127,7 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
   const navigations: { at: number; inWindow: number }[] = [];
   const logger: Logger = {
     log: (event, fields) => {
+      trace(event, fields);
       if (event === "fire.gate-released") released = true;
       if (event === "fire.anchor" && anchor === null && typeof fields?.start === "number") anchor = fields.start;
       if (event === "gate.navigate" && typeof fields?.at === "number") {
