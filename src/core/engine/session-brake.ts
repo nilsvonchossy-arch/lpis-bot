@@ -20,23 +20,31 @@ export function openingKey(opensAt: number | null, jobId: string): OpeningKey {
   return opensAt === null ? `now:${jobId}` : `opens:${opensAt}`;
 }
 
+/** Starthistorie eines Gates (LB-51, OR-N3 §1.3): Zulassungszeitpunkte aller gebuchten oder reservierten Starts. */
+export type StartHistory = () => readonly number[];
+
+/**
+ * LB-51 (OR-N3 §1.3): Die Bremse zählt nicht mehr mit, sondern summiert bei jeder Zulassung die Starts aller Gates eines
+ * OpeningKey im Zählfenster Z aus deren Historien. Ein Start, der vor dem Festlegen von Z oder A lag und später in Z
+ * fällt, zählt damit immer mit; die Reihenfolge von Messung und Adapterstart spielt keine Rolle.
+ */
 export class SessionBrake {
-  private readonly openings = new Map<OpeningKey, { readonly jobs: Set<string>; readonly gates: Set<symbol>; count: number; tripped: boolean }>();
+  private readonly openings = new Map<OpeningKey, { readonly jobs: Set<string>; readonly gates: Map<symbol, StartHistory>; tripped: boolean }>();
 
   private entry(key: OpeningKey) {
     let entry = this.openings.get(key);
     if (!entry) {
-      entry = { jobs: new Set(), gates: new Set(), count: 0, tripped: false };
+      entry = { jobs: new Set(), gates: new Map(), tripped: false };
       this.openings.set(key, entry);
     }
     return entry;
   }
 
-  /** Ein Auftrag (Gate) beginnt sein Öffnungsfenster. */
-  register(jobId: string, gate: symbol, opening: OpeningKey): void {
+  /** Ein Gate (Auftrag) gehört zu dieser Öffnung; seine Historie zählt ab jetzt in jede Zulassung. */
+  register(jobId: string, gate: symbol, opening: OpeningKey, history: StartHistory): void {
     const entry = this.entry(opening);
     entry.jobs.add(jobId);
-    entry.gates.add(gate);
+    entry.gates.set(gate, history);
   }
 
   /** Grenze der Öffnung: aktive Aufträge × Budget, höchstens `maxParallelJobs` × Budget. */
@@ -49,30 +57,25 @@ export class SessionBrake {
     return this.entry(opening).tripped;
   }
 
-  /** Zählt eine Navigation im Öffnungsfenster; `false`: Grenze erreicht, die Navigation findet nicht statt. */
-  admit(opening: OpeningKey): boolean {
+  /** Starts aller Gates der Öffnung in [start, end). */
+  count(opening: OpeningKey, window: { readonly start: number; readonly end: number }): number {
+    let count = 0;
+    for (const history of this.entry(opening).gates.values()) {
+      count += history().filter((at) => at >= window.start && at < window.end).length;
+    }
+    return count;
+  }
+
+  /** Darf ein weiterer Start in Z stattfinden? `false`: Grenze erreicht, die Bremse bleibt ausgelöst. */
+  admit(opening: OpeningKey, window: { readonly start: number; readonly end: number }): boolean {
     const entry = this.entry(opening);
     if (entry.tripped) {
       return false;
     }
-    if (entry.count + 1 > this.limit(opening)) {
+    if (this.count(opening, window) + 1 > this.limit(opening)) {
       entry.tripped = true;
       return false;
     }
-    entry.count += 1;
     return true;
-  }
-
-  /**
-   * Gibt eine reservierte Navigation zurück (LB-40b-N3, N3): Ein Submit reserviert seinen Platz vor dem Klick; lehnt der
-   * Adapter den Klick sicher ab (kein Klick ausgelöst), wird die Reservierung freigegeben. Eine ausgelöste Bremse bleibt.
-   */
-  release(opening: OpeningKey): void {
-    const entry = this.entry(opening);
-    entry.count = Math.max(0, entry.count - 1);
-  }
-
-  count(opening: OpeningKey): number {
-    return this.entry(opening).count;
   }
 }

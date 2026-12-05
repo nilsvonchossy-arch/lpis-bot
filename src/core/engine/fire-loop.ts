@@ -5,18 +5,17 @@ import type { Classification } from "../lpis/classify.js";
 import type { PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger, Result } from "../ports.js";
 import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
-import { nextLoadAt, retryPause, type RequestGate } from "./request-gate.js";
-import type { OpeningKey } from "./session-brake.js";
+import { nextLoadAt, retryPause, type CourseTarget, type RequestGate } from "./request-gate.js";
 
 export { chooseTarget, nextLoadAt, retryPause };
 
 export interface FireJob {
-  readonly url: string;
+  /** Kurs-URL mit Session-Epoche (OR-N3 §1.5). */
+  readonly target: CourseTarget;
   /** Wunschgruppen (LV-Nummern) in Reihenfolge. */
   readonly groups: readonly string[];
+  /** Anker A der Öffnung (aus der Bindung des Gates); Fenster und Budget liest das Gate selbst (LB-51). */
   readonly fireAt: number;
-  /** Schlüssel der Öffnung für die Session-Bremse (B12), aus `opensAt` des Auftrags, nie aus dem gestaffelten fireAt. */
-  readonly opening?: OpeningKey;
   readonly waitlist: "firstChoice" | "none";
   /** Warnungen der Uhrmessung, aus der fireAt stammt (B8); landen unverändert im Bericht. */
   readonly clockWarnings?: readonly ClockWarning[];
@@ -63,7 +62,6 @@ export async function runFireLoop(
 ): Promise<FireReport> {
   const logger = safeLogger(unsafeLogger);
   await waitUntil(job.fireAt);
-  gate.openWindow(job.fireAt, job.opening);
   const tries = new Map<string, number>(Object.entries(job.clicksByGroup ?? {}));
   const clickedEarlier = [...tries.values()].some((count) => count > 0);
   const deadline = job.fireAt + engineConfig.giveUpAfter;
@@ -117,7 +115,7 @@ export async function runFireLoop(
     tries.set(verdict.lv, (tries.get(verdict.lv) ?? 0) + 1);
     let after: Result<PageSnapshot>;
     try {
-      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, deadline);
+      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, job.target.epoch, deadline);
     } catch (error) {
       // GP2: Eine Ausnahme nach dem Start des Submits kann nach einem ausgelösten Klick kommen: zählen, unklar enden.
       logger?.log("fire.submit-exception", { lv: verdict.lv, error: error instanceof Error ? error.message : String(error) });
@@ -131,6 +129,13 @@ export async function runFireLoop(
       tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
       logger?.log("fire.session-changed", { lv: verdict.lv, at: "submit" });
       return { kind: "LOGGED_OUT" };
+    }
+    if (!after.ok && after.error.code === "timeout" && after.error.details === "late-start") {
+      // F5 (OR-N3 §1.6): Frist zwischen Prüfung und Zulassung verstrichen. Sicherer Abbruch vor dem Klick: kein Klick
+      // gezählt, kein Unknown; der nächste Versuch folgt dem Takt (hier endet die Schleife an der Frist).
+      tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
+      logger?.log("fire.click-skipped", { lv: verdict.lv, reason: "late-start" });
+      return null;
     }
     if (!after.ok && after.error.code === "invalid-state" &&
       (after.error.details === "stale-snapshot" || after.error.details === "button-changed" || after.error.details === "budget")) {
@@ -163,7 +168,7 @@ export async function runFireLoop(
       break;
     }
     const busyBefore = gate.stats.loads;
-    const loaded = await gate.load(job.url, deadline);
+    const loaded = await gate.load(job.target, "fire", deadline);
     const started = gate.lastStartedAt;
     firstLoadLate ??= started - job.fireAt;
     logger?.log("fire.load", { dt: clock.now() - started, ok: loaded.ok, kind: loaded.ok ? loaded.value.kind : loaded.error.code });

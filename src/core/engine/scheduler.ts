@@ -2,7 +2,8 @@ import type { MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
 import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
 import { initialJobState, planPointConflicts, type JobPhase } from "./job-machine.js";
-import { FireGates, OpeningAnchors } from "./fire-gate.js";
+import { FireGates } from "./fire-gate.js";
+import { OpeningRegister, openingUncertaintyProblems } from "./opening-binding.js";
 import { runJob, type JobClock, type JobRunnerDeps, type JobRunReport, type JobSpec, type JobTimeline } from "./job-runner.js";
 import { safeLogger } from "./safe-logger.js";
 import { SessionBrake } from "./session-brake.js";
@@ -88,9 +89,19 @@ export class Scheduler {
     readonly each: ReadonlyMap<string, Promise<JobRunReport>>;
     readonly all: Promise<ReadonlyMap<string, JobRunReport>>;
     readonly fireGates: FireGates;
+    /** Zählfenster und Anker je Öffnung (LB-51), nur lesend für Timeline und Tests. */
+    readonly openings: OpeningRegister;
+    /** Session-Bremse über alle Tabs (D-049 a), nur lesend für Timeline und Tests. */
+    readonly brake: SessionBrake;
   } {
     // N6 (LB-40b-N3): ein werfender Logger blockiert weder den Start noch den Ausnahmeweg eines Auftrags.
     const logger = safeLogger(this.deps.logger);
+    // OR-N3 §1.2: Invariante zu ε beim Start der Engine; falsch konfiguriert → laut, kein Auftrag startet.
+    const problems = openingUncertaintyProblems();
+    if (problems.length > 0) {
+      logger?.log("scheduler.config-invalid", { problems: problems.join("; ") });
+      throw new RangeError(`Engine-Konfiguration ungültig: ${problems.join("; ")}`);
+    }
     const clockService = sharedClock(this.deps.clockService);
     const brake = new SessionBrake();
     // D-109 (AC-10): ein Wartepunkt je Öffnung für alle Aufträge dieser Session, Platz = Reihenfolge von `add`.
@@ -99,8 +110,8 @@ export class Scheduler {
       waitPrecisely: (deadline) => clockService.waitPrecisely(deadline),
       ...(logger ? { logger } : {}),
     });
-    // D-128: ein unveränderlicher Anker je Öffnung für alle Aufträge dieser Session (Fenster, Budget, Feuerfrist).
-    const anchors = new OpeningAnchors(logger);
+    // D-128/LB-51: ein Zählfenster und ein unveränderlicher Anker je Öffnung für alle Aufträge dieser Session.
+    const openings = new OpeningRegister(this.deps.clock, logger);
     const each = new Map<string, Promise<JobRunReport>>();
     logger?.log("scheduler.fire-order", {
       order: this.jobs.map(({ spec }) => spec.id).join(","),
@@ -114,7 +125,7 @@ export class Scheduler {
       const report = Promise.resolve().then(() => {
         const deps: JobRunnerDeps = {
           fireGate: fireGates.forJob(index),
-          anchors,
+          openings,
           stopRequested: () => this.stopped.has(spec.id),
           clock: this.deps.clock,
           page: this.deps.createPage(spec.id),
@@ -144,6 +155,6 @@ export class Scheduler {
       each.set(spec.id, report);
     });
     const all = Promise.all([...each].map(async ([id, report]) => [id, await report] as const)).then((entries) => new Map(entries));
-    return { each, all, fireGates };
+    return { each, all, fireGates, openings, brake };
   }
 }

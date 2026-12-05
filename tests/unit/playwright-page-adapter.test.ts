@@ -2,11 +2,11 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "vitest";
 import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapter.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
-import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { el, root, text } from "../gemeinsam/dom-nodes.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import type { NavigationAdmission } from "../../src/core/ports.js";
 import { fixtureAdmission } from "../gemeinsam/admission.js";
+import { boundGate, course } from "../gemeinsam/gate.js";
 
 function pageWithSubmit({ crashAfterClick = false, prefix = "LVA", label = "anmelden", tag = "button" } = {}) {
   const submit = tag === "button"
@@ -66,8 +66,8 @@ test.each([
 test("PR-04: Absturz nach Auslösen des Klicks im Adapter → Lauf bricht mit unklarem Ausgang ab", async () => {
   const { page, submit, url } = pageWithSubmit({ crashAfterClick: true });
   const clock = new JumpClock(1000);
-  const gate = new RequestGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock);
-  const report = await runFireLoop({ url, groups: ["9001"], fireAt: 1000, waitlist: "none" }, gate, clock);
+  const gate = boundGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock, { fireAt: 1000 }).gate;
+  const report = await runFireLoop({ target: course(url), groups: ["9001"], fireAt: 1000, waitlist: "none" }, gate, clock);
   expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "click-outcome-unknown" });
   expect(gate.stats).toMatchObject({ loads: 1, submits: 1, inWindow: 2 });
   expect(submit.clicks).toBe(1);
@@ -114,8 +114,8 @@ test("R3: Gate lässt kurz vor der Frist zu, Tab wird erst nach der Frist bereit
     scan: () => inner.scan(),
     clickAndWait: (target: Parameters<typeof inner.clickAndWait>[0], admit: NavigationAdmission) => inner.clickAndWait(target, admit),
   };
-  const gate = new RequestGate(lazy, clock);
-  const result = await gate.load("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1", 1001);
+  const gate = boundGate(lazy, clock, { fireAt: 1000 }).gate;
+  const result = await gate.load(course("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1"), "fire", 1001);
   expect(result).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
   expect(gotos).toHaveLength(0);
   // T5 (D-128): keine Buchung ohne Navigation.
@@ -125,8 +125,8 @@ test("R3: Gate lässt kurz vor der Frist zu, Tab wird erst nach der Frist bereit
 test("R3: fristgerecht gestartete Navigation darf später liefern", async () => {
   const clock = new JumpClock(1000, 0);
   const { page, gotos } = countingPage(clock, 5);
-  const gate = new RequestGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock);
-  const result = await gate.load("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1", 1001);
+  const gate = boundGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock, { fireAt: 1000 }).gate;
+  const result = await gate.load(course("http://127.0.0.1/kdcs/i/s/DLVO?SPP=1"), "fire", 1001);
   expect(gotos).toEqual([1000]);
   expect(clock.time).toBeGreaterThan(1001);
   expect(result.ok).toBe(true);

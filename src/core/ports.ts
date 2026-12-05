@@ -26,13 +26,16 @@ export interface Clock {
  * während einer läuft, wird nicht eingereiht, sondern sofort mit `busy` abgelehnt (L3, L5).
  */
 /**
- * Zulassung einer Navigation (D-128): Der Adapter ruft sie unmittelbar vor dem Navigationsaufruf auf (nach jeder
- * Wartezeit davor, z. B. Tab-Bereitstellung). Sie liest Anker und Session-Generation erst hier und prüft atomar Frist →
- * Generation → Session-Bremse → Fensterbudget; im Fenster reserviert sie den Platz (Gate und Bremse, ein Zeitpunkt).
+ * Zulassung einer Navigation (D-128, LB-51/OR-N3 §1.6): Der Adapter ruft sie unmittelbar vor dem Navigationsaufruf auf
+ * (nach jeder Wartezeit davor, z. B. Tab-Bereitstellung), höchstens einmal je Aufruf. Sie prüft am Navigationspunkt
+ * Frist nach Zweck, Session-Epoche, Session-Bremse und Budget im Zählfenster und reserviert den Start in der Historie.
  * Abgelehnt: keine Navigation, der Fehler wird unverändert zurückgegeben (`timeout/late-start`,
- * `invalid-state/session-changed`, `invalid-state/session-brake`, `invalid-state/budget`). Zugelassen: `start()` wird
- * genau dann aufgerufen, wenn die Navigation beginnt (Laden: direkt vor `goto`; Klick: wenn der Klick ausgelöst wurde).
- * Pflicht für jede Engine-Navigation (LB-40b-N3, N4): Ein Adapter, der ohne Zulassung navigiert, verletzt den Vertrag.
+ * `invalid-state/session-changed`, `invalid-state/session-brake`, `invalid-state/budget`, `invalid-state/no-anchor`).
+ * Zugelassen: `start()` genau dann, wenn die Navigation beginnt (Laden: direkt vor `goto`; Klick: wenn der Klick
+ * ausgelöst wurde). Bricht der Adapter sicher vor jeder Navigation ab, kennzeichnet er den Fehler mit
+ * `details: "not-started"`; jeder andere `io`/`timeout` gilt als möglicherweise gestartet und wird gebucht.
+ * Liefert ein Adapter ohne Zulassung oder trotz Ablehnung eine Seite bzw. einen möglichen Klick, verletzt er den Vertrag
+ * (gebucht, Ausnahme).
  */
 export type NavigationAdmission = () => Result<{ readonly start: () => void }>;
 

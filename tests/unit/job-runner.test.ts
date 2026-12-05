@@ -2,7 +2,6 @@ import { describe, expect, test } from "vitest";
 import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { runFireLoop, type FireReport } from "../../src/core/engine/fire-loop.js";
-import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { courseUrl, outcomeOf, runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ButtonAction, ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
@@ -13,6 +12,7 @@ import { rowControl } from "../gemeinsam/row-control.js";
 import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
 import type { Classification } from "../../src/core/lpis/classify.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
+import { boundGate, course } from "../gemeinsam/gate.js";
 
 const site = "https://lpis.fake.test";
 const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
@@ -611,10 +611,10 @@ describe("LB-42b-N1: werfender Logger (R4) und echter interaktiver Login nach Fr
   test("R4: gate.submit wirft und der Logger wirft → Feuer-Schleife zählt den Klick, CLICK_REFUSED unknown", async () => {
     const env = setup({ load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }) });
     const clock = env.clock;
-    const gate = new RequestGate(env.page, clock);
+    const gate = boundGate(env.page, clock, { fireAt: clock.now() }).gate;
     gate.submit = async () => { throw new Error("Abwarten gescheitert"); };
     const clicked: string[] = [];
-    const report = await runFireLoop({ url: "u", groups: ["9001"], fireAt: clock.now(), waitlist: "firstChoice", onClick: (lv) => void clicked.push(lv) }, gate, clock, undefined, throwing);
+    const report = await runFireLoop({ target: course("u"), groups: ["9001"], fireAt: clock.now(), waitlist: "firstChoice", onClick: (lv) => void clicked.push(lv) }, gate, clock, undefined, throwing);
     expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "click-outcome-unknown" });
     expect(report.clicks).toBe(1);
     expect(clicked).toEqual(["9001"]);

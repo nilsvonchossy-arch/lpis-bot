@@ -8,11 +8,12 @@ import { ClockService } from "../../src/core/clock/clock-service.js";
 import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import type { JobPhase } from "../../src/core/engine/job-machine.js";
 import { courseUrl, runJob, type JobTimeline } from "../../src/core/engine/job-runner.js";
-import { RequestGate } from "../../src/core/engine/request-gate.js";
+import { OpeningRegister } from "../../src/core/engine/opening-binding.js";
 import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { sessionBaseOf } from "../../src/core/lpis/session-path.js";
 import type { EngineNotice, NavigationAdmission, PageAdapter, SessionPort, TimeTransport } from "../../src/core/ports.js";
+import { boundGate } from "../gemeinsam/gate.js";
 
 /**
  * LB-INT3 · Browser-Gegenprobe LB-27 (Regel 19; Claude prüft Claude-Code von worker-3, nach D-094 kein Codex-Prüfer).
@@ -248,6 +249,8 @@ test("4 B12 gemeinsame Bremse über eine Sekundengrenze und doppelte Schleife �
     expect(base).not.toBeNull();
     const brake = new SessionBrake();
     const opensAt = Math.floor(fake.opensAtMs / 1000);
+    // LB-51: ein gemeinsames Register (Zählfenster und Anker) für alle Tabs der Öffnung, wie im Scheduler.
+    const register = new OpeningRegister(clock);
     const second = Math.floor(clock.now()) + 2;
     const tabs = [
       { job: "job-1", tab: "tab-1", fireAt: second + 0.499 },
@@ -257,12 +260,11 @@ test("4 B12 gemeinsame Bremse über eine Sekundengrenze und doppelte Schleife �
     const results = await Promise.all(tabs.map(async ({ job, tab, fireAt }) => {
       const context = await browser.newContext({ extraHTTPHeaders: { "x-fake-job": job, "x-fake-tab": tab } });
       const page = await context.newPage();
-      const gate = new RequestGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock, undefined, undefined, { brake, jobId: job });
-      gate.openWindow(fireAt, openingKey(opensAt, job));
+      const gate = boundGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock, { fireAt, key: openingKey(opensAt, job), register, brake: { brake, jobId: job } }).gate;
       await clock.sleepUntil(fireAt);
       const outcomes: string[] = [];
       while (clock.now() < fireAt + 11) {
-        const loaded = await gate.load(courseUrl(base ?? "", job === "job-1" ? "900001" : "900002"));
+        const loaded = await gate.load({ url: courseUrl(base ?? "", job === "job-1" ? "900001" : "900002"), epoch: 0 }, "fire");
         const outcome = loaded.ok ? loaded.value.kind : loaded.error.details ?? loaded.error.code;
         outcomes.push(outcome);
         if (outcome === "session-brake") break;
@@ -273,9 +275,10 @@ test("4 B12 gemeinsame Bremse über eine Sekundengrenze und doppelte Schleife �
     const inWindow = fake.getRequests().filter((entry) => entry.method === "GET" && dlvo(entry.path)
       && entry.arrivedAtMs >= 0).length;
     const key = openingKey(opensAt, "job-1");
-    console.log(JSON.stringify({ results, count: brake.count(key), limit: brake.limit(key), tripped: brake.isTripped(key), serverGets: inWindow, start }));
+    const window = register.window(key) ?? { start: 0, end: 0 };
+    console.log(JSON.stringify({ results, count: brake.count(key, window), limit: brake.limit(key), tripped: brake.isTripped(key), serverGets: inWindow, start }));
     expect(brake.limit(key)).toBe(30);
-    expect(brake.count(key)).toBeLessThanOrEqual(30);
+    expect(brake.count(key, window)).toBeLessThanOrEqual(30);
     expect(brake.isTripped(key)).toBe(true);
     expect(results.every((r) => r.last === "session-brake")).toBe(true);
     expect(results.reduce((sum, r) => sum + r.loads, 0)).toBeLessThanOrEqual(30);

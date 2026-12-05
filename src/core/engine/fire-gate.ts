@@ -1,54 +1,7 @@
-import { clockConfig, engineConfig } from "../config.js";
+import { clockConfig } from "../config.js";
 import type { Opening } from "../lpis/opening.js";
 import type { Clock, Logger } from "../ports.js";
 import { safeLogger } from "./safe-logger.js";
-import type { OpeningKey } from "./session-brake.js";
-
-/**
- * Unveränderlicher Öffnungsanker (D-128 Punkt 2/3): Fensterbeginn `start` (Engine-Uhr, Sekunden), festes Zählfenster
- * [start, start + openingWindow) und absolute Feuerfrist `fireDeadline = start + giveUpAfter`. Gilt für alle Aufträge
- * desselben OpeningKey, auch für spät Beigetretene mit abweichender Uhrschätzung.
- */
-export interface OpeningAnchor {
-  readonly key: OpeningKey;
-  readonly start: number;
-  readonly windowEnd: number;
-  readonly fireDeadline: number;
-}
-
-/**
- * Register der Öffnungsanker einer Session (Scheduler). Der erste Auftrag, der nach FINAL_SYNC seine Feuerzeit kennt,
- * legt den Anker fest; jeder weitere erhält denselben (keine Verschiebung, keine Neuberechnung).
- */
-export class OpeningAnchors {
-  private readonly anchors = new Map<OpeningKey, OpeningAnchor>();
-
-  constructor(private readonly logger?: Logger) {}
-
-  get(key: OpeningKey): OpeningAnchor | undefined {
-    return this.anchors.get(key);
-  }
-
-  /** Liefert den bestehenden Anker oder legt ihn mit `start` fest. */
-  fix(key: OpeningKey, start: number): OpeningAnchor {
-    const existing = this.anchors.get(key);
-    if (existing) {
-      if (existing.start !== start) {
-        safeLogger(this.logger)?.log("fire.anchor-kept", { key, kept: existing.start, proposed: start });
-      }
-      return existing;
-    }
-    if (!Number.isFinite(start)) {
-      throw new RangeError("Invalid anchor");
-    }
-    const anchor: OpeningAnchor = {
-      key, start, windowEnd: start + engineConfig.openingWindow, fireDeadline: start + engineConfig.giveUpAfter,
-    };
-    this.anchors.set(key, anchor);
-    safeLogger(this.logger)?.log("fire.anchor", { key, start });
-    return anchor;
-  }
-}
 
 /** Ergebnis eines Beitritts: wann und wie der Auftrag freigegeben wurde (Engine-Uhr, Sekunden). */
 export interface FireRelease {

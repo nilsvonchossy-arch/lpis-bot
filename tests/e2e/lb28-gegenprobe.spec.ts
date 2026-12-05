@@ -10,7 +10,6 @@ import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import { runJob } from "../../src/core/engine/job-runner.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
-import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { checkClick } from "../../src/core/lpis/click-guard.js";
 import { clickSignatures, type ClickMode } from "../../src/core/lpis/click-signatures.js";
 import { createCourseReader, snapshotFromScan, type CourseScan } from "../../src/core/lpis/course-page.js";
@@ -21,6 +20,7 @@ import type { EngineNotice, NavigationAdmission, SessionPort, TimeTransport } fr
 import klickFaelle from "../gemeinsam/klick-faelle.json" with { type: "json" };
 import { ambiguousMatrix, forbiddenMatrix, type MatrixElement } from "../gemeinsam/klick-matrix.js";
 import { fixtureAdmission } from "../gemeinsam/admission.js";
+import { boundGate, openGate } from "../gemeinsam/gate.js";
 
 /**
  * LB-NL4 (Regel 19, P-002, E-013, D-063 A): Browser-Gegenprobe zu LB-28 im echten Chromium-DOM, Fake-LPIS bzw.
@@ -82,8 +82,8 @@ for (const variant of ["input", "button"] as const) {
 // Punkt 2: Knotentausch per cloneNode(true) zwischen Scan und Klick (B8) → changed, kein POST; Reload über das Gate (B9).
 test("2 Knotentausch per cloneNode → button-changed, 0 POST; nächster Load über das Gate, dann genau 1 POST", async () => {
   await withFakeCourse(loadScenario("S01"), async (page, course, fake) => {
-    const gate = new RequestGate(new PlaywrightPageAdapter(page, undefined, "fake"), engineClock());
-    const first = await gate.load(course);
+    const gate = openGate(new PlaywrightPageAdapter(page, undefined, "fake"), engineClock());
+    const first = await gate.load({ url: course, epoch: 0 }, "fire");
     if (!first.ok || first.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
     await page.evaluate(() => {
       const submit = document.querySelector('form[name="LVA_9001"] input[type="submit"]');
@@ -92,13 +92,13 @@ test("2 Knotentausch per cloneNode → button-changed, 0 POST; nächster Load ü
     // Ein weiterer Scan desselben Dokuments darf den festgehaltenen Knoten nicht auf den Ersatz umbiegen.
     const again = await gate.observe();
     expect(again.ok && again.value.kind === "GROUPS" && again.value.snapshotId).toBe(first.value.snapshotId);
-    const changed = await gate.submit({ snapshotId: first.value.snapshotId, lv: "9001", action: "register" });
+    const changed = await gate.submit({ snapshotId: first.value.snapshotId, lv: "9001", action: "register" }, 0);
     expect(changed).toEqual({ ok: false, error: { code: "invalid-state", details: "button-changed" } });
     expect(posts(fake.getRequests())).toBe(0);
 
-    const reloaded = await gate.load(course);
+    const reloaded = await gate.load({ url: course, epoch: 0 }, "fire");
     if (!reloaded.ok || reloaded.value.kind !== "GROUPS") throw new Error("kein Reload");
-    const clicked = await gate.submit({ snapshotId: reloaded.value.snapshotId, lv: "9001", action: "register" });
+    const clicked = await gate.submit({ snapshotId: reloaded.value.snapshotId, lv: "9001", action: "register" }, 0);
     expect(clicked.ok).toBe(true);
     expect(posts(fake.getRequests())).toBe(1);
     // D-128: Gebucht wird nur ein tatsächlich gestarteter Klick; der abgelehnte Knotentausch sendet nichts.
@@ -126,8 +126,9 @@ test("2b Dauertausch → 0 POST, Server ≤ 15 Kurs-GETs in 10 s, nie parallel, 
     const course = `${page.url()}DLVO?SPP=900001`;
     const clock = engineClock();
     const events: string[] = [];
-    const gate = new RequestGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock);
-    const report = await runFireLoop({ url: course, groups: ["9001"], fireAt: fake.opensAtMs / 1000 + 0.02, waitlist: "none" }, gate, clock,
+    const fireAt = fake.opensAtMs / 1000 + 0.02;
+    const gate = boundGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock, { fireAt }).gate;
+    const report = await runFireLoop({ target: { url: course, epoch: 0 }, groups: ["9001"], fireAt, waitlist: "none" }, gate, clock,
       undefined, { log: (event, fields) => { if (event === "fire.click-skipped") events.push(String(fields?.reason)); } });
     const requests = fake.getRequests();
     const firstTen = requests.filter((entry) => entry.method === "GET" && entry.path.includes("DLVO") &&
@@ -221,15 +222,15 @@ for (const [name, { expect: check }] of Object.entries(pr04)) {
       for (const context of ["first", "click", "busy"] as const) {
         const page = await browser.newPage();
         // Fake-Modus: Nur die Klicksperre selbst darf hier verhindern, nicht der Live-Riegel.
-        const gate = new RequestGate(new PlaywrightPageAdapter(page, undefined, "fake"), engineClock());
-        let snapshot = await gate.load(server.url(name, context));
+        const gate = openGate(new PlaywrightPageAdapter(page, undefined, "fake"), engineClock());
+        let snapshot = await gate.load({ url: server.url(name, context), epoch: 0 }, "fire");
         if (context === "click") {
           if (!snapshot.ok || snapshot.value.kind !== "GROUPS") throw new Error("keine saubere Erstseite");
-          snapshot = await gate.submit({ snapshotId: snapshot.value.snapshotId, lv: "9001", action: "register" });
+          snapshot = await gate.submit({ snapshotId: snapshot.value.snapshotId, lv: "9001", action: "register" }, 0);
         }
         if (!snapshot.ok || snapshot.value.kind !== "GROUPS") throw new Error(`${context}: keine Gruppenseite: ${JSON.stringify(snapshot)}`);
         check(snapshot.value);
-        const refused = await gate.submit({ snapshotId: snapshot.value.snapshotId, lv: "9001", action: "register" });
+        const refused = await gate.submit({ snapshotId: snapshot.value.snapshotId, lv: "9001", action: "register" }, 0);
         expect(refused.ok, `${context}`).toBe(false);
         expect(server.posts(name, context), `${context}`).toBe(context === "click" ? 1 : 0);
         await page.close();

@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { chromium, expect, test } from "./riegel.js";
 import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapter.js";
 import { EngineClock } from "../../src/core/clock/engine-clock.js";
-import { RequestGate } from "../../src/core/engine/request-gate.js";
+import { openGate } from "../gemeinsam/gate.js";
 
 /**
  * D-061 (e): Eine Warteseite mit meta refresh lädt sich im Browser selbst neu. Das Gate zeichnet diese Navigationen
@@ -32,9 +32,8 @@ test("Warteseite mit meta refresh: 1 eigenes Laden, Selbst-Navigationen gezählt
     const page = await browser.newPage();
     const clock = new EngineClock({ timeOrigin: performance.timeOrigin, now: () => performance.now() });
     const events: string[] = [];
-    const gate = new RequestGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock, { log: (event) => events.push(event) });
-    gate.openWindow(clock.now());
-    const result = await gate.load(`http://127.0.0.1:${port}/kdcs/i/s/DLVO?SPP=1`);
+    const gate = openGate(new PlaywrightPageAdapter(page, undefined, "fake"), clock, { logger: { log: (event) => events.push(event) } });
+    const result = await gate.load({ url: `http://127.0.0.1:${port}/kdcs/i/s/DLVO?SPP=1`, epoch: 0 }, "fire");
     console.log(JSON.stringify({ stats: gate.stats, gets: gets.length, kind: result.ok ? result.value.kind : result.error }));
     expect(result.ok && result.value.kind).toBe("GROUPS");
     expect(gate.stats.loads).toBe(1);
