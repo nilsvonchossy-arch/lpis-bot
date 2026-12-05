@@ -128,7 +128,8 @@ export const vocabulary = {
    */
   blockedMethodsV5: ["GET", "POST", "other", "unknown"],
   // LB-ERK6: `read` = die eigene ausstehende Anfrage des Lese-Transports wurde vom Filter abgewiesen.
-  blockedSources: ["guard", "filter", "window-open", "read"],
+  // LB-ERK6-N2: `window` = gleichlautende Anfrage ohne gültigen Einmal-Wert, vor dem Senden abgebrochen.
+  blockedSources: ["guard", "filter", "window-open", "read", "window"],
   kdcsShapes: ["session-no-slash", "one-extra", "deeper", "bad-chars", "forbidden-token", "n-a"],
   afterClasses: ["lpis", "wu-entry", "wu-auth", "wu-other", "microsoft-login", "microsoft-asset", "other", "none"],
   returnShapes: ["session", "session-no-slash", "one-extra"],
@@ -346,10 +347,14 @@ export const exportSpec = obj({
     /** LB-ERK6 (D-241): zugelassene Lese-GETs in der bestätigten Sitzung (Transport und Fenster-Unterressourcen), ohne Pfad. */
     reads: optional(obj({
       transport: int(0, limits.loginFollowups),
+      /** LB-ERK6-N2: davon mit Fensterzuordnung durch Chromium (Ursache 1 aus Runde 5) */
+      transportContents: int(0, limits.loginFollowups),
       window: int(0, limits.loginFollowups),
       /** LB-ERK6-N1 F4: abgewiesene eigene Lesezugriffe: mit/ohne Fensterzuordnung, vom Filter nicht als eigene gesehen. */
       refused: obj({
         contents: int(0, limits.loginFollowups), noContents: int(0, limits.loginFollowups), unseen: int(0, limits.loginFollowups),
+        /** LB-ERK6-N2: gleichlautend ohne gültigen Einmal-Wert (Fenster oder Fälschung) */
+        window: int(0, limits.loginFollowups),
       }),
     })),
   }),
@@ -390,7 +395,7 @@ export const emptyExport: ExplorationExportV3 = {
   schemaVersion: 6, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
   login: {
     steps: 0, trail: [], truncated: false, returns: { count: 0, shapes: [] }, followups: { count: 0, shapes: [] }, landing: "none",
-    reads: { transport: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0 } },
+    reads: { transport: 0, transportContents: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0 } },
   },
   blocked: [], blockedTruncated: false, blockedDropped: [],
 };

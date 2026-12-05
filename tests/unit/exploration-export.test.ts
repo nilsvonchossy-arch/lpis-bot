@@ -34,6 +34,17 @@ type HeadersHandler = (
   decide: (result: { cancel?: boolean }) => void,
 ) => void;
 
+/** LB-ERK6-N2: Kopfzeilen der gerade gebauten net.request (Einmal-Wert des Transports). */
+let currentHeaders: Record<string, string> = {};
+/** LB-ERK6-N2: Kopfzeilen, die der Fake-Server tatsächlich erhält (nach `onBeforeSendHeaders`). */
+const serverHeaders: Record<string, string>[] = [];
+let requestSerial = 0;
+
+type SendHeadersHandler = (
+  details: Parameters<RequestHandler>[0] & { requestHeaders: Record<string, string> },
+  respond: (result: { cancel?: boolean; requestHeaders?: Record<string, string> }) => void,
+) => void;
+
 const electron = {
   getPath: vi.fn<() => string>(),
   showSaveDialog: vi.fn<() => Promise<{ canceled: boolean; filePath: string }>>(),
@@ -41,6 +52,7 @@ const electron = {
   onBeforeRequest: vi.fn<(handler: RequestHandler) => void>(),
   onBeforeRedirect: vi.fn<(handler: RedirectHandler) => void>(),
   onHeadersReceived: vi.fn<(handler: HeadersHandler) => void>(),
+  onBeforeSendHeaders: vi.fn<(handler: SendHeadersHandler) => void>(),
   request: vi.fn<(options: { url: string }) => EventEmitter>(),
   openLogin: vi.fn<(contents: EventEmitter) => void>(),
   showMessageBox: vi.fn<(window: unknown, options: { message: string; title: string }) => Promise<unknown>>(async () => ({ response: 0 })),
@@ -96,7 +108,7 @@ const electronModule = {
       on() {},
       webRequest: {
         onBeforeRequest: electron.onBeforeRequest, onBeforeRedirect: electron.onBeforeRedirect,
-        onHeadersReceived: electron.onHeadersReceived,
+        onHeadersReceived: electron.onHeadersReceived, onBeforeSendHeaders: electron.onBeforeSendHeaders,
       },
     }),
   },
@@ -108,6 +120,7 @@ interface ExplorationModule {
   readonly saveJson: typeof SaveJson;
   readonly canReadHost: typeof CanReadHost;
   readonly createReadTransport: typeof CreateReadTransport;
+  readonly readNonceHeader: string;
   /** Gebündelter Code des Hauptprozessmoduls (für den Bundle-Test T7). */
   readonly code: string;
 }
@@ -231,8 +244,9 @@ function emitRedirect(request: EventEmitter, status: number, url: string, locati
 function requests(pages: Record<string, string>, redirect: () => string | undefined, onEnd = () => {}) {
   electron.request.mockImplementation(({ url }) => {
     const request = new EventEmitter();
+    currentHeaders = {};
     return Object.assign(request, {
-      setHeader() {},
+      setHeader(name: string, value: string) { currentHeaders[name] = value; },
       abort() { request.emit("close"); },
       end() {
         onEnd();
@@ -438,11 +452,12 @@ test("E1 (PR-08c): Transport fordert fremden Host an → der Filter bricht ab, d
   let gate: ReturnType<typeof CreateReadTransport> | undefined;
   electron.request.mockImplementation(({ url }) => {
     const request = new EventEmitter();
+    currentHeaders = {};
     return Object.assign(request, {
-      setHeader() {},
+      setHeader(name: string, value: string) { currentHeaders[name] = value; },
       abort() { request.emit("close"); },
       end() {
-        const read = gate!.isRead({ url, method: "GET" });
+        const read = gate!.isRead({ url, method: "GET" }, currentHeaders);
         seen.push([url, read]);
         if (read) {
           const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: { "content-type": "text/html" } });
@@ -634,19 +649,36 @@ async function loginChain(
   const request = electron.request.getMockImplementation()!;
   electron.request.mockImplementation((options) => {
     read.push(options.url);
-    // LB-ERK6: wie Chromium läuft auch der Lese-Transport durch den Netzfilter (resource other, ohne Fenster).
-    let allowed = false;
-    electron.onBeforeRequest.mock.lastCall![0]({ url: options.url, method: "GET", resourceType: "other", webContentsId: readWebContentsId },
-      ({ cancel }) => { allowed = !cancel; });
-    readDecisions.push([options.url, allowed]);
-    if (allowed) return request(options);
-    const refused = new EventEmitter();
-    return Object.assign(refused, {
-      setHeader() {},
-      abort() {},
+    // LB-ERK6/N2: wie Chromium läuft der Lese-Transport durch beide Filterschritte (resource other): erst
+    // `onBeforeRequest`, beim Senden `onBeforeSendHeaders` mit den gesetzten Kopfzeilen (Einmal-Wert).
+    const headers: Record<string, string> = {};
+    const shell = new EventEmitter();
+    return Object.assign(shell, {
+      setHeader(name: string, value: string) { headers[name] = value; },
+      abort() { shell.emit("close"); },
       end() {
-        refused.emit("error", new Error("net::ERR_BLOCKED_BY_CLIENT"));
-        refused.emit("close");
+        const details = { id: ++requestSerial, url: options.url, method: "GET", resourceType: "other", webContentsId: readWebContentsId };
+        let allowed = false;
+        electron.onBeforeRequest.mock.lastCall![0](details, ({ cancel }) => { allowed = !cancel; });
+        let sent: Record<string, string> | undefined;
+        if (allowed) {
+          electron.onBeforeSendHeaders.mock.lastCall![0]({ ...details, requestHeaders: headers }, (result) => {
+            allowed = result.cancel !== true;
+            sent = result.requestHeaders ?? headers;
+          });
+        }
+        readDecisions.push([options.url, allowed]);
+        if (allowed) {
+          serverHeaders.push(sent ?? {});
+          const inner = request(options);
+          inner.on("response", (response) => shell.emit("response", response));
+          inner.on("error", (error) => shell.emit("error", error));
+          inner.on("close", () => shell.emit("close"));
+          (inner as unknown as { end(): void }).end();
+          return;
+        }
+        shell.emit("error", new Error("net::ERR_BLOCKED_BY_CLIENT"));
+        shell.emit("close");
       },
     });
   });
@@ -878,11 +910,12 @@ describe("LB-46-N2/OR-ERK2: Lese-Transport und Probe mit Keycloak-Rückleitung",
     const bodies: string[] = [];
     electron.request.mockImplementation(({ url }) => {
       const request = new EventEmitter();
+    currentHeaders = {};
       return Object.assign(request, {
-        setHeader() {},
+        setHeader(name: string, value: string) { currentHeaders[name] = value; },
         abort() { request.emit("close"); },
         end() {
-          const read = gate().isRead({ url, method: "GET" });
+          const read = gate().isRead({ url, method: "GET" }, currentHeaders);
           seen.push([url, read]);
           const route = routes[url];
           if (!read || !route) {
@@ -1101,8 +1134,9 @@ describe("LB-46-N3 (GP7): Login-Endzustand, Lese-Schranke, Diagnose ohne Adresse
     const seen: [string, boolean][] = [];
     electron.request.mockImplementation(({ url }) => {
       const request = new EventEmitter();
+    currentHeaders = {};
       return Object.assign(request, {
-        setHeader() {},
+        setHeader(name: string, value: string) { currentHeaders[name] = value; },
         abort() { request.emit("close"); },
         end() {
           const read = isRead(url);
@@ -1128,7 +1162,7 @@ describe("LB-46-N3 (GP7): Login-Endzustand, Lese-Schranke, Diagnose ohne Adresse
   test("F3: kodierte OIDC-Schlüssel und jede nicht erlaubte Query auf LPIS liest der Transport ungekennzeichnet nie", async () => {
     const { createReadTransport, canReadHost } = await loadModule();
     let gate: ReturnType<typeof CreateReadTransport> | undefined;
-    const seen = readNetwork({}, (url) => gate!.isRead({ url, method: "GET" }));
+    const seen = readNetwork({}, (url) => gate!.isRead({ url, method: "GET" }, currentHeaders));
     const browser = { getUserAgent: () => "" } as unknown as Parameters<typeof CreateReadTransport>[0];
     gate = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], vi.fn());
     const encoded = [`${root}?%63ode=MARKER-CODE&%73tate=MARKER-STATE`, `${root}?%63ode=MARKER-CODE`, `${root}DLVO?SPP=1&%73tate=x`, `${root}?x=1`];
@@ -1741,7 +1775,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
       expect(exported.login).toMatchObject({ outcome: "session", landing: "post-return" });
       expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
       // LB-ERK6-N1 F4: getrennt: drei Fenster-Unterressourcen, jeder Lese-GET des Rundgangs unter der Wurzel
-      expect(exported.login.reads).toEqual({ transport: readDecisions.length, window: 3, refused: { contents: 0, noContents: 0, unseen: 0 } });
+      expect(exported.login.reads).toEqual({ transport: readDecisions.length, transportContents: 0, window: 3, refused: { contents: 0, noContents: 0, unseen: 0, window: 0 } });
       expectNoMarkers(surfaces);
       for (const surface of surfaces) expect(surface).not.toMatch(/MARKER|PRIVATE|\.css|\.gif|woff/);
     } finally {
@@ -1760,7 +1794,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     });
     expect(early).toEqual([false, false]);
     expect(exported.blocked).toContainEqual(expect.objectContaining({ resource: "stylesheet", source: "filter", lpisPath: "other" }));
-    expect(exported.login.reads).toEqual({ transport: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0 } });
+    expect(exported.login.reads).toEqual({ transport: 0, transportContents: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0 } });
   });
 
   test("Kurs-Tab bzw. anderes Fenster und Verbotsmuster bleiben gesperrt, auch nach der Landung; nach Fensterschluss vorbei", async () => {
@@ -1820,7 +1854,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
       expect(readDecisions.every(([, allowed]) => allowed)).toBe(true);
       expect(exported.login.outcome).toBe("session");
       expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
-      expect(exported.login.reads).toEqual({ transport: readDecisions.length, window: 0, refused: { contents: 0, noContents: 0, unseen: 0 } });
+      expect(exported.login.reads).toEqual({ transport: readDecisions.length, transportContents: readDecisions.length, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0 } });
     } finally {
       readWebContentsId = undefined;
     }
@@ -1832,11 +1866,12 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     let confirmed: string | undefined = root;
     electron.request.mockImplementation(({ url }) => {
       const request = new EventEmitter();
+    currentHeaders = {};
       return Object.assign(request, {
-        setHeader() {},
+        setHeader(name: string, value: string) { currentHeaders[name] = value; },
         abort() { request.emit("close"); },
         end() {
-          if (gate!.isRead({ url, method: "GET" })) {
+          if (gate!.isRead({ url, method: "GET" }, currentHeaders)) {
             const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: { "content-type": "text/html" } });
             request.emit("response", response);
             response.emit("data", Buffer.from("SEITE"));
@@ -1875,8 +1910,9 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     let gate: ReturnType<typeof CreateReadTransport> | undefined;
     electron.request.mockImplementation(({ url }) => {
       const request = new EventEmitter();
+    currentHeaders = {};
       return Object.assign(request, {
-        setHeader() {},
+        setHeader(name: string, value: string) { currentHeaders[name] = value; },
         abort() { request.emit("close"); },
         end() {
           if (onEnd(gate!, url)) {
@@ -1898,14 +1934,14 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
 
   test("LB-ERK6-N1 F1: mit aktiver Wurzel überstimmt der alte Zweig keine Ablehnung (fremde Session ohne Query, Verbotsmuster)", async () => {
     let confirmed: string | undefined = root;
-    const gate = await transportWith((g, url) => g.isRead({ url, method: "GET" }), () => confirmed);
+    const gate = await transportWith((g, url) => g.isRead({ url, method: "GET" }, currentHeaders), () => confirmed);
     const read = (url: string) => gate.transport.request({ url, method: "GET", redirect: "manual" }).then(() => true, () => false);
     const foreignSession = "https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/OTHER-SESSION/";
     const forbidden = `${root}abmelden`;
     expect(await read(foreignSession)).toBe(false);
     expect(await read(forbidden)).toBe(false);
     expect(await read(root)).toBe(true);
-    expect(gate.readStats()).toEqual({ transport: 1, refusedContents: 0, refusedNoContents: 2, unseen: 0 });
+    expect(gate.readStats()).toEqual({ transport: 1, transportContents: 0, window: 0, refusedContents: 0, refusedNoContents: 2, unseen: 0 });
     // Ohne Wurzel (Proben) gilt wieder die strenge Schranke; die fremde Session ohne Query besteht sie wie bisher.
     confirmed = undefined;
     expect(await read(foreignSession)).toBe(true);
@@ -1920,32 +1956,91 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     expect((await gate.transport.request({ url: `${root}DSP?R=1`, method: "GET", redirect: "manual" })).html).toBe("SEITE");
   });
 
-  test("LB-ERK6-N1 F4: eigene Anfrage eindeutig: erste GET-other-Anfrage auf die Adresse, einmal verbraucht; Zähler je Ursache", async () => {
-    const seen: string[] = [];
-    let script: ((g: ReturnType<typeof CreateReadTransport>, url: string) => boolean) = () => false;
+  test("LB-ERK6-N2 F4: Fensteranfrage gleicher Adresse/GET/other zuerst bekommt keine Transportfreigabe; Transport läuft danach; Einmal-Wert einmal gültig", async () => {
+    const { readNonceHeader } = await loadModule();
+    const steps: string[] = [];
+    let sentToServer: Record<string, string> | undefined;
+    let script: (g: ReturnType<typeof CreateReadTransport>, url: string) => boolean = () => false;
     const gate = await transportWith((g, url) => script(g, url), () => root);
     const read = (url: string) => gate.transport.request({ url, method: "GET", redirect: "manual" }).then(() => true, () => false);
-    // Fensteranfrage gleicher Adresse, aber anderer Typ: nicht die eigene, verbraucht nichts; danach die eigene mit Fenster-ID.
     script = (g, url) => {
-      seen.push(g.classify({ url, method: "GET", resourceType: "image", webContentsId: 21 }));
-      seen.push(g.classify({ url, method: "GET", resourceType: "other", webContentsId: 7 }));
-      // Eine zweite gleichlautende Anfrage ist nie mehr die eigene.
-      seen.push(g.classify({ url, method: "GET", resourceType: "other" }));
-      return seen.at(-2) === "allowed";
+      // 1. gleichlautende Fensteranfrage (ohne Einmal-Wert) trifft zuerst ein: nur vorläufig, beim Senden abgebrochen.
+      const windowDetails = { id: 101, url, method: "GET", resourceType: "other", webContentsId: 21 };
+      steps.push(g.classify(windowDetails));
+      steps.push(g.confirm({ ...windowDetails, requestHeaders: { Accept: "*/*" } }).verdict);
+      // 2. gefälschter Wert: ebenfalls kein Transport.
+      const forged = { id: 102, url, method: "GET", resourceType: "other", webContentsId: 21 };
+      steps.push(g.classify(forged));
+      steps.push(g.confirm({ ...forged, requestHeaders: { [readNonceHeader]: "geraten" } }).verdict);
+      // 3. die eigene Anfrage (Chromium gibt ihr eine Fenster-ID, Ursache 1): Wert passt → eigene, Wert entfernt.
+      const own = { id: 103, url, method: "GET", resourceType: "other", webContentsId: 7 };
+      steps.push(g.classify(own));
+      const confirmed = g.confirm({ ...own, requestHeaders: currentHeaders });
+      steps.push(confirmed.verdict);
+      sentToServer = confirmed.requestHeaders;
+      // 4. Wiederholung mit demselben Einmal-Wert: nie mehr die eigene.
+      const replay = { id: 104, url, method: "GET", resourceType: "other", webContentsId: 21 };
+      steps.push(g.classify(replay));
+      steps.push(g.confirm({ ...replay, requestHeaders: currentHeaders }).verdict);
+      return confirmed.verdict === "own";
     };
     expect(await read(`${root}DSP?R=1`)).toBe(true);
-    expect(seen).toEqual(["foreign", "allowed", "foreign"]);
-    // Abgewiesen mit und ohne Fensterzuordnung.
-    script = (g, url) => g.classify({ url, method: "GET", resourceType: "other", webContentsId: 7 }) === "allowed";
+    expect(steps).toEqual(["provisional", "window", "provisional", "window", "provisional", "own", "foreign", "window"]);
+    expect(Object.keys(currentHeaders).map((name) => name.toLowerCase())).toContain(readNonceHeader);
+    expect(Object.keys(sentToServer!).map((name) => name.toLowerCase())).not.toContain(readNonceHeader);
+    expect(gate.readStats()).toMatchObject({ transport: 1, transportContents: 1, window: 3 });
+    // Jede Anfrage bekommt einen neuen Wert; der alte gilt nicht mehr.
+    const previous = currentHeaders[readNonceHeader];
+    script = (g, url) => {
+      const details = { id: 105, url, method: "GET", resourceType: "other" };
+      return g.classify(details) === "provisional" && g.confirm({ ...details, requestHeaders: { [readNonceHeader]: previous! } }).verdict === "own";
+    };
+    expect(await read(`${root}DSP?R=2`)).toBe(false);
+    expect(currentHeaders[readNonceHeader]).not.toBe(previous);
+    // Eine vorläufige Fensteranfrage, die erst nach dem Ende des Abrufs sendet, wird abgebrochen (nicht durchgelassen).
+    const late = { id: 106, url: `${root}DSP?R=3`, method: "GET", resourceType: "other", webContentsId: 21 };
+    script = (g) => {
+      steps.push(g.classify(late));
+      return false;
+    };
+    expect(await read(late.url)).toBe(false);
+    expect(steps.at(-1)).toBe("provisional");
+    expect(gate.confirm({ ...late, requestHeaders: {} }).verdict).toBe("window");
+  });
+
+  test("LB-ERK6-N2 F4: Abweisungen mit/ohne Fensterzuordnung, unseen, Kopfzeilen ohne Transportbezug unverändert", async () => {
+    let script: (g: ReturnType<typeof CreateReadTransport>, url: string) => boolean = () => false;
+    const gate = await transportWith((g, url) => script(g, url), () => root);
+    const read = (url: string) => gate.transport.request({ url, method: "GET", redirect: "manual" }).then(() => true, () => false);
+    script = (g, url) => g.isRead({ id: 1, url, method: "GET", resourceType: "other", webContentsId: 7 }, currentHeaders);
     expect(await read("https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/OTHER-SESSION/")).toBe(false);
-    script = (g, url) => g.classify({ url, method: "GET", resourceType: "other" }) === "allowed";
+    script = (g, url) => g.isRead({ id: 2, url, method: "GET", resourceType: "other" }, currentHeaders);
     expect(await read(`${root}WLDEL`)).toBe(false);
-    // Der Filter sieht die eigene Anfrage nicht (andere Adresse oder anderer Typ) → `unseen`.
-    script = (g, url) => g.classify({ url: `${url}x`, method: "GET", resourceType: "other" }) === "allowed";
+    // Der Filter sieht die eigene Anfrage nicht (andere Adresse) → `unseen`.
+    script = (g, url) => g.isRead({ id: 3, url: `${url}x`, method: "GET", resourceType: "other" }, currentHeaders);
     expect(await read(root)).toBe(false);
-    expect(gate.readStats()).toEqual({ transport: 1, refusedContents: 1, refusedNoContents: 1, unseen: 1 });
+    expect(gate.readStats()).toEqual({ transport: 0, transportContents: 0, window: 0, refusedContents: 1, refusedNoContents: 1, unseen: 1 });
+    // Fremde Anfragen ohne Einmal-Wert: Kopfzeilen bleiben, nichts wird abgebrochen.
+    expect(gate.confirm({ id: 9, url: `${root}x.css`, method: "GET", resourceType: "stylesheet", requestHeaders: { Accept: "text/css" } }))
+      .toEqual({ verdict: "pass", requestHeaders: { Accept: "text/css" } });
     gate.resetStats();
-    expect(gate.readStats()).toEqual({ transport: 0, refusedContents: 0, refusedNoContents: 0, unseen: 0 });
+    expect(Object.values(gate.readStats()).every((value) => value === 0)).toBe(true);
+  });
+
+  test("LB-ERK6-N2 F4 im Ablauf: der Einmal-Wert erreicht den Fake-Server nie; jede Lese-Anfrage hat einen neuen", async () => {
+    serverHeaders.length = 0;
+    const { readNonceHeader } = await loadModule();
+    const { exported, readDecisions } = await loginChain((control) => {
+      chain(control);
+      control.contents.emit("did-navigate", {}, step3, 200);
+    });
+    expect(exported.login.outcome).toBe("session");
+    expect(readDecisions.every(([, allowed]) => allowed)).toBe(true);
+    expect(serverHeaders.length).toBe(readDecisions.length);
+    for (const headers of serverHeaders) {
+      expect(Object.keys(headers).map((name) => name.toLowerCase())).not.toContain(readNonceHeader);
+    }
+    expect(exported.login.reads).toMatchObject({ transport: readDecisions.length, refused: { window: 0 } });
   });
 
   test("LB-ERK6-N1 F4: abgewiesener eigener Lesezugriff im Ablauf → source read und refused.contents; Fensteranfrage gleicher Adresse bleibt source filter", async () => {
