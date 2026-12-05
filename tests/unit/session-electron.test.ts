@@ -707,3 +707,160 @@ describe("Policy (login-policy.ts)", () => {
       .toEqual(["../shared/exploration.js", "../shared/navigation-allowlist.js"]);
   });
 });
+
+describe("LB-ERK3-INT: OIDC-Rückleitung auf /kdcs/ (OR-ERK3 §2, D-211, N1/N2/ERG) in der App-Session", () => {
+  const bach = "https://bach-id.wu.ac.at/realms/wu/broker/wu/endpoint";
+  const oidc = `code=${marker}&state=${marker}&session_state=${marker}`;
+  const contentsOf = (window: FakeWindow) => window.views[0]!.webContents;
+  /** Versteckter silentLogin bis zur bach-id-Anfrage; liefert Ergebnis und Fenster-Inhalt. */
+  async function hidden() {
+    const session = await setup();
+    const pending = session.port.silentLogin();
+    const contents = lastWindow().webContents;
+    step(contents, `${lpis}/lpis`);
+    step(contents, bach);
+    return { session, pending, contents };
+  }
+  async function visible() {
+    const session = await setup();
+    const pending = session.openLogin();
+    const window = lastWindow();
+    const contents = contentsOf(window);
+    step(contents, bach);
+    return { session, pending, window, contents };
+  }
+  const surfaces = (window?: FakeWindow) => JSON.stringify([logs, window?.titles ?? [], electron.showMessageBox.mock.calls]);
+
+  test("H2: genau ein onBeforeRedirect-Listener je Session", async () => {
+    const before = electron.redirectHandlers.length;
+    await setup();
+    expect(electron.redirectHandlers.length).toBe(before + 1);
+  });
+
+  test.each([
+    ["E1 ohne Schrägstrich", `${root.slice(0, -1)}?${oidc}`],
+    ["E2 ein Segment mehr", `${root}start?${oidc}`],
+    ["N1 exakter Session-Pfad", `${root}?${oidc}`],
+    ["ERG /KDCS/", `${lpis}/KDCS/bach-s12/A1B2C3/?${oidc}`],
+  ] as const)("%s: belegte bach-id-Weiterleitung → LOGGED_IN mit sauberer Wurzel, keine Marker", async (_name, back) => {
+    const { pending, contents } = await hidden();
+    expect(redirect(contents, back)).toEqual([true, true]);
+    const result = await pending;
+    expect(result).toMatchObject({ ok: true, value: { kind: "LOGGED_IN" } });
+    if (result.ok && result.value.kind === "LOGGED_IN") expect(result.value.baseUrl.toLowerCase()).toBe(root.toLowerCase());
+    expect(surfaces()).not.toContain(marker);
+  });
+
+  test.each([
+    ["E3 WLDEL", `${root}WLDEL?${oidc}`],
+    ["E3 LVDEL", `${root}LVDEL?${oidc}`],
+    ["E3 abmelden", `${root}abmelden?${oidc}`],
+    ["E3 Logout", `${root}Logout?${oidc}`],
+    ["ERG /Kdcs/…/logout/", `${lpis}/Kdcs/bach-s12/A1B2C3/logout/?${oidc}`],
+    ["E4 tiefer", `${root}c/d?${oidc}`],
+    ["E9 oidc-plus-other", `${root}start?${oidc}&SPP=1`],
+    ["E9 keine Query", `${root}start`],
+    ["E11 Zeichen außerhalb S", `${lpis}/kdcs/bach!s12/A1B2C3/?${oidc}`],
+    ["E11 Länge 129", `${lpis}/kdcs/${"a".repeat(129)}/A1B2C3/?${oidc}`],
+    ["E11 kodiertes Punkt-Segment", `${lpis}/kdcs/bach-s12/x/%2e%2e/A1B2C3/?${oidc}`],
+    ["E11 Tabulator", `${lpis}/kdcs/bach-s12/A1B2C3/st\tart?${oidc}`],
+  ] as const)("%s: auch als bach-id-Weiterleitung gesperrt → laut blocked-redirect, keine Marker", async (_name, back) => {
+    const { pending, contents } = await hidden();
+    expect(redirect(contents, back)[0]).toBe(false);
+    await expect(pending).resolves.toEqual({ ok: false, error: { code: "unavailable", details: "blocked-redirect" } });
+    expect(surfaces()).not.toContain(marker);
+  });
+
+  test("E5: dieselbe Anfrage als POST im Netzfilter → gesperrt", async () => {
+    const { session, contents } = await hidden();
+    const from = lastMain.get(contents.id)!;
+    const back = `${root}start?${oidc}`;
+    electron.redirectHandlers.at(-1)!({ id: from.id, url: from.url, redirectURL: back, resourceType: "mainFrame", webContentsId: contents.id });
+    expect(request({ id: from.id, url: back, method: "POST", resourceType: "mainFrame", webContentsId: contents.id })).toBe(false);
+    expect(session.blocked()).toContainEqual(expect.objectContaining({ target: "lpis", method: "POST" }));
+  });
+
+  test("E6: Weiterleitung von einer lpis-Anfrage (nicht bach-id) → gesperrt", async () => {
+    const session = await setup();
+    const pending = session.port.silentLogin();
+    const contents = lastWindow().webContents;
+    step(contents, `${lpis}/lpis`);
+    expect(redirect(contents, `${root}start?${oidc}`)[0]).toBe(false);
+    await expect(pending).resolves.toEqual({ ok: false, error: { code: "unavailable", details: "blocked-redirect" } });
+  });
+
+  test("E7: dritte Rückleitung im selben Login-Fenster → gesperrt", async () => {
+    const { pending, window, contents } = await visible();
+    const back = `${root}start?${oidc}`;
+    // 302 statt Landung, damit das Fenster offen bleibt
+    expect(redirect(contents, back, 302)).toEqual([true, true]);
+    step(contents, bach);
+    expect(redirect(contents, back, 302)).toEqual([true, true]);
+    step(contents, bach);
+    expect(redirect(contents, back, 302)[0]).toBe(false);
+    window.close();
+    await expect(pending).resolves.toEqual({ kind: "blocked-redirect" });
+  });
+
+  test("E8: Unterrahmen und Kurs-Tab bekommen die Rückleitung nie", async () => {
+    const { contents } = await hidden();
+    const from = lastMain.get(contents.id)!;
+    const back = `${root}start?${oidc}`;
+    electron.redirectHandlers.at(-1)!({ id: from.id, url: from.url, redirectURL: back, resourceType: "mainFrame", webContentsId: contents.id });
+    expect(request({ id: from.id, url: back, method: "GET", resourceType: "subFrame", webContentsId: contents.id })).toBe(false);
+    expect(request({ id: from.id, url: back, method: "GET", resourceType: "mainFrame", webContentsId: 9999 })).toBe(false);
+  });
+
+  test("E10: OIDC-Fehlerantwort auf einem Rückleitungspfad → lauter Hinweis, Ergebnis oidc-error, keine Marker", async () => {
+    const { pending, window, contents } = await visible();
+    const error = `${root}start?error=login_required&state=${marker}`;
+    expect(redirect(contents, error)).toEqual([true, true]);
+    expect(electron.showMessageBox).toHaveBeenCalledWith(window, expect.objectContaining({ message: "oidc-fehler" }));
+    window.close();
+    await expect(pending).resolves.toEqual({ kind: "oidc-error" });
+    expect(surfaces(window)).not.toContain(marker);
+  });
+
+  test("F1 (N1): exakter Session-Pfad mit OIDC-Query ohne belegte Weiterleitung → gesperrt", async () => {
+    const { pending, contents } = await hidden();
+    expect(step(contents, `${root}?${oidc}`, 200)).toBe(false);
+    await expect(pending).resolves.toEqual({ ok: false, error: { code: "unavailable", details: "blocked-redirect" } });
+  });
+
+  test("F3 (N2): jüngere bach-id-Anfrage bestätigt nicht die Weiterleitung einer älteren lpis-Anfrage", async () => {
+    const session = await setup();
+    const pending = session.port.silentLogin();
+    const contents = lastWindow().webContents;
+    step(contents, `${lpis}/lpis`, 302, 7001);
+    step(contents, bach, 302, 7002);
+    expect(redirect(contents, `${root}start?${oidc}`, 200, { id: 7001, url: `${lpis}/lpis` })[0]).toBe(false);
+    await expect(pending).resolves.toEqual({ ok: false, error: { code: "unavailable", details: "blocked-redirect" } });
+  });
+
+  test("F3 (N2): belegte Weiterleitung gilt nur für dieselbe Request-ID", async () => {
+    const { contents } = await hidden();
+    const from = lastMain.get(contents.id)!;
+    const back = `${root}start?${oidc}`;
+    electron.redirectHandlers.at(-1)!({ id: from.id, url: from.url, redirectURL: back, resourceType: "mainFrame", webContentsId: contents.id });
+    expect(request({ id: from.id + 500, url: back, method: "GET", resourceType: "mainFrame", webContentsId: contents.id })).toBe(false);
+  });
+
+  test("F3 (N2): belegte Weiterleitung wird einmal verbraucht", async () => {
+    const { contents } = await visible();
+    const from = lastMain.get(contents.id)!;
+    const back = `${root}start?${oidc}`;
+    electron.redirectHandlers.at(-1)!({ id: from.id, url: from.url, redirectURL: back, resourceType: "mainFrame", webContentsId: contents.id });
+    expect(request({ id: from.id, url: back, method: "GET", resourceType: "mainFrame", webContentsId: contents.id })).toBe(true);
+    expect(request({ id: from.id, url: back, method: "GET", resourceType: "mainFrame", webContentsId: contents.id })).toBe(false);
+  });
+
+  test("Landung mit Wurzel außerhalb des strengen Musters → laut session-root-failed (versteckt und sichtbar)", async () => {
+    const back = `${lpis}/kdcs/bach.s12/A1B2C3/start?${oidc}`;
+    const first = await hidden();
+    expect(redirect(first.contents, back)).toEqual([true, true]);
+    await expect(first.pending).resolves.toEqual({ ok: false, error: { code: "unavailable", details: "session-root-failed" } });
+    const second = await visible();
+    expect(redirect(second.contents, back)).toEqual([true, true]);
+    await expect(second.pending).resolves.toEqual({ kind: "session-root-failed" });
+  });
+});
