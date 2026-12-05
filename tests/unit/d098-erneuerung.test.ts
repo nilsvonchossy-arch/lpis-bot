@@ -1,0 +1,275 @@
+/**
+ * LB-34-AUDIT (D-098, Pflichttests T-a bis T-f aus OR-PR-08a): frühe sessionweite Erneuerung, Rückfall in FINAL_SYNC,
+ * Modus sliding. Eigene virtuelle Uhr, weil mehrere Aufträge mit verschiedenen Öffnungen in zeitlicher Reihenfolge
+ * aufwachen müssen (die JumpClock springt beim ersten Schläfer für alle).
+ */
+import { describe, expect, test } from "vitest";
+import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
+import { ClockService } from "../../src/core/clock/clock-service.js";
+import { runJob, type JobSpec, type JobTimeline } from "../../src/core/engine/job-runner.js";
+import { SessionManager } from "../../src/core/engine/session-manager.js";
+import type { ButtonAction, PageSnapshot } from "../../src/core/lpis/model.js";
+import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
+import type { Clock, EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, TimeTransport } from "../../src/core/ports.js";
+import { viaAdmission } from "../gemeinsam/admission.js";
+import { rowControl } from "../gemeinsam/row-control.js";
+
+/** Virtuelle Engine-Uhr: Schläfer wachen in zeitlicher Reihenfolge auf; `drive` springt zum nächsten Wecker, sobald alles ruht. */
+class VirtualClock implements Clock {
+  private alarms: { at: number; wake: () => void }[] = [];
+  constructor(public time: number) {}
+  now(): number {
+    this.advance(0.0001);
+    return this.time;
+  }
+  sleepUntil(deadline: number, signal?: AbortSignal): Promise<void> {
+    if (!Number.isFinite(deadline)) return Promise.reject(new RangeError("Invalid deadline"));
+    signal?.throwIfAborted();
+    if (deadline <= this.time) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const entry = {
+        at: deadline,
+        wake: () => {
+          signal?.removeEventListener("abort", cancel);
+          resolve();
+        },
+      };
+      const cancel = () => {
+        this.alarms = this.alarms.filter((alarm) => alarm !== entry);
+        reject(signal?.reason);
+      };
+      this.alarms.push(entry);
+      signal?.addEventListener("abort", cancel, { once: true });
+    });
+  }
+  advance(seconds: number): void {
+    this.time += seconds;
+    const due = this.alarms.filter((alarm) => alarm.at <= this.time).sort((left, right) => left.at - right.at);
+    this.alarms = this.alarms.filter((alarm) => alarm.at > this.time);
+    for (const alarm of due) alarm.wake();
+  }
+  next(): number | undefined {
+    return this.alarms.length === 0 ? undefined : Math.min(...this.alarms.map((alarm) => alarm.at));
+  }
+}
+
+async function drive<T>(clock: VirtualClock, work: Promise<T>, onIdle?: () => void): Promise<T> {
+  let done = false;
+  void work.finally(() => { done = true; }).catch(() => undefined);
+  for (let idle = 0; !done;) {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (done) break;
+    const next = clock.next();
+    if (next !== undefined) {
+      clock.advance(Math.max(0, next - clock.time));
+      idle = 0;
+    } else if (onIdle && idle === 0) {
+      onIdle();
+      idle += 1;
+    } else if (++idle > 200) {
+      throw new Error("Lauf hängt ohne Wecker");
+    }
+  }
+  return work;
+}
+
+const site = "https://lpis.fake.test";
+const T = 1_000_920; // volle Minute (Seitenwert D-047)
+const timeline: JobTimeline = { preflightBefore: 600, keepaliveEvery: 120, finalSyncBefore: 45 };
+const specA: JobSpec = { id: "job-a", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
+const specB: JobSpec = { id: "job-b", sppId: "900002", groups: ["9001"], waitlist: "firstChoice" };
+
+function opening(seconds: number): PageOpening {
+  const value = pageOpening(seconds);
+  if (value === null) throw new RangeError("keine volle Minute");
+  return value;
+}
+function groups(id: number, action: ButtonAction, enabled: boolean, opensAt: number, alert: string | null = null): PageSnapshot {
+  return {
+    kind: "GROUPS", snapshotId: id, opensAt: opening(opensAt), alert,
+    rowsByLv: { "9001": { lv: "9001", free: 5, button: rowControl(action, enabled) } },
+  };
+}
+
+interface Load { readonly url: string; readonly at: number }
+
+function setup(options: {
+  start: number;
+  opensFor: (url: string) => number;
+  /** Seite offen ab (Standard: Öffnung). */
+  openFrom?: (url: string) => number;
+  /** Ladefehler (Netz) für diesen Aufruf? */
+  failLoad?: (url: string, now: number) => boolean;
+  login: (index: number, now: number) => Result<SessionStatus>;
+}) {
+  const clock = new VirtualClock(options.start);
+  const loads: Load[] = [];
+  const clicks: number[] = [];
+  const logins: number[] = [];
+  const page: PageAdapter = {
+    loadAndScan: (url, admit) => viaAdmission(admit, () => {
+      loads.push({ url, at: clock.time });
+      clock.advance(0.03);
+      if (options.failLoad?.(url, clock.time)) return { ok: false, error: { code: "io" } };
+      const opens = options.opensFor(url);
+      return { ok: true, value: groups(loads.length, "register", clock.time >= (options.openFrom?.(url) ?? opens), opens) };
+    }),
+    scan: async () => {
+      const last = loads.at(-1);
+      const opens = options.opensFor(last?.url ?? "");
+      return { ok: true, value: groups(loads.length, "register", clock.time >= (options.openFrom?.(last?.url ?? "") ?? opens), opens) };
+    },
+    clickAndWait: (target, admit) => viaAdmission(admit, () => {
+      clicks.push(clock.time);
+      clock.advance(0.03);
+      const opens = options.opensFor(loads.at(-1)?.url ?? "");
+      return { ok: true, value: groups(target.snapshotId + 1000, "unregister", true, opens, "Testanmeldung erfolgreich.") };
+    }, "click"),
+  };
+  const port: SessionPort = {
+    check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+    silentLogin: async () => {
+      logins.push(clock.time);
+      return options.login(logins.length, clock.time);
+    },
+  };
+  const transport: TimeTransport = {
+    measureHttpDate: async (_target, limit) => {
+      const t0 = clock.now();
+      clock.advance(0.01);
+      const server = Math.floor(clock.time - 0.005);
+      clock.advance(0.01);
+      return { ok: true, value: { limit, t0, t1: clock.now(), server } };
+    },
+    measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
+  };
+  const notices: { notice: EngineNotice; at: number }[] = [];
+  const events: { event: string; at: number; data?: Readonly<Record<string, unknown>> }[] = [];
+  const sink = { report: (notice: EngineNotice) => { notices.push({ notice, at: clock.time }); } };
+  const logger = { log: (event: string, data?: Readonly<Record<string, unknown>>) => { events.push({ event, at: clock.time, data }); } };
+  const session = new SessionManager(port, sink, logger);
+  const clockService = new ClockService(clock, transport, clockProbeFor(`${site}/`), [], logger, sink);
+  const codeTimes = (code: string) => notices.flatMap(({ notice, at }) => (notice.kind === "notify" && notice.code === code ? [at] : []));
+  const eventTimes = (event: string) => events.filter((entry) => entry.event === event).map((entry) => entry.at);
+  const run = (spec: JobSpec, opensAt: number, extra: Partial<JobTimeline> = {}) => runJob({ ...spec, opensAt: exactInstant(opensAt) }, {
+    clock, page, session, clockService, sink, logger, timeline: { ...timeline, ...extra },
+  });
+  return { clock, session, loads, clicks, logins, notices, events, codeTimes, eventTimes, run };
+}
+
+const base = (index: number) => `${site}/kdcs/i/s${index}/`;
+const loggedIn = (since: number, index: number): Result<SessionStatus> => ({ ok: true, value: { kind: "LOGGED_IN", baseUrl: base(index), since } });
+
+describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
+  test("T-a: altes Login, Keepalives in Ordnung → genau eine Erneuerung bei T−5 min, keine bei T−45 s, POST ≤ +60 ms", async () => {
+    // TTL ist seit D-235 auf 1800 s gekappt; „Login bei T−61 min“ (Annahme TTL 60 min) entspricht hier einem Login,
+    // dessen Alter am Ende des Feuerfensters über TTL − Marge läge: T−1640 s (wie LB-TTL1).
+    const env = setup({ start: T - 920, opensFor: () => T, login: (index, now) => loggedIn(index === 1 ? T - 1640 : now, index) });
+    const report = await drive(env.clock, env.run(specA, T));
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.logins).toHaveLength(2);
+    expect(env.logins[1]).toBeCloseTo(T - 300, 0);
+    expect(env.eventTimes("session.early-renewal")).toHaveLength(1);
+    expect(env.eventTimes("job.session-renew")).toEqual([]);
+    expect(env.clicks).toHaveLength(1);
+    expect(env.clicks[0]! - T).toBeGreaterThanOrEqual(0);
+    expect(env.clicks[0]! - T).toBeLessThanOrEqual(0.06);
+    // Nach der Erneuerung nur noch die neue Kurs-URL.
+    expect(env.loads.filter((load) => load.at > env.logins[1]!).every((load) => load.url.includes("/s2/"))).toBe(true);
+  });
+
+  test("T-b: zweiter Login verlangt interaktive Anmeldung → session.interactive-required bei T−5 min, nicht in FINAL_SYNC", async () => {
+    const env = setup({
+      start: T - 920, opensFor: () => T,
+      login: (index, now) => (index === 1 ? loggedIn(T - 1640, 1) : { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } }),
+    });
+    // Nils meldet sich nach dem Alarm im sichtbaren Fenster an (30 s später).
+    const report = await drive(env.clock, env.run(specA, T), () => {
+      env.clock.advance(30);
+      env.session.userLoggedIn(base(9), env.clock.time);
+    });
+    const alarms = env.codeTimes("session.interactive-required");
+    expect(alarms).toHaveLength(1);
+    expect(alarms[0]).toBeCloseTo(T - 300, 0);
+    expect(alarms[0]!).toBeLessThan(T - timeline.finalSyncBefore);
+    expect(env.logins).toHaveLength(2);
+    expect(env.eventTimes("job.session-renew")).toEqual([]);
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.loads.filter((load) => load.at > alarms[0]! + 30).every((load) => load.url.includes("/s9/"))).toBe(true);
+  });
+
+  test("T-c: zwei Öffnungen in derselben Session → keine Erneuerung während FINAL_SYNC/FIRING des ersten, Log, danach Rückfall in FINAL_SYNC", async () => {
+    const opensB = T + 300;
+    const env = setup({
+      start: T - 920,
+      opensFor: (url) => (url.includes(specB.sppId) ? opensB : T),
+      // A bleibt 20 s in FIRING (Knopf noch gesperrt), B prüft seine frühe Erneuerung bei opensB − 300 = T.
+      openFrom: (url) => (url.includes(specB.sppId) ? opensB : T + 20),
+      login: (index, now) => loggedIn(index === 1 ? T - 1550 : now, index),
+    });
+    const [a, b] = await drive(env.clock, Promise.all([env.run(specA, T), env.run(specB, opensB)]));
+    expect(a.state.phase).toBe("REGISTERED");
+    expect(b.state.phase).toBe("REGISTERED");
+    const deferred = env.eventTimes("session.early-renewal-deferred");
+    expect(deferred).toHaveLength(1);
+    expect(deferred[0]).toBeGreaterThanOrEqual(T - timeline.finalSyncBefore);
+    expect(deferred[0]).toBeLessThan(T + 20);
+    expect(env.eventTimes("session.early-renewal")).toEqual([]);
+    // Kein Login zwischen A's FINAL_SYNC und A's Ende; der Rückfall erneuert in B's FINAL_SYNC.
+    expect(env.logins).toHaveLength(2);
+    expect(env.logins[1]).toBeCloseTo(opensB - timeline.finalSyncBefore, 0);
+    expect(env.eventTimes("job.session-renew")).toHaveLength(1);
+  });
+
+  test("T-d: Modus sliding, Keepalives scheitern → Erneuerung erst in FINAL_SYNC (Wortlaut D-048)", async () => {
+    const env = setup({
+      start: T - 920, opensFor: () => T,
+      failLoad: (_url, now) => now > T - 500 && now < T - timeline.finalSyncBefore,
+      login: (index, now) => loggedIn(now, index),
+    });
+    const report = await drive(env.clock, env.run(specA, T, { sessionTtlMode: "sliding", sessionTtl: 400 }));
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.logins).toHaveLength(2);
+    expect(env.logins[1]).toBeCloseTo(T - timeline.finalSyncBefore, 0);
+    expect(env.eventTimes("session.early-renewal")).toEqual([]);
+    expect(env.eventTimes("job.session-renew")).toHaveLength(1);
+  });
+
+  test("T-e: Modus sliding mit erfolgreichen Keepalives → keine Erneuerung (Gegenstück absolute: Erneuerung)", async () => {
+    const sliding = setup({ start: T - 920, opensFor: () => T, login: (index, now) => loggedIn(now, index) });
+    const slidingReport = await drive(sliding.clock, sliding.run(specA, T, { sessionTtlMode: "sliding", sessionTtl: 400 }));
+    expect(slidingReport.state.phase).toBe("REGISTERED");
+    expect(sliding.logins).toHaveLength(1);
+    expect(sliding.eventTimes("session.early-renewal")).toEqual([]);
+    expect(sliding.eventTimes("job.session-renew")).toEqual([]);
+
+    const absolute = setup({ start: T - 920, opensFor: () => T, login: (index, now) => loggedIn(now, index) });
+    const absoluteReport = await drive(absolute.clock, absolute.run(specA, T, { sessionTtlMode: "absolute", sessionTtl: 400 }));
+    expect(absoluteReport.state.phase).toBe("REGISTERED");
+    expect(absolute.logins.length).toBeGreaterThan(1);
+  });
+
+  test("T-f: nach der Erneuerung prüfen alle Aufträge der Session neu, mit neu aufgelöster URL (vor ihrem FINAL_SYNC)", async () => {
+    const opensB = T + 60;
+    const env = setup({
+      start: T - 920,
+      opensFor: (url) => (url.includes(specB.sppId) ? opensB : T),
+      login: (index, now) => loggedIn(index === 1 ? T - 1640 : now, index),
+    });
+    const [a, b] = await drive(env.clock, Promise.all([env.run(specA, T), env.run(specB, opensB)]));
+    expect(a.state.phase).toBe("REGISTERED");
+    expect(b.state.phase).toBe("REGISTERED");
+    expect(env.logins).toHaveLength(2);
+    const renewedAt = env.logins[1]!;
+    expect(renewedAt).toBeCloseTo(T - 300, 0);
+    // B war vorher schon in HOLDING (Preflight bei opensB − 600) und hat dort die alte URL geladen.
+    expect(env.loads.some((load) => load.url.includes(specB.sppId) && load.url.includes("/s1/") && load.at < renewedAt)).toBe(true);
+    // Danach: nur noch neue URLs, und jeder Auftrag hat vor seinem FINAL_SYNC eine geprüfte Seite mit neuer URL geladen.
+    const after = env.loads.filter((load) => load.at > renewedAt);
+    expect(after.every((load) => load.url.includes("/s2/"))).toBe(true);
+    for (const [spec, opens] of [[specA, T], [specB, opensB]] as const) {
+      expect(after.some((load) => load.url.includes(spec.sppId) && load.at < opens - timeline.finalSyncBefore)).toBe(true);
+    }
+    expect(env.eventTimes("job.session-changed").length).toBeGreaterThanOrEqual(1);
+  });
+});

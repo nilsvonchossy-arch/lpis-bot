@@ -1,6 +1,6 @@
 import { safeLogger } from "./safe-logger.js";
 import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
-import { engineConfig, maxSessionTtl } from "../config.js";
+import { engineConfig, maxSessionTtl, type SessionTtlMode } from "../config.js";
 import type { PageSnapshot } from "../lpis/model.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
 import { deadlineAt, earlier, expired, isNetworkError, type Clock, type Deadline, type EngineEventSink, type FireLastAnswer, type Logger, type PageAdapter, type PortError, type Result } from "../ports.js";
@@ -36,6 +36,8 @@ export interface JobTimeline {
   /** Angenommene Session-Lebensdauer (Standard `engineConfig.sessionTtl`), für die Prüfung bei FINAL_SYNC (D-048). */
   readonly sessionTtl?: number;
   readonly earlyRenewLead?: number;
+  /** D-098 Punkt 1/5: Ablaufmodell (Standard `engineConfig.sessionTtlMode`). */
+  readonly sessionTtlMode?: SessionTtlMode;
 }
 
 /** Was der JobRunner von der Uhr braucht; der Scheduler reicht eine geteilte Messung für alle Aufträge durch. */
@@ -231,6 +233,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       logger?.log("job.sink-failed", { error: describeError(error) });
     }
   };
+  const ttlMode: SessionTtlMode = timeline.sessionTtlMode ?? engineConfig.sessionTtlMode;
   const requestedTtl = timeline.sessionTtl ?? engineConfig.sessionTtl;
   const ttl = Number.isFinite(requestedTtl) && requestedTtl > 0 ? Math.min(requestedTtl, maxSessionTtl) : engineConfig.sessionTtl;
   if (ttl !== requestedTtl) {
@@ -828,7 +831,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
       releaseRenewalBarrier = session.protectRenewalFrom(finalSyncAt());
       const renewLead = timeline.earlyRenewLead ?? engineConfig.earlyRenewLead;
-      let renewAt = engineAt(opensAt - renewLead);
+      // D-098 Punkt 5: Im Modus sliding entfällt die frühe Erneuerung; es zählt nur die letzte bestätigte Aktivität.
+      let renewAt = ttlMode === "sliding" ? Number.POSITIVE_INFINITY : engineAt(opensAt - renewLead);
       let earlyRenewalFailed = false;
       // N5: Das Raster folgt dem tatsächlichen letzten Start (auch nach Erholung, verspätetem Keepalive oder Ersatz-Load).
       // D-113 (GP10 F6): Ein reiner Netzfehler stoppt nicht. Erster Fehler Warnung, ab dem zweiten in Folge Alarm; der
@@ -883,6 +887,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
             return;
           }
+        } else if (loaded !== "suppressed") {
+          // D-098 Punkt 5: erfolgreicher Keepalive mit angemeldeter Seite = bestätigte Aktivität (ab Start des Loads).
+          session.confirmActivity(target.epoch, lastAttempt);
         }
       }
       // 4. FINAL_SYNC: Uhr neu messen, fireAt neu berechnen, letzter Reload mit Session-Prüfung.
@@ -902,9 +909,15 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
       // D-048: kostenlose Prüfung ohne Request. Ist die Session älter als TTL − Marge (gemessen ab dem Login, also
       // auch für absolute Abläufe sicher), erneuern wir sie jetzt, damit die Erholung nicht erst in FIRING nötig wird.
+      // D-098 Punkt 4/6: absolute → Login-Alter oder letzte bestätigte Aktivität älter als TTL − Marge (Wortlaut D-048);
+      // sliding → nur die letzte bestätigte Aktivität.
       const current = session.current;
-      if (current.phase === "LOGGED_IN" && current.since !== null && clock.now() - current.since > ttl - engineConfig.sessionRenewMargin) {
-        logger?.log("job.session-renew", { age: clock.now() - current.since, ttl });
+      const activity = session.lastActivity();
+      const limit = ttl - engineConfig.sessionRenewMargin;
+      const loginOld = ttlMode === "absolute" && current.since !== null && clock.now() - current.since > limit;
+      const activityOld = activity !== null && clock.now() - activity > limit;
+      if (current.phase === "LOGGED_IN" && (loginOld || activityOld)) {
+        logger?.log("job.session-renew", { age: clock.now() - (current.since ?? clock.now()), activityAge: clock.now() - (activity ?? clock.now()), ttl, mode: ttlMode });
         // OR-GP18 F3: Nach der Feuerfrist kein Login-Einstieg; auch die gemeinsame Session wird dann nicht verworfen.
         if (expired(notAfter(), clock.now())) {
           tooLateForLogin("too-late:fire-deadline");

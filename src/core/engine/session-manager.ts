@@ -26,6 +26,8 @@ export class SessionManager {
   private readonly renewedOpenings = new Map<number, number>();
   private renewingEpoch: number | null = null;
   private renewalStart: { readonly deadline: Deadline; readonly previous: string } | null = null;
+  /** D-098 Punkt 5: letzte bestätigte Aktivität der aktuellen Epoche (Engine-Uhr); gilt nur angemeldet. */
+  private activityAt: number | null = null;
 
 
   /** Nie werfend (LB-40b-N3, N6): ein Logger-Fehler unterbricht keinen Login und keine Wartenden. */
@@ -64,6 +66,21 @@ export class SessionManager {
   /** Absoluter Ablauf ab bestätigtem Login. Erfolgreiches Lesen verändert ihn nicht (D-235). */
   absoluteExpiry(ttl: number): number | null {
     return this.state.phase === "LOGGED_IN" && this.state.since !== null ? this.state.since + Math.min(ttl, maxSessionTtl) : null;
+  }
+
+  /**
+   * D-098 Punkt 5: Ein Auftrag meldet eine bestätigte Aktivität (erfolgreicher Keepalive mit angemeldeter Seite).
+   * Nur für die Epoche, zu der die gelesene Seite gehört (N2); eine ältere Meldung zählt nicht.
+   */
+  confirmActivity(epoch: number, at: number): void {
+    if (!this.isCurrent(epoch)) return;
+    if (this.activityAt === null || at > this.activityAt) this.activityAt = at;
+  }
+
+  /** Letzte bestätigte Aktivität; ohne Meldung der Login selbst (`since`). `null`, wenn nicht angemeldet. */
+  lastActivity(): number | null {
+    if (this.state.phase !== "LOGGED_IN" || this.state.since === null) return null;
+    return this.activityAt === null ? this.state.since : Math.max(this.activityAt, this.state.since);
   }
 
   /** Schützt die Session ab dem geplanten FINAL_SYNC bzw. während einer Sofortanmeldung. */
@@ -216,6 +233,7 @@ export class SessionManager {
     const isIn = result.state.phase === "LOGGED_IN";
     if (wasIn !== isIn || (isIn && result.state.baseUrl !== this.state.baseUrl)) {
       this.epochCount += 1;
+      this.activityAt = null;
     }
     this.state = result.state;
     this.logger?.log("session.transition", { phase: this.state.phase, event: event.type });
