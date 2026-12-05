@@ -1400,6 +1400,18 @@ describe("LB-40c-A-N7 (PR-41 M-1, G-1, G-3): Vorbereitungs-Loads enden vor Z", (
     return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env().clock.now() } };
   };
 
+  test.each([1, 2])("LB-40c-A-N8 M-1-Rest: GET %i beim Start E − 10 s hängt und endet vor Z.start − 2 s", async (hangsAt) => {
+    const env = setup({ load: () => ({ ok: true, value: { kind: "LOGGED_OUT" } }) });
+    env.clock.time = opensAt - 10;
+    let attempts = 0;
+    const seen = watch(env, () => ++attempts === hangsAt);
+    await run(env, {}, { ...spec, opensAt: exactInstant(opensAt) });
+    expect(seen.prep).toHaveLength(hangsAt);
+    expect(seen.prep[0]!.start).toBeCloseTo(opensAt - 10, 2);
+    expect(seen.prep.at(-1)!.end).toBeLessThanOrEqual(prepEnd + 1e-9);
+    expect(env.logins()).toBe(hangsAt);
+  });
+
   test("(a) normales Raster: kein Vorbereitungs-Load nach dem ersten belegt den Tab über Z.start − 2 s hinaus", async () => {
     const env = setup({ load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }), click: registered });
     const seen = watch(env, () => false);

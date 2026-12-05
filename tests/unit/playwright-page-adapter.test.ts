@@ -7,7 +7,7 @@ import { JumpClock } from "../gemeinsam/jump-clock.js";
 import type { Logger, NavigationAdmission, Result } from "../../src/core/ports.js";
 import { fixtureAdmission } from "../gemeinsam/admission.js";
 import { boundGate, course } from "../gemeinsam/gate.js";
-import { courseUrl as url, FakeCdp, fakePage, fakeTabs } from "../gemeinsam/fake-cdp.js";
+import { courseUrl as url, FakeCdp, fakePage, fakeTabs, groupsDocument } from "../gemeinsam/fake-cdp.js";
 import { OPEN, until } from "../gemeinsam/frist.js";
 
 /**
@@ -544,5 +544,67 @@ describe("OR-FS §3.2 (LB-40c-A-N4-FS): Aufrufer-Frist im Ladevorgang", () => {
     await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
     expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "domcontentloaded" } });
     vi.useRealTimers();
+  });
+});
+
+describe("LB-40c-A-N8 F4: Klickfrist im Renderer", () => {
+  const target = { snapshotId: 1, lv: "9001", action: "register" } as const;
+
+  test("nach rechtzeitiger Zulassung im Renderer verspätet: kein DOM-Klick und keine Buchung", async () => {
+    const clock = new JumpClock(1000, 0);
+    let atDispatch = 0;
+    const { adapter, fake } = adapterWith((cdp) => {
+      cdp.nowMs = () => 10 + (clock.time - 1000) * 1000;
+      cdp.behave["Runtime.evaluate"] = (params, self) => {
+        if (String(params.expression).includes(".click(document,")) {
+          atDispatch = clock.now();
+          clock.advance(2);
+        }
+        return self.evaluate(params);
+      };
+    });
+    const gate = boundGate(adapter, clock, { fireAt: 1000 }).gate;
+    expect((await gate.load(course(url), "fire", OPEN)).ok).toBe(true);
+    const result = await gate.submit(target, 0, until(1001), OPEN);
+    expect(atDispatch).toBe(1000);
+    expect(fake().clicks).toBe(0);
+    expect(result).toEqual({ ok: false, error: { code: "invalid-state", details: "late-start" } });
+    expect(gate.stats).toMatchObject({ loads: 1, submits: 0, inWindow: 1 });
+    expect(adapter.openTabHooks).toBe(0);
+  });
+
+  test("Antwort nach alter Frist ab Kommando, aber innerhalb navTimeout ab DOM-Klick", async () => {
+    vi.useFakeTimers();
+    const clock = new JumpClock(1000, 0);
+    const { adapter, fake } = adapterWith((cdp) => {
+      cdp.nowMs = () => 500 + (clock.time - 1000) * 1000;
+      cdp.navigateOnClick = false;
+      cdp.behave["Runtime.evaluate"] = (params, self) => {
+        if (!String(params.expression).includes(".click(document,")) return self.evaluate(params);
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            clock.advance(10);
+            const result = self.evaluate(params);
+            setTimeout(() => {
+              clock.advance(engineConfig.navTimeout - 5);
+              resolve(result);
+              setTimeout(() => {
+                const loader = self.commit(url);
+                self.dom = groupsDocument({ prefix: "LVDEL", label: "abmelden" });
+                self.loaded(loader);
+              }, 0);
+            }, (engineConfig.navTimeout - 5) * 1000);
+          }, 10_000);
+        });
+      };
+    });
+    const gate = boundGate(adapter, clock, { fireAt: 1000 }).gate;
+    const pending = runFireLoop({ target: course(url), groups: ["9001"], fireAt: 1000, waitlist: "none" }, gate, clock);
+    await vi.advanceTimersByTimeAsync((engineConfig.navTimeout + 6) * 1000);
+    const report = await pending;
+    expect(fake().clicks).toBe(1);
+    expect(report.result).toMatchObject({ kind: "REGISTERED" });
+    expect(gate.stats.submits).toBe(1);
+    expect(adapter.openTabHooks).toBe(0);
   });
 });

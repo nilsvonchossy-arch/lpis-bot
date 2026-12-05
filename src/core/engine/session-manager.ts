@@ -5,6 +5,12 @@ import {
   initialSessionState, transitionSession, type SessionEffect, type SessionEvent, type SessionState,
 } from "./session-machine.js";
 
+interface LoginWaiter {
+  readonly notAfter: Deadline;
+  readonly clock: Pick<Clock, "now">;
+  accept(result: Result<string>): void;
+}
+
 /**
  * SessionManager (04 §3.1, §9): führt den Session-Automaten aus. Er ist der einzige Ort, der einen Login auslöst
  * (Effekt `silent-login`, höchstens einer zur Zeit). Aufträge fordern eine Session mit `ensure` an; Anforderungen
@@ -13,7 +19,7 @@ import {
  */
 export class SessionManager {
   private state: SessionState = initialSessionState;
-  private readonly waiters = new Map<string, ((result: Result<string>) => void)[]>();
+  private readonly waiters = new Map<string, LoginWaiter[]>();
   private epochCount = 0;
 
   /** Nie werfend (LB-40b-N3, N6): ein Logger-Fehler unterbricht keinen Login und keine Wartenden. */
@@ -85,7 +91,8 @@ export class SessionManager {
         }
         resolve(result);
       };
-      this.waiters.set(jobId, [...(this.waiters.get(jobId) ?? []), accept]);
+      const waiter = { notAfter, clock, accept };
+      this.waiters.set(jobId, [...(this.waiters.get(jobId) ?? []), waiter]);
       // (b) Wecker an der Frist (Echtzeit-Rest der Engine-Frist); maßgeblich bleibt die Prüfung gegen die Uhr in `accept`.
       // PR-41 G-4: Der Wecker nutzt Echtzeit; in Produktion ist die Engine-Uhr monoton und echt (P-009). Feuert er zu früh
       // (Engine-Uhr noch vor der Frist), wird er nicht neu gestellt: Das Warten endet dann erst mit dem Login-Ergebnis,
@@ -97,7 +104,7 @@ export class SessionManager {
           if (!expired(notAfter, clock.now())) {
             return;
           }
-          const pending = (this.waiters.get(jobId) ?? []).filter((entry) => entry !== accept);
+          const pending = (this.waiters.get(jobId) ?? []).filter((entry) => entry !== waiter);
           if (pending.length > 0) {
             this.waiters.set(jobId, pending);
           } else {
@@ -191,9 +198,27 @@ export class SessionManager {
 
   private async silentLogin(): Promise<void> {
     // F7 (OR-N3 §1.7): auch ein synchroner Wurf läuft wie eine abgelehnte Promise über `loginResult: FAILED`.
-    const outcome = await Promise.resolve()
-      .then(() => this.port.silentLogin())
-      .catch((error: unknown): Result<never> => ({ ok: false, error: { code: "io", details: describeError(error) } }));
+    const outcome = await Promise.resolve().then(() => {
+      // F1: Die Teilnehmer können seit ensure abgelaufen sein. Nur ein noch gültiger Auftrag darf den Port starten.
+      if (this.state.phase !== "LOGGING_IN") {
+        return null;
+      }
+      const participants = [...this.waiters.values()].flat()
+        .sort((left, right) => right.notAfter.at - left.notAfter.at);
+      const active = participants.find(({ notAfter, clock }) => !expired(notAfter, clock.now()));
+      if (active) {
+        return this.port.silentLogin(active.notAfter, active.clock);
+      }
+      this.waiters.clear();
+      this.apply({ type: "loginSkipped" });
+      for (const waiter of participants) {
+        waiter.accept({ ok: false, error: { code: "timeout", details: "login-start-deadline" } });
+      }
+      return null;
+    }).catch((error: unknown): Result<never> => ({ ok: false, error: { code: "io", details: describeError(error) } }));
+    if (outcome === null) {
+      return;
+    }
     if (outcome.ok && outcome.value.kind === "LOGGED_IN") {
       this.apply({ type: "loginResult", result: { kind: "LOGGED_IN", baseUrl: outcome.value.baseUrl, since: outcome.value.since } });
       return;
@@ -213,8 +238,8 @@ export class SessionManager {
   private settle(job: string, result: Result<string>): void {
     const pending = this.waiters.get(job) ?? [];
     this.waiters.delete(job);
-    for (const resolve of pending) {
-      resolve(result);
+    for (const waiter of pending) {
+      waiter.accept(result);
     }
   }
 

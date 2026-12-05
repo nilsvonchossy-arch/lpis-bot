@@ -91,6 +91,14 @@ export function operationLimit(deadline: Deadline, now: number): OperationLimit 
   return { budgetMs: Math.max(0, remaining(deadline, now) * 1000), reason: deadline.reason };
 }
 
+/** Zeitvertrag eines Klicks über eine Prozessgrenze (F4). `clicked` beginnt das Antwortbudget. */
+export interface ClickTiming {
+  readonly startBy: Deadline;
+  now(): number;
+  awaitingConfirmation(): OperationLimit;
+  clicked(at: number): OperationLimit;
+}
+
 export interface PageAdapter {
   /** Lädt die Seite und liest sie; `admit` direkt vor dem Navigationsaufruf (D-128). `limit`: Aufrufer-Frist (OR-GP18). */
   loadAndScan(url: string, admit: NavigationAdmission, limit: OperationLimit): Promise<Result<PageSnapshot>>;
@@ -101,7 +109,7 @@ export interface PageAdapter {
    * dem zuletzt geklickten Dokument; bei Ablehnung kein Klick, sondern `invalid-state` mit dem Grund.
    * Unerwartete Dialoge werden gemeldet, nie bestätigt.
    */
-  clickAndWait(target: ClickTarget, admit: NavigationAdmission, limit: OperationLimit): Promise<Result<PageSnapshot>>;
+  clickAndWait(target: ClickTarget, admit: NavigationAdmission, limit: OperationLimit, timing?: ClickTiming): Promise<Result<PageSnapshot>>;
   /**
    * Anzahl der Navigationen, die der Browser seit dem letzten Aufruf selbst ausgelöst hat (meta refresh, Seiten-JS),
    * also nicht durch Laden oder Klick des Adapters. Nur zur Aufzeichnung im RequestGate (D-061 e).
@@ -115,7 +123,8 @@ export type SessionStatus =
 
 export interface SessionPort {
   check(): Promise<Result<SessionStatus>>;
-  silentLogin(): Promise<Result<SessionStatus>>;
+  /** Vor dem tatsächlichen Login-Start gegen die übergebene monotone Uhr prüfen. */
+  silentLogin(notAfter: Deadline, clock: Pick<Clock, "now">): Promise<Result<SessionStatus>>;
 }
 
 export interface HttpDateSample {

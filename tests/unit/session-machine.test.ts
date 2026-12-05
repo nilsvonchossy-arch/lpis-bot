@@ -20,6 +20,7 @@ const sampleEvents: Readonly<Record<SessionEventType, SessionEvent>> = {
   checked: { type: "checked", loggedIn: { baseUrl: "https://lpis.fake.test/kdcs/i/s/", since: 1 } },
   expired: { type: "expired" },
   loginRequested: { type: "loginRequested", by: "job-x" },
+  loginSkipped: { type: "loginSkipped" },
   loginResult: { type: "loginResult", result: { kind: "FAILED" } },
   userLoggedIn: { type: "userLoggedIn", baseUrl: "https://lpis.fake.test/kdcs/i/u/", since: 2 },
   clearData: { type: "clearData", confirmedByUser: true },

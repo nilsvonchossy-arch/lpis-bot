@@ -9,7 +9,7 @@ import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
 import { unclearStart } from "../core/engine/request-gate.js";
 import { safeLogger } from "../core/engine/safe-logger.js";
-import type { Logger, OperationLimit, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
+import type { ClickTiming, Logger, OperationLimit, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
 import {
   CdpTab, classifyLoadAbort, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers,
 } from "./cdp-operation.js";
@@ -150,7 +150,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
     }, limit);
   }
 
-  clickAndWait(target: ClickTarget, admit: NavigationAdmission, limit?: OperationLimit): Promise<Result<PageSnapshot>> {
+  clickAndWait(target: ClickTarget, admit: NavigationAdmission, limit?: OperationLimit, timing?: ClickTiming): Promise<Result<PageSnapshot>> {
     return this.exclusive("click", async (op) => {
       const allowed = checkClick(this.current, this.lastClicked, target);
       if (!allowed.ok) {
@@ -164,7 +164,10 @@ export class PlaywrightPageAdapter implements PageAdapter {
       }
       const button = allowed.value.button;
       const booking: { start: (() => void) | null; refusal: PortError | null } = { start: null, refusal: null };
-      const script = courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode);
+      // F4: Der Renderer prüft direkt vor dem DOM-Klick. In Electron begrenzt zusätzlich der
+      // SubmitPermitter den POST mit untilMonoMs auf die Feuerfrist (D-198).
+      const script = (notAfterMs?: number) =>
+        courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode, notAfterMs);
       const clicked = await tab.click<ClickOutcome>(op, document, script, () => {
         // D-128: Zulassung direkt vor dem Klickskript; gebucht wird nur ein ausgelöster oder unklarer Klick.
         const admitted = admit();
@@ -175,7 +178,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
         booking.start = admitted.value.start;
         this.lastClicked = target.snapshotId;
         return true;
-      }).catch((error: unknown) => {
+      }, timing).catch((error: unknown) => {
         // Klickskript gesendet, danach jeder Abbruch: Ausgang unklar, Klick gebucht (D-122, B10).
         booking.start?.();
         throw error;
@@ -188,7 +191,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
       if (clicked.kind === "refused") {
         return { ok: false, error: booking.refusal ?? { code: "invalid-state", details: "refused" } };
       }
-      const { outcome, diff } = clicked.value;
+      const { outcome, diff, clickedAtMs } = clicked.value;
       // Unterschied der Fakten zwischen Scan und Klick nur in die Timeline (D-061 b), nie als Klickhindernis.
       if (diff.length > 0) {
         this.logger?.log("adapter.click-facts-diff", { lv: target.lv, outcome, changed: diff.join(",") });
@@ -203,11 +206,19 @@ export class PlaywrightPageAdapter implements PageAdapter {
           "changed": "button-changed",
           "refused": "click-refused-in-page",
           "synthetic-signature": "synthetic-signature",
+          "late-start": "late-start",
         }[outcome];
         return { ok: false, error: { code: "invalid-state", details } };
       }
       booking.start?.();
       this.ownNavigations += 1;
+      if (timing) {
+        if (clickedAtMs === undefined || !Number.isFinite(clickedAtMs) || !clicked.engineTime) {
+          throw new Error("Klick bestätigt ohne monotone Startzeit");
+        }
+        const outcomeLimit = timing.clicked(clicked.engineTime(clickedAtMs));
+        op.setBudget(Math.min(this.budgetMs, outcomeLimit.budgetMs));
+      }
       const next = await tab.nextDocument(op, document);
       return this.read(op, tab, next);
     }, limit);

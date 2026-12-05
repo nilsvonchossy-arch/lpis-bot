@@ -475,15 +475,15 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   };
   /** Erster Load mit einmaliger Session-Erholung, falls die Seite ausgeloggt ist (vor ARMED, ohne Zustandswechsel). */
   const loadFresh = async (): Promise<Result<PageSnapshot>> => {
-    let first = await loadGate(target, "prep", notAfter());
+    let first = await loadGate(target, "prep", prepDeadline());
     if (changed(first) && (await rebaseUrl())) {
-      first = await loadGate(target, "prep", notAfter());
+      first = await loadGate(target, "prep", prepDeadline());
     }
     if (!first.ok || first.value.kind !== "LOGGED_OUT") {
       return first;
     }
     session.reportExpired(target.epoch);
-    return (await resolve()) ? loadGate(target, "prep", notAfter()) : first;
+    return (await resolve()) ? loadGate(target, "prep", prepDeadline()) : first;
   };
   /**
    * Session-Erholung aus einer aktiven Phase (AC-11): NEEDS_ATTENTION mit Alarm, Re-Login über den SessionManager

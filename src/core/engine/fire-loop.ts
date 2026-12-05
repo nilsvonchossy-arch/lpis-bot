@@ -121,8 +121,7 @@ export async function runFireLoop(
     try {
       // OR-N5 (D-215): Die Antwort eines ausgelösten Klicks hat ihre eigene Frist (Klickstart + navTimeout), auch über die
       // Feuerfrist hinaus; währenddessen kein weiterer Request. Danach gilt der Ausgang als unklar.
-      const clickOutcome = deadlineAt(clock.now() + engineConfig.navTimeout, "click-outcome");
-      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, job.target.epoch, fireDeadline, clickOutcome);
+      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, job.target.epoch, fireDeadline);
     } catch (error) {
       // GP2: Eine Ausnahme nach dem Start des Submits kann nach einem ausgelösten Klick kommen: zählen, unklar enden.
       logger?.log("fire.submit-exception", { lv: verdict.lv, error: error instanceof Error ? error.message : String(error) });
@@ -137,7 +136,7 @@ export async function runFireLoop(
       logger?.log("fire.session-changed", { lv: verdict.lv, at: "submit" });
       return { kind: "LOGGED_OUT" };
     }
-    if (!after.ok && after.error.code === "timeout" && after.error.details === "late-start") {
+    if (!after.ok && (after.error.code === "timeout" || after.error.code === "invalid-state") && after.error.details === "late-start") {
       // F5 (OR-N3 §1.6): Frist zwischen Prüfung und Zulassung verstrichen. Sicherer Abbruch vor dem Klick: kein Klick
       // gezählt, kein Unknown; der nächste Versuch folgt dem Takt (hier endet die Schleife an der Frist).
       tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
@@ -192,8 +191,12 @@ export async function runFireLoop(
     }
     const context: DocumentContext = gate.lastSettledBusy ? "after-busy" : "initial";
     if (gate.stats.loads === busyBefore) {
+      // Auch die kleinere Gate-Frist beendet die Schleife bei belegtem Nichtstart.
+      if (!loaded.ok && loaded.error.code === "timeout" && loaded.error.details === "late-start") break;
       // Das Gate hat nicht geladen (belegt); nicht in eine Schleife ohne Pause laufen.
-      await clock.sleepUntil(clock.now() + engineConfig.minRetryPause);
+      const now = clock.now();
+      if (now >= deadline) break;
+      await clock.sleepUntil(Math.min(deadline, now + engineConfig.minRetryPause));
       continue;
     }
     if (loaded.ok) {

@@ -910,3 +910,62 @@ describe("OR-FS §3.2 (LB-40c-A-N4-FS): Gate reicht die Frist der Navigation als
     expect(limits.at(-1)).toBeCloseTo((binding.anchor()!.fireDeadline - 1000) * 1000, 0);
   });
 });
+
+describe("LB-40c-A-N8 F2: wirksame Frist bei BUSY", () => {
+  const busy = { ok: true, value: { kind: "BUSY" } } as const;
+  const late = { ok: false, error: { code: "timeout", details: "deadline" } };
+
+  test("verspäteter Wecker nach BUSY startet keinen Scan", async () => {
+    const clock = new JumpClock(1000, 0);
+    const sleep = clock.sleepUntil.bind(clock);
+    clock.sleepUntil = (at) => sleep(at > 1000 ? at + 1 : at);
+    const { page, log } = tab(clock, { duration: 0, load: () => busy });
+    const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
+    expect(await gate.load(course(), "fire", until(1000.5))).toEqual(late);
+    expect(log.scans).toHaveLength(0);
+    expect(log.loads).toEqual([1000]);
+  });
+
+  test.each(["caller", "anchor"] as const)("Scan vor %s-Frist gestartet, danach geliefert: Ergebnis verwerfen", async (source) => {
+    const clock = new JumpClock(1000, 0);
+    const { page, log } = tab(clock, { duration: 0, load: () => busy });
+    const { gate, binding } = boundGate(page, clock, { fireAt: 1000 });
+    const anchorDeadline = binding.anchor()!.fireDeadline;
+    const deadline = source === "anchor" ? anchorDeadline : 1000.5;
+    if (source === "anchor") clock.time = anchorDeadline - 0.5;
+    let budget = 0;
+    const scan = page.scan.bind(page);
+    page.scan = (limit) => {
+      budget = limit.budgetMs;
+      const pending = scan(limit);
+      clock.time = deadline + 1;
+      return pending;
+    };
+    expect(await gate.load(course(), "fire", source === "anchor" ? OPEN : until(deadline))).toEqual(late);
+    expect(log.scans).toHaveLength(1);
+    expect(budget).toBeCloseTo((deadline - log.scans[0]!) * 1000, 6);
+    expect(log.loads).toHaveLength(1);
+  });
+});
+
+test("LB-40c-A-N8 F5: Budget-Backoff endet an der Frist ohne weiteren Adapteraufruf", async () => {
+  const clock = new JumpClock(1000, 0);
+  const { page, log } = tab(clock, { duration: 0 });
+  const gate = boundGate(page, clock, { fireAt: 1000 }).gate;
+  let attempts = 0;
+  const load = page.loadAndScan.bind(page);
+  page.loadAndScan = (...args) => { attempts += 1; return load(...args); };
+  for (let index = 0; index < 12; index += 1) {
+    expect((await gate.load(course(), "fire", OPEN)).ok).toBe(true);
+  }
+  // Eine alte Taktprobe lässt den Adapter am Burst-Budget ankommen. Die Zulassung entscheidet mit der Historie.
+  const nextAt = gate.nextAt.bind(gate);
+  gate.nextAt = () => {
+    gate.nextAt = nextAt;
+    return 1001.8;
+  };
+  expect(await gate.load(course(), "fire", until(1001.9))).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
+  expect(clock.time).toBe(1001.9);
+  expect(attempts).toBe(13);
+  expect(log.loads).toHaveLength(12);
+});

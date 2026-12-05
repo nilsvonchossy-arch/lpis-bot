@@ -167,6 +167,8 @@ describe("F3 an der Wurzel: SessionManager.ensure(job, notAfter, clock) (OR-GP18
     const port: SessionPort = { check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }), silentLogin: () => new Promise((resolve) => { finish = resolve; }) };
     const manager = new SessionManager(port);
     const waiting = manager.ensure("job-1", deadlineAt(1000.05, "fire-deadline"), clock);
+    // Diese Prüfung betrifft einen bereits gestarteten Login, F1 prüft separat die Zeit davor.
+    await Promise.resolve();
     now = 1000.1;
     expect(await waiting).toEqual({ ok: false, error: { code: "timeout", details: "too-late:fire-deadline" } });
     expect(manager.current.phase).toBe("LOGGING_IN");
@@ -254,4 +256,40 @@ test("D5 (Gate → Port): Laden mit Frist in 2 s gibt dem Adapter 2000 ms statt 
   const { gate } = boundGate(page, clock, { fireAt: 1000 });
   await gate.load(course(), "prep", deadlineAt(902, "final-sync"));
   expect(limits[0]).toBeCloseTo(2000, 0);
+});
+
+describe("LB-40c-A-N8 F1: Teilnehmerfrist am Login-Port", () => {
+  const loggedInUrl = "https://lpis.fake.test/kdcs/i/next/";
+  test("Uhrsprung nach ensure und vor dem Port startet keinen Login; ein neuer Auftrag kann starten", async () => {
+    const clock = new JumpClock(1000, 0);
+    const starts: number[] = [];
+    const manager = new SessionManager({
+      check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+      silentLogin: async () => { starts.push(clock.now()); return loggedIn(loggedInUrl, clock.now()); },
+    });
+    const waiting = manager.ensure("short", deadlineAt(1001, "fire-deadline"), clock);
+    clock.advance(2);
+    expect(await waiting).toMatchObject({ ok: false, error: { details: "too-late:fire-deadline" } });
+    expect(starts).toEqual([]);
+    expect(manager.current.phase).toBe("LOGGED_OUT");
+    expect(await manager.ensure("fresh", deadlineAt(1003, "fire-deadline"), clock)).toMatchObject({ ok: true });
+    expect(starts).toEqual([1002]);
+  });
+
+  test("noch gültiger Teilnehmer erlaubt genau einen Start mit seiner Frist und monotonen Uhr", async () => {
+    const clock = new JumpClock(1000, 0);
+    const starts: unknown[][] = [];
+    const manager = new SessionManager({
+      check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+      silentLogin: async (...args) => { starts.push(args); return loggedIn(loggedInUrl, clock.now()); },
+    });
+    const early = manager.ensure("short", deadlineAt(1001, "fire-deadline"), clock);
+    const laterDeadline = deadlineAt(1005, "fire-deadline");
+    const later = manager.ensure("later", laterDeadline, clock);
+    clock.advance(2);
+    const [expired, valid] = await Promise.all([early, later]);
+    expect(expired).toMatchObject({ ok: false, error: { details: "too-late:fire-deadline" } });
+    expect(valid).toMatchObject({ ok: true, value: loggedInUrl });
+    expect(starts).toEqual([[laterDeadline, clock]]);
+  });
 });
