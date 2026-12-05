@@ -10,7 +10,7 @@ import { ElectronPageAdapter } from "../../src/adapters/electron-page-adapter.js
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { courseReader, type CourseScan } from "../../src/core/lpis/course-page.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
-import { classifyDocument, logoutEvidence } from "../../src/core/lpis/session-evidence.js";
+import { classifyDocument, logoutEvidence, lpisRejectedSession, redirectStations } from "../../src/core/lpis/session-evidence.js";
 import { deadlineAt, type Result, type SessionPort, type SessionStatus } from "../../src/core/ports.js";
 import { fixtureAdmission } from "../gemeinsam/admission.js";
 import { el, root, text } from "../gemeinsam/dom-nodes.js";
@@ -27,13 +27,11 @@ const scanOf = (html: string) => reader.scan(parseHtml(html));
 
 describe("B2/B3: positiv erkannte Dokumente (OR-SESSION-C §1)", () => {
   test.each([
-    ["Keycloak-Weiterleitung (Kette)", { url: `${lpis}/kdcs/x/`, chain: [inPrefix, "https://bach-id.wu.ac.at/realms/wu/protocol/openid-connect/auth?x=1"] }, "login-document"],
-    ["Ende auf Microsoft-Login", { url: "https://login.microsoftonline.com/common/oauth2/authorize" }, "login-document"],
     ["Anmeldeformular auf LPIS", { url: `${lpis}/kdcs/login/`, scan: { kind: "LOGIN_FORM" } as CourseScan }, "login-document"],
     ["Abmeldeseite im Präfix", { url: inPrefix, scan: { kind: "LOGOUT_PAGE" } as CourseScan }, "logout-document"],
     ["„Sitzung abgelaufen“ außerhalb des Präfixes", { url: `${lpis}/kdcs/ende/`, scan: { kind: "LOGOUT_PAGE" } as CourseScan }, "logout-document"],
   ] as const)("%s → LOGGED_OUT %s", (_name, response, evidence) => {
-    const snapshot = classifyDocument({ expectedBase: base, scan: noTable, status: 200, ...response }, 1);
+    const snapshot = classifyDocument({ expectedBase: base, status: 200, ...response }, 1);
     expect(snapshot).toEqual({ kind: "LOGGED_OUT", evidence });
     expect(logoutEvidence(snapshot, 7)).toEqual({ epoch: 7, evidence });
   });
@@ -66,30 +64,122 @@ describe("B2/B3: positiv erkannte Dokumente (OR-SESSION-C §1)", () => {
     }
   });
 
-  test("B2 im Electron-Adapter: Weiterleitungskette über den Login-Host (CDP redirectResponse) → login-document", async () => {
-    const tabs = electronFakeTabs((fake) => {
-      fake.behave["Page.navigate"] = (params, cdp) => land(cdp, "http://127.0.0.1/login/keycloak/form", "<p>Anmeldung</p>", [String(params.url)]);
-    });
-    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, undefined, "fake");
-    const loaded = await adapter.loadAndScan(courseUrl, fixtureAdmission);
-    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
-  });
 });
 
-/** Fake-CDP: Navigation landet (nach Weiterleitungen `chain`) auf `url` mit einem Dokument ohne Kurstabelle. */
-function land(cdp: FakeCdp, url: string, html: string, chain: string[] = [], status = 200) {
+const mark = "MARK7x";
+const bach = `https://bach-id.wu.ac.at/realms/wu/protocol/openid-connect/auth?client=${mark}-q&state=${mark}-s`;
+const course = `http://127.0.0.1/kdcs/i/s/DLVO?SPP=1&t=${mark}-sid`;
+const errorPage = "chrome-error://chromewebdata/";
+type Hop = { from: string; status: number; to: string };
+
+/**
+ * Fake-CDP: Navigation mit Weiterleitungsstationen `hops` (wie Chromium: `requestWillBeSent` mit `redirectResponse`),
+ * danach Commit auf `url`. `status: null` = keine Antwort (Filterabbruch, Chromium-Fehlerseite).
+ */
+function land(cdp: FakeCdp, url: string, html: string, hops: Hop[] = [], status: number | null = 200, extra: (loaderId: string) => void = () => undefined) {
   const id = cdp.commit(url);
-  cdp.emit("Network.responseReceived", { loaderId: id, frameId: "f", type: "Document", response: { status } });
-  for (const [index, from] of chain.entries()) {
+  for (const hop of hops) {
     cdp.emit("Network.requestWillBeSent", {
-      loaderId: id, frameId: "f", type: "Document", request: { method: "GET", url: chain[index + 1] ?? url }, redirectResponse: { url: from },
+      loaderId: id, frameId: "f", type: "Document", request: { method: "GET", url: hop.to }, redirectResponse: { url: hop.from, status: hop.status },
     });
   }
+  extra(id);
+  if (status !== null) cdp.emit("Network.responseReceived", { loaderId: id, frameId: "f", type: "Document", response: { status } });
   const document = parseHtml(html);
   cdp.dom = { document: root(...document.childNodes), submit: el("button", {}, [text("x")]) } as unknown as FakeCdp["dom"];
   queueMicrotask(() => cdp.loaded(id));
   return { frameId: "f", loaderId: id };
 }
+
+async function electronLoad(navigate: (cdp: FakeCdp) => unknown) {
+  const events: { event: string; data?: unknown }[] = [];
+  const tabs = electronFakeTabs((fake) => {
+    fake.behave["Page.navigate"] = (_params, cdp) => navigate(cdp);
+  });
+  const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, { log: (event, data) => events.push({ event, data }) }, "fake");
+  const loaded = await adapter.loadAndScan(course, fixtureAdmission);
+  return { loaded, events };
+}
+
+describe("OR-SESSION-D (D1–D7): login-document aus der LPIS-Weiterleitung", () => {
+  test("D1: LPIS 302 → bach-id, Filter bricht ab, Chromium-Fehlerseite ohne Status → login-document", async () => {
+    const { loaded } = await electronLoad((cdp) => land(cdp, errorPage, "<p>Diese Seite ist nicht erreichbar</p>", [{ from: course, status: 302, to: bach }], null));
+    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
+  });
+
+  test("D2: LPIS 302 → LPIS 302 → bach-id → login-document", async () => {
+    const hop = "http://127.0.0.1/kdcs/i/s/start";
+    const { loaded } = await electronLoad((cdp) => land(cdp, errorPage, "<p>x</p>", [{ from: course, status: 302, to: hop }, { from: hop, status: 301, to: bach }], null));
+    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
+  });
+
+  test("D3: LPIS 302 → fremder Host → bach-id → kein Beleg, unexpected-page", async () => {
+    const other = `https://example.org/hop?x=${mark}`;
+    const { loaded } = await electronLoad((cdp) => land(cdp, errorPage, "<p>x</p>", [{ from: course, status: 302, to: other }, { from: other, status: 302, to: bach }], null));
+    expect(loaded).toEqual({ ok: true, value: { kind: "UNEXPECTED_PAGE", pageClass: "foreign" } });
+  });
+
+  test("D4: Zwischenhalt LPIS 302 → bach-id 302 → LPIS 200 → login-document mit loginHostLoaded (Filterfehler, laut im Runner)", async () => {
+    const fresh = "http://127.0.0.1/kdcs/i/s9/";
+    const { loaded } = await electronLoad((cdp) => land(cdp, fresh, "<h1>Studium</h1>", [{ from: course, status: 302, to: bach }, { from: bach, status: 302, to: fresh }], 200));
+    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document", loginHostLoaded: true } });
+  });
+
+  test("D5: gleiche Kette wie D1 aus einer Anfrage der alten Epoche → kein Beleg, nichts entwertet, kein Login", async () => {
+    let logins = 0;
+    const port: SessionPort = {
+      check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+      silentLogin: async (): Promise<Result<SessionStatus>> => ({ ok: true, value: { kind: "LOGGED_IN", baseUrl: `${lpis}/kdcs/i/s${++logins}/`, since: logins } }),
+    };
+    const manager = new SessionManager(port);
+    const clock = { now: () => 10 };
+    await manager.ensure("job-a", deadlineAt(1000, "caller"), clock, { reason: "initial" });
+    const old = manager.epoch;
+    await manager.ensure("job-a", deadlineAt(1000, "caller"), clock, { reason: "logout-observed", evidence: { epoch: old, evidence: "logout-document" } });
+    const snapshot = classifyDocument({ url: errorPage, stations: redirectStations([{ from: inPrefix, status: 302, to: bach }], base), status: null, expectedBase: base, scan: noTable }, 1);
+    expect(snapshot.kind).toBe("LOGGED_OUT");
+    const before = { epoch: manager.epoch, logins };
+    await manager.ensure("job-b", deadlineAt(1000, "caller"), clock, { reason: "logout-observed", evidence: logoutEvidence(snapshot, old)! });
+    expect({ epoch: manager.epoch, logins }).toEqual(before);
+    expect(manager.current.phase).toBe("LOGGED_IN");
+  });
+
+  test("D6: Weiterleitung auf bach-id aus Unterressource bzw. Unterrahmen → kein Beleg", async () => {
+    for (const event of [
+      { frameId: "f", type: "Script" },
+      { frameId: "sub", type: "Document" },
+    ]) {
+      const { loaded } = await electronLoad((cdp) => land(cdp, course, "<p>leer</p>", [], 200, () => {
+        cdp.emit("Network.requestWillBeSent", { loaderId: "lsub", ...event, request: { method: "GET", url: bach }, redirectResponse: { url: course, status: 302 } });
+      }));
+      expect(loaded.ok && loaded.value.kind).not.toBe("LOGGED_OUT");
+    }
+    expect(lpisRejectedSession(redirectStations([{ from: inPrefix, status: 302, to: bach }], base))).toBe(true);
+  });
+
+  test("D7 (P-003): Snapshot und Adapter-Log bei D1/D4 ohne URL-, Query- oder Location-Werte", async () => {
+    const fresh = `http://127.0.0.1/kdcs/i/${mark}-new/`;
+    for (const navigate of [
+      (cdp: FakeCdp) => land(cdp, errorPage, "<p>x</p>", [{ from: course, status: 302, to: bach }], null),
+      (cdp: FakeCdp) => land(cdp, fresh, "<h1>x</h1>", [{ from: course, status: 302, to: bach }, { from: bach, status: 302, to: fresh }], 200),
+    ]) {
+      const { loaded, events } = await electronLoad(navigate);
+      expect(loaded.ok && loaded.value.kind).toBe("LOGGED_OUT");
+      expect(JSON.stringify(loaded)).not.toContain(mark);
+      expect(JSON.stringify(events)).not.toContain(mark);
+      expect(JSON.stringify(loaded)).not.toMatch(/bach-id|kdcs|https?:/);
+    }
+  });
+
+  test("Regel: erste Station nicht von LPIS, Status kein 3xx, Ende vor dem Verlassen → kein Beleg", () => {
+    const st = (from: string, status: number, to: string) => redirectStations([{ from, status, to }], base)[0]!;
+    expect(lpisRejectedSession([st(bach, 302, inPrefix)])).toBe(false);
+    expect(lpisRejectedSession([st(inPrefix, 200, bach)])).toBe(false);
+    expect(lpisRejectedSession([st(inPrefix, 302, `${lpis}/kdcs/x/`)])).toBe(false);
+    expect(lpisRejectedSession([])).toBe(false);
+    expect(lpisRejectedSession([st(inPrefix, 307, "https://login.microsoftonline.com/common")])).toBe(true);
+  });
+});
 
 describe("B1 (Adapterteil): Pfadabweichung allein ist kein Logout", () => {
   test("LPIS-Infoseite außerhalb des Session-Präfixes → UNEXPECTED_PAGE lpis-info, ohne URL-Werte (P-003)", async () => {

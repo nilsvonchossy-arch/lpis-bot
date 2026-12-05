@@ -10,7 +10,7 @@ import { describe, expect, test } from "vitest";
 import { engineConfig } from "../../src/core/config.js";
 import { SessionManager, type LoginRequest } from "../../src/core/engine/session-manager.js";
 import type { CourseScan } from "../../src/core/lpis/course-page.js";
-import { classifyDocument, logoutEvidence } from "../../src/core/lpis/session-evidence.js";
+import { classifyDocument, logoutEvidence, redirectStations } from "../../src/core/lpis/session-evidence.js";
 import { appSession } from "../../src/main/login-policy.js";
 import { deadlineAt, type Deadline, type Result, type SessionPort, type SessionStatus } from "../../src/core/ports.js";
 
@@ -452,18 +452,31 @@ async function scenario(seed: number, documents = false) {
   const respond = (job: string, epoch: number) => {
     const sessionBase = manager.snapshot().baseUrl ?? base(0);
     const roll = random();
+    // B8 (OR-SESSION-D): zufällige Weiterleitungsketten; Wahrheit = LPIS weist per 3xx direkt auf einen Login-Host ab.
+    const lpisHop = `${site}/kdcs/i/hop/`;
+    const login = "https://bach-id.wu.ac.at/realms/wu/auth";
+    const foreign = "https://example.org/x";
+    const chains: { hops: { from: string; status: number; to: string }[]; positive: boolean }[] = [
+      { hops: [{ from: `${sessionBase}DLVO`, status: 302, to: login }], positive: true },
+      { hops: [{ from: `${sessionBase}DLVO`, status: 302, to: lpisHop }, { from: lpisHop, status: 302, to: login }], positive: true },
+      { hops: [{ from: `${sessionBase}DLVO`, status: 302, to: foreign }, { from: foreign, status: 302, to: login }], positive: false },
+      { hops: [{ from: `${sessionBase}DLVO`, status: 200, to: login }], positive: false },
+      { hops: [{ from: login, status: 302, to: `${sessionBase}DLVO` }], positive: false },
+    ];
+    const chain = chains[Math.floor(random() * chains.length)]!;
     const kinds = [
       { url: `${sessionBase}DLVO?SPP=1`, scan: { kind: "NO_TABLE" } as CourseScan, positive: false },
       { url: `${site}/kdcs/info/x/Hinweis`, scan: { kind: "NO_TABLE", page: "info" } as CourseScan, positive: false },
       { url: `${site}/kdcs/i/s${900 + Math.floor(random() * 9)}/DLVO`, scan: { kind: "NO_TABLE" } as CourseScan, positive: false },
       { url: `${sessionBase}DLVO`, scan: { kind: "NO_TABLE", page: "error" } as CourseScan, status: 500, positive: false },
-      { url: "https://bach-id.wu.ac.at/realms/wu/auth", scan: { kind: "NO_TABLE" } as CourseScan, positive: true },
+      { url: "https://bach-id.wu.ac.at/realms/wu/auth", scan: { kind: "NO_TABLE" } as CourseScan, positive: false },
+      { url: "chrome-error://chromewebdata/", hops: chain.hops, scan: { kind: "NO_TABLE" } as CourseScan, status: null, positive: chain.positive },
       { url: `${sessionBase}DLVO`, scan: { kind: "LOGOUT_PAGE" } as CourseScan, status: null, positive: false },
       { url: `${sessionBase}DLVO`, scan: { kind: "LOGOUT_PAGE" } as CourseScan, positive: true },
     ];
     const kind = kinds[Math.floor(roll * kinds.length)]!;
     if (kind.positive) documented.add(epoch);
-    const snapshot = classifyDocument({ url: kind.url, status: kind.status === undefined ? 200 : kind.status, expectedBase: sessionBase, scan: kind.scan }, 1);
+    const snapshot = classifyDocument({ url: kind.url, stations: redirectStations(kind.hops ?? [], sessionBase), status: kind.status === undefined ? 200 : kind.status, expectedBase: sessionBase, scan: kind.scan }, 1);
     const found = logoutEvidence(snapshot, epoch);
     if (found !== null) submitEvidence(job, found.epoch);
     else quiet(manager.ensure(job, deadlineAt(now + 30 + random() * 100, "fire-deadline"), clock));

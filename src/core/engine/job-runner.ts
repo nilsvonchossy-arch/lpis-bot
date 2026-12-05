@@ -431,6 +431,11 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * Neuauflösung (D-260).
    */
   const logoutSeen = (page: PageSnapshot | null): LoginRequest | undefined => {
+    if (page?.kind === "LOGGED_OUT" && page.loginHostLoaded === true) {
+      // OR-SESSION-D D4: Der Kurs-Tab hat den Login-Host geladen – der Netzfilter hätte das sperren müssen (laut).
+      logger?.log("course-tab.login-host-loaded", { phase: state.phase });
+      notify("info", "course-tab.login-host-loaded");
+    }
     const requestEpoch = page === null ? undefined : requestEpochOf.get(page);
     if (requestEpoch === undefined) return undefined;
     const evidence = logoutEvidence(page, requestEpoch);

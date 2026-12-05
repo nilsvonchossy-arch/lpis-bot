@@ -19,6 +19,8 @@ const notify = {
   "job.network-warning": "Kurz keine Verbindung zu LPIS. Der Auftrag bleibt scharf und versucht es beim nächsten Takt erneut.",
   "job.network-alarm": "LPIS ist wiederholt nicht erreichbar. Der Auftrag bleibt scharf; bitte das Netzwerk prüfen.",
   // Entwurf, Übernahme worker-3 vor main (LB-34-AUDIT-N6, OR-SESSION-C §3; worker-3 wegen Konto-2-Grenze gesperrt).
+  // Entwurf, Übernahme worker-3 vor main (LB-34-AUDIT-N8, OR-SESSION-D D4).
+  "course-tab.login-host-loaded": "Ein Kurs-Tab hat die Anmeldeseite geladen, obwohl das gesperrt sein sollte. Platzhirsch meldet sich neu an; bitte den Vorfall melden.",
   "job.unexpected-page": "LPIS hat eine unerwartete Seite gezeigt. Der Auftrag bleibt scharf und lädt beim nächsten Takt neu; die Anmeldung bleibt bestehen.",
   "job.started-too-late": "Der Auftrag wurde zu kurz vor der Öffnung gestartet und lädt nicht mehr. Ab der Öffnung kannst du ‚Jetzt anmelden‘ wählen.",
   "job.unclear-start": "Platzhirsch kann nicht sicher sagen, ob eine Seite geladen wurde. Der Auftrag ist angehalten; bitte in LPIS nachsehen.",

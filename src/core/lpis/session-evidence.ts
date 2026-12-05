@@ -4,8 +4,8 @@
  * mit der Epoche der Anfrage nur über `logoutEvidence`. Nie ein Beleg: bloße Pfadabweichung, `session-changed`,
  * Netzfehler, Status ≠ 200, leere oder nicht klassifizierbare Seite, jeder Befund ohne Scan.
  *
- * Erkennungsmerkmale (Stand Fake, unbelegt bis zum Live-Lauf S-03): Navigation endet mit Status 200 auf einem Login-Ort
- * der festen Liste (Keycloak, Microsoft-Login), Anmeldeformular (Formular mit Passwort- und Benutzerfeld),
+ * Erkennungsmerkmale (Stand Fake, unbelegt bis zum Live-Lauf S-03): LPIS weist die Hauptrahmen-Anfrage per 3xx auf einen
+ * Login-Host der festen Liste ab (OR-SESSION-D, ersetzt D-264 (a)), Anmeldeformular (Formular mit Passwort- und Benutzerfeld),
  * Abmelde-/„Sitzung abgelaufen“-Satz in Überschrift oder Statusbereich.
  */
 import type { CourseScan } from "./course-page.js";
@@ -35,18 +35,58 @@ export function isLoginLocation(value: string): boolean {
   return fakeHost(url.hostname) && url.pathname.startsWith("/login/");
 }
 
+/** Host-Klasse einer Adresse relativ zum LPIS-Ursprung der Anfrage (nur Klassen, nie Werte, P-003). */
+export type HostClass = "lpis" | "login" | "other";
+/** OR-SESSION-D: eine Weiterleitungsstation des Hauptrahmens – Ursprungsklasse, Status, Zielhostklasse. */
+export interface RedirectStation {
+  readonly from: HostClass;
+  readonly status: number;
+  readonly to: HostClass;
+}
+/** Rohstation aus den Antwort-Metadaten (nur im Adapterspeicher, wird sofort in Klassen umgewandelt). */
+export interface RedirectHop {
+  readonly from: string;
+  readonly status: number;
+  readonly to: string;
+}
+
+function lpisOrigin(expectedBase: string | null): string | null {
+  return expectedBase === null ? null : URL.parse(expectedBase)?.origin ?? null;
+}
+
+export function hostClass(url: string, expectedBase: string | null): HostClass {
+  if (isLoginLocation(url)) return "login";
+  const lpis = lpisOrigin(expectedBase);
+  return lpis !== null && URL.parse(url)?.origin === lpis ? "lpis" : "other";
+}
+
+/** Wandelt Rohstationen in Klassen (einzige Stelle, P-004); die Adressen verlassen den Adapter nicht. */
+export function redirectStations(hops: readonly RedirectHop[], expectedBase: string | null): RedirectStation[] {
+  return hops.map((hop) => ({ from: hostClass(hop.from, expectedBase), status: hop.status, to: hostClass(hop.to, expectedBase) }));
+}
+
+/**
+ * OR-SESSION-D (a): LPIS selbst weist die Session ab – alle Stationen bis zum ersten Verlassen des LPIS-Ursprungs sind
+ * 3xx-Antworten des LPIS-Ursprungs, und das erste Ziel außerhalb ist ein Login-Host der festen Liste. Was danach
+ * geschieht (Filterabbruch, Fehlerseite ohne Status), ist egal.
+ */
+export function lpisRejectedSession(stations: readonly RedirectStation[]): boolean {
+  for (const station of stations) {
+    if (station.from !== "lpis" || station.status < 300 || station.status > 399) return false;
+    if (station.to === "lpis") continue;
+    return station.to === "login";
+  }
+  return false;
+}
+
 export interface ScannedResponse {
   /** Endadresse des Dokuments (nur zur Einordnung, nie im Ergebnis, P-003). */
   readonly url: string;
-  /**
-   * Weiterleitungskette bis `url` (ohne `url`), soweit der Adapter sie kennt. LB-34-AUDIT-N7: Ein Login-Ort darin zählt
-   * vorerst weiter (Stand cbd9d35) – die Lesart „nur am Ende“ (GP43 F1) widerspricht im Fake-Modus „silent“ und mit dem
-   * Netzfilter der Kurs-Tabs AC-11 (Rückgabe LB-34-AUDIT-N7, Entscheidung beim Orchestrator).
-   */
-  readonly chain?: readonly string[];
+  /** Weiterleitungsstationen der Hauptrahmen-Anfrage in Klassen (OR-SESSION-D), soweit der Adapter sie kennt. */
+  readonly stations?: readonly RedirectStation[];
   /** Sitzungspräfix der Anfrage. */
   readonly expectedBase: string | null;
-  /** HTTP-Status des Dokuments; nur 200 kann ein Beleg sein, unbekannt (`null`/fehlend) nie (GP43 F1). */
+  /** HTTP-Status des Dokuments; nur 200 kann für (b) und `logout-document` ein Beleg sein, unbekannt nie (GP43 F1). */
   readonly status?: number | null;
   readonly scan: CourseScan;
 }
@@ -64,8 +104,12 @@ function pageClassOf(response: ScannedResponse): PageClass {
 export function classifyDocument(response: ScannedResponse, snapshotId: number): PageSnapshot {
   const okStatus = response.status === 200;
   const loggedOut = (evidence: DocumentEvidence): PageSnapshot => ({ kind: "LOGGED_OUT", evidence });
-  if (okStatus && [...(response.chain ?? []), response.url].some(isLoginLocation)) {
-    return loggedOut("login-document");
+  const stations = response.stations ?? [];
+  if (lpisRejectedSession(stations)) {
+    // D4: Der Login-Host hat selbst geantwortet (Station ab dem Login-Host oder geladenes Dokument dort) – im Kurs-Tab
+    // ein Filterfehler, laut beim Runner.
+    const loaded = stations.some((station) => station.from === "login") || (response.status !== undefined && response.status !== null && hostClass(response.url, response.expectedBase) === "login");
+    return loaded ? { kind: "LOGGED_OUT", evidence: "login-document", loginHostLoaded: true } : loggedOut("login-document");
   }
   const lpis = response.expectedBase === null ? null : URL.parse(response.expectedBase)?.origin ?? null;
   const onLpis = lpis !== null && URL.parse(response.url)?.origin === lpis;

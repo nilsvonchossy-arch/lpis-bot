@@ -7,6 +7,7 @@
  * hat die Form `await op.race(…)`; ausgenommen ist nur `return await body(this)` in `Operation.run`.
  */
 
+import type { RedirectHop } from "../core/lpis/session-evidence.js";
 import { describeError } from "../core/engine/describe-error.js";
 import type { ClickTiming } from "../core/ports.js";
 
@@ -218,9 +219,9 @@ interface RequestWillBeSent {
   readonly loaderId?: string;
   readonly frameId?: string;
   readonly type?: string;
-  readonly request?: { readonly method?: string };
-  /** OR-SESSION-C §1 a: vorige Station einer Weiterleitung des Dokuments. */
-  readonly redirectResponse?: { readonly url?: string };
+  readonly request?: { readonly method?: string; readonly url?: string };
+  /** OR-SESSION-D: Antwort der vorigen Station einer Weiterleitung des Dokuments (Status und Adresse). */
+  readonly redirectResponse?: { readonly url?: string; readonly status?: number };
 }
 /** `Network.responseReceived` (nur Status des Hauptframe-Dokuments, OR-SESSION-C §2). */
 interface ResponseReceived {
@@ -229,9 +230,12 @@ interface ResponseReceived {
   readonly type?: string;
   readonly response?: { readonly status?: number };
 }
-/** Weiterleitungskette und Status eines Hauptframe-Dokuments, soweit gemeldet (OR-SESSION-C). */
+/**
+ * Weiterleitungsstationen und Status eines Hauptframe-Dokuments, soweit gemeldet (OR-SESSION-C/-D). Die Adressen bleiben
+ * im Adapterspeicher; der Adapter wandelt sie sofort in Klassen (`redirectStations`), nichts davon wird geloggt (P-003).
+ */
 export interface DocumentFacts {
-  readonly chain: readonly string[];
+  readonly hops: readonly RedirectHop[];
   readonly status: number | null;
 }
 interface ContextDestroyed {
@@ -278,8 +282,8 @@ export class CdpTab {
    */
   private readonly posts = new Map<string, number>();
   private postSeq = 0;
-  /** OR-SESSION-C: `loaderId` → Weiterleitungskette (vorige Stationen) und Status des Hauptframe-Dokuments. */
-  private readonly documents = new Map<string, { chain: string[]; status: number | null }>();
+  /** OR-SESSION-C/-D: `loaderId` → Weiterleitungsstationen und Status des Hauptframe-Dokuments. */
+  private readonly documents = new Map<string, { hops: RedirectHop[]; status: number | null }>();
   /** Hauptframe-Navigationen seit dem Aktivieren (eigene und selbst ausgelöste). */
   navigations = 0;
   crashed = false;
@@ -315,8 +319,9 @@ export class CdpTab {
     on("Network.requestWillBeSent", (params) => {
       const request = params as RequestWillBeSent;
       const facts = this.documentEntry(request);
-      if (facts !== null && request.redirectResponse?.url !== undefined) {
-        facts.chain.push(request.redirectResponse.url);
+      const redirect = request.redirectResponse;
+      if (facts !== null && redirect?.url !== undefined && typeof redirect.status === "number" && request.request?.url !== undefined) {
+        facts.hops.push({ from: redirect.url, status: redirect.status, to: request.request.url });
       }
       if (request.type !== "Document" || request.request?.method !== "POST" || !request.loaderId) {
         return;
@@ -365,18 +370,18 @@ export class CdpTab {
     return this.url;
   }
 
-  /** Weiterleitungskette und Status eines Dokuments (leer bzw. null, wenn nicht gemeldet). */
+  /** Weiterleitungsstationen und Status eines Dokuments (leer bzw. null, wenn nicht gemeldet). */
   documentFacts(document: DocumentRef): DocumentFacts {
     const facts = this.documents.get(document.loaderId);
-    return { chain: [...(facts?.chain ?? [])], status: facts?.status ?? null };
+    return { hops: [...(facts?.hops ?? [])], status: facts?.status ?? null };
   }
 
-  private documentEntry(event: { readonly type?: string; readonly loaderId?: string; readonly frameId?: string }): { chain: string[]; status: number | null } | null {
+  private documentEntry(event: { readonly type?: string; readonly loaderId?: string; readonly frameId?: string }): { hops: RedirectHop[]; status: number | null } | null {
     if (event.type !== "Document" || !event.loaderId) return null;
     if (this.mainFrame !== null && event.frameId !== undefined && event.frameId !== this.mainFrame) return null;
     let facts = this.documents.get(event.loaderId);
     if (facts === undefined) {
-      facts = { chain: [], status: null };
+      facts = { hops: [], status: null };
       this.documents.set(event.loaderId, facts);
       if (this.documents.size > 64) this.documents.delete(this.documents.keys().next().value ?? event.loaderId);
     }

@@ -77,7 +77,12 @@ export type PageSnapshot =
    * Ausgeloggt, nur mit positiv erkanntem Dokument (OR-SESSION-C §1). Entsteht ausschließlich in `classifyDocument`
    * (`session-evidence.ts`); eine bloße Pfadabweichung ist nie LOGGED_OUT, sondern `UNEXPECTED_PAGE`.
    */
-  | { readonly kind: "LOGGED_OUT"; readonly evidence: DocumentEvidence }
+  | {
+    readonly kind: "LOGGED_OUT";
+    readonly evidence: DocumentEvidence;
+    /** OR-SESSION-D D4: Der Kurs-Tab hat nach der LPIS-Abweisung den Login-Host tatsächlich geladen (Filterfehler, laut). */
+    readonly loginHostLoaded?: true;
+  }
   /** Antwort außerhalb des Session-Präfixes ohne Beleg (OR-SESSION-C §3); Auswahlwert ohne URL (P-003). */
   | { readonly kind: "UNEXPECTED_PAGE"; readonly pageClass: PageClass }
   | { readonly kind: "BUSY" }

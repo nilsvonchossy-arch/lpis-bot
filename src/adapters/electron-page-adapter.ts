@@ -3,7 +3,7 @@ import { engineConfig } from "../core/config.js";
 import { checkClick } from "../core/lpis/click-guard.js";
 import type { ClickMode } from "../core/lpis/click-signatures.js";
 import { courseClickScript, courseScanScript, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
-import { classifyDocument } from "../core/lpis/session-evidence.js";
+import { classifyDocument, redirectStations } from "../core/lpis/session-evidence.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { sessionBaseOf } from "../core/lpis/session-path.js";
 import { unclearStart } from "../core/engine/request-gate.js";
@@ -490,7 +490,7 @@ export class ElectronPageAdapter implements PageAdapter {
       ? this.current.snapshotId
       : this.nextId++;
     const facts = tab.documentFacts(document);
-    const snapshot: PageSnapshot = classifyDocument({ url: tab.currentUrl, chain: facts.chain, status: facts.status, expectedBase: this.base, scan }, id);
+    const snapshot: PageSnapshot = classifyDocument({ url: tab.currentUrl, stations: redirectStations(facts.hops, this.base), status: facts.status, expectedBase: this.base, scan }, id);
     if (snapshot.kind !== "GROUPS") {
       this.current = snapshot;
       this.currentToken = null;

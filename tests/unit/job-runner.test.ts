@@ -234,6 +234,16 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     }
   });
 
+  test("OR-SESSION-D D4: Kurs-Tab hat den Login-Host geladen → laut (course-tab.login-host-loaded), Erholung mit Beleg läuft", async () => {
+    const env = setup({
+      load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : { kind: "LOGGED_OUT", evidence: "login-document", loginHostLoaded: true } }),
+    });
+    await run(env);
+    expect(env.events).toContain("course-tab.login-host-loaded");
+    expect(env.codes()).toContain("course-tab.login-host-loaded");
+    expect(env.events).toContain("session.login-start");
+  });
+
   test("Preflight bleibt trotz Erholung ausgeloggt → NEEDS_ATTENTION login", async () => {
     const env = setup({ load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : { kind: "LOGGED_OUT", evidence: "login-document" } }) });
     const report = await run(env);
