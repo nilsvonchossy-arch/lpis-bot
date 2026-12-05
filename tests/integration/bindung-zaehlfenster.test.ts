@@ -505,6 +505,84 @@ describe("LB-51 Z10b: Ausnahme nach dem Port-Aufruf", () => {
   });
 });
 
+describe("LB-51-N1 Testnachtrag PR-23 (H1, H2, H4)", () => {
+  test("H1: zwischen ensure und Fortsetzung schließt ein anderer Login ab → die URL kommt aus dem neuen Pfad, nie der alte Pfad mit neuer Epoche", async () => {
+    const env = environment();
+    const ensure = env.session.ensure.bind(env.session);
+    let raced = false;
+    // Der erste ensure-Aufruf liefert den alten Pfad; bevor der Auftrag fortsetzt, erneuert ein anderer Auftrag die Session.
+    env.session.ensure = async (job: string) => {
+      const result = await ensure(job);
+      if (!raced && result.ok) {
+        raced = true;
+        env.session.reportExpired();
+        expect((await ensure("job-x")).ok).toBe(true);
+      }
+      return result;
+    };
+    await runJob(specOf("job-a", "9001"), {
+      clock: env.clock, page: env.page("job-a", "9001"), session: env.session, clockService: cachedClock(env), sink: env.sink, logger: env.logger,
+    });
+    expect(raced).toBe(true);
+    expect(env.server.length).toBeGreaterThan(0);
+    expect(env.server.filter((entry) => entry.kind === "load" && !entry.url.startsWith(`${site}/kdcs/i/s2/`))).toEqual([]);
+  });
+
+  test("H2: Ausnahme nach dem Port-Aufruf beendet alle Wartenden mit Fehler (zweites Netz hinter safeLogger)", async () => {
+    const port: SessionPort = {
+      check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+      silentLogin: async () => ({ ok: true, get value(): never { throw new Error("kaputt"); } }) as unknown as Awaited<ReturnType<SessionPort["silentLogin"]>>,
+    };
+    const session = new SessionManager(port, { report: () => undefined });
+    const waiting = Promise.all([session.ensure("job-a"), session.ensure("job-b")]);
+    const settled = await Promise.race([waiting, new Promise<"hängt">((resolve) => setTimeout(() => resolve("hängt"), 1000))]);
+    expect(settled).toEqual([
+      { ok: false, error: { code: "io", details: "kaputt" } },
+      { ok: false, error: { code: "io", details: "kaputt" } },
+    ]);
+  });
+
+  test("H4: Session erneuert während der Tab-Bereitstellung des Klicks → session-changed, kein Klick mit alter Epoche, neue URL, dann angemeldet", async () => {
+    const env = environment();
+    const open = (id: number, action: ButtonAction = "register"): Groups =>
+      ({ kind: "GROUPS", snapshotId: id, opensAt: env.clock.time >= opensAt ? null : pageOpening(opensAt), alert: null,
+        rowsByLv: { "9001": { lv: "9001", free: 3, button: rowControl(action, env.clock.time >= opensAt) } } });
+    let loads = 0;
+    let renewed = false;
+    const clicks: { at: number; url: string }[] = [];
+    let current = "";
+    const page: PageAdapter = {
+      loadAndScan: async (url, admit) => viaAdmission(admit, () => {
+        current = url;
+        env.server.push({ job: "job-a", at: env.clock.time, kind: "load", url });
+        env.clock.advance(0.03);
+        return { ok: true, value: open(++loads) } as Result<PageSnapshot>;
+      }),
+      scan: async () => ({ ok: true, value: open(loads) }),
+      clickAndWait: async (_target, admit) => {
+        if (!renewed) {
+          renewed = true;
+          env.session.reportExpired();
+          expect((await env.session.ensure("job-x")).ok).toBe(true);
+        }
+        return viaAdmission(admit, () => {
+          clicks.push({ at: env.clock.time, url: current });
+          return { ok: true, value: { ...open(100, "unregister"), alert: "Testanmeldung erfolgreich." } } as Result<PageSnapshot>;
+        }, "click");
+      },
+    };
+    const report = await runJob(specOf("job-a", "9001"), {
+      clock: env.clock, page, session: env.session, clockService: cachedClock(env), sink: env.sink, logger: env.logger,
+    });
+    expect(renewed).toBe(true);
+    expect(env.events.filter(({ event, fields }) => event === "fire.session-changed" && fields.at === "submit")).toHaveLength(1);
+    expect(clicks).toHaveLength(1);
+    expect(clicks[0]?.url.startsWith(`${site}/kdcs/i/s2/`)).toBe(true);
+    expect(env.codes("job-a")).toContain("job.session-changed");
+    expect(report.state.phase).toBe("REGISTERED");
+  });
+});
+
 describe("LB-51 Z11: alte Fensterpfade entfernt", () => {
   test("RequestGate hat weder setWindow noch bind noch openWindow", () => {
     for (const name of ["setWindow", "bind", "openWindow"]) expect(name in RequestGate.prototype, name).toBe(false);
