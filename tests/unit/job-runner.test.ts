@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { engineConfig } from "../../src/core/config.js";
 import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { runFireLoop, type FireReport } from "../../src/core/engine/fire-loop.js";
@@ -937,5 +938,77 @@ describe("LB-40c-A-N1 (GP15): erste Seite, Frist vor Login-Einstieg", () => {
     expect(env.events.filter((event) => event === "job.session-changed")).toEqual([]);
     expect(report.state.phase).toBe(phase);
     expect(env.codes()).toContain(code);
+  });
+});
+
+describe("LB-40c-A-N2 (PR-26 I1): Gesamtfrist für die Uhrmessung bei FINAL_SYNC", () => {
+  /**
+   * Langsamer Fake-Transport (PR-26 I1, schlimmster Fall): jede HTTP-Stichprobe dauert 2,5 s (nahe einer Zeitgrenze
+   * von 3 s), jeder NTP-Versuch endet nach 2,5 s ohne Antwort. Offset 0. Ohne Frist dauert die Messung > 45 s (mit
+   * 1,9 s wären es gemessen 40,5 s, weil die Kantensuche nach 5 Stichproben endet).
+   */
+  function slowClock(env: ReturnType<typeof setup>, slowFrom: () => boolean) {
+    const transport: TimeTransport = {
+      measureHttpDate: async () => {
+        const t0 = env.clock.now();
+        const trip = slowFrom() ? 2.5 : 0.02;
+        env.clock.advance(trip / 2);
+        const server = Math.floor(env.clock.time);
+        env.clock.advance(trip / 2);
+        return { ok: true, value: { t0, t1: env.clock.now(), server } };
+      },
+      measureNtp: async () => {
+        if (slowFrom()) env.clock.advance(2.5);
+        return { ok: false, error: { code: "timeout" } };
+      },
+    };
+    return new ClockService(env.clock, transport, clockProbeFor(`${site}/`), ["ntp.fake.test"], env.logger, env.sink);
+  }
+
+  test("langsamer Transport bei FINAL_SYNC → Messung abgeschnitten, Warnung sichtbar, erster Fire-Load rechtzeitig an der Öffnung", async () => {
+    const loads: number[] = [];
+    const env = setup({
+      load: (index, _url, now) => { loads.push(now); return { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }; },
+      click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt) }),
+    });
+    const clockService = slowClock(env, () => env.clock.time >= opensAt - timeline.finalSyncBefore - 1);
+    const report = await run(env, { clockService });
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.events).toContain("job.clock-measure-truncated");
+    expect(env.notices).toContainEqual(expect.objectContaining({ kind: "notify", level: "info", code: "job.clock-measure-truncated" }));
+    const firstFire = loads.find((at) => at >= opensAt - 0.5) ?? Number.NaN;
+    expect(firstFire - opensAt).toBeGreaterThanOrEqual(-0.5);
+    expect(firstFire - opensAt).toBeLessThan(1);
+  });
+
+  test("ohne HTTP-Stichprobe innerhalb der Frist → letzte gültige Messung, Warnung, rechtzeitig", async () => {
+    const env = setup({
+      load: (index, _url, now) => ({ ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) }),
+      click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt) }),
+    });
+    let slow = false;
+    // Ab FINAL_SYNC hängt die erste Stichprobe bis über die Frist und scheitert dann (Zeitgrenze des Transports).
+    const transportFail: TimeTransport = {
+      measureHttpDate: async () => {
+        if (env.clock.time >= opensAt - timeline.finalSyncBefore - 1) { slow = true; env.clock.advance(13); return { ok: false, error: { code: "timeout" } }; }
+        const t0 = env.clock.now(); env.clock.advance(0.01); const server = Math.floor(env.clock.time); env.clock.advance(0.01);
+        return { ok: true, value: { t0, t1: env.clock.now(), server } };
+      },
+      measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
+    };
+    const service = new ClockService(env.clock, transportFail, clockProbeFor(`${site}/`), [], env.logger, env.sink);
+    const loads: number[] = [];
+    const page = env.page.loadAndScan;
+    env.page.loadAndScan = async (url, admit) => { loads.push(env.clock.time); return page(url, admit); };
+    const report = await run(env, { clockService: service });
+    expect(slow).toBe(true);
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.codes()).toContain("job.clock-measure-truncated");
+    const firstFire = loads.find((at) => at >= opensAt - 0.5) ?? Number.NaN;
+    expect(firstFire - opensAt).toBeLessThan(1);
+  });
+
+  test("Budget lässt den Vorlauf: finalSyncBefore − Budget − eine Transport-Zeitgrenze ≥ 30 s", () => {
+    expect(engineConfig.finalSyncBefore - engineConfig.finalSyncMeasureBudgetMs / 1000 - 2).toBeGreaterThanOrEqual(30);
   });
 });

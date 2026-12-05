@@ -30,6 +30,7 @@ export const texts = {
     "job.network-alarm": "LPIS ist wiederholt nicht erreichbar. Der Auftrag bleibt scharf; bitte das Netzwerk prüfen.",
     "job.started-too-late": "Der Auftrag wurde zu kurz vor der Öffnung gestartet und lädt nicht mehr. Ab der Öffnung kannst du ‚Jetzt anmelden‘ wählen.",
     "job.unclear-start": "Platzhirsch kann nicht sicher sagen, ob eine Seite geladen wurde. Der Auftrag ist angehalten; bitte in LPIS nachsehen.",
+    "job.clock-measure-truncated": "Die Uhrmessung vor der Öffnung dauerte zu lange. Platzhirsch rechnet mit den bisherigen Messwerten weiter und löst rechtzeitig aus; die Auslösung kann etwas ungenauer sein.",
     "job.opening-full": "Für diese Öffnung laufen schon 5 Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.",
     "opening.window-widened": "Die Uhrmessung hat sich verschoben. Platzhirsch zählt die Seitenaufrufe um die Öffnung vorsichtshalber über ein längeres Fenster.",
     "opening.anchor-estimated": "Die Öffnungszeit ist nur geschätzt, weil keine frische Uhrmessung vorlag. Der Auftrag läuft weiter.",

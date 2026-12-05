@@ -37,7 +37,8 @@ export function sharedClock(inner: JobClock): JobClock {
     return pending;
   };
   return {
-    measure: () => once(() => inner.measure()),
+    // Geteilte Messung: Die Frist des ersten Aufrufers gilt (Aufträge einer Öffnung haben dasselbe FINAL_SYNC).
+    measure: (deadline?: number) => once(() => inner.measure(deadline)),
     current: () => once(() => inner.current()),
     fireAt: (opensAt, sync, fireUrl) => inner.fireAt(opensAt, sync, fireUrl),
     waitPrecisely: (deadline) => inner.waitPrecisely(deadline),

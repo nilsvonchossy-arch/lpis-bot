@@ -692,7 +692,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           return;
         }
       }
-      sync = await clockService.measure();
+      // PR-26 I1: Gesamtfrist für die Messung, damit Reload und Feuern rechtzeitig bleiben (D-051: LPIS unter Last).
+      const measured = await clockService.measure(clock.now() + engineConfig.finalSyncMeasureBudgetMs / 1000);
+      if (measured.truncated) {
+        logger?.log("job.clock-measure-truncated", { budgetMs: engineConfig.finalSyncMeasureBudgetMs, fallback: measured.tripOrigin === null ? "none" : "samples" });
+        notify("info", "job.clock-measure-truncated");
+      }
+      sync = measured;
       // D-128/OR-N3 §1.2: Der Anker der Öffnung steht ab hier fest (der erste Auftrag legt ihn fest, alle weiteren
       // übernehmen ihn, auch mit abweichender Uhrschätzung); ab Z.start ist er ohnehin fest. Das Gate liest ihn selbst.
       fireAt = clockService.fireAt(opensAt, sync, target.url);
