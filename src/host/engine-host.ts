@@ -677,7 +677,7 @@ export class EngineHost {
     const { outcome, lv, alert } = finished.result;
     const position = finished.result.position ?? null;
     // PR-44 M2: „Kein Platz“ nur, wenn keine Meldung dieses Laufs einen anderen Grund nennt.
-    job.outcome = { outcome, lv, position, alert, ...(outcome === "GAVE_UP" ? { endReason: endReasonOf(job.reasonNotice ?? null) } : {}) };
+    job.outcome = { outcome, lv, position, alert, ...(outcome === "GAVE_UP" ? { endReason: endReasonOf(finished.result.lastAnswer, job.reasonNotice ?? null) } : {}) };
     void this.deps.store.appendHistory({ at: this.lpisNow(), jobId: job.id, sppId: job.sppId, outcome, lv, position, alert })
       .then((written) => {
         if (!written.ok) this.logger?.log("host.history-failed", { code: written.error.code, details: written.error.details ?? "" });

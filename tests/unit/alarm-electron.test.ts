@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { AlarmDriver, observingEmit, type NotificationOptions } from "../../src/host/alarm-electron.js";
 import { ALARM_REPEAT_MS, alarmTextKeys } from "../../src/main/t5/alarm-policy.js";
+import type { FireLastAnswer } from "../../src/core/ports.js";
 import type { AppEvent } from "../../src/shared/app-bridge.js";
 import { validateEvent } from "../../src/shared/ipc-contract.js";
 import { texts as appTexts } from "../../src/renderer/texte.js";
@@ -62,8 +63,11 @@ function harness(options: { notifications?: boolean; window?: boolean } = {}) {
   };
 }
 
-const finished = (jobId: string, outcome: "REGISTERED" | "WAITLISTED" | "GAVE_UP" | "NEVER_OPENED" | "UNCLEAR" | "ALREADY_REGISTERED"): AppEvent => ({
-  type: "job.finished", result: { jobId, outcome, lv: "9001", alert: null, position: null, clockWarnings: [] },
+type Outcome = "REGISTERED" | "WAITLISTED" | "GAVE_UP" | "NEVER_OPENED" | "UNCLEAR" | "ALREADY_REGISTERED";
+/** UI-REASON: GAVE_UP trägt den Feuergrund des Kerns (`lastAnswer`); ohne Angabe fehlt er wie bei älteren Ständen. */
+const finished = (jobId: string, outcome: Outcome, lastAnswer?: FireLastAnswer): AppEvent => ({
+  type: "job.finished",
+  result: { jobId, outcome, lv: "9001", alert: null, position: null, clockWarnings: [], ...(lastAnswer ? { lastAnswer } : {}) },
 });
 const alarmNotice = (jobId: string | null, code: string, source: "job" | "session" = "job"): AppEvent => ({
   type: "notify", notice: { source, jobId, level: "alarm", code },
@@ -75,11 +79,12 @@ describe("UI-5b · Alarm an Electron", () => {
     ["ALREADY_REGISTERED", "job.result.success", "normal", "success"],
     // PR-44 M1: eigener ruhiger Ton statt „success“ (Erwartung bewusst geändert).
     ["WAITLISTED", "job.result.waitlist", "normal", "waitlist"],
+    // UI-REASON (PR-44b M2-Rest): „Kein Platz“ nur mit Platzantwort des Kerns (`lastAnswer: "full"`).
     ["GAVE_UP", "job.result.no-place", "normal", "no-place"],
     ["NEVER_OPENED", "job.result.gave-up", "normal", "gave-up"],
   ] as const)("Ergebnis %s → eine stille Benachrichtigung, ein Ton, kein Fenster nach vorn, kein Takt", (outcome, key, urgency, sound) => {
     const h = harness();
-    h.driver.observe(finished("A", outcome));
+    h.driver.observe(finished("A", outcome, outcome === "GAVE_UP" ? "full" : undefined));
     expect(h.notifications).toEqual([{ title: "Platzhirsch", body: entwurfTexte.osNotification.bodies[key], silent: true, urgency }]);
     expect(h.sounds()).toEqual([sound]);
     expect(h.windowCalls).toEqual([]);
@@ -88,7 +93,7 @@ describe("UI-5b · Alarm an Electron", () => {
 
   test("D-205: „Kein Platz“ ist weder als Text noch als Ton ein Erfolg", () => {
     const h = harness();
-    h.driver.observe(finished("A", "GAVE_UP"));
+    h.driver.observe(finished("A", "GAVE_UP", "full"));
     expect(h.sounds()).not.toContain("success");
     expect(h.notifications[0]?.body).not.toMatch(/angemeldet|erhalten:|Fixplatz/i);
   });
@@ -222,11 +227,11 @@ describe("PR-44 M1 · Warteliste eigener ruhiger Ton", () => {
 });
 
 describe("PR-44 M2 · „Kein Platz“ nur bei echter Platzantwort", () => {
-  test("GAVE_UP ohne vorherige Meldung (Feuer-Schleife bis zur Frist) → „Kein Platz“", () => {
+  test("GAVE_UP mit Platzantwort des Kerns (lastAnswer full) → „Kein Platz“", () => {
     const h = harness();
     h.driver.observe(notice("A", "job.session-changed", "info"));
     h.driver.observe(notice("A", "job.outcome.GAVE_UP", "result"));
-    h.driver.observe(finished("A", "GAVE_UP"));
+    h.driver.observe(finished("A", "GAVE_UP", "full"));
     expect(h.notifications.map((entry) => entry.body)).toEqual([bodies["job.result.no-place"]]);
     expect(h.sounds()).toEqual(["no-place"]);
   });
@@ -241,7 +246,7 @@ describe("PR-44 M2 · „Kein Platz“ nur bei echter Platzantwort", () => {
     h.driver.observe(notice("A", code));
     // Wie im Host: Die Ergebnis-Meldung kommt nach dem Grund und vor `job.finished`.
     h.driver.observe(notice("A", "job.outcome.GAVE_UP", "result"));
-    h.driver.observe(finished("A", "GAVE_UP"));
+    h.driver.observe(finished("A", "GAVE_UP", "none"));
     const bodiesShown = h.notifications.map((entry) => entry.body);
     expect(bodiesShown).toContain(bodies[key]);
     expect(bodiesShown).not.toContain(bodies["job.result.no-place"]);
@@ -253,11 +258,14 @@ describe("PR-44 M2 · „Kein Platz“ nur bei echter Platzantwort", () => {
   test("Grund gilt nur für den eigenen Auftrag und nur bis zu dessen Ergebnis", () => {
     const h = harness();
     h.driver.observe(notice("A", "job.recovery-deadline"));
-    h.driver.observe(finished("B", "GAVE_UP"));
-    h.driver.observe(finished("A", "GAVE_UP"));
-    h.driver.observe(finished("A", "GAVE_UP"));
+    h.driver.observe(finished("B", "GAVE_UP", "none"));
+    h.driver.observe(finished("A", "GAVE_UP", "none"));
+    h.driver.observe(finished("A", "GAVE_UP", "none"));
     const results = h.notifications.map((entry) => entry.body).filter((body) => body !== entwurfTexte.osNotification.fallback);
-    expect(results).toEqual([bodies["job.result.no-place"], bodies["job.result.not-registered.recovery-deadline"], bodies["job.result.no-place"]]);
+    // B hat keinen eigenen Grund (other); A nur beim ersten Ergebnis (danach other).
+    expect(results).toEqual([
+      bodies["job.result.not-registered.other"], bodies["job.result.not-registered.recovery-deadline"], bodies["job.result.not-registered.other"],
+    ]);
   });
 
   test("neuer Lauf (Wechsel aus GAVE_UP nach ARMED) verwirft den alten Grund; Phasenwechsel im Lauf nicht", () => {
@@ -265,15 +273,39 @@ describe("PR-44 M2 · „Kein Platz“ nur bei echter Platzantwort", () => {
     h.driver.observe(changed("A", "GAVE_UP"));
     h.driver.observe(notice("A", "job.recovery-deadline"));
     h.driver.observe(changed("A", "ARMED"));
-    h.driver.observe(finished("A", "GAVE_UP"));
+    h.driver.observe(finished("A", "GAVE_UP", "none"));
     h.driver.observe(changed("A", "ARMED"));
     h.driver.observe(notice("A", "job.recovery-deadline"));
     // Die Phase im Host hinkt nach: erneutes ARMED im selben Lauf darf den Grund nicht löschen.
     h.driver.observe(changed("A", "ARMED"));
     h.driver.observe(changed("A", "FIRING"));
-    h.driver.observe(finished("A", "GAVE_UP"));
+    h.driver.observe(finished("A", "GAVE_UP", "none"));
     const results = h.notifications.map((entry) => entry.body).filter((body) => body !== entwurfTexte.osNotification.fallback);
-    expect(results).toEqual([bodies["job.result.no-place"], bodies["job.result.not-registered.recovery-deadline"]]);
+    expect(results).toEqual([bodies["job.result.not-registered.other"], bodies["job.result.not-registered.recovery-deadline"]]);
+  });
+});
+
+describe("UI-REASON · Feuergrund des Kerns (job.finished.lastAnswer, D-240)", () => {
+  test.each([
+    ["network", "job.result.not-registered.network"],
+    ["button-changed", "job.result.not-registered.button-changed"],
+    ["none", "job.result.not-registered.other"],
+    [undefined, "job.result.not-registered.other"],
+  ] as const)("GAVE_UP mit lastAnswer %s → „Nicht angemeldet“ + Grund, Warnton, nie „Kein Platz“", (lastAnswer, key) => {
+    const h = harness();
+    // Auch ohne jede Meldung im Lauf: Fehlende Platzantwort ist nie „Kein Platz“.
+    h.driver.observe(finished("A", "GAVE_UP", lastAnswer));
+    expect(h.notifications).toEqual([{ title: "Platzhirsch", body: bodies[key], silent: true, urgency: "normal" }]);
+    expect(bodies[key]).toMatch(/^Nicht angemeldet/);
+    expect(h.sounds()).toEqual(["gave-up"]);
+  });
+
+  test("Feuergrund des Kerns geht vor einer früheren Meldung; „full“ gilt auch nach einer Info-Meldung", () => {
+    const h = harness();
+    h.driver.observe(notice("A", "job.network-warning", "info"));
+    h.driver.observe(finished("A", "GAVE_UP", "network"));
+    h.driver.observe(finished("B", "GAVE_UP", "full"));
+    expect(h.notifications.map((entry) => entry.body)).toEqual([bodies["job.result.not-registered.network"], bodies["job.result.no-place"]]);
   });
 });
 

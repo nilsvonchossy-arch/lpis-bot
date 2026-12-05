@@ -8,6 +8,9 @@ const resultTextKeys = {
   "not-registered-stopped": "job.result.not-registered.stopped",
   "not-registered-recovery-deadline": "job.result.not-registered.recovery-deadline",
   "not-registered-too-late-for-login": "job.result.not-registered.too-late-for-login",
+  // UI-REASON (D-240): Grund aus `job.finished.lastAnswer` des Kerns.
+  "not-registered-network": "job.result.not-registered.network",
+  "not-registered-button-changed": "job.result.not-registered.button-changed",
   "not-registered": "job.result.not-registered.other",
   unclear: "job.result.unclear",
   "gave-up": "job.result.gave-up",
@@ -65,6 +68,8 @@ export class AlarmPolicy {
       case "not-registered-stopped":
       case "not-registered-recovery-deadline":
       case "not-registered-too-late-for-login":
+      case "not-registered-network":
+      case "not-registered-button-changed":
       case "not-registered":
         return [
           { kind: "notify", textKey, severity: "warning" },

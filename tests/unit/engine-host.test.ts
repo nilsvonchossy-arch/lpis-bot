@@ -265,10 +265,18 @@ describe("Engine-Ereignisse", () => {
     expect(host.snapshot().jobs[0]?.outcome).toMatchObject({ outcome: "GAVE_UP", endReason: "recovery-deadline" });
     await host.persist();
     expect(writes.at(-1)?.jobs[0]?.outcome).toMatchObject({ endReason: "recovery-deadline" });
-    // Nur Info-Meldungen (Feuer-Schleife bis zur Frist): echte Platzantwort.
+    // UI-REASON: „Kein Platz“ nur mit Platzantwort des Kerns (lastAnswer full); Netz/Tausch → eigener Grund.
     run.deps.sink?.report({ kind: "notify", source: "job", jobId: id, level: "info", code: "job.network-warning" });
-    run.deps.sink?.report(gaveUp);
+    run.deps.sink?.report({ ...gaveUp, lastAnswer: "full" });
     expect(host.snapshot().jobs[0]?.outcome).toMatchObject({ endReason: "no-place" });
+    run.deps.sink?.report({ ...gaveUp, lastAnswer: "network" });
+    expect(host.snapshot().jobs[0]?.outcome).toMatchObject({ endReason: "network" });
+    run.deps.sink?.report({ ...gaveUp, lastAnswer: "button-changed" });
+    expect(host.snapshot().jobs[0]?.outcome).toMatchObject({ endReason: "button-changed" });
+    // Ohne Grund vom Kern und ohne erklärende Meldung: nie „Kein Platz“.
+    run.deps.sink?.report({ kind: "notify", source: "job", jobId: id, level: "info", code: "job.network-warning" });
+    run.deps.sink?.report({ ...gaveUp, lastAnswer: "none" });
+    expect(host.snapshot().jobs[0]?.outcome).toMatchObject({ endReason: "other" });
   });
 
   test("unbekanntes Ergebnis wird UNCLEAR mit Alarm (L5, AC-09); ein werfender Empfänger stört die Engine nicht", async () => {

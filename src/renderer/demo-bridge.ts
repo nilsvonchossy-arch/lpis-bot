@@ -143,6 +143,12 @@ function demoJobs(now: number): JobView[] {
       notice: { level: "result", code: "job.outcome.GAVE_UP" },
     },
     {
+      // UI-REASON (D-240): ohne Platzantwort, letzter Feuer-Load scheiterte am Netz → „Nicht angemeldet“ + Grund.
+      id: "demo-not-registered", title: "Demo-Kurs V · nicht angemeldet", phase: "GAVE_UP", opensAt: past,
+      outcome: { outcome: "GAVE_UP", lv: null, position: null, alert: null, endReason: "network" },
+      notice: { level: "result", code: "job.outcome.GAVE_UP" },
+    },
+    {
       id: "demo-too-late", title: "Demo-Kurs R · zu spät gestartet", phase: "NEEDS_ATTENTION", opensAt: now + 41,
       attention: { reason: "started-too-late", details: null },
       notice: { level: "alarm", code: "job.started-too-late" }, hints: ["too-close"],

@@ -347,3 +347,33 @@ test("break-ui: lange Namen ohne waagrechten Überlauf in allen Screens (1024 px
   }
   await context.close();
 });
+
+/**
+ * UI-REASON (D-240, PR-44b M2-Rest): Nur eine Platzantwort des Kerns (`lastAnswer: "full"` → `endReason: "no-place"`)
+ * zeigt „Kein Platz“. Netz, Schaltflächentausch und fehlender Grund zeigen „Nicht angemeldet“ + Grund, in Karte und Verlauf.
+ */
+for (const [reason, text] of [
+  ["network", "Die Kursseite konnte zuletzt nicht geladen werden"],
+  ["button-changed", "Die Schaltfläche für die Anmeldung hat sich vor dem Klick geändert"],
+  ["other", "ohne Platzantwort von LPIS aufgehört"],
+] as const) {
+  test(`UI-REASON: Grund ${reason} → Karte und Verlauf „Nicht angemeldet“ mit Grund, nie „Kein Platz“`, async () => {
+    const jobs = snapshot.jobs.map((job) => job.id === "demo-not-registered" && job.outcome
+      ? { ...job, outcome: { ...job.outcome, endReason: reason } } : job);
+    const { page } = await openApp({ snapshot: { ...snapshot, jobs }, mode: "ok" });
+    const target = card(page, "Demo-Kurs V · nicht angemeldet");
+    await expect(target.locator(".badge")).toHaveText(/Nicht angemeldet/);
+    await expect(target.locator(".badge")).not.toHaveText(/Kein Platz/);
+    await expect(target.locator("[data-end-reason]")).toHaveAttribute("data-end-reason", reason);
+    await expect(target.locator("[data-end-reason]")).toContainText(text);
+    await expect(target.locator("[data-end-reason]")).toHaveClass(/tone-text-danger/);
+    // Die neutrale Kernmeldung zum Ergebnis steht nicht zusätzlich da (eine Aussage).
+    await expect(target.locator(".notice")).toHaveCount(1);
+    // Echte Platzantwort bleibt „Kein Platz“.
+    await expect(card(page, "Demo-Kurs Q · kein Platz").locator(".badge")).toHaveText(/Kein Platz/);
+    await page.getByRole("button", { name: "Verlauf" }).click();
+    const row = page.locator(".history-row", { hasText: "Demo-Kurs V · nicht angemeldet" });
+    await expect(row.locator(".badge")).toHaveText(/Nicht angemeldet/);
+    await page.context().close();
+  });
+}

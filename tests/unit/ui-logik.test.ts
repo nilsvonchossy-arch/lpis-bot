@@ -171,7 +171,7 @@ describe("PR-44 M2 · Karte: „Kein Platz“ nur bei echter Platzantwort", () =
     expect(cardView(job).notice?.code).toBe("job.outcome.GAVE_UP");
   });
 
-  test.each(["recovery-deadline", "too-late-for-login", "stopped", "other"] as const)("Host meldet %s → „Nicht angemeldet“ + Grund, keine „Kein Platz“-Meldung", async (reason) => {
+  test.each(["recovery-deadline", "too-late-for-login", "stopped", "network", "button-changed", "other"] as const)("Host meldet %s → „Nicht angemeldet“ + Grund, keine „Kein Platz“-Meldung", async (reason) => {
     const job = await gaveUp({ outcome: outcome(reason), lastNotice: { level: "result", code: "job.outcome.GAVE_UP" } });
     expect(gaveUpView(job)).toEqual({ place: false, reason });
     expect(cardView(job).notice).toBeNull();

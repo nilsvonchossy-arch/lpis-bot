@@ -387,6 +387,9 @@ export const texts = {
         "job.result.not-registered.stopped": "Nicht angemeldet: Du hast den Auftrag gestoppt.",
         "job.result.not-registered.recovery-deadline": "Nicht angemeldet: Das Anmeldefenster ist abgelaufen, während die LPIS-Anmeldung erneuert wurde.",
         "job.result.not-registered.too-late-for-login": "Nicht angemeldet: Für die LPIS-Anmeldung war es zu spät.",
+      // UI-REASON: Wortlaut der Kernmeldung (eine Quelle), ohne LPIS-Inhalte (Sperrbildschirm).
+      "job.result.not-registered.network": `Nicht angemeldet. ${notify["job.fire.network"]}`,
+      "job.result.not-registered.button-changed": `Nicht angemeldet. ${notify["job.fire.button-changed"]}`,
         "job.result.not-registered.other": "Nicht angemeldet. Den Grund siehst du in der App.",
         "job.result.gave-up": "Die Gruppe wurde nicht geöffnet. Platzhirsch hat ohne Klick aufgehört.",
         "job.result.unclear": notify["job.outcome.UNCLEAR"],

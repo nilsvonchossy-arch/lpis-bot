@@ -4,7 +4,7 @@
  */
 import type { JobPhase } from "../../core/engine/job-machine.js";
 import {
-  endReasonOf, isOutcomeNotice, type AppEvent, type AppSnapshot, type EndReason, type JobHint, type JobView, type NoticeLevel,
+  endReasonOf, type AppEvent, type AppSnapshot, type EndReason, type JobHint, type JobView, type NoticeLevel,
   type PowerCode,
 } from "../../shared/app-bridge.js";
 import { phaseLook, type Tone } from "./format.js";
@@ -91,7 +91,8 @@ export function gaveUpView(job: JobView): GaveUpView | null {
   if (job.phase !== "GAVE_UP") return null;
   const stated = job.outcome?.endReason ?? null;
   if (stated === "no-place") return { place: true };
-  const derived = stated ?? (job.lastNotice !== null && !isOutcomeNotice(job.lastNotice.code) ? endReasonOf(job.lastNotice) : "other");
+  // Ohne Angabe des Hosts (Stopp ohne Ergebnis, älterer Stand) gibt es keine Platzantwort: nur die letzte Meldung zählt.
+  const derived = stated ?? endReasonOf(undefined, job.lastNotice);
   return { place: false, reason: derived === "no-place" ? "other" : derived };
 }
 

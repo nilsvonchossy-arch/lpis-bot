@@ -14,7 +14,7 @@ import type { ClockWarning } from "../core/clock/clock-math.js";
 import type { AttentionReason, JobOutcome, JobPhase, ValidationProblem } from "../core/engine/job-machine.js";
 import type { SessionPhase } from "../core/engine/session-machine.js";
 import { engineConfig } from "../core/config.js";
-import type { EngineNotice, Result } from "../core/ports.js";
+import type { EngineNotice, FireLastAnswer, Result } from "../core/ports.js";
 
 /** Höchstzahl der Aufträge je Öffnung (E-031, D-172); eine Stelle: `engineConfig.maxJobsPerOpening` (P-004). */
 export const maxJobsPerOpeningDefault = engineConfig.maxJobsPerOpening;
@@ -170,7 +170,7 @@ export type AlarmSoundName = (typeof alarmSounds)[number];
  * PR-44 M2 (PR-40 G1): Grund für das Ende eines GAVE_UP. Nur `no-place` ist eine Platzantwort („Kein Platz“); alle
  * anderen heißen „Nicht angemeldet“ mit Grund.
  */
-export const endReasons = ["no-place", "stopped", "recovery-deadline", "too-late-for-login", "other"] as const;
+export const endReasons = ["no-place", "stopped", "recovery-deadline", "too-late-for-login", "network", "button-changed", "other"] as const;
 export type EndReason = (typeof endReasons)[number];
 
 /** Meldungen, die ein GAVE_UP ohne Platzantwort erklären (Text-Schlüssel des Kerns bzw. Hosts). */
@@ -185,17 +185,18 @@ const endReasonCodes: Readonly<Record<string, EndReason>> = {
 export const isOutcomeNotice = (code: string): boolean => code.startsWith("job.outcome.");
 
 /**
- * Grund eines GAVE_UP aus der letzten Auftragsmeldung dieses Laufs vor dem Ergebnis (ohne `job.outcome.*`).
- * Keine Meldung bzw. nur Info-Meldungen: Die Feuer-Schleife hat bis zur Frist versucht → `no-place`.
- * Bekannte Gründe → ihr Wert. Jede andere Warnung oder jeder andere Alarm → `other` („Nicht angemeldet“), damit eine
- * neue Abbruchursache nie still als „Kein Platz“ erscheint.
- * ⚠️ Der Kern liefert im `job-finished` keinen Grund; diese Ableitung ersetzt ihn, bis er es tut.
+ * Grund eines GAVE_UP (PR-44b M2-Rest, D-240). „Kein Platz“ (`no-place`) **nur**, wenn der Kern eine Platzantwort
+ * belegt (`lastAnswer: "full"`: jede Wunschgruppe ausdrücklich ohne freien Platz). `network`/`button-changed` vom
+ * Kern → dieser Grund. Ohne belastbare Beobachtung (`none`, fehlend) erklärt die letzte Auftragsmeldung des Laufs den
+ * Grund (Stopp, Erholungsfrist, zu später Login); sonst `other`. Fehlende Information wird nie zu „Kein Platz“.
  */
-export function endReasonOf(notice: { readonly level: NoticeLevel; readonly code: string } | null): EndReason {
-  if (notice === null || isOutcomeNotice(notice.code)) return "no-place";
-  const known = endReasonCodes[notice.code];
-  if (known !== undefined) return known;
-  return notice.level === "info" ? "no-place" : "other";
+export function endReasonOf(
+  lastAnswer: FireLastAnswer | undefined,
+  notice: { readonly level: NoticeLevel; readonly code: string } | null,
+): EndReason {
+  if (lastAnswer === "full") return "no-place";
+  if (lastAnswer === "network" || lastAnswer === "button-changed") return lastAnswer;
+  return (notice !== null ? endReasonCodes[notice.code] : undefined) ?? "other";
 }
 
 /** Hinweise der Strom-/Netz-Politik (`src/main/t5/power-policy.ts`, UI-5a). */

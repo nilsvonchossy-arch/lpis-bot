@@ -89,6 +89,8 @@ const gaveUpKinds: Readonly<Record<EndReason, AlarmResultKind>> = {
   stopped: "not-registered-stopped",
   "recovery-deadline": "not-registered-recovery-deadline",
   "too-late-for-login": "not-registered-too-late-for-login",
+  network: "not-registered-network",
+  "button-changed": "not-registered-button-changed",
   other: "not-registered",
 };
 
@@ -108,7 +110,7 @@ export class AlarmDriver {
     try {
       if (event.type === "job.finished") {
         const { jobId, outcome } = event.result;
-        const kind = outcome === "GAVE_UP" ? gaveUpKinds[endReasonOf(this.reasons.get(jobId) ?? null)] : resultKinds[outcome];
+        const kind = outcome === "GAVE_UP" ? gaveUpKinds[endReasonOf(event.result.lastAnswer, this.reasons.get(jobId) ?? null)] : resultKinds[outcome];
         this.reasons.delete(jobId);
         this.run(this.policy.result(jobId, kind));
         return;
