@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type { net, Session, session } from "electron";
 import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import { createElectronTimeTransport, type ElectronClockHttp } from "../../src/adapters/time-electron.js";
-import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
+import { clockProbeFor, type ClockProbe } from "../../src/core/clock/clock-probe.js";
 
 const timeouts = { httpTimeoutMs: 200, ntpTimeoutMs: 300 };
 const course = "http://127.0.0.1:8123/kdcs/i/test/DLVO?SPP=1";
@@ -121,6 +121,30 @@ describe("HTTP-Date", () => {
     const sample = await h.transport.measureHttpDate({ origin: "http://127.0.0.1/extra", method: "HEAD", path: "/" });
     expect(sample).toMatchObject({ ok: false, error: { code: "invalid-state" } });
     expect(h.request).not.toHaveBeenCalled();
+  });
+
+  test("verwirft eine Date-Stichprobe, wenn der Header-Zeitpunkt vor dem Versand liegt", async () => {
+    const h = harness();
+    const sample = h.transport.measureHttpDate(clockProbeFor(course));
+    h.advance(-0.125);
+    h.head.emit("response", new FakeResponse(200, { date }));
+
+    expect(await sample).toEqual({ ok: false, error: { code: "invalid-state", details: "http-date-clock" } });
+  });
+
+  test("weist abweichende Methode und abweichenden Pfad jeweils vor der HTTP-Anfrage ab", async () => {
+    const probe = clockProbeFor(course);
+    const invalidProbes = [{ ...probe, method: "GET" }, { ...probe, path: "/extra" }];
+    for (const invalid of invalidProbes) {
+      const h = harness();
+      h.head.end.mockImplementation(() => { h.head.emit("response", new FakeResponse(200, { date })); });
+      // Simuliert eine ungültige Laufzeiteingabe jenseits der ClockProbe-Typgrenze.
+      const sample = await h.transport.measureHttpDate(invalid as ClockProbe);
+      expect(sample, `${invalid.method} ${invalid.path}`).toEqual({
+        ok: false, error: { code: "invalid-state", details: "http-date-probe" },
+      });
+      expect(h.request).not.toHaveBeenCalled();
+    }
   });
 
   test("bricht einen Timeout ab und beobachtet späte Fehler", async () => {
