@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createContext, Script } from "node:vm";
 import { describe, expect, test } from "vitest";
 import {
-  emptyExport, exportSpec, limits, parseExport, parseStructure, saturate, schemaTestAccess, schemaWords, toJsonSchema, vocabulary,
+  emptyExport, emptyExportV5, exportSpec, limits, parseExport, parseStructure, saturate, schemaTestAccess, schemaWords, toJsonSchema, vocabulary,
   type ExplorationExportV4, type PageStructure,
 } from "../../src/shared/exploration-schema.js";
 
@@ -37,7 +37,7 @@ const structure: PageStructure = {
 };
 // LB-ERK3: Dieses Beispiel ist ein v4-Bericht (weiter lesbar); v5 prüft tests/unit/exploration-erk3.test.ts.
 const sample: ExplorationExportV4 = {
-  ...emptyExport, schemaVersion: 4,
+  ...emptyExportV5, schemaVersion: 4,
   pages: [{ page: "plan", result: "captured" }, { page: "course", result: "captured" }],
   structures: [structure],
   probes: { restart: { result: "direct", minutesSinceLogin: 1, durationS: 2, sessionPathChanged: true } },
@@ -291,8 +291,8 @@ describe("T2 Vokabular", () => {
     expect(new Set(Object.values(vocabulary).flat()).size).toBeLessThan(words.length);
   });
 
-  test("exportSpec hat schemaVersion 5 als Konstante (LB-ERK3; v4 bleibt lesbar)", () => {
-    expect(toJsonSchema(exportSpec)).toMatchObject({ properties: { schemaVersion: { const: 5 } } });
+  test("exportSpec hat schemaVersion 6 als Konstante (LB-ERK4; v4/v5 bleiben lesbar)", () => {
+    expect(toJsonSchema(exportSpec)).toMatchObject({ properties: { schemaVersion: { const: 6 } } });
     expect(parseExport({ ...sample, schemaVersion: 2 }).ok).toBe(false);
     expect(parseExport({ ...sample, schemaVersion: 3 }).ok).toBe(false);
   });
@@ -306,7 +306,7 @@ describe("T7 statisch: der Exportpfad importiert den alten Masken- und Anonymize
       names: names.split(",").map((name) => name.trim()).filter(Boolean).filter((name) => !typeOnly && !name.startsWith("type ")),
     }));
   const allowed: Record<string, readonly string[]> = {
-    "./exploration-anonymizer.js": ["hostClass", "observeProbe", "observeAlert", "blockedDiagnosis"],
+    "./exploration-anonymizer.js": ["hostClass", "observeProbe", "observeAlert", "blockedDiagnosis", "blockedDiagnosisV6"],
     "../core/lpis/exploration-dom.js": [],
     "../core/lpis/exploration-projection.js": [],
   };

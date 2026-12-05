@@ -20,7 +20,7 @@ import type { SubmitPermitter } from "../shared/submit-permit.js";
 import {
   appSession, canLoadCourseRequest, canLoadLoginRequest, canNavigateLogin, chromeUserAgent, courseSubmitCheck, getSessionRoot,
   hasForbiddenAction, isClockProbeRequest, isLoginOidcError, isLpisReturnPath, isReturnRedirectSource, loginLandingRoot,
-  lpisEntry, lpisOrigin, requestClass, type SubmitBlockReason,
+  canLoadPostReturn, canNavigatePostReturn, isLpisPostReturnRedirect, postReturnRoot, lpisEntry, lpisOrigin, requestClass, type SubmitBlockReason,
 } from "./login-policy.js";
 
 /** Texte des sichtbaren Login-Fensters; der Aufrufer liefert sie aus `texte.ts`. */
@@ -140,12 +140,34 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
    * LB-ERK3-INT (OR-ERK3 §2, dieselbe Regel wie die Erkundung): je Login-Fenster die zugelassenen Rückleitungen auf
    * `/kdcs/` (höchstens zwei) und die belegten Weiterleitungen von bach-id je Request-ID (einmal verbraucht).
    */
-  const loginReturns = new Map<number, { count: number; armed: Map<number, string> }>();
+  /**
+   * LB-ERK4-INT (OR-ERK4 §1, dieselbe Regel wie die Erkundung): `counted` – Request-ID der gezählten Rückleitung → deren
+   * Adresse (Bedingung 1); `followups` – belegte LPIS-Weiterleitung derselben Anfrage (Ziel, Rückleitung), einmal
+   * verbraucht; `followupCount` höchstens eine je Login-Fenster; `followed` – Ziel für die Landung.
+   */
+  interface ReturnState {
+    count: number;
+    armed: Map<number, string>;
+    counted: Map<number, string>;
+    followups: Map<number, { target: string; returnUrl: string }>;
+    followupCount: number;
+    followed?: string;
+  }
+  const loginReturns = new Map<number, ReturnState>();
   const returnState = (id: number) => {
     let state = loginReturns.get(id);
-    if (!state) loginReturns.set(id, state = { count: 0, armed: new Map() });
+    if (!state) loginReturns.set(id, state = { count: 0, armed: new Map(), counted: new Map(), followups: new Map(), followupCount: 0 });
     return state;
   };
+  /** Belegte Weiterleitung nach der Rückleitung auf genau `url` (Guard), solange noch keine zugelassen wurde. */
+  const armedFollowup = (id: number, url: string) => {
+    const state = loginReturns.get(id);
+    if (!state || state.followupCount >= appSession.maxFollowups) return undefined;
+    return [...state.followups.values()].find(({ target }) => target === url);
+  };
+  /** Landung: Session-Pfad bzw. Rückleitung wie bisher; sonst Ziel der zugelassenen Weiterleitung → `/kdcs/S1/S2/`. */
+  const landingRoot = (id: number, url: string) => loginLandingRoot(url) ??
+    (loginReturns.get(id)?.followed === url ? postReturnRoot(url) : undefined);
   const armedTarget = (id: number, url: string) => {
     const state = loginReturns.get(id);
     return state !== undefined && state.count < appSession.maxReturns && [...state.armed.values()].includes(url);
@@ -224,11 +246,26 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       // Adresse belegt ist, als GET-Hauptrahmen, höchstens zweimal; die Bestätigung wird hier verbraucht.
       const state = mainFrame ? returnState(id) : undefined;
       const armed = state && details.id !== undefined ? state.armed.get(details.id) : undefined;
-      if (state && details.id !== undefined) state.armed.delete(details.id);
+      const followup = state && details.id !== undefined ? state.followups.get(details.id) : undefined;
+      if (state && details.id !== undefined) {
+        state.armed.delete(details.id);
+        state.followups.delete(details.id);
+      }
       const viaReturn = !base && open && state !== undefined && armed === details.url && state.count < appSession.maxReturns &&
         canLoadLoginRequest(details.url, details.method, details.resourceType, true);
-      if (viaReturn && state) state.count += 1;
-      const allowed = base || viaReturn;
+      if (viaReturn && state) {
+        state.count += 1;
+        if (details.id !== undefined) state.counted.set(details.id, details.url);
+      }
+      // OR-ERK4 §1 Bedingungen 1, 6–8: dieselbe Anfrage mit belegtem Ziel, GET-Hauptrahmen, einmal je Login-Fenster.
+      const viaFollowup = !base && !viaReturn && open && state !== undefined && followup !== undefined &&
+        followup.target === details.url && state.followupCount < appSession.maxFollowups &&
+        canLoadPostReturn(followup.returnUrl, details.url, details.method, details.resourceType);
+      if (viaFollowup && state) {
+        state.followupCount += 1;
+        state.followed = details.url;
+      }
+      const allowed = base || viaReturn || viaFollowup;
       if (!mainFrame) return verdict(allowed);
       const next = step(allowed, details.url);
       return next === "stop" ? "stop" : verdict(allowed && next === "continue");
@@ -251,6 +288,14 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         state.armed.set(details.id, details.redirectURL);
       } else {
         state.armed.delete(details.id);
+      }
+      // OR-ERK4 §1 Bedingung 1: Server-Weiterleitung genau der gezählten Rückleitung, von deren Adresse, einmal.
+      const returnUrl = state.counted.get(details.id);
+      state.counted.delete(details.id);
+      if (returnUrl !== undefined && details.url === returnUrl && isLpisPostReturnRedirect(returnUrl, details.redirectURL) !== undefined) {
+        state.followups.set(details.id, { target: details.redirectURL, returnUrl });
+      } else {
+        state.followups.delete(details.id);
       }
     } catch {
       // Eine unlesbare Weiterleitung bestätigt nichts (fail closed).
@@ -279,7 +324,10 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       const mainFrame = event.isMainFrame === true;
       // OR-ERK3 §2: eine Rückleitung nur als belegte Weiterleitung (`will-redirect`) im Hauptrahmen.
       const viaReturn = redirect && mainFrame && canNavigateLogin(event.url, true, armedTarget(contents.id, event.url));
-      if ((!canNavigateLogin(event.url, mainFrame) && !viaReturn) || (mainFrame && stopped.has(contents.id))) {
+      // OR-ERK4 §1: Weiterleitung nach der Rückleitung nur als belegter Server-Redirect im Hauptrahmen.
+      const followup = redirect ? armedFollowup(contents.id, event.url) : undefined;
+      const viaFollowup = followup !== undefined && canNavigatePostReturn(followup.returnUrl, event.url, mainFrame);
+      if ((!canNavigateLogin(event.url, mainFrame) && !viaReturn && !viaFollowup) || (mainFrame && stopped.has(contents.id))) {
         event.preventDefault();
         if (mainFrame) onBlocked();
       }
@@ -351,7 +399,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         finish(err("unavailable", "blocked-redirect"), "blocked-redirect");
       });
       contents.on("did-navigate", (_event: unknown, url: string, status: number) => {
-        const root = status === 200 ? loginLandingRoot(url) : undefined;
+        const root = status === 200 ? landingRoot(id, url) : undefined;
         // OR-ERK3 §2 Landung: die Wurzel einer Rückleitung muss streng gültig sein, sonst laut `session-root-failed`.
         if (root && getSessionRoot(root) === undefined) finish(err("unavailable", "session-root-failed"), "session-root-failed");
         else if (root) finish(ok({ kind: "LOGGED_IN", baseUrl: root, since: options.now() }), "landing");
@@ -437,7 +485,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       contents.on("did-navigate", (_event: unknown, url: string, status: number) => {
         const host = URL.parse(url)?.hostname;
         if (host && canNavigateLogin(url, true) && !halt) login.setTitle(`${texts.title} · 🔒 ${host}`);
-        root = status === 200 && !stopped.has(id) ? loginLandingRoot(url) : undefined;
+        root = status === 200 && !stopped.has(id) ? landingRoot(id, url) : undefined;
         if (root && getSessionRoot(root) === undefined) {
           // OR-ERK3 §2 Landung: Wurzel der Rückleitung taugt nicht → laut, kein LOGGED_IN.
           root = undefined;

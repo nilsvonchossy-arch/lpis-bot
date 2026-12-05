@@ -157,6 +157,155 @@ export function isLpisReturnPath(value: string): ReturnShape | undefined {
   return shape === "session" || shape === "session-no-slash" || shape === "one-extra" ? shape : undefined;
 }
 
+/** OR-ERK4 §1: Form einer zugelassenen LPIS-Weiterleitung nach der Rückleitung. */
+export type PostReturnShape = "one-extra" | "one-extra-slash";
+const postReturnKey = /^[A-Za-z0-9_]{1,32}$/;
+const maxPostReturnQuery = 512;
+const maxPostReturnKeys = 8;
+
+/** Erste beiden Segmente unter `/kdcs/` (S1, S2) in der Schreibweise der Adresse; sonst `undefined`. */
+function kdcsSession(url: URL): readonly [string, string] | undefined {
+  if (!isKdcsPath(url)) return undefined;
+  const [first, second] = url.pathname.slice("/kdcs/".length).split("/");
+  return first && second ? [first, second] : undefined;
+}
+
+/** Dekodierter Query-Teil (`+` als Leerzeichen); eine fehlerhafte Kodierung gilt als verboten. */
+function decodeQueryPart(value: string): string | undefined {
+  try {
+    return decodeURIComponent(value.replace(/\+/g, " "));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Parameter der Rohform (`url.search`) als Schlüssel/Wert, ohne Dekodierung. Leere Query → keine Parameter. */
+function queryParameters(search: string): { key: string; value: string }[] {
+  if (!search || search === "?") return [];
+  return search.slice(1).split("&").map((parameter) => {
+    const separator = parameter.indexOf("=");
+    return separator < 0 ? { key: parameter, value: "" } : { key: parameter.slice(0, separator), value: parameter.slice(separator + 1) };
+  });
+}
+
+/**
+ * OR-ERK4 §1 Bedingung 4: Verbotsmuster in einem Schlüssel oder Wert der Query, nach Dekodierung, Schreibweise egal.
+ * Eine nicht dekodierbare Query gilt als verboten (laut gesperrt statt still durchgelassen).
+ */
+export function queryHasForbiddenToken(search: string): boolean {
+  return queryParameters(search).some(({ key, value }) => {
+    const decodedKey = decodeQueryPart(key);
+    const decodedValue = decodeQueryPart(value);
+    return decodedKey === undefined || decodedValue === undefined ||
+      forbiddenSegment.test(decodedKey) || forbiddenSegment.test(decodedValue);
+  });
+}
+
+/** OR-ERK4 §1 Bedingung 5: Länge, Anzahl, eindeutige Schlüssel nach Muster, kein OIDC-Schlüssel. Leer ist erlaubt. */
+function isPostReturnQuery(search: string): boolean {
+  if (search.length > maxPostReturnQuery + 1) return false;
+  const parameters = queryParameters(search);
+  if (parameters.length > maxPostReturnKeys) return false;
+  const seen = new Set<string>();
+  for (const { key } of parameters) {
+    if (!postReturnKey.test(key) || seen.has(key) || oidcSuccessKeys.has(key) || oidcErrorKeys.has(key)) return false;
+    seen.add(key);
+  }
+  return !queryHasForbiddenToken(search);
+}
+
+/**
+ * OR-ERK4 §1 Bedingungen 2–5 (P-004, einzige Stelle): LPIS-Weiterleitung nach der zugelassenen Rückleitung `returnUrl`.
+ * Ziel auf dem LPIS-Ursprung ohne Port, Benutzerteil und Fragment; Pfad `/kdcs/S1/S2/X` oder `/kdcs/S1/S2/X/` mit genau
+ * den Segmenten S1/S2 der Rückleitung, X nach S ohne Verbotsmuster; Query nach Bedingung 5 ohne Verbotsmuster. Die
+ * Bedingungen 1, 6–8 (dieselbe Anfrage, Hauptrahmen des Login-Fensters, GET, einmal) prüft der Aufrufer.
+ */
+export function isLpisPostReturnRedirect(returnUrl: string, target: string): PostReturnShape | undefined {
+  if (isLpisReturnPath(returnUrl) === undefined || hasRawDotSegment(target)) return undefined;
+  const from = httpsUrl(returnUrl);
+  const url = httpsUrl(target);
+  if (!from || url?.origin !== lpisOrigin || hasFragment(url)) return undefined;
+  const session = kdcsSession(from);
+  const targetSession = kdcsSession(url);
+  if (!session || !targetSession || session[0] !== targetSession[0] || session[1] !== targetSession[1]) return undefined;
+  if (kdcsShape(url.pathname) !== "one-extra" || !isPostReturnQuery(url.search)) return undefined;
+  return url.pathname.endsWith("/") ? "one-extra-slash" : "one-extra";
+}
+
+/** Bedingung 6/7 am Navigations-Guard: nur Hauptrahmen des Login-Fensters, nur ein vom Aufrufer belegtes Ziel. */
+export function canNavigatePostReturn(returnUrl: string, target: string, mainFrame: boolean): boolean {
+  return mainFrame && isLpisPostReturnRedirect(returnUrl, target) !== undefined;
+}
+
+/** Bedingung 7 im Netzfilter: genau diese Anfrage nur als GET-Hauptrahmen (307/308 mit POST bleibt gesperrt). */
+export function canLoadPostReturn(returnUrl: string, target: string, method: string, resourceType: string): boolean {
+  return method === "GET" && resourceType === "mainFrame" && isLpisPostReturnRedirect(returnUrl, target) !== undefined;
+}
+
+/** OR-ERK4 §1 Landung: Wurzel `/kdcs/S1/S2/` ohne Query (Präfix in der Schreibweise der Adresse); Rundgang prüft streng. */
+export function postReturnRoot(target: string): string | undefined {
+  const url = httpsUrl(target);
+  const session = url ? kdcsSession(url) : undefined;
+  if (!url || !session) return undefined;
+  return `${url.origin}${url.pathname.slice(0, "/kdcs/".length)}${session[0]}/${session[1]}/`;
+}
+
+/** Diagnose `sameSession` (OR-ERK4 §2): erste beiden Segmente gleich den Segmenten der Rückleitung. */
+export function sameKdcsSession(value: string, session: readonly [string, string] | undefined): "yes" | "no" | "n-a" {
+  const url = URL.parse(value);
+  const own = url ? kdcsSession(url) : undefined;
+  if (!session) return "n-a";
+  return own !== undefined && own[0] === session[0] && own[1] === session[1] ? "yes" : "no";
+}
+
+/** Segmente S1/S2 einer Rückleitung (für `sameSession`); nie im Export. */
+export function returnSession(returnUrl: string): readonly [string, string] | undefined {
+  const url = httpsUrl(returnUrl);
+  return url ? kdcsSession(url) : undefined;
+}
+
+/**
+ * OR-ERK4 §2: feine Query-Diagnose ohne Werte und Schlüsselnamen – Anzahl, häufigste Schlüssel- und Wertform,
+ * Verbotsmuster.
+ */
+export interface QueryDiagnosis {
+  readonly queryKeys: "0" | "1" | "2" | "3-8" | "more";
+  readonly queryKeyShape: "short-alpha" | "long-alpha" | "with-digits" | "other";
+  readonly queryValueShape: "empty" | "digits" | "alnum-short" | "alnum-long" | "encoded" | "other";
+  readonly queryForbidden: "yes" | "no";
+}
+
+function mostFrequent<T extends string>(values: readonly T[], fallback: T): T {
+  const counts = new Map<T, number>();
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+  let best = fallback;
+  let bestCount = 0;
+  for (const [value, count] of counts) {
+    if (count > bestCount) {
+      best = value;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+export function queryDiagnosis(search: string): QueryDiagnosis {
+  const parameters = queryParameters(search);
+  const n = parameters.length;
+  const keyShape = (key: string): QueryDiagnosis["queryKeyShape"] =>
+    /^[A-Za-z]{1,8}$/.test(key) ? "short-alpha" : /^[A-Za-z]+$/.test(key) ? "long-alpha"
+      : /^[A-Za-z0-9_]+$/.test(key) && /\d/.test(key) ? "with-digits" : "other";
+  const valueShape = (value: string): QueryDiagnosis["queryValueShape"] =>
+    value === "" ? "empty" : /^\d+$/.test(value) ? "digits" : /^[A-Za-z0-9]{1,16}$/.test(value) ? "alnum-short"
+      : /^[A-Za-z0-9]+$/.test(value) ? "alnum-long" : /%[0-9A-Fa-f]{2}/.test(value) ? "encoded" : "other";
+  return {
+    queryKeys: n === 0 ? "0" : n === 1 ? "1" : n === 2 ? "2" : n <= 8 ? "3-8" : "more",
+    queryKeyShape: mostFrequent(parameters.map(({ key }) => keyShape(key)), "other"),
+    queryValueShape: mostFrequent(parameters.map(({ value }) => valueShape(value)), "empty"),
+    queryForbidden: queryHasForbiddenToken(search) ? "yes" : "no",
+  };
+}
+
 /**
  * OIDC-Rückleitungsregel der Probe (OR-ERK2) und der Einstiegspfade: LPIS-Ursprung, `/lpis`, `/lpispd` oder exakter
  * Session-Pfad, kein Fragment, Query `oidc-only` oder `oidc-error`. LB-ERK3-N1 F2 (D-211): unverändert wie d346ddb;
@@ -346,6 +495,8 @@ export const appSession = {
   submitPermitWindowMs: 3_000,
   /** OR-ERK3 §2 Bedingung 7: höchstens so viele Rückleitungen auf `/kdcs/` je Login-Fenster. */
   maxReturns: 2,
+  /** LB-ERK4-INT (OR-ERK4 §1 Bedingung 8): höchstens eine LPIS-Weiterleitung nach der Rückleitung je Login-Fenster. */
+  maxFollowups: 1,
 } as const;
 
 const courseResourceTypes = new Set(["mainFrame", "subFrame", "stylesheet", "script", "image", "font"]);
