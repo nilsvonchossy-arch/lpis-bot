@@ -1,6 +1,6 @@
 # 06 – Tests und Qualität
 
-> Grundsatz: **Das Team testet nie gegen das echte LPIS** (Sandbox lässt es ohnehin nicht zu). Alles läuft gegen den **Fake-LPIS**, eine **Fake-Uhr** und **echte, anonymisierte HTML-Fixtures** aus der Erkundung (T0-2). Echte Läufe macht nur Nils – vorbereitet, protokolliert, mit Timeline-Export als Beleg.
+> Grundsatz: **Das Team testet nie gegen das echte LPIS** (Sandbox lässt es ohnehin nicht zu). Alles läuft gegen den **Fake-LPIS**, eine **Fake-Uhr** und **synthetische Fixtures, deren Struktur im Rundweg dem anonymen Erkundungsexport entspricht (D-093, D-152)** (Export aus der Erkundung T0-2). Echte Läufe macht nur Nils – vorbereitet, protokolliert, mit Timeline-Export als Beleg.
 > Fat-Man-Regel: „nicht ausgeführt ≠ bestanden", „fertig = Rückgabedatei + Commit". Jede Abnahme nennt Testzahlen vorher/nachher und den Befehl.
 
 ## 1. Testpyramide
@@ -8,7 +8,7 @@
 | Ebene | Was | Werkzeug | Wo läuft es |
 |---|---|---|---|
 | **Unit** | reine Kernfunktionen: Uhr-Mathematik, Öffnungszeit-Parser, Gruppenwahl, Klassifikation, Zustandsübergänge, Scheduler-Zeitplan, Validierung, Anonymisierer | Vitest | Sandbox, CI (Linux) |
-| **Fixture** | `scan-script`/`click-script` gegen **echte** LPIS-HTML-Seiten (anonymisiert) → erwartete Snapshots | Vitest + Playwright-Chromium (Seite laden, Skript ausführen) | Sandbox, CI |
+| **Fixture** | `scan-script`/`click-script` gegen synthetische, im Rundweg bestätigte Seiten → erwartete Snapshots | Vitest + Playwright-Chromium (Seite laden, Skript ausführen) | Sandbox, CI |
 | **Integration** | komplette Engine (`JobRunner`, `Scheduler`, `SessionManager`-Logik) über `PlaywrightPageAdapter` gegen Fake-LPIS, mit Fake-Latenz und verschobener Server-/PC-Uhr | Vitest/Playwright + `fakelpis/` | Sandbox, CI |
 | **UI** | Renderer mit `demo-bridge` im Browser: Abläufe, Zustände, Tastatur, Fotos hell/dunkel | Playwright | Sandbox, CI |
 | **Electron-Rauchtest** | App startet, Fenster, IPC-Grundbefehle, Trockenlauf gegen eingebauten Fake-LPIS | Playwright `_electron` | CI Windows + macOS (Electron-Binary nur dort) |
@@ -27,11 +27,11 @@ Ein lokaler Server mit `node:http` (ohne Fremdpakete), der die für die Engine r
 | Session im Pfad | jeder Login erzeugt neuen Pfad; **neuer Login macht alten Pfad ungültig** („nur eine Session") |
 | Session-Ablauf | einstellbar (z. B. 30 min Idle oder absolut) → Redirect auf Login |
 | Studienplan | Formular `ea_stupl` mit **dynamischem** Dropdown-Namen, Tabelle `b3k-data`, Planpunkt-Links `title="Lehrveranstaltungsanmeldung"`, `GP`-Links |
-| LV-Seite | Struktur aus den echten Fixtures (Zellklassen, `capacity_entry`, `.timestamp` „ab …/bis …", `box possible`, `td.action form` mit `anmelden` **disabled** vor Öffnung, `eintragen`, `abmelden`, `austragen`, `WLDEL…`, Link-statt-Button-Variante) |
+| LV-Seite | Struktur aus den synthetischen, im Rundweg bestätigten Fixtures (Zellklassen, `capacity_entry`, `.timestamp` „ab …/bis …", `box possible`, `td.action form` mit `anmelden` **disabled** vor Öffnung, `eintragen`, `abmelden`, `austragen`, `WLDEL…`, Link-statt-Button-Variante) |
 | Anti-Bot-Felder | jedes Formular bekommt `seed` + zufällig benanntes Hidden-Feld; POST ohne beide → abgelehnt; optional „veraltetes Formular → abgelehnt" |
 | Öffnung | zur vollen Minute der **Server-Uhr**; Server-Uhr gegenüber Testuhr verschiebbar; `Date`-Header passend |
 | Platzvergabe | Nachfragekurve je Gruppe (z. B. „30 % der Plätze in 2 s weg, voll nach 5 s"), Warteliste mit Position, Regel „Fixplatz storniert Wartelisten im Planpunkt", „mehrere Wartelisten nur wenn alle voll" |
-| Antworten | Alert-Texte aus den echten Fixtures (Erfolg, Warteliste, bereits angemeldet, Fehler) |
+| Antworten | Alert-Texte synthetisch (Erfolg, Warteliste, bereits angemeldet, Fehler); aus der Erkundung nur Alert-Klassen, Wortlaute nicht im Repo |
 | Last | Latenzmodell: normal 50–150 ms, zur Öffnung 1–8 s mit Streuung. Optional Warteseite („Bitte warten …") oder FIFO-Schlange mit simulierter Server-Wartezeit bis 40 s |
 | Störungen | Klick wird erst beim n-ten Mal angenommen; Seite ohne Tabelle; JS-Dialog beim Anmelden; Verbindungsabbruch |
 | Zähler | protokolliert jede Anfrage (Zeit, Pfad, Session) → Prüfung der Sanftheit und Treffgenauigkeit |
@@ -103,11 +103,11 @@ Zusätzlich **Sanftheits-Prüfung** in jedem Szenario: ≤ 15 Seitenaufrufe je A
 - Integrationstests laufen mit **echter** Uhr gegen den Fake-LPIS (Öffnung in 10–20 s), damit Timer-Genauigkeit und Spin-Wait real gemessen werden. Ergebnis: Ankunftszeit des Reloads laut Fake-LPIS-Zähler relativ zur Server-Öffnung.
 - Gemeinsame Testfälle als Daten (Fat-Man-Stil, `tests/gemeinsam/`): `uhr-faelle.json` (HTTP-Schranken → Offset), `oeffnung-faelle.json` (Zeitstempeltexte → Zeitpunkt/keiner), `klassifikation-faelle.json` (Alert/Button → Ergebnis).
 
-## 5. Fixtures (echte Seiten)
+## 5. Fixtures (synthetisch, Rundweg)
 
-- Herkunft: **Erkundungs-Build** (T0-2) auf Nils' Laptop; später jeder Diagnose-Export (mit Zustimmung).
-- **Anonymisierer** läuft lokal **vor** dem Export: ersetzt Vor-/Nachname, Matrikelnummer (`h?\d{7,8}`), E-Mail, Session-Pfad (`/kdcs/<…>/<…>/` → `/kdcs/INSTANZ/SESSION/`), interne IDs optional. Eigene Unit-Tests für den Anonymisierer (Pflicht).
-- Ablage: `tests/fixtures/lpis/<datum>-<seite>.html` + `.meta.json` (Datum, Seitentyp, App-Version, Hinweis zur Situation, z. B. „5 min vor Öffnung").
+- Herkunft: **Erkundungs-Build** (T0-2) auf Nils' Laptop; später jeder Diagnose-Export (mit Zustimmung). Der Export enthält nur Klassen und Zähler (D-093), keine Seiteninhalte.
+- Ablauf: Ein Worker baut aus dem Export synthetische Fixtures; der Rundweg-Test belegt, dass ihre Struktur dem Export entspricht; der Prüfer bestätigt (D-152).
+- Ablage: `tests/fixtures/lpis/<datum>-<seite>.html` + `.meta.json` mit `"synthetisch": true`, Verweis auf den zugrunde liegenden Export, Datum, Seitentyp, App-Version, Hinweis zur Situation, z. B. „5 min vor Öffnung".
 - Projektregel: **Keine personenbezogenen Daten im Repo.** Prüfer kontrolliert jede neue Fixture.
 
 ## 6. CI (GitHub Actions, privates Repo)
@@ -127,7 +127,7 @@ Hinweis Kosten: Private Repos haben ein Freikontingent an Actions-Minuten; macOS
 2. Die App führt automatisch durch: Studienplan lesen, 2–3 Planpunkte öffnen (LV-Seiten), eine Prüfungsseite, ggf. Nummerneingabe – **nur lesen**.
 3. App schließen, neu starten → prüft „noch eingeloggt?" und „stiller Re-Login?".
 4. Nach ≥ 35 min ohne Aktivität erneut prüfen (Session-Lebensdauer).
-5. Export-Datei (anonymisiert) + Bericht → Nils kopiert sie im Windows-Explorer nach `\\wsl.localhost\Ubuntu\home\nilsvc\projekte\lpis-bot-control\evidence\` und sagt dem Taskmanager Bescheid. Ein Worker übernimmt die Fixtures nach `tests/fixtures/lpis/`, der Prüfer kontrolliert die Anonymisierung.
+5. Export-Datei (anonymer Strukturexport, nur Klassen und Zähler) + Bericht → Nils kopiert sie im Windows-Explorer nach `\\wsl.localhost\Ubuntu\home\nilsvc\projekte\lpis-bot-control\evidence\` und sagt dem Taskmanager Bescheid. Ein Worker baut daraus synthetische Fixtures in `tests/fixtures/lpis/`, der Rundweg-Test belegt die Gleichheit, der Prüfer bestätigt.
 
 ### 7.2 Vor jedem echten Anmeldefenster
 - 1 Tag vorher: App-Version aktuell? Prüflauf für alle Aufträge → alles ✓.
