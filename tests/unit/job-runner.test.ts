@@ -1636,3 +1636,66 @@ describe("LB-TTL1: frühzeitige absolute Session-Erneuerung", () => {
     expect(env.logins()).toBe(1);
   });
 });
+
+describe("OR-SESSION-E: session-suspect → planmäßige Erneuerung über die Lease; später Beleg (R2-Rest)", () => {
+  const suspect: PageSnapshot = { kind: "UNEXPECTED_PAGE", pageClass: "session-suspect" };
+  const registered = () => ({ ok: true as const, value: groups(99, "unregister", true, opensAt, "Testanmeldung erfolgreich.") });
+  /** Erster Keepalive (nach dem Preflight) liefert `count`-mal `session-suspect`, sonst die Kursseite. */
+  const suspectAt = (count: number) => (index: number, _url: string, now: number): Result<PageSnapshot> =>
+    index >= 1 && index <= count && now < opensAt - timeline.finalSyncBefore
+      ? { ok: true, value: suspect }
+      : { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) };
+
+  test("E2: Einzelauftrag, Abbruch ohne loaderId (session-suspect) → planmäßiger Login sofort, neue Kurs-URL, REGISTERED", async () => {
+    const env = setup({ load: suspectAt(1), click: registered });
+    const report = await run(env);
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.logins()).toBe(2);
+    expect(env.events).toContain("job.session-suspect");
+    expect(env.events).toContain("session.scheduled-renewal");
+    expect(env.urls).toContain(courseUrl(`${site}/kdcs/i/s2/`, "900001"));
+    expect(env.codes()).toContain("job.unexpected-page");
+  });
+
+  test("E1: fremdes Schutzfenster aktiv → kein Beleg, kein Ausnahme-Login, Erneuerung verschoben, Auftrag läuft weiter", async () => {
+    const env = setup({ load: suspectAt(1), click: registered });
+    env.session.enterProtection("job-a", 0);
+    const report = await run(env);
+    expect(env.logins()).toBe(1);
+    expect(env.events).toContain("job.session-suspect");
+    expect(env.events).not.toContain("session.scheduled-renewal");
+    expect(env.events).not.toContain("session.expired");
+    expect(env.urls.every((url) => url === courseUrl(`${site}/kdcs/i/s1/`, "900001"))).toBe(true);
+    expect(report.state.phase).toBe("REGISTERED");
+  });
+
+  test("E4: zweimal session-suspect in Folge im fremden Schutzfenster → NEEDS_ATTENTION mit Alarm, kein Login", async () => {
+    const env = setup({ load: suspectAt(2), click: registered });
+    env.session.enterProtection("job-a", 0);
+    const report = await run(env);
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "layout", details: "unexpected-page" } });
+    expect(env.codes()).toContain("job.attention.layout");
+    expect(env.logins()).toBe(1);
+  });
+
+  test("E5: Beleg der Epoche kommt erst nach der Vorbereitungsfrist an → vom SessionManager angenommen, Erholung mit demselben Beleg", async () => {
+    let late = false;
+    const env = setup({
+      load: (index, _url, now) => {
+        if (!late && index > 0 && now >= opensAt - timeline.finalSyncBefore && now < opensAt) {
+          late = true;
+          env.clock.advance(timeline.finalSyncBefore + 5);
+          return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
+        }
+        return { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) };
+      },
+      click: registered,
+    });
+    const report = await run(env);
+    expect(late).toBe(true);
+    expect(env.events).toContain("gate.late-result");
+    expect(env.events).toContain("session.evidence-reported");
+    expect(env.logins()).toBe(2);
+    expect(report.state.phase).toBe("REGISTERED");
+  });
+});

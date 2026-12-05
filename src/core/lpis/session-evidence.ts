@@ -107,6 +107,9 @@ export function evidenceFromRedirects(stations: readonly RedirectStation[], admi
     : { kind: "LOGGED_OUT", evidence: "login-document" };
 }
 
+/** OR-SESSION-E: Abweisung wahrscheinlich, Zuordnung zur zugelassenen Anfrage nicht bestätigt. */
+export const sessionSuspect: PageSnapshot = { kind: "UNEXPECTED_PAGE", pageClass: "session-suspect" };
+
 function pageClassOf(response: ScannedResponse): PageClass {
   const lpis = response.expectedBase === null ? null : URL.parse(response.expectedBase)?.origin ?? null;
   if (lpis === null || URL.parse(response.url)?.origin !== lpis) return "foreign";
@@ -119,8 +122,9 @@ function pageClassOf(response: ScannedResponse): PageClass {
 /** Einordnung einer gescannten Antwort; einzige Quelle von `LOGGED_OUT` (mit Beleg) und `UNEXPECTED_PAGE`. */
 export function classifyDocument(response: ScannedResponse, snapshotId: number): PageSnapshot {
   const snapshot = classifyScanned(response, snapshotId);
-  // GP45 R1: Ein Beleg ohne zugelassenen Loader ist keiner – unerwartete Seite (Folgezähler D-113), kein Login.
-  return snapshot.kind === "LOGGED_OUT" && !response.admitted ? { kind: "UNEXPECTED_PAGE", pageClass: pageClassOf(response) } : snapshot;
+  // GP45 R1, OR-SESSION-E: Ein Beleg ohne zugelassenen Loader ist keiner – `session-suspect` (Folgezähler D-113,
+  // Erholung nur planmäßig über die Lease), kein Ausnahme-Login.
+  return snapshot.kind === "LOGGED_OUT" && !response.admitted ? sessionSuspect : snapshot;
 }
 
 function classifyScanned(response: ScannedResponse, snapshotId: number): PageSnapshot {

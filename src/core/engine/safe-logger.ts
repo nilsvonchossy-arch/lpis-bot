@@ -1,3 +1,4 @@
+import { withoutUrls } from "./describe-error.js";
 import type { Logger } from "../ports.js";
 
 /**
@@ -12,7 +13,8 @@ export function safeLogger(logger: Logger | undefined): Logger | undefined {
     log: (event, fields) => {
       try {
         // GP3 F2: Ein Logger kann auch eine Promise liefern; deren Ablehnung bleibt nie unbehandelt (still wie ein Wurf).
-        const result: unknown = (logger.log as (...args: Parameters<Logger["log"]>) => unknown)(event, fields);
+        // GP46 R4-Rest (P-003): Freitext in Feldern ohne Adressteile (Pfade, Query-Werte, vollständige Adressen).
+        const result: unknown = (logger.log as (...args: Parameters<Logger["log"]>) => unknown)(event, scrubbed(fields));
         if (isThenable(result)) {
           void Promise.resolve(result).catch(() => undefined);
         }
@@ -34,4 +36,13 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
   } catch {
     return false;
   }
+}
+
+function scrubbed(fields: Parameters<Logger["log"]>[1]): Parameters<Logger["log"]>[1] {
+  if (fields === undefined || fields === null || typeof fields !== "object") return fields;
+  const out: Record<string, string | number | boolean | null> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    out[key] = typeof value === "string" ? withoutUrls(value) : value;
+  }
+  return out;
 }

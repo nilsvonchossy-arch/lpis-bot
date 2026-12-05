@@ -82,6 +82,11 @@ export interface GateOptions {
    * (`invalid-state/stopped`, nichts gestartet, nicht gebucht, still: die Karte zeigt „entschärft“).
    */
   readonly stopped?: () => boolean;
+  /**
+   * OR-SESSION-E (R2-Rest): Eine ausgeloggte Seite, die erst nach der Frist ankommt, wird als Ergebnis verworfen, die
+   * Beobachtung aber mit der Epoche der Anfrage weitergereicht (Aufzeichnen ist an keine Frist gebunden).
+   */
+  readonly onLateLogout?: (page: PageSnapshot, requestEpoch: number) => void;
 }
 
 /** Ausgang einer Zulassung (OR-N3 §1.6). */
@@ -241,6 +246,13 @@ export class RequestGate {
       // gestartet und gebucht, Ergebnis verworfen (still und weiter, `timeout/deadline`).
       if (result.ok && this.clock.now() > finishBy) {
         this.logger?.log("gate.late-result", { purpose, over: this.clock.now() - finishBy, kind: result.value.kind });
+        if (result.value.kind === "LOGGED_OUT") {
+          try {
+            this.options.onLateLogout?.(result.value, target.epoch);
+          } catch (error) {
+            this.logger?.log("gate.late-logout-failed", { error: describeError(error) });
+          }
+        }
         return { ok: false, error: { code: "timeout", details: "deadline" } };
       }
       if (!result.ok && result.error.code === "invalid-state" && result.error.details === "budget") {

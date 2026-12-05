@@ -2,7 +2,7 @@ import { safeLogger } from "./safe-logger.js";
 import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig, maxSessionTtl, type SessionTtlMode } from "../config.js";
 import type { PageClass, PageSnapshot } from "../lpis/model.js";
-import { logoutEvidence } from "../lpis/session-evidence.js";
+import { logoutEvidence, type LogoutEvidence } from "../lpis/session-evidence.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
 import { deadlineAt, earlier, expired, isNetworkError, type Clock, type Deadline, type EngineEventSink, type FireLastAnswer, type Logger, type PageAdapter, type PortError, type Result } from "../ports.js";
 import { evaluateDocument } from "./evaluate-document.js";
@@ -328,6 +328,14 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     },
     ...(deps.brake ? { brake: { brake: deps.brake, jobId: spec.id } } : {}),
     session,
+    // OR-SESSION-E (R2-Rest): Beleg nach Fristablauf wird aufgezeichnet (synchron, fristunabhängig); der Login folgt mit
+    // demselben Beleg beim nächsten Session-Einstieg dieses Auftrags.
+    onLateLogout: (page, requestEpoch) => {
+      const evidence = logoutEvidence(page, requestEpoch);
+      if (evidence !== null && session.reportEvidence(evidence)) {
+        lateEvidence = evidence;
+      }
+    },
   });
 
   /**
@@ -346,8 +354,28 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       throw new JobStopped();
     }
     if (loaded.ok) requestEpochOf.set(loaded.value, requestEpoch);
+    if (isSuspect(loaded.ok ? loaded.value : null)) {
+      await untilStopped(() => suspectRenewal());
+    }
     return loaded;
   };
+  const isSuspect = (page: PageSnapshot | null): boolean => page?.kind === "UNEXPECTED_PAGE" && page.pageClass === "session-suspect";
+  /**
+   * OR-SESSION-E: Abweisung wahrscheinlich, aber nicht zuordenbar (`session-suspect`): kein Beleg, stattdessen eine
+   * planmäßige Erneuerung über die Lease. Ohne fremdes Schutzfenster startet sie sofort (Einzelauftrag: AC-11), sonst
+   * wird sie verschoben (Schutz geht vor, D-098 Punkt 3). Die Seite zählt als unerwartete Seite (Folgezähler D-113).
+   */
+  const suspectRenewal = async (): Promise<void> => {
+    if (session.current.phase !== "LOGGED_IN") {
+      logger?.log("job.session-suspect", { outcome: "no-session" });
+      return;
+    }
+    const renewed = await session.renewScheduled({ jobId: spec.id, kind: "suspect", deadline: notAfter(), clock: deps.clock });
+    const outcome = renewed === "deferred" || renewed === "kept" ? renewed : renewed.ok ? "renewed" : "failed";
+    logger?.log("job.session-suspect", { outcome });
+  };
+  /** OR-SESSION-E (R2-Rest): nach Fristablauf aufgezeichneter Beleg, für den nächsten Session-Einstieg. */
+  let lateEvidence: LogoutEvidence | null = null;
   /**
    * OR-GP18 §2.3: späteste Feuerfrist der Bindung als Wert; Pflichtfrist jedes Session-Einstiegs und Obergrenze aller
    * Vorbereitungs-Loads (das Gate verkürzt nach Zweck weiter).
@@ -414,7 +442,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     // LB-34-AUDIT-N3 (OR-SESSION §3.1/§3.4): Ein Login startet nur mit Grund (`initial`, Logout-Beleg der Epoche der
     // gelesenen Seite); ohne Grund (URL-Neuauflösung) übernimmt `ensure` nur eine Session bzw. tritt einem Login bei,
     // sonst planmäßig mit freier Lease.
-    const base = await untilStopped(() => session.ensure(spec.id, notAfter(), deps.clock, request));
+    let effective = request;
+    if (effective === undefined && lateEvidence !== null && session.current.phase !== "LOGGED_IN") {
+      effective = { reason: "logout-observed", evidence: lateEvidence };
+    }
+    lateEvidence = null;
+    const base = await untilStopped(() => session.ensure(spec.id, notAfter(), deps.clock, effective));
     if (!base.ok && base.error.code === "timeout" && base.error.details?.startsWith("too-late") === true) {
       tooLateForLogin(base.error.details);
     }
@@ -1165,6 +1198,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
             onUnexpectedPage: (pageClass) => {
               logger?.log("job.unexpected-page", { at: "FIRING", pageClass, count: 1 });
               notify("info", "job.unexpected-page");
+              // OR-SESSION-E: auch im Feuern planmäßig über die Lease (der nächste Load sieht ggf. die neue Session).
+              if (pageClass === "session-suspect") void suspectRenewal().catch((error: unknown) => logger?.log("job.session-suspect", { outcome: "failed", error: describeError(error) }));
             },
           },
           gate, clock, () => Promise.resolve(), logger,

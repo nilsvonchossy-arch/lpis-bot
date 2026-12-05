@@ -297,7 +297,7 @@ export class SessionManager {
    * nichts entwertet), `kept` (gestartet, aber nicht übernommen; bestehende Session gilt weiter) oder ein Fehler.
    */
   async renewScheduled(input: {
-    jobId: string; kind: "final-sync" | "retry"; deadline: Deadline; clock: Pick<Clock, "now">;
+    jobId: string; kind: "final-sync" | "retry" | "suspect"; deadline: Deadline; clock: Pick<Clock, "now">;
   }): Promise<Result<string> | "deferred" | "kept"> {
     const { jobId, kind, deadline, clock } = input;
     if (this.state.phase !== "LOGGED_IN") {
@@ -368,6 +368,18 @@ export class SessionManager {
     if (this.state.phase === "LOGGED_IN" && evidence.epoch === this.epochCount) {
       this.reportExpired(evidence.epoch);
     }
+  }
+
+  /**
+   * OR-SESSION-E (R2-Rest): Beobachtung aufzeichnen, synchron und an keine Frist gebunden (auch nach Fristablauf oder
+   * Abbruch des Vorgangs). Gilt nur für die aktuelle Epoche einer bestehenden Session; der Login folgt über `ensure` mit
+   * demselben Beleg (Regeln von Lease und Ausnahme unverändert). `true`, wenn der Beleg angenommen wurde.
+   */
+  reportEvidence(evidence: LogoutEvidence): boolean {
+    const accepted = this.state.phase === "LOGGED_IN" && evidence.epoch === this.epochCount;
+    this.logger?.log("session.evidence-reported", { epoch: evidence.epoch, evidence: evidence.evidence, accepted });
+    this.acceptEvidence(evidence);
+    return accepted;
   }
 
   /**

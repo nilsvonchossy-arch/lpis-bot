@@ -5,14 +5,14 @@ import { describeError } from "../core/engine/describe-error.js";
 import { checkClick } from "../core/lpis/click-guard.js";
 import type { ClickMode } from "../core/lpis/click-signatures.js";
 import { courseClickScript, courseScanScript, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
-import { classifyDocument, evidenceFromRedirects, redirectStations } from "../core/lpis/session-evidence.js";
+import { classifyDocument, evidenceFromRedirects, lpisRejectedSession, redirectStations, sessionSuspect } from "../core/lpis/session-evidence.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { sessionBaseOf } from "../core/lpis/session-path.js";
 import { unclearStart } from "../core/engine/request-gate.js";
 import { safeLogger } from "../core/engine/safe-logger.js";
 import type { ClickTiming, Logger, OperationLimit, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
 import {
-  CdpTab, classifyLoadAbort, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers,
+  CdpTab, classifyLoadAbort, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers, type OwnLoader,
 } from "./cdp-operation.js";
 
 /** Feste Zeitgrenze für das Entsorgen eines Tabs (Schließen, `detach`), außerhalb jedes Vorgangs (OR-40d §1.1). */
@@ -75,6 +75,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private base: string | null = null;
   /** GP45 R1: Loader der zuletzt zugelassenen eigenen Navigation bzw. Klick-POST; nur er kann belegen. */
   private admittedLoader: string | null = null;
+  /** OR-SESSION-E Messauftrag: Fehlerausgänge ohne `loaderId` (Zähler `navigation.no-loader-id`). */
+  private noLoaderId = 0;
   readonly dialogs: string[] = [];
   /** Navigationen früherer Tabs bzw. durch Laden/Klick dieses Adapters (D-061 e). */
   private earlierNavigations = 0;
@@ -141,17 +143,13 @@ export class PlaywrightPageAdapter implements PageAdapter {
         return { ok: false, error: refusal ?? { code: "invalid-state", details: "refused" } };
       }
       if (outcome.kind === "failed" || outcome.kind === "unloaded") {
-        // GP45 R2 (OR-SESSION-D): Stationen des zugelassenen Loaders belegen auch ohne Dokument (Filterabbruch mit
-        // `errorText`, kein Commit, Zeitüberschreitung). Sonst wie bisher: io bzw. Einstufung nach Phase.
-        const facts = outcome.document === undefined ? null : tab.documentFacts(outcome.document);
-        const evidence = facts === null ? null : evidenceFromRedirects(redirectStations(facts.hops, this.base), true);
-        if (evidence !== null) {
+        const settled = this.settleFailedNavigation(tab, outcome);
+        if (settled !== null) {
           if (outcome.kind === "unloaded") this.poisoned = true;
-          this.logger?.log("adapter.evidence-without-document", { outcome: outcome.kind });
-          this.current = evidence;
+          this.current = settled;
           this.currentToken = null;
           this.currentDocument = null;
-          return { ok: true, value: evidence };
+          return { ok: true, value: settled };
         }
         if (outcome.kind === "unloaded") throw outcome.error;
         // L5: Page.navigate meldet Netzfehler nur in der Antwort; gestartet war die Navigation (gebucht), also io.
@@ -397,9 +395,42 @@ export class PlaywrightPageAdapter implements PageAdapter {
    * Liest das bestätigte Dokument. Ein Dokument ohne Token ist neu und bekommt eine neue Snapshot-Kennung; trägt es
    * das Token des bisherigen Snapshots, bleibt die Kennung (scan() auf demselben Dokument).
    */
+  /**
+   * GP45 R2, OR-SESSION-E: Fehlerausgang einer eigenen Navigation. Belegen können nur die Stationen des bestätigt
+   * zugeordneten Loaders (`loaderId` aus der Antwort); fehlt er, zeigen Stationen einer seit der Zulassung beobachteten
+   * Hauptframe-Anfrage nur einen Verdacht (`session-suspect`, planmäßige Erneuerung über die Lease). Sonst `null`.
+   */
+  private settleFailedNavigation(tab: CdpTab, outcome: { readonly kind: "failed" | "unloaded"; readonly own: OwnLoader; readonly details?: string }): PageSnapshot | null {
+    const stationsOf = (loaderId: string) => redirectStations(tab.documentFacts({ frameId: "", loaderId }).hops, this.base);
+    if (outcome.own.document !== null) {
+      const evidence = evidenceFromRedirects(stationsOf(outcome.own.document.loaderId), true);
+      if (evidence !== null) this.logger?.log("adapter.evidence-without-document", { outcome: outcome.kind });
+      return evidence;
+    }
+    if (outcome.details === "Page.navigate: same-document") return null;
+    // Messauftrag OR-SESSION-E: wie oft fehlt der `loaderId` im Fehlerausgang (nur Anzahl und Klasse, P-003).
+    this.noLoaderId += 1;
+    this.logger?.log("navigation.no-loader-id", { outcome: outcome.kind, error: outcome.kind === "failed" ? outcome.details ?? "" : "aborted", count: this.noLoaderId });
+    return outcome.own.observed.some((loaderId) => lpisRejectedSession(stationsOf(loaderId))) ? sessionSuspect : null;
+  }
+
   private async read(op: Operation, tab: CdpTab, document: DocumentRef, admitted: boolean): Promise<Result<PageSnapshot>> {
     const candidate = `pz-${this.nextId}-${randomUUID()}`;
-    const { token, scan } = await tab.evaluate<{ token: string; scan: CourseScan }>(op, document, courseScanScript(candidate));
+    let read: { token: string; scan: CourseScan };
+    try {
+      read = await tab.evaluate<{ token: string; scan: CourseScan }>(op, document, courseScanScript(candidate));
+    } catch (error) {
+      // GP46 R2-Rest: Scheitert der DOM-Scan, belegen die schon erfassten Stationen des zugelassenen Loaders trotzdem.
+      const evidence = evidenceFromRedirects(redirectStations(tab.documentFacts(document).hops, this.base), admitted);
+      if (evidence === null) throw error;
+      this.logger?.log("adapter.evidence-without-document", { outcome: "scan-failed" });
+      this.poisoned = true;
+      this.current = evidence;
+      this.currentToken = null;
+      this.currentDocument = null;
+      return { ok: true, value: evidence };
+    }
+    const { token, scan } = read;
     op.phase = "scanned";
     // OR-SESSION-C §2: erst scannen, dann einordnen; eine Pfadabweichung allein ist nie „ausgeloggt“.
     const id = token !== candidate && token === this.currentToken && this.current?.kind === "GROUPS"

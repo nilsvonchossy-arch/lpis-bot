@@ -11,9 +11,14 @@ export function describeError(error: unknown): string {
 }
 
 /**
- * GP45 R4 (P-003): Adressen in fremden Fehlertexten (CDP, Electron, Playwright) nie ins Log oder in `details`. Alles
- * ab einem Schema `x://` bis zum nächsten Leer- oder Begrenzungszeichen wird zu `<url>`.
+ * GP45 R4, GP46 R4-Rest (P-003): Adressteile in fremden Fehler- und Freitexten (CDP, Electron, Playwright) nie ins Log
+ * oder in `details`: vollständige Adressen (`schema://…`) → `<url>`, relative Pfade (`/…` am Wortanfang) → `<path>`,
+ * Query-Teile (`?…`, `&name=wert`) → `<query>`.
  */
 export function withoutUrls(text: string): string {
-  return text.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s)"'<>\]]*/gi, "<url>");
+  return text
+    .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s)"'<>\]]*/gi, "<url>")
+    .replace(/(^|[\s("'=:,\[])\/[^\s)"'<>\],]+/g, "$1<path>")
+    .replace(/\?[^\s)"'<>\],]+/g, "<query>")
+    .replace(/&[^\s&=]+=[^\s&)"'<>\],]*/g, "<query>");
 }

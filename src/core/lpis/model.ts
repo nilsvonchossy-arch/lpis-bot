@@ -56,7 +56,11 @@ export interface GroupRow {
 /** Art des positiv erkannten Dokuments hinter einem Logout-Beleg (OR-SESSION-C §1). */
 export type DocumentEvidence = "login-document" | "logout-document";
 /** Grobe Einordnung einer unerwarteten Seite, ohne URL-Werte (OR-SESSION-C §3, P-003). */
-export type PageClass = "lpis-info" | "lpis-error" | "lpis-other" | "foreign";
+/**
+ * Klasse einer unerwarteten Seite (nur Auswahlwerte, P-003). `session-suspect` (OR-SESSION-E): Abweisung wahrscheinlich,
+ * aber nicht der zugelassenen Anfrage zuordenbar (kein Beleg) – der Runner fordert eine planmäßige Erneuerung an.
+ */
+export type PageClass = "lpis-info" | "lpis-error" | "lpis-other" | "foreign" | "session-suspect";
 
 export type PageSnapshot =
   | {

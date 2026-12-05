@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { ElectronPageAdapter } from "../../src/adapters/electron-page-adapter.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
+import { safeLogger } from "../../src/core/engine/safe-logger.js";
+import { withoutUrls } from "../../src/core/engine/describe-error.js";
 import { courseReader, type CourseScan } from "../../src/core/lpis/course-page.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import { classifyDocument, logoutEvidence, lpisRejectedSession, redirectStations } from "../../src/core/lpis/session-evidence.js";
@@ -121,12 +123,18 @@ function blocked(cdp: FakeCdp, hops: Hop[], options: { loaderInAnswer?: boolean;
 }
 
 describe("OR-SESSION-D (D1–D7): login-document aus der LPIS-Weiterleitung", () => {
-  test("D1 (GP45 R2): LPIS 302 → bach-id, Netzfilter bricht ab, Page.navigate mit errorText, kein Commit, kein DOM → login-document", async () => {
-    for (const loaderInAnswer of [true, false]) {
-      const { loaded, events } = await electronLoad((cdp) => blocked(cdp, [{ from: course, status: 302, to: bach }], { loaderInAnswer }));
-      expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
-      expect(events.map((entry) => entry.event)).toContain("adapter.evidence-without-document");
-    }
+  test("D1/E3 (GP45 R2): LPIS 302 → bach-id, Netzfilter bricht ab, Page.navigate mit errorText und loaderId, kein Commit, kein DOM → login-document", async () => {
+    const { loaded, events } = await electronLoad((cdp) => blocked(cdp, [{ from: course, status: 302, to: bach }]));
+    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
+    expect(events.map((entry) => entry.event)).toContain("adapter.evidence-without-document");
+    expect(events.map((entry) => entry.event)).not.toContain("navigation.no-loader-id");
+  });
+
+  test("E2 (Adapter, OR-SESSION-E): derselbe Abbruch ohne loaderId → kein Beleg, session-suspect, Zähler navigation.no-loader-id", async () => {
+    const { loaded, events } = await electronLoad((cdp) => blocked(cdp, [{ from: course, status: 302, to: bach }], { loaderInAnswer: false }));
+    expect(loaded).toEqual({ ok: true, value: { kind: "UNEXPECTED_PAGE", pageClass: "session-suspect" } });
+    const counted = events.filter((entry) => entry.event === "navigation.no-loader-id");
+    expect(counted).toEqual([{ event: "navigation.no-loader-id", data: { outcome: "failed", error: "Page.navigate: net::ERR_BLOCKED_BY_CLIENT", count: 1 } }]);
   });
 
   test("D1 (GP45 R2): Zeitüberschreitung ohne DOMContentLoaded nach LPIS 302 → bach-id → login-document; ohne Stationen bleibt es ein Fehler", async () => {
@@ -141,15 +149,20 @@ describe("OR-SESSION-D (D1–D7): login-document aus der LPIS-Weiterleitung", ()
     expect(plain.loaded.ok).toBe(false);
   });
 
-  test("D1 (GP45 R2): errorText ohne belegende Stationen bleibt io; fremde Adresse ohne loaderId wird nicht zugeordnet", async () => {
-    const plain = await electronLoad((cdp) => blocked(cdp, [{ from: course, status: 302, to: `https://example.org/${mark}` }]));
-    expect(plain.loaded).toEqual({ ok: false, error: { code: "io", details: "Page.navigate: net::ERR_BLOCKED_BY_CLIENT" } });
-    // Andere Startadresse (z. B. Selbstnavigation der alten Seite) und keine loaderId in der Antwort → kein eigener Loader.
-    const other = await electronLoad((cdp) => {
-      blocked(cdp, [{ from: "http://127.0.0.1/kdcs/i/s/ANDERS", status: 302, to: bach }], { loaderId: "lalt" });
-      return { frameId: "f", errorText: "net::ERR_BLOCKED_BY_CLIENT" };
+  test("D1 (GP45 R2): errorText ohne belegende Stationen bleibt io (mit und ohne loaderId)", async () => {
+    for (const loaderInAnswer of [true, false]) {
+      const plain = await electronLoad((cdp) => blocked(cdp, [{ from: course, status: 302, to: `https://example.org/${mark}` }], { loaderInAnswer }));
+      expect(plain.loaded).toEqual({ ok: false, error: { code: "io", details: "Page.navigate: net::ERR_BLOCKED_BY_CLIENT" } });
+    }
+  });
+
+  test("E1 (Adapter, GP46 R1-Rest): Abbruch ohne loaderId, die alte Seite navigiert sich selbst an dieselbe URL und erhält 302 → bach-id → kein Beleg, session-suspect", async () => {
+    // Die Selbstnavigation (eigener Loader „lalt“, gleiche Adresse) ist die einzige beobachtete Anfrage; N10 hätte sie zugeordnet.
+    const { loaded } = await electronLoad((cdp) => {
+      blocked(cdp, [{ from: course, status: 302, to: bach }], { loaderId: "lalt" });
+      return { frameId: "f", errorText: "net::ERR_ABORTED" };
     });
-    expect(other.loaded.ok).toBe(false);
+    expect(loaded).toEqual({ ok: true, value: { kind: "UNEXPECTED_PAGE", pageClass: "session-suspect" } });
   });
 
   test("D2: LPIS 302 → LPIS 302 → bach-id → login-document", async () => {
@@ -226,10 +239,22 @@ describe("OR-SESSION-D (D1–D7): login-document aus der LPIS-Weiterleitung", ()
     expect(odd.loaded).toEqual({ ok: false, error: { code: "io", details: "Page.navigate: other" } });
     // Ausnahme mit Adresse im Text (z. B. abgelehntes Page.navigate) → Log ohne Adresswerte.
     const thrown = await electronLoad(() => { throw new Error(`Navigation to ${course} failed`); });
-    for (const result of [failed, odd, thrown]) {
+    // GP46 R4-Rest: relative Location/Pfade und Query-Werte in Freitext.
+    const relative = await electronLoad(() => { throw new Error(`Weiterleitung auf /kdcs/${mark}-node/x/?code=${mark}-c&state=${mark}-s abgebrochen`); });
+    const query = await electronLoad(() => { throw new Error(`Abbruch bei DLVO?SPP=${mark} und &state=${mark}-s`); });
+    for (const result of [failed, odd, thrown, relative, query]) {
       expect(JSON.stringify(result.loaded)).not.toContain(mark);
       expect(JSON.stringify(result.events)).not.toContain(mark);
     }
+  });
+
+  test("D7 (GP46 R4-Rest): Logger-Freitext ohne Pfade, Query-Werte und Adressen; gewöhnlicher Text bleibt", () => {
+    const seen: unknown[] = [];
+    const logger = safeLogger({ log: (_event, fields) => seen.push(fields) })!;
+    logger.log("x", { a: `Location: /kdcs/${mark}/s/?code=${mark}`, b: `https://lpis.wu.ac.at/${mark}`, c: `seite?x=${mark}&y=${mark}`, n: 3, d: "Page.navigate: net::ERR_ABORTED" });
+    expect(JSON.stringify(seen)).not.toContain(mark);
+    expect(seen[0]).toMatchObject({ n: 3, d: "Page.navigate: net::ERR_ABORTED" });
+    expect(withoutUrls("Vorgang abgebrochen: budget (40 ms)")).toBe("Vorgang abgebrochen: budget (40 ms)");
   });
 
   test("Regel: erste Station nicht von LPIS, Status kein 3xx, Ende vor dem Verlassen → kein Beleg", () => {
@@ -349,9 +374,10 @@ class SelfNavClock extends JumpClock {
 }
 
 describe("GP45 R1: Beleg nur vom zugelassenen Loader", () => {
+  // OR-SESSION-E: ohne Zuordnung `session-suspect` (vorher in N10 die Seitenklasse); in beiden Fällen kein Beleg.
   const selfNavigations: [string, (cdp: FakeCdp) => unknown, string][] = [
-    ["LPIS 302 → bach-id, Fehlerseite ohne Status", (cdp) => land(cdp, errorPage, "<p>x</p>", [{ from: course, status: 302, to: bach }], null), "foreign"],
-    ["200-Anmeldeformular auf LPIS", (cdp) => land(cdp, "http://127.0.0.1/kdcs/login/", '<form><input type="text" name="u"><input type="password" name="p"></form>', [], 200), "lpis-other"],
+    ["LPIS 302 → bach-id, Fehlerseite ohne Status", (cdp) => land(cdp, errorPage, "<p>x</p>", [{ from: course, status: 302, to: bach }], null), "session-suspect"],
+    ["200-Anmeldeformular auf LPIS", (cdp) => land(cdp, "http://127.0.0.1/kdcs/login/", '<form><input type="text" name="u"><input type="password" name="p"></form>', [], 200), "session-suspect"],
   ];
 
   test.each(selfNavigations)("Adapter: Warteseite navigiert selbst (%s) → scan liefert UNEXPECTED_PAGE, kein LOGGED_OUT", async (_name, selfNav, pageClass) => {
@@ -409,8 +435,44 @@ describe("GP45 R1/R2 im Playwright-Adapter (gleiche CdpTab-Logik)", () => {
     expect(await adapter.loadAndScan(course, fixtureAdmission)).toEqual({ ok: true, value: { kind: "BUSY" } });
     land(tabs.tabs[0]!.fake, errorPage, "<p>x</p>", [{ from: course, status: 302, to: bach }], null);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(await adapter.scan()).toEqual({ ok: true, value: { kind: "UNEXPECTED_PAGE", pageClass: "foreign" } });
+    expect(await adapter.scan()).toEqual({ ok: true, value: { kind: "UNEXPECTED_PAGE", pageClass: "session-suspect" } });
     tabs.tabs[0]!.fake.behave["Page.navigate"] = (_params, cdp) => blocked(cdp, [{ from: course, status: 302, to: bach }]);
     expect(await adapter.loadAndScan(course, fixtureAdmission)).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
+  });
+});
+
+describe("OR-SESSION-E E6/E7: Beleg nur mit bestätigter Zuordnung", () => {
+  test("E6 (statisch): keine Zuordnung über Adressvergleich in CdpTab.navigate; Beleg nur aus dem loaderId der Antwort", () => {
+    const srcRoot = fileURLToPath(new URL("../../src", import.meta.url));
+    const source = readFileSync(join(srcRoot, "adapters", "cdp-operation.ts"), "utf8");
+    const navigate = source.slice(source.indexOf("async navigate("), source.indexOf("async evaluate<"));
+    expect(navigate).not.toMatch(/event\.url|requested\.size|URL\.parse\(url\)/);
+    expect(navigate).toMatch(/response\?\.loaderId && frameId \? \{ frameId, loaderId: response\.loaderId \} : null/);
+    for (const adapter of ["electron-page-adapter.ts", "playwright-page-adapter.ts"]) {
+      const text = readFileSync(join(srcRoot, "adapters", adapter), "utf8");
+      // Beleg im Fehlerausgang nur über den bestätigten Loader; beobachtete Loader nur für den Verdacht.
+      expect(text).toMatch(/outcome\.own\.document !== null\) \{\s*const evidence = evidenceFromRedirects\(stationsOf\(outcome\.own\.document\.loaderId\), true\)/);
+      expect(text).not.toMatch(/evidenceFromRedirects\([^)]*observed/);
+    }
+  });
+
+  test("E7 (Eigenschaft): zufällige Abbrüche mit/ohne loaderId und Selbstnavigationen – LOGGED_OUT nur mit loaderId des abweisenden Loaders", async () => {
+    let seed = 7;
+    const random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+    const failures: string[] = [];
+    for (let run = 0; run < 60; run++) {
+      const ownRejects = random() < 0.5;
+      const loaderInAnswer = random() < 0.5;
+      const selfNav = random() < 0.5;
+      const selfRejects = random() < 0.5;
+      const { loaded } = await electronLoad((cdp) => {
+        if (selfNav) blocked(cdp, [{ from: course, status: 302, to: selfRejects ? bach : `https://example.org/x` }], { loaderId: "lself" });
+        blocked(cdp, ownRejects ? [{ from: course, status: 302, to: bach }] : [], { loaderId: "lnav" });
+        return { frameId: "f", ...(loaderInAnswer ? { loaderId: "lnav" } : {}), errorText: "net::ERR_BLOCKED_BY_CLIENT" };
+      });
+      const evidence = loaded.ok && loaded.value.kind === "LOGGED_OUT";
+      if (evidence !== (loaderInAnswer && ownRejects)) failures.push(`Lauf ${run}: Beleg=${evidence} loaderId=${loaderInAnswer} eigene Abweisung=${ownRejects} Selbstnavigation=${selfNav}/${selfRejects}`);
+    }
+    expect(failures).toEqual([]);
   });
 });
