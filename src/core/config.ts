@@ -43,6 +43,13 @@ export const clockConfig = {
   adaptiveMaxLead: 2,
   /** Präzises Warten: ab fireAt minus diesem Wert aktiv auf der monotonen Uhr warten (04 §4.3: 30–50 ms). */
   spinLead: 0.04,
+  /**
+   * Zeitgrenzen je Transport-Stichprobe (HTTP-Date-HEAD bzw. NTP) in Millisekunden, gelesen vom Host
+   * (time-electron, PR-26 I1/PR-28 A1). Höchstens `transportTimeoutMaxMs`, damit FINAL_SYNC den Vorlauf behält.
+   */
+  httpTimeoutMs: 2_000,
+  ntpTimeoutMs: 2_000,
+  transportTimeoutMaxMs: 3_000,
   /** Ergebnisse jünger als dieser Wert dürfen wiederverwendet werden (04 §4.2). */
   maxSyncAge: 30,
 } as const;

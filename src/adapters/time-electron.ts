@@ -1,5 +1,6 @@
 import { createSocket, type SocketType } from "node:dgram";
 import { isIP } from "node:net";
+import { clockConfig } from "../core/config.js";
 import { probeUrl, type ClockProbe } from "../core/clock/clock-probe.js";
 import type { Clock, HttpDateSample, NtpSample, Result, TimeTransport } from "../core/ports.js";
 import { createSntpRequest, parseSntpResponse, type SntpRequest } from "./sntp-packet.js";
@@ -48,8 +49,10 @@ interface ClockUdpSocket {
 }
 
 export interface ElectronTimeOptions {
-  readonly httpTimeoutMs: number;
-  readonly ntpTimeoutMs: number;
+  /** Standard aus der zentralen Konfiguration (`clockConfig.httpTimeoutMs`, P-004, PR-28 A1). */
+  readonly httpTimeoutMs?: number;
+  /** Standard aus der zentralen Konfiguration (`clockConfig.ntpTimeoutMs`). */
+  readonly ntpTimeoutMs?: number;
   readonly openSocket?: (type: SocketType) => ClockUdpSocket;
 }
 
@@ -68,10 +71,15 @@ function readHttpDate(headers: ResponseHeaders): number | undefined {
 export function createElectronTimeTransport<BrowserSession>(
   clock: Pick<Clock, "now">,
   http: ElectronClockHttp<BrowserSession>,
-  { httpTimeoutMs, ntpTimeoutMs, openSocket = createSocket }: ElectronTimeOptions,
+  {
+    httpTimeoutMs = clockConfig.httpTimeoutMs,
+    ntpTimeoutMs = clockConfig.ntpTimeoutMs,
+    openSocket = createSocket,
+  }: ElectronTimeOptions = {},
 ): TimeTransport {
   for (const timeout of [httpTimeoutMs, ntpTimeoutMs]) {
-    if (!Number.isInteger(timeout) || timeout < 1 || timeout > maxTimerDelay) {
+    // PR-28 A1: höchstens transportTimeoutMaxMs (3 s), sonst reicht der FINAL_SYNC-Vorlauf nicht (laut, nie still).
+    if (!Number.isInteger(timeout) || timeout < 1 || timeout > Math.min(maxTimerDelay, clockConfig.transportTimeoutMaxMs)) {
       throw new RangeError("Invalid clock transport timeout");
     }
   }

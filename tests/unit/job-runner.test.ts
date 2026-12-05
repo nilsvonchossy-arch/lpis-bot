@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { engineConfig } from "../../src/core/config.js";
+import { clockConfig, engineConfig } from "../../src/core/config.js";
 import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { runFireLoop, type FireReport } from "../../src/core/engine/fire-loop.js";
@@ -1010,7 +1010,12 @@ describe("LB-40c-A-N2 (PR-26 I1): Gesamtfrist für die Uhrmessung bei FINAL_SYNC
     expect(firstFire - opensAt).toBeLessThan(1);
   });
 
-  test("Budget lässt den Vorlauf: finalSyncBefore − Budget − eine Transport-Zeitgrenze ≥ 30 s", () => {
-    expect(engineConfig.finalSyncBefore - engineConfig.finalSyncMeasureBudgetMs / 1000 - 2).toBeGreaterThanOrEqual(30);
+  test("Budget lässt den Vorlauf: finalSyncBefore − Budget − größte Transport-Zeitgrenze ≥ 30 s, jede ≤ 3 s (PR-28 A1)", () => {
+    const transport = Math.max(clockConfig.httpTimeoutMs, clockConfig.ntpTimeoutMs);
+    expect(clockConfig.transportTimeoutMaxMs).toBeLessThanOrEqual(3_000);
+    expect(transport).toBeLessThanOrEqual(clockConfig.transportTimeoutMaxMs);
+    expect(engineConfig.finalSyncBefore - engineConfig.finalSyncMeasureBudgetMs / 1000 - transport / 1000).toBeGreaterThanOrEqual(30);
+    // Auch mit der größten zulässigen Zeitgrenze bleibt der Vorlauf.
+    expect(engineConfig.finalSyncBefore - engineConfig.finalSyncMeasureBudgetMs / 1000 - clockConfig.transportTimeoutMaxMs / 1000).toBeGreaterThanOrEqual(30);
   });
 });

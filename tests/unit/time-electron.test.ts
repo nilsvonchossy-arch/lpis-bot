@@ -3,6 +3,7 @@ import type { net, Session, session } from "electron";
 import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import { createElectronTimeTransport, type ElectronClockHttp } from "../../src/adapters/time-electron.js";
 import { clockProbeFor, type ClockProbe } from "../../src/core/clock/clock-probe.js";
+import { clockConfig } from "../../src/core/config.js";
 
 const timeouts = { httpTimeoutMs: 200, ntpTimeoutMs: 300 };
 const course = "http://127.0.0.1:8123/kdcs/i/test/DLVO?SPP=1";
@@ -236,5 +237,22 @@ describe("SNTP", () => {
     h.socket.send.mock.lastCall?.[1](new Error("Sendung fehlgeschlagen"));
     expect(await sample).toEqual({ ok: false, error: { code: "io", details: "ntp-socket" } });
     expect(h.socket.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PR-28 A1: Transport-Zeitgrenzen aus der zentralen Konfiguration", () => {
+  const http = { fromPartition: vi.fn(), request: vi.fn() } as unknown as ElectronClockHttp<Session>;
+  const clock = { now: () => 0 };
+
+  test("ohne Optionen gelten clockConfig.httpTimeoutMs/ntpTimeoutMs (≤ 3 s)", () => {
+    expect(clockConfig.httpTimeoutMs).toBeLessThanOrEqual(3_000);
+    expect(clockConfig.ntpTimeoutMs).toBeLessThanOrEqual(3_000);
+    expect(() => createElectronTimeTransport(clock, http)).not.toThrow();
+  });
+
+  test("Zeitgrenze über 3 s → laut abgelehnt (RangeError), auch bei ausdrücklicher Option", () => {
+    expect(() => createElectronTimeTransport(clock, http, { httpTimeoutMs: 3_001 })).toThrow(RangeError);
+    expect(() => createElectronTimeTransport(clock, http, { ntpTimeoutMs: 3_001 })).toThrow(RangeError);
+    expect(() => createElectronTimeTransport(clock, http, { httpTimeoutMs: 3_000, ntpTimeoutMs: 3_000 })).not.toThrow();
   });
 });
