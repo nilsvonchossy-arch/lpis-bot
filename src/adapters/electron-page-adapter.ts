@@ -1,0 +1,537 @@
+import { randomUUID } from "node:crypto";
+import { engineConfig } from "../core/config.js";
+import { checkClick } from "../core/lpis/click-guard.js";
+import type { ClickMode } from "../core/lpis/click-signatures.js";
+import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
+import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
+import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
+import { unclearStart } from "../core/engine/request-gate.js";
+import { safeLogger } from "../core/engine/safe-logger.js";
+import type { Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
+import {
+  CdpTab, classifyLoadAbort, describeFailure, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers,
+} from "./cdp-operation.js";
+
+/**
+ * Electron-Seitenadapter (UI-3-H1, OR-SHELL §1/§7.1, OR-40d §1.6): derselbe Vorgang wie der Playwright-Adapter
+ * (`cdp-operation`), nur der Transport ist `webContents.debugger`. Ein Auftrag = ein verstecktes Fenster in
+ * `persist:wu` (sandbox, contextIsolation, ohne nodeIntegration, ohne Hintergrund-Drosselung). Kein Electron-Import zur
+ * Laufzeit: Main übergibt die Objekte (Tests mit Fakes, Electron nur in CI, P-008). Erreichbar nur über `src/host`
+ * (Riegel D-069/D-191, Sperrtest).
+ */
+
+/** Feste Zeitgrenze für das Entsorgen eines Tabs, außerhalb jedes Vorgangs (OR-40d §1.1). */
+const DISPOSE_LIMIT_MS = 5_000;
+/** CDP-Protokollversion für `debugger.attach`. */
+const PROTOCOL_VERSION = "1.3";
+
+/** Ausschnitt aus Electrons `webContents.debugger`. */
+export interface ElectronDebugger {
+  attach(protocolVersion?: string): void;
+  isAttached(): boolean;
+  detach(): void;
+  sendCommand(method: string, commandParams?: object): Promise<unknown>;
+  on(event: "message", listener: (event: unknown, method: string, params: unknown) => void): unknown;
+  on(event: "detach", listener: (event: unknown, reason: string) => void): unknown;
+  removeListener(event: "message" | "detach", listener: (...args: never[]) => void): unknown;
+}
+
+/** Ausschnitt aus Electrons `WebContents` eines Auftragsfensters. */
+export interface ElectronTab {
+  /** `webContents.id`, Schlüssel der Klick-Erlaubnis im Netzfilter (OR-POST §2). */
+  readonly id: number;
+  readonly debugger: ElectronDebugger;
+  on(event: "render-process-gone", listener: (event: unknown, details: { readonly reason: string }) => void): unknown;
+  isDestroyed(): boolean;
+}
+
+/** Fenster je Auftrag: erster Tab, Ersatz nach einem Abbruch (OR-40d §1.4) und Schließen. */
+export interface ElectronTabs {
+  replace(old: ElectronTab): Promise<ElectronTab>;
+  close(tab: ElectronTab): Promise<void>;
+}
+
+/** webPreferences des versteckten Auftragsfensters (OR-SHELL §1; `backgroundThrottling: false` für pünktliche Timer). */
+export const jobWebPreferences = {
+  partition: "persist:wu",
+  sandbox: true,
+  contextIsolation: true,
+  nodeIntegration: false,
+  backgroundThrottling: false,
+} as const;
+
+/** Ausschnitt aus `BrowserWindow`, den der Main-Prozess für `hiddenJobWindows` übergibt. */
+export interface JobWindow {
+  readonly webContents: ElectronTab;
+  destroy(): void;
+  isDestroyed(): boolean;
+}
+export type JobWindowFactory = (options: { readonly show: false; readonly webPreferences: typeof jobWebPreferences }) => JobWindow;
+
+/**
+ * Versteckte Fenster je Auftrag über eine Fabrik von Main (`(o) => new BrowserWindow(o)`). Liefert den ersten Tab und
+ * die Ersatz-/Schließlogik für den Adapter.
+ */
+export function hiddenJobWindows(create: JobWindowFactory): { readonly first: ElectronTab; readonly tabs: ElectronTabs } {
+  const windows = new Map<ElectronTab, JobWindow>();
+  const open = (): ElectronTab => {
+    const window = create({ show: false, webPreferences: jobWebPreferences });
+    windows.set(window.webContents, window);
+    return window.webContents;
+  };
+  const first = open();
+  return {
+    first,
+    tabs: {
+      replace: () => Promise.resolve(open()),
+      close: (tab) => {
+        const window = windows.get(tab);
+        windows.delete(tab);
+        if (window && !window.isDestroyed()) {
+          window.destroy();
+        }
+        return Promise.resolve();
+      },
+    },
+  };
+}
+
+/**
+ * Hülle um `webContents.debugger` (OR-40d §1.6): `attach` beim Anlegen, Ereignisse aus `message` je Methode,
+ * `detach` des Debuggers als Pseudo-Ereignis `close` (wie eine geschlossene CDP-Session).
+ */
+export function debuggerTransport(tab: ElectronTab): CdpTransport {
+  const dbg = tab.debugger;
+  if (!dbg.isAttached()) {
+    dbg.attach(PROTOCOL_VERSION);
+  }
+  return {
+    send: (method, params) => dbg.sendCommand(method, params ?? {}),
+    on: (event, handler) => {
+      if (event === "close") {
+        const onDetach = () => handler({});
+        dbg.on("detach", onDetach);
+        return () => { dbg.removeListener("detach", onDetach); };
+      }
+      const onMessage = (_event: unknown, method: string, params: unknown) => {
+        if (method === event) {
+          handler(params);
+        }
+      };
+      dbg.on("message", onMessage);
+      return () => { dbg.removeListener("message", onMessage); };
+    },
+    close: () => {
+      if (!tab.isDestroyed() && dbg.isAttached()) {
+        dbg.detach();
+      }
+      return Promise.resolve();
+    },
+  };
+}
+
+/**
+ * Klick-Erlaubnis des Netzfilters (OR-POST §2, D-197, D-198). Lokale Spiegelung der gemeinsamen Deklaration aus
+ * `src/shared/submit-permit.ts` (worker-4, UI-3-H2-N2); beim Anschluss auf den Import umstellen. `untilMonoMs` auf der
+ * monotonen Uhr (P-009); der Filter kappt selbst auf jetzt + 3 s. Ablehnung als `Result` (nie als Wahrheitswert lesen).
+ */
+export interface SubmitPermitter {
+  permitSubmit(webContentsId: number, untilMonoMs: number): Result<void>;
+  revokeSubmit(webContentsId: number): void;
+}
+
+/** Klick-Erlaubnis für den Adapter: Netzfilter und Feuerfrist der Bindung (Engine-Uhr in ms, vom Host aus dem Runner). */
+export interface SubmitPermission {
+  readonly permitter: SubmitPermitter;
+  /**
+   * Feuerfrist der Bindung auf der monotonen Engine-Uhr (`Clock.now`, Sekunden) in Millisekunden, also
+   * Feuerfrist × 1000 (PR-32 C-1, P-009). Nicht `performance.now` und nicht `Date.now`; der Netzfilter rechnet auf
+   * derselben Engine-Uhr.
+   */
+  readonly untilMonoMs: () => number;
+}
+
+export interface ElectronAdapterOptions {
+  /** Transport je Tab (Standard: `debuggerTransport`); Tests setzen einen Fake. */
+  readonly transportFor?: (tab: ElectronTab) => Promise<CdpTransport>;
+  /** Budget je Vorgang (Standard `navTimeout`); nur Tests verkürzen es. */
+  readonly budgetMs?: number;
+  readonly timers?: OperationTimers;
+}
+
+type CallKind = "load" | "scan" | "click";
+
+/**
+ * PageAdapter für die App (Electron), aufgebaut auf `cdp-operation` wie der Playwright-Adapter: ein Vorgang je Aufruf,
+ * Einstufung nach Phase, Lesen/Klick in der isolierten Welt des bestätigten Dokuments, Tab-Ersatz nach jedem Abbruch
+ * ab dem Absenden, kein zweiter Ladeweg. `render-process-gone` → crashed; Dialoge nur ablehnen (CDP, L5).
+ */
+export class ElectronPageAdapter implements PageAdapter {
+  private busy = false;
+  private didCrash = false;
+  /** Wie oft `crashed` gemeldet wurde; ab dem zweiten Mal hat niemand den Adapter ersetzt (PR-32 B-G3). */
+  private crashReports = 0;
+  private nextId = 1;
+  private current: PageSnapshot | null = null;
+  private currentToken: string | null = null;
+  private currentDocument: DocumentRef | null = null;
+  private lastClicked: number | null = null;
+  private base: string | null = null;
+  readonly dialogs: string[] = [];
+  private earlierNavigations = 0;
+  private ownNavigations = 0;
+  private reportedSelf = 0;
+  private tab: CdpTab | null = null;
+  private dialogWatch: (() => void) | null = null;
+  private poisoned = false;
+  private replacements = 0;
+  /** Zuletzt beendeter Vorgang (nur für Tests). */
+  lastOperation: Operation | null = null;
+  private readonly logger: Logger | undefined;
+
+  constructor(
+    private contents: ElectronTab,
+    private readonly tabs: ElectronTabs,
+    private readonly submit: SubmitPermission,
+    logger?: Logger,
+    private readonly mode: ClickMode = "live",
+    private readonly options: ElectronAdapterOptions = {},
+  ) {
+    this.logger = safeLogger(logger);
+    this.watchContents(contents);
+  }
+
+  get state(): { readonly poisoned: boolean; readonly replacements: number } {
+    return { poisoned: this.poisoned, replacements: this.replacements };
+  }
+
+  loadAndScan(url: string, admit: NavigationAdmission): Promise<Result<PageSnapshot>> {
+    return this.exclusive("load", async (op) => {
+      let tab: CdpTab;
+      try {
+        tab = await this.ready(op);
+      } catch (error) {
+        if (error instanceof OperationAborted && error.cause === "crashed") {
+          throw error;
+        }
+        this.logger?.log("adapter.cdp-unavailable", { error: describeFailure(error) });
+        return { ok: false, error: { code: "timeout", details: "not-started" } };
+      }
+      let refusal: PortError | null = null;
+      const outcome = await tab.navigate(op, url, () => {
+        // D-128: Zulassung und Buchung unmittelbar vor `Page.navigate`, ohne await dazwischen.
+        const admitted = admit();
+        if (!admitted.ok) {
+          refusal = admitted.error;
+          return false;
+        }
+        admitted.value.start();
+        this.base = sessionBaseOf(url);
+        this.ownNavigations += 1;
+        return true;
+      });
+      if (outcome.kind === "refused") {
+        return { ok: false, error: refusal ?? { code: "invalid-state", details: "refused" } };
+      }
+      if (outcome.kind === "failed") {
+        return { ok: false, error: { code: "io", details: outcome.details } };
+      }
+      return this.read(op, tab, outcome.document);
+    });
+  }
+
+  scan(): Promise<Result<PageSnapshot>> {
+    return this.exclusive("scan", async (op) => {
+      const tab = await this.ready(op);
+      const document = tab.activeDocument;
+      if (document === null) {
+        return { ok: false, error: { code: "io", details: "navigation-in-progress" } };
+      }
+      op.phase = "loaded";
+      return this.read(op, tab, document);
+    });
+  }
+
+  clickAndWait(target: ClickTarget, admit: NavigationAdmission): Promise<Result<PageSnapshot>> {
+    return this.exclusive("click", async (op) => {
+      const allowed = checkClick(this.current, this.lastClicked, target);
+      if (!allowed.ok) {
+        return allowed;
+      }
+      const token = this.currentToken;
+      const document = this.currentDocument;
+      const tab = this.tab;
+      if (token === null || document === null || tab === null || this.poisoned) {
+        return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } };
+      }
+      const button = allowed.value.button;
+      const booking: { start: (() => void) | null; refusal: PortError | null } = { start: null, refusal: null };
+      // Tab, für den eine Erlaubnis offen ist; bei sicher abgelehntem Klickskript widerrufen (D-198).
+      let permitContents: ElectronTab | null = null;
+      const revoke = () => {
+        if (permitContents !== null) {
+          const id = permitContents.id;
+          permitContents = null;
+          try {
+            this.submit.permitter.revokeSubmit(id);
+          } catch (error) {
+            this.logger?.log("adapter.submit-revoke-failed", { error: describeFailure(error) });
+          }
+        }
+      };
+      const script = courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode);
+      const clicked = await tab.click<ClickOutcome>(op, document, script, () => {
+        const admitted = admit();
+        if (!admitted.ok) {
+          booking.refusal = admitted.error;
+          return false;
+        }
+        // OR-POST §2 (D-197): Erlaubnis genau einmal je Klick, nach `admit` und nach positivem click-guard (oben),
+        // unmittelbar vor dem Klickskript. Abgelehnt oder Fehler → kein Klick, nichts gebucht, laut.
+        let permit: Result<void>;
+        try {
+          permit = this.submit.permitter.permitSubmit(this.contents.id, this.submit.untilMonoMs());
+        } catch (error) {
+          permit = { ok: false, error: { code: "io", details: describeFailure(error) } };
+        }
+        if (!permit.ok) {
+          booking.refusal = { code: "invalid-state", details: "submit-permit-refused" };
+          this.logger?.log("adapter.submit-permit-refused", { lv: target.lv, code: permit.error.code, details: permit.error.details ?? "" });
+          return false;
+        }
+        permitContents = this.contents;
+        booking.start = admitted.value.start;
+        this.lastClicked = target.snapshotId;
+        return true;
+      }).catch((error: unknown) => {
+        // Klickskript gesendet, danach jeder Abbruch: Ausgang unklar, Klick gebucht (D-122, B10).
+        booking.start?.();
+        throw error;
+      });
+      if (clicked.kind === "stale") {
+        revoke();
+        this.current = null;
+        this.currentToken = null;
+        return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } };
+      }
+      if (clicked.kind === "refused") {
+        return { ok: false, error: booking.refusal ?? { code: "invalid-state", details: "refused" } };
+      }
+      const { outcome, diff } = clicked.value;
+      if (diff.length > 0) {
+        this.logger?.log("adapter.click-facts-diff", { lv: target.lv, outcome, changed: diff.join(",") });
+      }
+      if (outcome !== "clicked") {
+        // Klickskript hat sicher nicht abgesendet: Erlaubnis widerrufen, damit der nächste frische Versuch eine neue
+        // bekommt (D-198). Bei unklarem Ausgang (Abbruch nach dem Senden) wird nicht widerrufen.
+        revoke();
+        if (outcome === "stale-snapshot") {
+          this.current = null;
+          this.currentToken = null;
+        }
+        const details = {
+          "stale-snapshot": "stale-snapshot",
+          "changed": "button-changed",
+          "refused": "click-refused-in-page",
+          "synthetic-signature": "synthetic-signature",
+        }[outcome];
+        return { ok: false, error: { code: "invalid-state", details } };
+      }
+      booking.start?.();
+      this.ownNavigations += 1;
+      const next = await tab.nextDocument(op, document);
+      return this.read(op, tab, next);
+    });
+  }
+
+  /** Navigationen, die der Browser selbst ausgelöst hat (meta refresh, Seiten-JS), seit dem letzten Aufruf. */
+  takeSelfNavigations(): number {
+    const total = this.earlierNavigations + (this.tab?.navigations ?? 0);
+    const self = Math.max(0, total - this.ownNavigations);
+    const fresh = Math.max(0, self - this.reportedSelf);
+    this.reportedSelf = Math.max(this.reportedSelf, self);
+    return fresh;
+  }
+
+  private get budgetMs(): number {
+    return this.options.budgetMs ?? engineConfig.navTimeout * 1000;
+  }
+
+  private watchContents(contents: ElectronTab): void {
+    contents.on("render-process-gone", (_event, details) => {
+      if (contents === this.contents && !this.didCrash) {
+        this.didCrash = true;
+        this.logger?.log("adapter.render-process-gone", { reason: details?.reason ?? "" });
+        // PR-32 B-G2: Der Adapter lädt auf diesem Tab nie wieder (Ersatz nur über das Gate, `onCrash`). Deshalb
+        // schließt er das abgestürzte versteckte Fenster selbst, sonst bliebe je Absturz eines offen. Schließen ist
+        // keine Navigation (L1/L3 unberührt).
+        this.disposeTab();
+        void Promise.resolve()
+          .then(() => this.tabs.close(contents))
+          .catch((error: unknown) => this.logger?.log("adapter.tab-close-failed", { error: describeFailure(error) }));
+      }
+    });
+  }
+
+  private async ready(op: Operation): Promise<CdpTab> {
+    if (this.poisoned) {
+      const old = this.contents;
+      this.disposeTab();
+      void this.tabs.close(old).catch((error: unknown) => this.logger?.log("adapter.tab-close-failed", { error: describeFailure(error) }));
+      const fresh = await op.race(Promise.resolve().then(() => this.tabs.replace(old)));
+      this.contents = fresh;
+      this.watchContents(fresh);
+      this.didCrash = false;
+      this.poisoned = false;
+      this.replacements += 1;
+      this.current = null;
+      this.currentToken = null;
+      this.currentDocument = null;
+      this.logger?.log("adapter.tab-replaced", { replacements: this.replacements });
+    }
+    if (this.tab !== null && this.tab.closed) {
+      this.logger?.log("adapter.cdp-closed", {});
+      this.disposeTab();
+    }
+    if (this.tab === null) {
+      const contents = this.contents;
+      const create = this.options.transportFor ?? ((target: ElectronTab) => Promise.resolve(debuggerTransport(target)));
+      const creating = Promise.resolve().then(() => create(contents));
+      let delivered = false;
+      op.defer(() => {
+        if (!delivered) {
+          void creating.then((late) => late.close(), () => undefined).catch(() => undefined);
+        }
+      });
+      const transport = await op.race(creating);
+      delivered = true;
+      const tab = new CdpTab(transport);
+      this.tab = tab;
+      this.dialogWatch = this.dismissDialogs(transport);
+      try {
+        await tab.enable(op);
+      } catch (error) {
+        this.disposeTab();
+        throw error;
+      }
+    }
+    return this.tab;
+  }
+
+  /** L5: Dialoge (alert/confirm/prompt) nie bestätigen; über CDP ablehnen, Text nur für die Timeline merken. */
+  private dismissDialogs(transport: CdpTransport): () => void {
+    return transport.on("Page.javascriptDialogOpening", (params) => {
+      this.dialogs.push(String((params as { message?: unknown }).message ?? ""));
+      void Promise.resolve()
+        .then(() => transport.send("Page.handleJavaScriptDialog", { accept: false }))
+        .catch((error: unknown) => this.logger?.log("adapter.dialog-dismiss-failed", { error: describeFailure(error) }));
+    });
+  }
+
+  private disposeTab(): void {
+    const tab = this.tab;
+    if (tab === null) {
+      return;
+    }
+    this.earlierNavigations += tab.navigations;
+    this.tab = null;
+    try {
+      this.dialogWatch?.();
+    } catch {
+      // Abmelden wirft nie in den Ergebnisweg.
+    }
+    this.dialogWatch = null;
+    tab.dispose(DISPOSE_LIMIT_MS, (error) => this.logger?.log("adapter.cdp-dispose-failed", { error: describeFailure(error) }));
+  }
+
+  private async read(op: Operation, tab: CdpTab, document: DocumentRef): Promise<Result<PageSnapshot>> {
+    if (leftSession(tab.currentUrl, this.base)) {
+      this.current = { kind: "LOGGED_OUT" };
+      this.currentToken = null;
+      this.currentDocument = null;
+      return { ok: true, value: this.current };
+    }
+    const candidate = `pz-${this.nextId}-${randomUUID()}`;
+    const { token, scan } = await tab.evaluate<{ token: string; scan: CourseScan }>(op, document, courseScanScript(candidate));
+    op.phase = "scanned";
+    const id = token !== candidate && token === this.currentToken && this.current?.kind === "GROUPS"
+      ? this.current.snapshotId
+      : this.nextId++;
+    const snapshot: PageSnapshot = snapshotFromScan(scan, id);
+    this.current = snapshot;
+    this.currentToken = token;
+    this.currentDocument = document;
+    return { ok: true, value: snapshot };
+  }
+
+  private async exclusive(kind: CallKind, run: (op: Operation) => Promise<Result<PageSnapshot>>): Promise<Result<PageSnapshot>> {
+    if (this.busy) {
+      return { ok: false, error: { code: "busy" } };
+    }
+    this.busy = true;
+    try {
+      if (this.didCrash) {
+        return this.crashed();
+      }
+      const op = new Operation(this.budgetMs, this.options.timers);
+      this.lastOperation = op;
+      return await op.run(async () => {
+        try {
+          return await run(op);
+        } catch (error) {
+          return this.failure(op, error, kind);
+        }
+      });
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /**
+   * PR-32 B-G3: Nach einem Absturz bleibt der Adapter `crashed`; ersetzt wird er über das Gate (`onCrash` →
+   * `recreatePage`). Wird er trotzdem erneut aufgerufen, fehlt dieser Ersatz: laut melden (einmal), Ergebnis mit
+   * `details: "not-replaced"`, statt still dauerhaft `crashed`.
+   */
+  private crashed(): Result<PageSnapshot> {
+    this.crashReports += 1;
+    if (this.crashReports === 1) {
+      return { ok: false, error: { code: "crashed" } };
+    }
+    if (this.crashReports === 2) {
+      this.logger?.log("adapter.crashed-not-replaced", { reports: this.crashReports });
+    }
+    return { ok: false, error: { code: "crashed", details: "not-replaced" } };
+  }
+
+  /** Einstufung nach Phase (OR-40d §1.2), identisch zum Playwright-Adapter; Diagnose erst nach dem Ergebnis. */
+  private failure(op: Operation, error: unknown, kind: CallKind): Result<PageSnapshot> {
+    const cause = this.didCrash ? "crashed" : error instanceof OperationAborted ? error.cause : op.aborted?.cause ?? "exception";
+    const phase = op.phase;
+    let result: Result<PageSnapshot>;
+    if (cause === "crashed") {
+      result = this.crashed();
+    } else if (kind === "click") {
+      result = phase === "before-admit"
+        ? { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }
+        : { ok: false, error: { code: cause === "budget" ? "timeout" : "io", details: `click-${cause}` } };
+    } else if (kind === "scan") {
+      result = cause === "document-changed" || phase === "before-admit"
+        ? { ok: false, error: { code: "io", details: "navigation-in-progress" } }
+        : { ok: false, error: { code: "timeout", details: "scan" } };
+    } else {
+      const verdict = classifyLoadAbort(phase, cause);
+      result = verdict.kind === "not-started"
+        ? { ok: false, error: { code: "timeout", details: "not-started" } }
+        : verdict.kind === "unclear-start"
+          ? { ok: false, error: unclearStart }
+          : verdict.kind === "crashed"
+            ? this.crashed()
+            : { ok: false, error: { code: verdict.kind, details: verdict.details } };
+    }
+    if (phase !== "before-admit" && cause !== "document-changed") {
+      this.poisoned = true;
+    }
+    this.logger?.log("adapter.operation-aborted", { kind, phase, cause, error: describeFailure(error) });
+    return result;
+  }
+}
