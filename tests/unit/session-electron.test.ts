@@ -957,6 +957,20 @@ describe("LB-34-AUDIT-N3 S9 (OR-SESSION §3.2): Abbruch der Lease im versteckten
     await expect(next).resolves.toMatchObject({ ok: false, error: { details: "window-closed" } });
   });
 
+  test("GP41 G1: späte Ladeereignisse nach dem Abbruch legen keinen Timer an", async () => {
+    const session = await setup();
+    const controller = new AbortController();
+    const pending = session.port.silentLogin(renewal(), { now: () => clockMs / 1000 }, controller.signal);
+    const window = lastWindow();
+    step(window.webContents, `${lpis}/lpis`);
+    controller.abort("protection-entered");
+    await settled(pending);
+    const timers = vi.getTimerCount();
+    window.webContents.emit("did-stop-loading");
+    window.webContents.emit("did-navigate", {}, root, 200);
+    expect(vi.getTimerCount()).toBe(timers);
+  });
+
   test("schon abgebrochene Lease → kein Fenster, keine Anfrage", async () => {
     const session = await setup();
     const before = FakeWindow.all.length;

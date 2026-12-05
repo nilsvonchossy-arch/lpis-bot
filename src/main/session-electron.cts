@@ -367,6 +367,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         finish(err("unavailable", "blocked-redirect"), "blocked-redirect");
       });
       contents.on("did-navigate", (_event: unknown, url: string, status: number) => {
+        if (done) return;
         if (pastRenewal()) {
           finish(timeout(), "early-renewal-deadline");
           return;
@@ -378,6 +379,8 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         else if (root) finish(ok({ kind: "LOGGED_IN", baseUrl: root, since: options.now() }), "landing");
       });
       contents.on("did-stop-loading", () => {
+        // GP41 G1: nach `finish` (Abbruch, Ergebnis) kein neuer Timer mehr.
+        if (done) return;
         clearTimeout(settle);
         // Keine Weiterleitung mehr: Die Seite wartet auf eine Eingabe (Login) → nicht angemeldet.
         settle = setTimeout(() => {
