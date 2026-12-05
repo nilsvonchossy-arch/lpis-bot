@@ -237,14 +237,31 @@ export function isLpisSessionRead(
   const confirmed = root === undefined ? undefined : getSessionRoot(root);
   if (method !== "GET" || confirmed === undefined) return false;
   const url = resolveLoginLocation(value);
-  if (url?.origin !== lpisOrigin || !isCleanLpisUrl(url)) return false;
+  // LB-ERK6-N1 F2: Rückleitungs- und Fehler-Queries (OIDC-Schlüssel) sind nie ein Lese-GET der Sitzung.
+  if (url?.origin !== lpisOrigin || !isCleanLpisUrl(url) || hasOidcQuery(value)) return false;
   if (via === "window") return sessionReadSubresources.has(resourceType);
+  if (resourceType !== "other") return false;
   if (!isLpisLoginChain(value)) return false;
   const [node, session] = new URL(confirmed).pathname.slice("/kdcs/".length).split("/");
   return url.pathname.slice("/kdcs/".length).startsWith(`${node}/${session}/`);
 }
 
 const sessionReadSubresources: ReadonlySet<string> = new Set(["stylesheet", "image", "font"]);
+
+/**
+ * LB-ERK6-N1 F2 (eigenständige OIDC-Inhaltssperre): Enthält die Query einen OIDC-Schlüssel (`code`, `state`,
+ * `session_state`, `iss`, `error`, …; dekodiert, ohne Groß-/Kleinschreibung, Trenner `&` oder `;`)? Solche Adressen
+ * liest der Transport nie mit Body; nicht auswertbare Adressen gelten vorsichtshalber als OIDC.
+ */
+export function hasOidcQuery(value: string): boolean {
+  const url = URL.parse(value);
+  if (!url) return true;
+  if (!url.search || url.search === "?") return false;
+  return url.search.slice(1).split(/[&;]/).some((parameter) => {
+    const decoded = decodeQueryPart(parameter.split("=")[0] ?? "")?.trim().toLowerCase();
+    return decoded === undefined || oidcSuccessKeys.has(decoded) || oidcErrorKeys.has(decoded);
+  });
+}
 
 export function loginChainRoot(value: string): string | undefined {
   if (!isLpisLoginChain(value)) return undefined;

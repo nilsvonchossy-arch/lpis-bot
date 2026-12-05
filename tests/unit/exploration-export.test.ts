@@ -1740,8 +1740,8 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
       expect(readDecisions.every(([, allowed]) => allowed)).toBe(true);
       expect(exported.login).toMatchObject({ outcome: "session", landing: "post-return" });
       expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
-      // drei Fenster-Unterressourcen + jeder Lese-GET des Rundgangs unter der Wurzel
-      expect(exported.login.reads).toBe(3 + readDecisions.length);
+      // LB-ERK6-N1 F4: getrennt: drei Fenster-Unterressourcen, jeder Lese-GET des Rundgangs unter der Wurzel
+      expect(exported.login.reads).toEqual({ transport: readDecisions.length, window: 3, refused: { contents: 0, noContents: 0, unseen: 0 } });
       expectNoMarkers(surfaces);
       for (const surface of surfaces) expect(surface).not.toMatch(/MARKER|PRIVATE|\.css|\.gif|woff/);
     } finally {
@@ -1760,7 +1760,7 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     });
     expect(early).toEqual([false, false]);
     expect(exported.blocked).toContainEqual(expect.objectContaining({ resource: "stylesheet", source: "filter", lpisPath: "other" }));
-    expect(exported.login.reads).toBe(0);
+    expect(exported.login.reads).toEqual({ transport: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0 } });
   });
 
   test("Kurs-Tab bzw. anderes Fenster und Verbotsmuster bleiben gesperrt, auch nach der Landung; nach Fensterschluss vorbei", async () => {
@@ -1806,21 +1806,21 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     expect(readDecisions.at(-1)).toEqual([root, true]);
     expect(exported.probes.idle).toBeDefined();
     // `reads` zählt nur die Lese-GETs des Rundgangs, nicht den späteren Probe-Lesezugriff.
-    expect(exported.login.reads).toBe(readsAfterTour);
+    expect(exported.login.reads?.transport).toBe(readsAfterTour);
   });
 
-  test("Diagnose: ordnet Chromium den eigenen Lesezugriff einem Fenster zu, bleibt er gesperrt und erscheint als source read", async () => {
+  test("LB-ERK6-N1 Ursache 1: ordnet Chromium den eigenen Lesezugriff einem Fenster zu, gilt er trotzdem als Transport; Rundgang lädt", async () => {
     readWebContentsId = 5;
     try {
       const { exported, readDecisions } = await loginChain((control) => {
         chain(control);
         control.contents.emit("did-navigate", {}, step3, 200);
       });
-      expect(readDecisions[0]).toEqual([root, false]);
-      expect(exported.login.outcome).toBe("session-root-failed");
-      expect(exported.blocked).toContainEqual(expect.objectContaining({
-        hostClass: "lpis", resource: "other", method: "GET", source: "read", lpisPath: "session", after: "none",
-      }));
+      expect(readDecisions[0]).toEqual([root, true]);
+      expect(readDecisions.every(([, allowed]) => allowed)).toBe(true);
+      expect(exported.login.outcome).toBe("session");
+      expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
+      expect(exported.login.reads).toEqual({ transport: readDecisions.length, window: 0, refused: { contents: 0, noContents: 0, unseen: 0 } });
     } finally {
       readWebContentsId = undefined;
     }
@@ -1867,5 +1867,103 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
     expect(await read(inside)).toBe(false);
     // Die strenge Schranke (Wurzel ohne Query) gilt unverändert auch ohne bestätigte Wurzel.
     expect(await read(root)).toBe(true);
+  });
+
+  /** Transport mit steuerbarem Netz: `onEnd` bekommt den Gate und die Adresse und entscheidet, was der Filter sieht. */
+  async function transportWith(onEnd: (gate: ReturnType<typeof CreateReadTransport>, url: string) => boolean, root0: () => string | undefined) {
+    const { createReadTransport } = await loadModule();
+    let gate: ReturnType<typeof CreateReadTransport> | undefined;
+    electron.request.mockImplementation(({ url }) => {
+      const request = new EventEmitter();
+      return Object.assign(request, {
+        setHeader() {},
+        abort() { request.emit("close"); },
+        end() {
+          if (onEnd(gate!, url)) {
+            const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: { "content-type": "text/html" } });
+            request.emit("response", response);
+            response.emit("data", Buffer.from("SEITE"));
+            response.emit("end");
+          } else {
+            request.emit("error", new Error("net::ERR_BLOCKED_BY_CLIENT"));
+          }
+          request.emit("close");
+        },
+      });
+    });
+    const browser = { getUserAgent: () => "" } as unknown as Parameters<typeof CreateReadTransport>[0];
+    gate = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], vi.fn(), root0);
+    return gate;
+  }
+
+  test("LB-ERK6-N1 F1: mit aktiver Wurzel überstimmt der alte Zweig keine Ablehnung (fremde Session ohne Query, Verbotsmuster)", async () => {
+    let confirmed: string | undefined = root;
+    const gate = await transportWith((g, url) => g.isRead({ url, method: "GET" }), () => confirmed);
+    const read = (url: string) => gate.transport.request({ url, method: "GET", redirect: "manual" }).then(() => true, () => false);
+    const foreignSession = "https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/OTHER-SESSION/";
+    const forbidden = `${root}abmelden`;
+    expect(await read(foreignSession)).toBe(false);
+    expect(await read(forbidden)).toBe(false);
+    expect(await read(root)).toBe(true);
+    expect(gate.readStats()).toEqual({ transport: 1, refusedContents: 0, refusedNoContents: 2, unseen: 0 });
+    // Ohne Wurzel (Proben) gilt wieder die strenge Schranke; die fremde Session ohne Query besteht sie wie bisher.
+    confirmed = undefined;
+    expect(await read(foreignSession)).toBe(true);
+  });
+
+  test("LB-ERK6-N1 F2: eine Adresse mit OIDC-Query wird nie mit Body gelesen und ist nie ein Lese-GET der Sitzung", async () => {
+    const gate = await transportWith(() => true, () => root);
+    for (const url of [`${root}DSP?code=MARKER`, `${root}?state=MARKER`, `${root}DSP?R=1;session_state=MARKER`, `${root}DSP?%63ode=MARKER`, `${root}DSP?ERROR=x`]) {
+      const reply = await gate.transport.request({ url, method: "GET", redirect: "manual" });
+      expect(reply.html, url).toBeUndefined();
+    }
+    expect((await gate.transport.request({ url: `${root}DSP?R=1`, method: "GET", redirect: "manual" })).html).toBe("SEITE");
+  });
+
+  test("LB-ERK6-N1 F4: eigene Anfrage eindeutig: erste GET-other-Anfrage auf die Adresse, einmal verbraucht; Zähler je Ursache", async () => {
+    const seen: string[] = [];
+    let script: ((g: ReturnType<typeof CreateReadTransport>, url: string) => boolean) = () => false;
+    const gate = await transportWith((g, url) => script(g, url), () => root);
+    const read = (url: string) => gate.transport.request({ url, method: "GET", redirect: "manual" }).then(() => true, () => false);
+    // Fensteranfrage gleicher Adresse, aber anderer Typ: nicht die eigene, verbraucht nichts; danach die eigene mit Fenster-ID.
+    script = (g, url) => {
+      seen.push(g.classify({ url, method: "GET", resourceType: "image", webContentsId: 21 }));
+      seen.push(g.classify({ url, method: "GET", resourceType: "other", webContentsId: 7 }));
+      // Eine zweite gleichlautende Anfrage ist nie mehr die eigene.
+      seen.push(g.classify({ url, method: "GET", resourceType: "other" }));
+      return seen.at(-2) === "allowed";
+    };
+    expect(await read(`${root}DSP?R=1`)).toBe(true);
+    expect(seen).toEqual(["foreign", "allowed", "foreign"]);
+    // Abgewiesen mit und ohne Fensterzuordnung.
+    script = (g, url) => g.classify({ url, method: "GET", resourceType: "other", webContentsId: 7 }) === "allowed";
+    expect(await read("https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/OTHER-SESSION/")).toBe(false);
+    script = (g, url) => g.classify({ url, method: "GET", resourceType: "other" }) === "allowed";
+    expect(await read(`${root}WLDEL`)).toBe(false);
+    // Der Filter sieht die eigene Anfrage nicht (andere Adresse oder anderer Typ) → `unseen`.
+    script = (g, url) => g.classify({ url: `${url}x`, method: "GET", resourceType: "other" }) === "allowed";
+    expect(await read(root)).toBe(false);
+    expect(gate.readStats()).toEqual({ transport: 1, refusedContents: 1, refusedNoContents: 1, unseen: 1 });
+    gate.resetStats();
+    expect(gate.readStats()).toEqual({ transport: 0, refusedContents: 0, refusedNoContents: 0, unseen: 0 });
+  });
+
+  test("LB-ERK6-N1 F4: abgewiesener eigener Lesezugriff im Ablauf → source read und refused.contents; Fensteranfrage gleicher Adresse bleibt source filter", async () => {
+    LoginWindow.deferClose = true;
+    let windowDecision: boolean | undefined;
+    try {
+      const { exported } = await loginChain((control) => {
+        chain(control);
+        control.contents.emit("did-navigate", {}, step3, 200);
+        // Fensteranfrage (Typ other) auf die Wurzel: nicht die eigene → gesperrt, `source filter`.
+        windowDecision = control.send(root, "GET", "other");
+        LoginWindow.last!.finishClose();
+      });
+      expect(windowDecision).toBe(false);
+      expect(exported.blocked).toContainEqual(expect.objectContaining({ resource: "other", source: "filter", lpisPath: "session" }));
+      expect(exported.blocked.filter((entry) => entry.source === "read")).toEqual([]);
+    } finally {
+      LoginWindow.deferClose = false;
+    }
   });
 });

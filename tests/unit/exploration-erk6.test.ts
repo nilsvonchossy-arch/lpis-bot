@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { isLpisSessionRead } from "../../src/main/exploration-policy.js";
+import { hasOidcQuery, isLpisSessionRead } from "../../src/main/exploration-policy.js";
 
 /** LB-ERK6 (D-241, Entscheidung Nils): eine Stelle für Lese-GETs innerhalb der bestätigten Sitzung. */
 
@@ -73,5 +73,34 @@ describe("isLpisSessionRead · Unterressourcen des Rundgang-Fensters", () => {
   test("nur GET und nur mit bestätigter Wurzel", () => {
     expect(isLpisSessionRead(`${lpis}/a.css`, root, "window", "POST", "stylesheet")).toBe(false);
     expect(isLpisSessionRead(`${lpis}/a.css`, undefined, "window", "GET", "stylesheet")).toBe(false);
+  });
+});
+
+describe("LB-ERK6-N1 F1/F2", () => {
+  test("Transport nur mit dem gemeldeten Typ other", () => {
+    for (const type of ["image", "stylesheet", "xhr", "fetch", "mainFrame", "subFrame", "script"]) {
+      expect(isLpisSessionRead(`${root}DSP`, root, "transport", "GET", type), type).toBe(false);
+    }
+  });
+
+  test.each([
+    ["code", `${root}DSP?code=x`],
+    ["state", `${root}?state=x`],
+    ["session_state nach ;", `${root}DSP?R=1;session_state=x`],
+    ["iss", `${root}DSP?iss=x`],
+    ["error groß", `${root}DSP?ERROR=x`],
+    ["kodierter Schlüssel", `${root}DSP?%63ode=x`],
+    ["error_description", `${root}DSP?error_description=x`],
+  ])("OIDC-Query (%s) → hasOidcQuery, kein Lese-GET (Transport und Fenster)", (_name, url) => {
+    expect(hasOidcQuery(url)).toBe(true);
+    expect(isLpisSessionRead(url, root, "transport", "GET", "other")).toBe(false);
+    expect(isLpisSessionRead(url, root, "window", "GET", "image")).toBe(false);
+  });
+
+  test("ohne OIDC-Schlüssel: keine OIDC-Query (auch Werte wie code im Wert)", () => {
+    expect(hasOidcQuery(`${root}DSP?R=1;ABCD_12=2`)).toBe(false);
+    expect(hasOidcQuery(`${root}DSP?x=code`)).toBe(false);
+    expect(hasOidcQuery(root)).toBe(false);
+    expect(hasOidcQuery("kaputt")).toBe(true);
   });
 });

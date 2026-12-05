@@ -10,13 +10,13 @@ import { texts } from "../renderer/texte.js";
 import type { ExplorationCommand, ExplorationState, Probe, ProbeResult } from "../shared/exploration.js";
 import {
   emptyExport, limits, parseExport, parseExportV6, saturate, upgradeV4, upgradeV5, type BlockedRequest, type DroppedReason,
-  type ExplorationExportV3, type FollowupShapeClass, type HostClass, type ReturnShapeClass,
+  type ExplorationExportV3, type FollowupShapeClass, type ReadsExport, type HostClass, type ReturnShapeClass,
 } from "../shared/exploration-schema.js";
 import { blockedDiagnosisV6, hostClass, observeProbe, type BlockedContext } from "./exploration-anonymizer.js";
 import {
   canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginOidcError, isLpisReturnPath, isOidcErrorReturn, isOidcReturn,
   isReadableLpisUrl, lpisEntry, canLoadLoginChain, canNavigateLoginChain, isLpisChainTarget, isLpisLoginChain, loginChainRoot,
-  resolveLoginLocation, isLpisSessionRead,
+  resolveLoginLocation, isLpisSessionRead, hasOidcQuery,
 } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
@@ -190,6 +190,19 @@ interface RequestDetails {
   readonly url: string;
   readonly method: string;
   readonly webContentsId?: number;
+  /** Fehlt er (Testaufrufe), gilt `other` wie bei `net.request`. */
+  readonly resourceType?: string;
+}
+
+/** LB-ERK6-N1 F4: Zähler je Lauf zu eigenen Lesezugriffen, nur Anzahlen (keine Pfade, keine Werte). */
+export interface ReadStats {
+  /** zugelassene eigene Lese-GETs unter der bestätigten Wurzel */
+  transport: number;
+  /** abgewiesene eigene Lesezugriffe, getrennt nach Fensterzuordnung durch Chromium (`webContentsId` gesetzt ja/nein) */
+  refusedContents: number;
+  refusedNoContents: number;
+  /** eigener Lesezugriff gescheitert, ohne dass der Filter ihn als eigene Anfrage gesehen hat (andere Adresse/Typ) */
+  unseen: number;
 }
 
 /**
@@ -210,18 +223,28 @@ export function createReadTransport(
   /** LB-ERK6 (D-241): bestätigte Wurzel des laufenden Rundgangs; nur dann gelten Lese-GETs unter ihr. */
   sessionRoot: () => string | undefined = () => undefined,
 ) {
-  let pendingRead: string | undefined;
+  /**
+   * LB-ERK6-N1 F4: die eine ausstehende eigene Anfrage. Sie gilt genau einmal als eigene Anfrage: für die erste
+   * GET-Anfrage vom Typ `other` auf genau diese Adresse (so meldet Chromium `net.request`), danach ist sie verbraucht.
+   * Eine spätere gleichlautende Anfrage (z. B. aus einem Fenster) ist nie mehr „eigene“.
+   */
+  let pending: { readonly url: string; seen: boolean } | undefined;
   let pendingOidc = false;
   let pendingChain = false;
+  const stats: ReadStats = { transport: 0, refusedContents: 0, refusedNoContents: 0, unseen: 0 };
   const transport: ReadTransport = {
     async request({ url, oidcReturn, loginChain }) {
-      pendingRead = url;
+      const own = { url, seen: false };
+      pending = own;
+      let failed = true;
       // OR-ERK2 Grenze 7: Kennzeichnung nur für genau diesen Request; sie lässt dann nur die Rückleitung zu.
       pendingOidc = oidcReturn === true;
       // OR-ERK5 (S-02): gekennzeichneter Schritt der Login-Kette der stillen Probe; nur `isLpisLoginChain`.
       pendingChain = loginChain === true;
       try {
-        const reply = await get(browser, url, !pendingOidc && !pendingChain);
+        // LB-ERK6-N1 F2: eigenständige Inhaltssperre: eine Adresse mit OIDC-Query wird nie mit Body gelesen.
+        const reply = await get(browser, url, !pendingOidc && !pendingChain && !hasOidcQuery(url));
+        failed = false;
         if (reply.location === undefined) return reply;
         // GP7 F5: Location nicht werfend auflösen; eine ungültige ergibt einen festen Fehler ohne Rohwert.
         const resolved = resolveLoginLocation(reply.location, url);
@@ -238,7 +261,8 @@ export function createReadTransport(
         // Die Probe prüft dieselbe Rohform, bevor sie einen Folge-GET auflöst.
         return resolved === undefined ? { status: reply.status } : { status: reply.status, location: reply.location };
       } finally {
-        pendingRead = undefined;
+        if (failed && !own.seen) stats.unseen += 1;
+        pending = undefined;
         pendingOidc = false;
         pendingChain = false;
       }
@@ -250,21 +274,33 @@ export function createReadTransport(
     },
   };
   /**
-   * Diagnose (`source read`, nie die Adresse): Die Adresse ist die gerade ausstehende Anfrage des Transports, auch wenn
-   * Chromium sie einem Fenster zuordnet. Erscheint `read` im Bericht, scheiterte der eigene Lesezugriff an Methode,
-   * Fensterzuordnung oder Schranke, nicht an einer fremden Anfrage.
+   * Entscheidung für eine Anfrage: `foreign` (nicht die eigene), sonst `allowed`/`refused`. Die eigene Anfrage wird
+   * dabei verbraucht. Sie gilt als Transport auch dann, wenn Chromium ihr eine `webContentsId` gibt (Ursache 1 aus
+   * Runde 5); gezählt wird das anonym. Mit bestätigter Wurzel (Rundgang) entscheidet nur `isLpisSessionRead`
+   * (LB-ERK6-N1 F1, der alte Zweig überstimmt keine Ablehnung); gekennzeichnete Proben-Schritte wie bisher.
    */
-  const isPendingRead = (details: RequestDetails) => pendingRead === details.url;
-  const isOwnRead = (details: RequestDetails) => isPendingRead(details) && details.webContentsId === undefined;
-  /** LB-ERK6: ungekennzeichneter Lese-GET unter genau der bestätigten Wurzel (`isLpisSessionRead`, eine Stelle). */
-  const isSessionRead = (details: RequestDetails) => isOwnRead(details) && !pendingOidc && !pendingChain &&
-    isLpisSessionRead(details.url, sessionRoot(), "transport", details.method, "other");
-  const isRead = (details: RequestDetails) =>
-    isOwnRead(details) && details.method === "GET" &&
+  const classify = (details: RequestDetails): "foreign" | "allowed" | "refused" => {
+    const resourceType = details.resourceType ?? "other";
+    if (!pending || pending.seen || pending.url !== details.url || details.method !== "GET" || resourceType !== "other") {
+      return "foreign";
+    }
+    pending.seen = true;
+    const root = sessionRoot();
+    const tour = root !== undefined && !pendingOidc && !pendingChain;
     // OR-ERK2 Grenze 7: gekennzeichnet nur genau die Rückleitung; ungekennzeichnet nie eine LPIS-Adresse mit OIDC-Query.
-    (pendingOidc ? isOidcReturn(details.url) : pendingChain ? isLpisLoginChain(details.url)
-      : canReadHost(details.url) || isSessionRead(details));
-  return { transport, isRead, isSessionRead, isPendingRead };
+    const allowed = pendingOidc ? isOidcReturn(details.url) : pendingChain ? isLpisLoginChain(details.url)
+      : tour ? isLpisSessionRead(details.url, root, "transport", details.method, resourceType) : canReadHost(details.url);
+    if (allowed && tour) stats.transport += 1;
+    if (!allowed) {
+      if (details.webContentsId === undefined) stats.refusedNoContents += 1;
+      else stats.refusedContents += 1;
+    }
+    return allowed ? "allowed" : "refused";
+  };
+  const isRead = (details: RequestDetails) => classify(details) === "allowed";
+  const readStats = (): ReadStats => ({ ...stats });
+  const resetStats = () => { stats.transport = 0; stats.refusedContents = 0; stats.refusedNoContents = 0; stats.unseen = 0; };
+  return { transport, isRead, classify, readStats, resetStats };
 }
 
 export function attachExploration(window: BrowserWindow): void {
@@ -329,7 +365,10 @@ export function attachExploration(window: BrowserWindow): void {
    * des Transports unter ihr und Unterressourcen des Fensters; `reads` zählt sie (ohne Pfad oder Query).
    */
   let tourRoot: string | undefined;
-  let loginReads = 0;
+  /** LB-ERK6-N1 F4: zugelassene Unterressourcen des gelandeten Fensters in diesem Lauf (Transport zählt der Transport). */
+  let windowReads = 0;
+  /** Stand aus dem Zwischenstand, bis ein neuer Login die Zähler zurücksetzt. */
+  let restoredReads: ReadsExport | undefined;
   const loginRunning = () => loginContentsId !== undefined && !loginStopped && !loginLanded;
   /**
    * Diagnose `after` des Guards (LB-ERK3-N1): Hostklasse der letzten Adresse der laufenden Hauptnavigation (Start über
@@ -410,7 +449,7 @@ export function attachExploration(window: BrowserWindow): void {
     }
   }
 
-  const { transport, isRead, isSessionRead, isPendingRead } = createReadTransport(browser, window, (diagnosis) => {
+  const { transport, classify, readStats, resetStats } = createReadTransport(browser, window, (diagnosis) => {
     rememberHost(diagnosis.hostClass, false);
     rememberBlocked({ ...diagnosis, count: 1 });
   }, () => tourRoot);
@@ -442,7 +481,9 @@ export function attachExploration(window: BrowserWindow): void {
     webContentsId?: number;
     resourceType: string;
   }, decide: (result: { cancel: boolean }) => void) => {
-    const read = isRead(details);
+    // LB-ERK6-N1 F4: die eigene Anfrage des Transports entscheidet allein der Transport, auch mit Fensterzuordnung.
+    const own = classify(details);
+    const read = own === "allowed";
     const loginRequest = loginContentsId !== undefined && details.webContentsId === loginContentsId;
     const mainFrame = details.resourceType === "mainFrame";
     const stoppedMain = loginStopped && mainFrame;
@@ -453,10 +494,11 @@ export function attachExploration(window: BrowserWindow): void {
     // Ein POST bleibt gesperrt und wird mit `method POST`, `source filter` gezählt.
     const viaChain = chainTarget && loginRequest && canLoadLoginChain(details.url, details.method, details.resourceType, loginRunning());
     // LB-ERK6 (D-241): Unterressourcen des gelandeten Login-/Rundgang-Fensters (stylesheet, image, font), nur mit Wurzel.
-    const windowRead = loginRequest && loginLanded && !mainFrame &&
+    // GP27 F3: nach einer gesperrten Weiterleitung (`loginStopped`) sofort vorbei, nicht erst beim `closed`-Ereignis.
+    const windowRead = loginRequest && loginLanded && !loginStopped && !mainFrame &&
       isLpisSessionRead(details.url, tourRoot, "window", details.method, details.resourceType);
-    const login = base || viaChain || windowRead;
-    if ((read && isSessionRead(details)) || windowRead) loginReads = Math.min(loginReads + 1, limits.loginFollowups);
+    const login = own === "foreign" && (base || viaChain || windowRead);
+    if (login && windowRead) windowReads = Math.min(windowReads + 1, limits.loginFollowups);
     if (viaChain) {
       // `followups` zählt die Kettenschritte bis auf die saubere Wurzel, ohne Formen oder Adressen. Eine Rückleitung
       // in der bisherigen OIDC-Form zählt zusätzlich unter `returns` (nur Diagnose, keine Freigabe).
@@ -473,7 +515,7 @@ export function attachExploration(window: BrowserWindow): void {
     } else {
       // `source read`: die eigene ausstehende Anfrage des Lese-Transports wurde abgewiesen (Runde 6, Diagnose).
       recordBlocked(details.url, details.method, details.resourceType, {
-        source: isPendingRead(details) ? "read" : "filter", after: loginRequest ? previousMain : "none",
+        source: own === "refused" ? "read" : "filter", after: loginRequest ? previousMain : "none",
       });
     }
     if (loginRequest && mainFrame) {
@@ -500,12 +542,22 @@ export function attachExploration(window: BrowserWindow): void {
       for (const { hostClass: kind, reason, count } of checkpoint.report.blockedDropped) rememberDropped(kind, reason, count);
       loginFollowups = { count: checkpoint.report.login.followups.count, shapes: [...checkpoint.report.login.followups.shapes] };
       loginLanding = checkpoint.report.login.landing;
-      loginReads = checkpoint.report.login.reads ?? 0;
+      restoredReads = checkpoint.report.login.reads;
     }
     loginAtMs = checkpoint.loginAtMs;
     lastPathDigest = checkpoint.lastPathDigest;
     canProbeRestart = loginAtMs !== undefined;
   }).catch(() => { invalidReport = true; });
+
+  function currentReads(): ReadsExport {
+    if (restoredReads) return restoredReads;
+    const cap = (value: number) => Math.min(value, limits.loginFollowups);
+    const { transport: read, refusedContents, refusedNoContents, unseen } = readStats();
+    return {
+      transport: cap(read), window: windowReads,
+      refused: { contents: cap(refusedContents), noContents: cap(refusedNoContents), unseen: cap(unseen) },
+    };
+  }
 
   function reportForExport(): ExplorationExportV3 {
     return {
@@ -517,7 +569,7 @@ export function attachExploration(window: BrowserWindow): void {
         returns: { count: loginReturns.count, shapes: [...loginReturns.shapes] },
         followups: { count: loginFollowups.count, shapes: [...loginFollowups.shapes] },
         landing: loginLanding,
-        reads: loginReads,
+        reads: currentReads(),
       },
       blocked: [...blocked.values()], blockedTruncated, blockedDropped: [...blockedDropped.values()],
     };
@@ -560,7 +612,9 @@ export function attachExploration(window: BrowserWindow): void {
       loginLanding = "none";
       loginLanded = false;
       tourRoot = undefined;
-      loginReads = 0;
+      windowReads = 0;
+      restoredReads = undefined;
+      resetStats();
       const login = new BrowserWindow({
         parent: window, modal: true, width: 900, height: 720, title: marked(texts.exploration.loginTitle),
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },

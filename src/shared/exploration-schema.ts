@@ -344,7 +344,14 @@ export const exportSpec = obj({
     followups: obj({ count: int(0, limits.loginFollowups), shapes: arr(enumOf(v.followupShapes), limits.loginFollowups) }),
     landing: enumOf(v.landings),
     /** LB-ERK6 (D-241): zugelassene Lese-GETs in der bestätigten Sitzung (Transport und Fenster-Unterressourcen), ohne Pfad. */
-    reads: optional(int(0, limits.loginFollowups)),
+    reads: optional(obj({
+      transport: int(0, limits.loginFollowups),
+      window: int(0, limits.loginFollowups),
+      /** LB-ERK6-N1 F4: abgewiesene eigene Lesezugriffe: mit/ohne Fensterzuordnung, vom Filter nicht als eigene gesehen. */
+      refused: obj({
+        contents: int(0, limits.loginFollowups), noContents: int(0, limits.loginFollowups), unseen: int(0, limits.loginFollowups),
+      }),
+    })),
   }),
   blocked: arr(blockedRequestV6, limits.blocked),
   blockedTruncated: bool,
@@ -369,6 +376,8 @@ export type ExplorationExportV5 = Infer<typeof exportSpecV5>;
 export type ExplorationExportV6 = Infer<typeof exportSpec>;
 /** Name aus v3 beibehalten, damit Aufrufer nicht doppelt geführt werden; gilt jetzt für v6 (geschriebenes Format). */
 export type ExplorationExportV3 = ExplorationExportV6;
+/** LB-ERK6-N1: Lese-Zähler eines Laufs (nur Anzahlen). */
+export type ReadsExport = NonNullable<ExplorationExportV6["login"]["reads"]>;
 export type BlockedRequestV4 = Infer<typeof blockedRequest>;
 export type BlockedRequestV5 = Infer<typeof blockedRequestV5>;
 export type BlockedRequest = Infer<typeof blockedRequestV6>;
@@ -381,7 +390,7 @@ export const emptyExport: ExplorationExportV3 = {
   schemaVersion: 6, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
   login: {
     steps: 0, trail: [], truncated: false, returns: { count: 0, shapes: [] }, followups: { count: 0, shapes: [] }, landing: "none",
-    reads: 0,
+    reads: { transport: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0 } },
   },
   blocked: [], blockedTruncated: false, blockedDropped: [],
 };
