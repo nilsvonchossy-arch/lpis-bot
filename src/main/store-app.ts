@@ -8,13 +8,13 @@
  * Schema (es gibt kein Feld dafür, zusätzliche Felder werden abgelehnt), dann vor jedem Schreiben `storeLeak`.
  * Gelesen wird nur über die Guards aus `ipc-contract.ts`.
  */
-import { appendFile, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { FileStore } from "../adapters/store-fs.js";
 import type { AttentionReason, JobOutcome, JobPhase } from "../core/engine/job-machine.js";
 import { sessionBaseOf } from "../core/lpis/session-path.js";
-import type { Result } from "../core/ports.js";
+import type { Logger, Result } from "../core/ports.js";
 import { guards } from "../shared/ipc-contract.js";
 
 export const storeFiles = { jobs: "auftraege.json", settings: "einstellungen.json", history: "verlauf.jsonl" } as const;
@@ -74,7 +74,7 @@ const { shape, list, nullable, oneOf, id, lv, shortText, boolean, duration, phas
 const storedJob = shape({
   id, sppId: id, title: shortText, groups: list(lv), waitlist: oneOf("firstChoice", "none"), opensAt: nullable(duration),
   opensAtSource: nullable(oneOf("page", "manual")), armedAt: nullable(duration), phase, immediate: boolean,
-  attention: nullable(shape({ reason: attentionReason, details: nullable(shortText) })),
+  attention: nullable(shape({ reason: attentionReason, details: nullable(id) })),
   outcome: nullable(shape({ outcome, lv: nullable(lv), position: nullable(position), alert: nullable(shortText) })),
 });
 export const isJobsFile = shape({ jobs: list(storedJob) });
@@ -110,6 +110,42 @@ export function storeLeak(value: unknown, path = "$"): string | null {
   return null;
 }
 
+/**
+ * PR-31 M1: Entfernt einzelne verbotene Werte statt die ganze Datei zu sperren. Ein betroffener Text wird zu `null`
+ * (bzw. `""`, wo das Schema kein `null` erlaubt). Liefert die bereinigte Kopie und die Fundorte (nie die Werte).
+ */
+export function scrubLeaks<T>(value: T, isValue: (candidate: unknown) => boolean): { value: T; paths: string[] } | null {
+  type Step = string | number;
+  const leaks: { readonly at: string; readonly steps: readonly Step[] }[] = [];
+  // Kopie aus eigenen, aufzählbaren Daten; Fundorte mit Weg merken (nie den Wert).
+  const copy = (entry: unknown, at: string, steps: readonly Step[]): unknown => {
+    if (typeof entry === "string") {
+      if (storeLeak(entry, at) !== null) leaks.push({ at, steps });
+      return entry;
+    }
+    if (Array.isArray(entry)) return entry.map((item, index) => copy(item, `${at}[${index}]`, [...steps, index]));
+    if (typeof entry === "object" && entry !== null) {
+      return Object.fromEntries(Object.entries(entry).map(([key, item]) => [key, copy(item, `${at}.${key}`, [...steps, key])]));
+    }
+    return entry;
+  };
+  const cleaned = copy(value, "$", []);
+  if (leaks.length === 0) return { value, paths: [] };
+  const set = (steps: readonly Step[], replacement: null | ""): void => {
+    let target = cleaned as Record<Step, unknown>;
+    for (const step of steps.slice(0, -1)) target = target[step] as Record<Step, unknown>;
+    const last = steps.at(-1);
+    if (last !== undefined) target[last] = replacement;
+  };
+  // Je Fundort `null`, sonst `""`, falls das Schema dort kein `null` erlaubt; die übrigen Fundorte vorläufig `""`.
+  for (const leak of leaks) set(leak.steps, "");
+  for (const leak of leaks) {
+    set(leak.steps, null);
+    if (!isValue(cleaned)) set(leak.steps, "");
+  }
+  return isValue(cleaned) ? { value: cleaned as T, paths: leaks.map((leak) => leak.at) } : null;
+}
+
 function refused(details: string): Result<never> {
   return { ok: false, error: { code: "invalid-state", details } };
 }
@@ -125,14 +161,24 @@ export interface AppStore {
   deleteAll(clearPartition: () => Promise<void>): Promise<Result<void>>;
 }
 
-export function createAppStore(dir: string): AppStore {
+export function createAppStore(dir: string, logger?: Logger): AppStore {
   const jobs = new FileStore<JobsFile>({ filename: join(dir, storeFiles.jobs), schemaVersion: 1, isValue: isJobsFile });
   const settings = new FileStore<Settings>({ filename: join(dir, storeFiles.settings), schemaVersion: 1, isValue: isSettings });
   const historyFile = join(dir, storeFiles.history);
 
-  const guarded = async <T>(value: T, write: (value: T) => Promise<Result<void>>): Promise<Result<void>> => {
-    const leak = storeLeak(value);
-    return leak ? refused(`store-leak:${leak}`) : write(value);
+  const guarded = async <T>(value: T, write: (value: T) => Promise<Result<void>>, isValue: (candidate: unknown) => boolean,
+    file: string): Promise<Result<void>> => {
+    const scrubbed = scrubLeaks(value, isValue);
+    if (scrubbed === null) {
+      const leak = storeLeak(value) ?? "$";
+      logger?.log("store.leak-refused", { file, at: leak });
+      return refused(`store-leak:${leak}`);
+    }
+    for (const at of scrubbed.paths) {
+      // Laut, aber ohne Wert: nur Datei und Fundort.
+      logger?.log("store.leak-removed", { file, at });
+    }
+    return write(scrubbed.value);
   };
 
   const readHistory = async (): Promise<Result<readonly HistoryEntry[]>> => {
@@ -159,12 +205,12 @@ export function createAppStore(dir: string): AppStore {
 
   return {
     readJobs: () => jobs.read(),
-    writeJobs: (value) => guarded(value, (checked) => jobs.write(checked)),
+    writeJobs: (value) => guarded(value, (checked) => jobs.write(checked), isJobsFile, storeFiles.jobs),
     readSettings: async () => {
       const read = await settings.read();
       return read.ok ? { ok: true, value: read.value ?? defaultSettings } : read;
     },
-    writeSettings: (value) => guarded(value, (checked) => settings.write(checked)),
+    writeSettings: (value) => guarded(value, (checked) => settings.write(checked), isSettings, storeFiles.settings),
     appendHistory: (entry) => guarded(entry, async (checked) => {
       if (!isHistoryEntry(checked)) return refused("invalid-data");
       try {
@@ -181,11 +227,16 @@ export function createAppStore(dir: string): AppStore {
       } catch {
         return { ok: false, error: { code: "io", details: "write-failed" } };
       }
-    }),
+    }, isHistoryEntry, storeFiles.history),
     readHistory,
     deleteAll: async (clearPartition) => {
       try {
-        for (const name of Object.values(storeFiles)) {
+        // PR-31 H3: auch liegengebliebene Temp-Dateien eines unterbrochenen atomaren Schreibens.
+        const names = new Set<string>(Object.values(storeFiles));
+        for (const name of await readdir(dir).catch(() => [] as string[])) {
+          if ([...Object.values(storeFiles)].some((file) => name.startsWith(`${file}.`) && name.endsWith(".tmp"))) names.add(name);
+        }
+        for (const name of names) {
           await rm(join(dir, name), { force: true });
         }
         await clearPartition();

@@ -32,7 +32,7 @@ const draft = (sppId: string, opensAt: number | null = opening) => ({ sppId, gro
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 function setup(stored: readonly StoredJob[] | null = null, start = opening - 3600,
-  mode: { env?: Record<string, string>; lpisBaseUrl?: string } = {}) {
+  mode: { env?: Record<string, string>; lpisBaseUrl?: string; createScheduler?: never; openLogin?: never; loadPlan?: never } = {}) {
   const clock = new FakeClock(start);
   const events: AppEvent[] = [];
   const logs: { event: string; fields: unknown }[] = [];
@@ -319,6 +319,136 @@ describe("Neustart (AC-14, S26)", () => {
     await broken.start();
     expect(broken.snapshot().jobs).toEqual([]);
     expect(logs).toContainEqual({ event: "host.store-unreadable", fields: { code: "invalid-state", details: "invalid-data" } });
+  });
+});
+
+describe("PR-31 M1: geschlossene Detailwerte", () => {
+  test("Ausnahme mit Session-Pfad: nicht in der Oberfläche, nicht im Store; NEEDS_ATTENTION bleibt nach Neustart, kein Scharfschalten", async () => {
+    const { host, clock, events, writes, logs } = setup();
+    const id = await created(host, "900001");
+    await host.invoke("job.arm", { id });
+    clock.advanceTo(startAt);
+    await tick();
+    await tick();
+    const raw = "page.goto: net::ERR_ABORTED at https://lpis.example/kdcs/bach-s12/A1B2C3/SPP?SPP=1";
+    runs[0]?.finish({ phase: "NEEDS_ATTENTION", attention: { reason: "exception", from: "HOLDING", details: raw } });
+    await tick();
+    await tick();
+    await host.persist();
+    expect(JSON.stringify(events)).not.toContain("kdcs");
+    expect(JSON.stringify(writes)).not.toContain("kdcs");
+    for (const event of events) expect(validateEvent(event).ok).toBe(true);
+    expect(host.snapshot().jobs[0]).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "exception", details: null } });
+    expect(JSON.stringify(logs)).not.toContain("kdcs");
+    // Ein danach angelegter Auftrag wird weiter gespeichert (kein Einfrieren).
+    await created(host, "900002");
+    await host.persist();
+    expect(writes.at(-1)?.jobs.map((job) => job.phase)).toEqual(["NEEDS_ATTENTION", "DRAFT"]);
+    // Neustart aus dem gespeicherten Stand: NEEDS_ATTENTION bleibt, nichts wird scharf, kein Lauf.
+    runs.length = 0;
+    const restarted = setup(writes.at(-1)?.jobs ?? [], startAt + 1);
+    await restarted.host.start();
+    expect(restarted.phaseOf(id)).toBe("NEEDS_ATTENTION");
+    expect(restarted.notices("job.rearmed-after-restart")).toHaveLength(0);
+    restarted.clock.advanceBy(7200);
+    await tick();
+    expect(runs).toHaveLength(0);
+  });
+
+  test("bekannte Kurzwerte des Kerns bleiben lesbar, Unbekanntes wird null", async () => {
+    const { host, clock } = setup();
+    const a = await created(host, "900001");
+    const b = await created(host, "900002");
+    await host.invoke("job.arm", { id: a });
+    await host.invoke("job.arm", { id: b });
+    clock.advanceTo(startAt);
+    await tick();
+    await tick();
+    runs.find((run) => run.spec.id === a)?.finish({ phase: "NEEDS_ATTENTION", attention: { reason: "layout", from: "HOLDING", details: "NO_TABLE" } });
+    runs.find((run) => run.spec.id === b)?.finish({ phase: "NEEDS_ATTENTION", attention: { reason: "layout", from: "HOLDING", details: "Freitext <b>x</b>" } });
+    await tick();
+    await tick();
+    const view = (id: string) => host.snapshot().jobs.find((job) => job.id === id)?.attention;
+    expect(view(a)).toEqual({ reason: "layout", details: "NO_TABLE" });
+    expect(view(b)).toEqual({ reason: "layout", details: null });
+  });
+});
+
+describe("PR-31 M2: FIRING wird gespeichert", () => {
+  test("Phasen-Rückruf des Kerns (Fake, OR-HOST §3 (b)): jeder Wechsel wird sofort gespeichert", async () => {
+    const { Scheduler } = await import("../../src/core/engine/scheduler.js");
+    let captured: { onPhase?: (jobId: string, phase: JobState["phase"]) => void } | null = null;
+    const { host, clock, writes } = setup(null, opening - 3600, {
+      createScheduler: ((deps: ConstructorParameters<typeof Scheduler>[0] & { onPhase?: (jobId: string, phase: JobState["phase"]) => void }) => {
+        captured = deps;
+        return new Scheduler(deps);
+      }) as never,
+    });
+    const id = await created(host, "900001");
+    await host.invoke("job.arm", { id });
+    clock.advanceTo(startAt);
+    await tick();
+    await tick();
+    if (captured === null) throw new Error("kein Scheduler");
+    const callback = (captured as { onPhase?: (jobId: string, phase: JobState["phase"]) => void }).onPhase;
+    // Ohne eigenes persist(): der Rückruf selbst muss das Schreiben auslösen.
+    const before = writes.length;
+    callback?.(id, "PREFLIGHT");
+    await tick();
+    expect(writes.length).toBeGreaterThan(before);
+    expect(writes.at(-1)?.jobs[0]?.phase).toBe("PREFLIGHT");
+    callback?.(id, "FIRING");
+    await tick();
+    expect(writes.at(-1)?.jobs[0]?.phase).toBe("FIRING");
+    expect(() => callback?.("unbekannt", "FIRING")).not.toThrow();
+  });
+
+  test("Ersatz ohne Rückruf: ab Z.start der Öffnung gilt FIRING; Absturz → interrupted-while-firing, nie missed", async () => {
+    const { host, clock, writes } = setup();
+    const id = await created(host, "900001");
+    await host.invoke("job.arm", { id });
+    clock.advanceTo(startAt);
+    await tick();
+    await tick();
+    // Kein Ereignis vom Kern: gespeichert ist noch ARMED/HOLDING.
+    await host.persist();
+    expect(writes.at(-1)?.jobs[0]?.phase).not.toBe("FIRING");
+    clock.advanceTo(opening - engineConfig.openingUncertainty);
+    await tick();
+    await tick();
+    await host.persist();
+    expect(writes.at(-1)?.jobs[0]?.phase).toBe("FIRING");
+    // „Absturz“: Neustart aus dem zuletzt gespeicherten Stand.
+    runs.length = 0;
+    const restarted = setup(writes.at(-1)?.jobs ?? [], opening + 5);
+    await restarted.host.start();
+    expect(restarted.phaseOf(id)).toBe("MISSED");
+    expect(restarted.notices("job.interrupted-while-firing")).toHaveLength(1);
+    expect(restarted.notices("job.missed")).toHaveLength(0);
+    expect(runs).toHaveLength(0);
+  });
+});
+
+describe("PR-31 H1/H2: keine rohen Fehlertexte", () => {
+  test("openLogin/loadPlan werfen → geschlossener Code an den Renderer, Protokoll nur mit Fehlerart", async () => {
+    const secret = "boom https://lpis.example/kdcs/bach-s12/A1B2C3/";
+    const { host, logs } = setup(null, opening - 3600, {
+      openLogin: (async () => { throw new Error(secret); }) as never,
+      loadPlan: (async () => { throw new TypeError(secret); }) as never,
+    });
+    await expect(host.invoke("session.openLogin", {})).resolves.toEqual({ ok: false, error: { code: "unavailable" } });
+    await expect(host.invoke("plan.load", {})).resolves.toEqual({ ok: false, error: { code: "unavailable" } });
+    expect(JSON.stringify(logs)).not.toContain("kdcs");
+    expect(logs).toContainEqual({ event: "host.command-failed", fields: { type: "plan.load", error: "TypeError" } });
+  });
+
+  test("errorKind wirft nie und gibt keinen Text aus", async () => {
+    const { errorKind } = await import("../../src/host/details.js");
+    const hostile = new Proxy({}, { getPrototypeOf: () => { throw new Error("x"); } });
+    expect(errorKind(hostile)).toBe("unknown");
+    expect(errorKind(new RangeError("geheim"))).toBe("RangeError");
+    expect(errorKind(Object.assign(new Error("x"), { name: "name mit /kdcs/" }))).toBe("Error");
+    expect(errorKind("text /kdcs/1/2/")).toBe("string");
   });
 });
 

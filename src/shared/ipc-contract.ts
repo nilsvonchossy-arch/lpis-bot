@@ -122,7 +122,8 @@ const jobView = shape({
   opensAtSource: nullable(oneOf("page", "manual")),
   phase,
   immediate: boolean,
-  attention: nullable(shape({ reason: attentionReason, details: nullable(shortText) })),
+  // PR-31 M1: nur geschlossene Kurzwerte des Kerns, nie freier Text (z. B. ein Fehlertext mit Session-Pfad).
+  attention: nullable(shape({ reason: attentionReason, details: nullable(id) })),
   outcome: nullable(shape({ outcome, lv: nullable(lv), position: nullable(position), alert: nullable(shortText) })),
   lastNotice: nullable(shape({ level, code: id })),
   hints: list(oneOf("too-close", "opening-full")),

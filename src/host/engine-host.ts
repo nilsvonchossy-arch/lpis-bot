@@ -36,6 +36,7 @@ import {
 } from "../shared/app-bridge.js";
 import type { AppStore, StoredJob } from "../main/store-app.js";
 import { resolveClickMode } from "./click-mode.js";
+import { closedDetails, errorKind } from "./details.js";
 
 export interface EngineHostDeps {
   /** Monotone Engine-Uhr (Unix-Sekunden). */
@@ -64,6 +65,8 @@ export interface EngineHostDeps {
   readonly openLogin?: () => Promise<void>;
   /** Studienplan laden (über H1/H2). */
   readonly loadPlan?: () => Promise<Result<PlanView>>;
+  /** Nur Tests: Scheduler-Fabrik (Standard `new Scheduler`), um den Phasen-Rückruf gegen ein Fake zu prüfen. */
+  readonly createScheduler?: (deps: SchedulerDepsWithPhase) => Scheduler;
   /** Standby (power.cts): `true`, sobald ein Auftrag scharf ist oder läuft; `false`, wenn keiner mehr. */
   readonly onActiveChange?: (active: boolean) => void;
 }
@@ -82,6 +85,11 @@ interface HostJob {
   attention: JobView["attention"];
   outcome: JobView["outcome"];
   lastNotice: { readonly level: NoticeLevel; readonly code: string } | null;
+  /**
+   * PR-31 M2 (Ersatz bis zum Kern-Rückruf): Der Lauf hat den frühesten Feuerzeitpunkt (Z.start) erreicht. Gespeichert wird
+   * dann mindestens FIRING, damit ein Absturz beim Neustart `job.interrupted-while-firing` ergibt, nie `job.missed`.
+   */
+  firingFloor?: boolean;
 }
 
 /** Ein Engine-Lauf: alle Aufträge einer Öffnung (`opens:<opensAt>`) oder ein „Jetzt anmelden“ (`now:<id>`). */
@@ -97,6 +105,13 @@ interface Run {
 type Failure = { ok: false; error: Extract<AppReply<AppCommandType>, { ok: false }>["error"] };
 
 const fail = (error: Failure["error"]): Failure => ({ ok: false, error });
+
+/** Aktive Phasen vor dem Feuern; ab Z.start speichert der Host statt ihrer FIRING (PR-31 M2). */
+const beforeFiring: ReadonlySet<JobPhase> = new Set(["ARMED", "PREFLIGHT", "HOLDING", "FINAL_SYNC"]);
+
+/** Phasen-Rückruf des Kerns (OR-HOST §3 (b), LB-40c-A-N4): je Auftrag bei jedem Wechsel. */
+export type PhaseCallback = (jobId: string, phase: JobPhase) => void;
+type SchedulerDepsWithPhase = ConstructorParameters<typeof Scheduler>[0] & { readonly onPhase?: PhaseCallback };
 
 export class EngineHost {
   readonly session: SessionManager;
@@ -172,7 +187,7 @@ export class EngineHost {
       const restored = restoreJob(this.jobState(job), now);
       job.phase = restored.state.phase;
       job.immediate = restored.state.immediate;
-      job.attention = restored.state.attention === null ? null : { reason: restored.state.attention.reason, details: restored.state.attention.details };
+      job.attention = this.attentionOf(restored.state.attention);
       if (job.phase === "MISSED") {
         job.armedAt = null;
       }
@@ -210,7 +225,14 @@ export class EngineHost {
   // -------------------------------------------------------------------------------------------------------------
 
   async invoke<C extends AppCommandType>(type: C, payload: AppCommands[C]["payload"]): Promise<AppReply<C>> {
-    const reply = await this.dispatch(type, payload as never);
+    let reply: Result<unknown, Failure["error"]>;
+    try {
+      reply = await this.dispatch(type, payload as never);
+    } catch (error) {
+      // PR-31 H1: nie ein roher Fehlertext an den Renderer, nur ein geschlossener Code.
+      this.logger?.log("host.command-failed", { type, error: errorKind(error) });
+      reply = fail({ code: "unavailable" });
+    }
     this.refresh();
     return reply as AppReply<C>;
   }
@@ -445,7 +467,7 @@ export class EngineHost {
       if (run.wake === generation && this.runs.get(run.key) === run && !run.scheduler) {
         this.armWake(run);
       }
-    }, (error: unknown) => this.logger?.log("host.wake-failed", { error: String(error) }));
+    }, (error: unknown) => this.logger?.log("host.wake-failed", { error: errorKind(error) }));
   }
 
   /** Klickmodus je Lauf (OR-HOST §2); ohne Umgebung oder ohne Loopback-Basis immer `live`. */
@@ -454,7 +476,9 @@ export class EngineHost {
   }
 
   private startRun(run: Run): void {
-    const scheduler = new Scheduler({
+    const schedulerDeps: SchedulerDepsWithPhase = {
+      // OR-HOST §3 (b): Der Kern ruft bei jedem Phasenwechsel zurück (ab LB-40c-A-N4); der Host speichert sofort.
+      onPhase: (jobId, phase) => this.onEnginePhase(jobId, phase),
       clock: this.deps.clock,
       session: this.session,
       clockService: this.deps.clockService,
@@ -463,7 +487,8 @@ export class EngineHost {
       ...(this.logger ? { logger: this.logger } : {}),
       ...(this.deps.timeline ? { timeline: this.deps.timeline } : {}),
       clickMode: this.clickMode(),
-    });
+    };
+    const scheduler = this.deps.createScheduler?.(schedulerDeps) ?? new Scheduler(schedulerDeps);
     run.scheduler = scheduler;
     for (const id of [...run.jobIds]) {
       const job = this.jobs.get(id);
@@ -487,7 +512,7 @@ export class EngineHost {
       handle = scheduler.run();
     } catch (error) {
       // Konfiguration ungültig (Kern wirft laut): kein Auftrag startet.
-      this.logger?.log("host.run-failed", { error: String(error) });
+      this.logger?.log("host.run-failed", { error: errorKind(error) });
       for (const id of run.jobIds) {
         const job = this.jobs.get(id);
         if (job) {
@@ -504,6 +529,7 @@ export class EngineHost {
       const job = this.jobs.get(id);
       if (job) job.armedAt = null;
     }
+    if (run.opensAt !== null) this.watchFiring(run, run.opensAt);
     for (const [id, report] of handle.each) {
       void report.then((result) => this.finishJob(id, result.state));
     }
@@ -515,12 +541,54 @@ export class EngineHost {
     });
   }
 
+  /** PR-31 M2, Ersatz: ab Z.start der Öffnung (Engine-Uhr) speichert der Host für noch laufende Aufträge FIRING. */
+  private watchFiring(run: Run, opensAt: number): void {
+    void this.deps.clock.sleepUntil(this.engineAt(opensAt) - engineConfig.openingUncertainty).then(() => {
+      if (this.runs.get(run.key) !== run) return;
+      let marked = false;
+      for (const id of run.jobIds) {
+        const job = this.jobs.get(id);
+        if (job && !isTerminal(job.phase) && job.phase !== "NEEDS_ATTENTION" && job.phase !== "MISSED") {
+          job.firingFloor = true;
+          marked = true;
+        }
+      }
+      if (marked) {
+        this.logger?.log("host.firing-floor", { jobs: run.jobIds.length });
+        void this.persist();
+      }
+    }, (error: unknown) => this.logger?.log("host.wake-failed", { error: errorKind(error) }));
+  }
+
+  /** Phasen-Rückruf des Kerns: Karte aktualisieren und sofort speichern (FIRING ist beim Neustart erkennbar). */
+  private onEnginePhase(jobId: string, phase: JobPhase): void {
+    try {
+      const job = this.jobs.get(jobId);
+      if (!job || phase === "DRAFT" || phase === "READY" || phase === job.phase) return;
+      job.phase = phase;
+      void this.persist();
+      this.changed(job, false);
+    } catch (error) {
+      this.logger?.log("host.phase-failed", { error: errorKind(error) });
+    }
+  }
+
+  private attentionOf(attention: JobState["attention"]): JobView["attention"] {
+    if (attention === null) return null;
+    const details = closedDetails(attention.reason, attention.details);
+    if (details === null && attention.details !== null) {
+      this.logger?.log("host.details-closed", { reason: attention.reason });
+    }
+    return { reason: attention.reason, details };
+  }
+
   private finishJob(id: string, state: JobState): void {
     const job = this.jobs.get(id);
     if (!job) return;
     job.phase = state.phase;
     job.immediate = state.immediate;
-    job.attention = state.attention === null ? null : { reason: state.attention.reason, details: state.attention.details };
+    job.attention = this.attentionOf(state.attention);
+    job.firingFloor = false;
     this.persist();
     this.changed(job);
   }
@@ -586,7 +654,7 @@ export class EngineHost {
       this.refresh();
     } catch (error) {
       // Der Empfänger darf die Engine nie unterbrechen (wie `report` im Kern).
-      this.logger?.log("host.notice-failed", { error: String(error) });
+      this.logger?.log("host.notice-failed", { error: errorKind(error) });
     }
   }
 
@@ -692,7 +760,7 @@ export class EngineHost {
     try {
       this.deps.emit(event);
     } catch (error) {
-      this.logger?.log("host.emit-failed", { type: event.type, error: String(error) });
+      this.logger?.log("host.emit-failed", { type: event.type, error: errorKind(error) });
     }
   }
 
@@ -703,7 +771,7 @@ export class EngineHost {
       try {
         this.deps.onActiveChange?.(active);
       } catch (error) {
-        this.logger?.log("host.power-failed", { error: String(error) });
+        this.logger?.log("host.power-failed", { error: errorKind(error) });
       }
     }
   }
@@ -716,8 +784,9 @@ export class EngineHost {
     // Läuft der Auftrag, speichern wir die Kernphase; scharf und wartend heißt ARMED mit armedAt.
     return {
       id: job.id, sppId: job.sppId, title: job.title, groups: job.groups, waitlist: job.waitlist, opensAt: job.opensAt,
-      opensAtSource: job.opensAtSource, armedAt: job.armedAt, phase: job.phase, immediate: job.immediate,
-      attention: job.attention, outcome: job.outcome,
+      opensAtSource: job.opensAtSource, armedAt: job.armedAt,
+      phase: job.firingFloor && beforeFiring.has(job.phase) ? "FIRING" : job.phase,
+      immediate: job.immediate, attention: job.attention, outcome: job.outcome,
     };
   }
 
@@ -726,7 +795,7 @@ export class EngineHost {
     const value = { jobs: [...this.jobs.values()].map((job) => this.stored(job)) };
     const next = this.writes.then(() => this.deps.store.writeJobs(value)).then((written) => {
       if (!written.ok) this.logger?.log("host.store-failed", { code: written.error.code, details: written.error.details ?? "" });
-    }, (error: unknown) => this.logger?.log("host.store-failed", { code: "exception", details: String(error) }));
+    }, (error: unknown) => this.logger?.log("host.store-failed", { code: "exception", details: errorKind(error) }));
     this.writes = next;
     return next;
   }

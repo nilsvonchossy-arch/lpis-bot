@@ -120,3 +120,17 @@ test("Ereignisse: jedes Ereignis ist bekannt, zusätzliche Felder und ein Sessio
   });
   expect(validateEvent({ type: "job.removed", id: "job-1", [Symbol("x")]: 1 })).toEqual({ ok: false, error: "invalid-payload" });
 });
+
+test("PR-31 M1: attention.details ist ein geschlossener Kurzwert (id), kein freier Text", async () => {
+  const bridge = createDemoBridge();
+  const reply = await bridge.invoke("app.snapshot", {});
+  if (!reply.ok) throw new Error(reply.error.code);
+  const base = reply.value.jobs[0];
+  if (!base) throw new Error("kein Demo-Auftrag");
+  const withDetails = (details: string | null) => ({ type: "job.changed", job: { ...base, phase: "NEEDS_ATTENTION", attention: { reason: "layout", details } } });
+  expect(validateEvent(withDetails("NO_TABLE")).ok).toBe(true);
+  expect(validateEvent(withDetails(null)).ok).toBe(true);
+  for (const bad of ["page.goto: net::ERR_ABORTED at https://lpis.example/kdcs/bach-s12/A1B2C3/", "zwei Wörter", ""]) {
+    expect(validateEvent(withDetails(bad))).toEqual({ ok: false, error: "invalid-payload" });
+  }
+});

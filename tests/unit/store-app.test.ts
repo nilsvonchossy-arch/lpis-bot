@@ -48,14 +48,38 @@ describe("Aufträge", () => {
     expect(await store.writeJobs({ jobs: [job] })).toMatchObject({ ok: false });
   });
 
-  test("Session-Pfad oder OIDC-Wert in einem Text: Schreiben verweigert, Fundort ohne Wert", async () => {
-    const store = createAppStore(fresh());
-    expect(await store.writeJobs({ jobs: [{ ...job, title: "https://lpis.example/kdcs/inst/sess/DLVO" }] })).toEqual({
-      ok: false, error: { code: "invalid-state", details: "store-leak:$.jobs[0].title" },
-    });
+  test("PR-31 M1: Session-Pfad oder OIDC-Wert in einem Text wird einzeln entfernt (laut, ohne Wert), der Rest bleibt gespeichert", async () => {
+    const dir = fresh();
+    const logs: { event: string; fields: unknown }[] = [];
+    const store = createAppStore(dir, { log: (event, fields) => void logs.push({ event, fields }) });
+    const leaky = "https://lpis.example/kdcs/inst/sess/DLVO";
+    const second = { ...job, id: "job-2", sppId: "900002" };
+    const finished = { ...job, phase: "WAITLISTED" as const, outcome: { outcome: "WAITLISTED" as const, lv: "9001", position: null, alert: "x?code=abc&state=xyz" } };
+    expect(await store.writeJobs({ jobs: [{ ...finished, title: leaky }, second] })).toEqual({ ok: true, value: undefined });
+    const raw = readFileSync(join(dir, storeFiles.jobs), "utf8");
+    expect(raw).not.toContain("kdcs");
+    expect(raw).not.toContain("code=");
+    // Nicht-nullbares Feld → "", nullbares → null; alle übrigen Werte und der zweite Auftrag bleiben.
+    expect(await store.readJobs()).toEqual({ ok: true, value: { jobs: [{ ...finished, title: "", outcome: { ...finished.outcome, alert: null } }, second] } });
+    expect(logs).toEqual([
+      { event: "store.leak-removed", fields: { file: storeFiles.jobs, at: "$.jobs[0].title" } },
+      { event: "store.leak-removed", fields: { file: storeFiles.jobs, at: "$.jobs[0].outcome.alert" } },
+    ]);
+    expect(JSON.stringify(logs)).not.toContain("lpis.example");
     expect(storeLeak({ alert: "…?code=abc&state=xyz" })).toBe("$.alert");
     expect(storeLeak({ alert: "Sie sind angemeldet." })).toBeNull();
-    expect(await store.appendHistory({ ...entry(1), alert: "https://x/kdcs/a/b/" })).toMatchObject({ ok: false });
+    expect(await store.appendHistory({ ...entry(1), alert: "https://x/kdcs/a/b/" })).toEqual({ ok: true, value: undefined });
+    expect(readFileSync(join(dir, storeFiles.history), "utf8")).not.toContain("kdcs");
+  });
+
+  test("ist kein Ersatzwert gültig (Schlüsselfeld), wird laut verweigert und nichts geschrieben", async () => {
+    const dir = fresh();
+    const logs: { event: string; fields: unknown }[] = [];
+    const store = createAppStore(dir, { log: (event, fields) => void logs.push({ event, fields }) });
+    const result = await store.writeJobs({ jobs: [{ ...job, groups: ["/kdcs/1/2/" as never] }] });
+    expect(result).toEqual({ ok: false, error: { code: "invalid-state", details: "store-leak:$.jobs[0].groups[0]" } });
+    expect(existsSync(join(dir, storeFiles.jobs))).toBe(false);
+    expect(logs).toEqual([{ event: "store.leak-refused", fields: { file: storeFiles.jobs, at: "$.jobs[0].groups[0]" } }]);
   });
 });
 
@@ -92,5 +116,16 @@ describe("Einstellungen und Verlauf", () => {
     expect(await store.deleteAll(clearPartition)).toEqual({ ok: true, value: undefined });
     expect(clearPartition).toHaveBeenCalledOnce();
     for (const name of Object.values(storeFiles)) expect(existsSync(join(dir, name))).toBe(false);
+  });
+
+  test("PR-31 H3: „Alle Daten löschen“ entfernt auch liegengebliebene Temp-Dateien, nichts Fremdes", async () => {
+    const dir = fresh();
+    const store = createAppStore(dir);
+    const leftovers = [`${storeFiles.jobs}.0f1e.tmp`, `${storeFiles.history}.abc.tmp`, `${storeFiles.settings}.x.tmp`];
+    for (const name of [...leftovers, "fremd.tmp", "andere.json"]) writeFileSync(join(dir, name), "{}");
+    expect(await store.deleteAll(async () => undefined)).toEqual({ ok: true, value: undefined });
+    for (const name of leftovers) expect(existsSync(join(dir, name))).toBe(false);
+    expect(existsSync(join(dir, "fremd.tmp"))).toBe(true);
+    expect(existsSync(join(dir, "andere.json"))).toBe(true);
   });
 });
