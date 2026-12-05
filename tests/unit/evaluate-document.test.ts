@@ -83,7 +83,7 @@ describe("evaluateDocument: eine Auswertung für alle Kontexte (K1.2)", () => {
 
   test("Zustände ohne Gruppen", () => {
     expect(evaluateDocument({ kind: "BUSY" }, job, new Map(), "initial")).toEqual({ kind: "busy" });
-    expect(evaluateDocument({ kind: "LOGGED_OUT" }, job, new Map(), "recovering")).toEqual({ kind: "logged-out" });
+    expect(evaluateDocument({ kind: "LOGGED_OUT", evidence: "login-document" }, job, new Map(), "recovering")).toEqual({ kind: "logged-out" });
     expect(evaluateDocument({ kind: "NO_TABLE" }, job, new Map(), "after-busy")).toEqual({ kind: "layout" });
     expect(evaluateDocument(snapshot({ "9001": rowControl("register", false) }), job, new Map(), "initial")).toEqual({ kind: "none", allLocked: true });
   });

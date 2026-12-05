@@ -290,7 +290,9 @@ describe("LB-51 Z4 (F3): Session-Epoche", () => {
       if (Number.isNaN(expiredAt) && env.clock.time >= opensAt - 1) {
         oldBase = env.session.current.baseUrl ?? "";
         expiredAt = env.clock.time;
-        env.session.reportExpired();
+        // LB-34-AUDIT-N6 (OR-SESSION-C §2): Ein Verlust nur aus dem Zustand ist kein Beleg; ein anderer Auftrag sieht die
+        // Logout-Seite und erholt sich mit Beleg der aktuellen Epoche.
+        void userRelogin(env.session, "job-x");
       }
     });
     const report = await runJob(specOf("job-a", "9001"), {
@@ -299,10 +301,14 @@ describe("LB-51 Z4 (F3): Session-Epoche", () => {
     expect(oldBase).not.toBe("");
     expect(env.server.filter((entry) => entry.at >= expiredAt && entry.url.startsWith(oldBase))).toHaveLength(0);
     expect(env.server.some((entry) => entry.at >= expiredAt)).toBe(true);
-    // Abgelehnt am Navigationspunkt (laut), danach Erholung mit neuem Login (AC-11, laut) und neue URL.
+    // Abgelehnt am Navigationspunkt (laut), danach neue URL. LB-34-AUDIT-N6 (Regel-6-Meldung): Die Erholung hat der
+    // Auftrag mit dem Beleg gemacht; job-a übernimmt die neue Session laut (`job.session-changed`) statt selbst einen
+    // Login zu starten (ein Verlust nur aus dem Zustand ist kein Beleg, OR-SESSION-C §2).
     expect(env.events.map(({ event }) => event)).toContain("gate.session-changed");
-    expect(env.codes("job-a")).toContain("job.attention.login");
-    expect(report.phases).toContain("RECOVERING");
+    expect(env.codes("job-a")).toContain("job.session-changed");
+    const fresh = env.session.current.baseUrl ?? "";
+    expect(fresh).not.toBe(oldBase);
+    expect(env.server.some((entry) => entry.at >= expiredAt && entry.url.startsWith(fresh))).toBe(true);
   });
 
   test("während LOGGING_IN: alte Epoche wird abgelehnt, auch nach dem neuen Login", async () => {
@@ -323,7 +329,8 @@ describe("LB-51 Z4 (F3): Session-Epoche", () => {
     const old = session.epoch;
     expect(session.isCurrent(old)).toBe(true);
     session.reportExpired(old);
-    const renewing = session.ensure("job-a", OPEN, ANY_TIME);
+    // LB-34-AUDIT-N5 (D-260): Erholung mit Logout-Beleg der abgemeldeten Epoche.
+    const renewing = session.ensure("job-a", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: old, evidence: "logout-document" } });
     expect(session.current.phase).toBe("LOGGING_IN");
     expect(session.isCurrent(old)).toBe(false);
     const navigations: number[] = [];
@@ -585,8 +592,8 @@ describe("LB-51-N1 Testnachtrag PR-23 (H1, H2, H4)", () => {
       const result = await ensure(job, OPEN, ANY_TIME);
       if (!raced && result.ok) {
         raced = true;
-        env.session.reportExpired();
-        expect((await ensure("job-x", OPEN, ANY_TIME)).ok).toBe(true);
+        // D-272: Im fremden Schutzfenster startet ein Beleg keinen Login; der Wechsel kommt vom sichtbaren Login (Nutzeraktion).
+        expect((await (env.session.reportExpired(env.session.epoch), ensure("job-x", OPEN, ANY_TIME, { reason: "user-visible" }))).ok).toBe(true);
       }
       return result;
     };
@@ -632,8 +639,8 @@ describe("LB-51-N1 Testnachtrag PR-23 (H1, H2, H4)", () => {
       clickAndWait: async (_target, admit) => {
         if (!renewed) {
           renewed = true;
-          env.session.reportExpired();
-          expect((await env.session.ensure("job-x", OPEN, ANY_TIME)).ok).toBe(true);
+          // D-272: Im fremden Schutzfenster startet ein Beleg keinen Login; der Wechsel kommt vom sichtbaren Login (Nutzeraktion).
+          expect((await userRelogin(env.session, "job-x")).ok).toBe(true);
         }
         return viaAdmission(admit, () => {
           clicks.push({ at: env.clock.time, url: current });
@@ -733,3 +740,9 @@ describe("LB-51 Z13: Eigenschaftstest über zufällige Reihenfolgen (fester Seed
     expect(leftCovered).toBeGreaterThan(0);
   }, 120_000);
 });
+
+/** D-272: Session-Wechsel während eines fremden Schutzfensters nur über den sichtbaren Login (Nutzeraktion, Grund `user-visible`). */
+function userRelogin(session: SessionManager, job: string): Promise<Result<string>> {
+  session.reportExpired(session.epoch);
+  return session.ensure(job, OPEN, ANY_TIME, { reason: "user-visible" });
+}

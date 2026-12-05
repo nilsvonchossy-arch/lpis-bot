@@ -64,6 +64,12 @@ export const appHostConfig = {
   onlinePollMs: 5_000,
 } as const;
 
+/**
+ * Ablaufmodell der LPIS-Session (D-098 Punkt 1/5): `absolute` = Ablauf ab Login (Standard bis S-03 belegt),
+ * `sliding` = Ablauf ab letzter bestätigter Aktivität. Umstellen nur mit Beleg aus S-03 (Stufe 1, Orchestrator).
+ */
+export type SessionTtlMode = "absolute" | "sliding";
+
 /** Die zentrale Konfiguration wird beim Laden validiert (D-235). */
 export function configuredSessionTtl(seconds: unknown): number {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0 || seconds > maxSessionTtl) {
@@ -109,9 +115,15 @@ export const engineConfig = {
   busyPoll: 0.25,
   /** Angenommene Lebensdauer einer LPIS-Session (04 §5: 30 min) und Erneuerungsmarge bei FINAL_SYNC (D-048). */
   sessionTtl: configuredSessionTtl(1800),
-  sessionTtlMode: "absolute",
+  sessionTtlMode: "absolute" as SessionTtlMode,
   earlyRenewLead: 300,
   sessionRenewMargin: 60,
+  /**
+   * LB-34-AUDIT-N3 (OR-SESSION §3.2, D-260): harte Höchstdauer eines stillen Logins in Sekunden (eine Stelle, P-004).
+   * Ein planmäßiger Login nimmt die Lease [Start, Start + loginMaxDuration] und startet nur, wenn sie ganz frei ist; der
+   * Host (`appSession.hiddenTimeoutMs`) leitet seine Fensterfrist daraus ab. Ersetzt `scheduledRenewalMinBudget` (N2).
+   */
+  loginMaxDuration: 30,
   /** Höchstzahl gleichzeitiger Aufträge in einer Session (04 §12, AC-10). */
   maxParallelJobs: 10,
   maxJobsPerOpening: 5,

@@ -1,7 +1,8 @@
 import { safeLogger } from "./safe-logger.js";
 import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
-import { engineConfig, maxSessionTtl } from "../config.js";
-import type { PageSnapshot } from "../lpis/model.js";
+import { engineConfig, maxSessionTtl, type SessionTtlMode } from "../config.js";
+import type { PageClass, PageSnapshot } from "../lpis/model.js";
+import { logoutEvidence, type LogoutEvidence } from "../lpis/session-evidence.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
 import { deadlineAt, earlier, expired, isNetworkError, type Clock, type Deadline, type EngineEventSink, type FireLastAnswer, type Logger, type PageAdapter, type PortError, type Result } from "../ports.js";
 import { evaluateDocument } from "./evaluate-document.js";
@@ -16,7 +17,7 @@ import { describeError } from "./describe-error.js";
 import {
   initialJobState, isTerminal, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
 } from "./job-machine.js";
-import type { SessionManager } from "./session-manager.js";
+import type { LoginRequest, SessionManager } from "./session-manager.js";
 
 /** Ein Auftrag (04 §1): Planpunkt, Wunschgruppen in Reihenfolge, Wartelistenregel, Öffnung (LPIS-Zeit, optional). */
 export interface JobSpec {
@@ -36,6 +37,8 @@ export interface JobTimeline {
   /** Angenommene Session-Lebensdauer (Standard `engineConfig.sessionTtl`), für die Prüfung bei FINAL_SYNC (D-048). */
   readonly sessionTtl?: number;
   readonly earlyRenewLead?: number;
+  /** D-098 Punkt 1/5: Ablaufmodell (Standard `engineConfig.sessionTtlMode`). */
+  readonly sessionTtlMode?: SessionTtlMode;
 }
 
 /** Was der JobRunner von der Uhr braucht; der Scheduler reicht eine geteilte Messung für alle Aufträge durch. */
@@ -108,6 +111,7 @@ export interface JobRunReport {
 export const courseUrl = (baseUrl: string, sppId: string) => `${baseUrl}DLVO?SPP=${encodeURIComponent(sppId)}`;
 
 type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
+type LoggedOut = Extract<PageSnapshot, { kind: "LOGGED_OUT" }>;
 
 /** Endzustand aus Feuer-Schleife und Klassifikation der Zielzeile (K7-3, AC-09). */
 export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string | null; alert: string | null; position?: WaitlistPosition | null } {
@@ -129,6 +133,7 @@ export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string |
       return { outcome: "UNCLEAR", lv: result.lv, alert: last?.snapshot.alert ?? null };
     case "SESSION_BRAKE":
     case "UNCLEAR_START":
+    case "UNEXPECTED_PAGES":
       // Wird vom JobRunner vorher als NEEDS_ATTENTION behandelt; hier nur als letzter Ausweg laut.
       return { outcome: "UNCLEAR", lv: null, alert: null };
     case "LOGGED_OUT":
@@ -231,6 +236,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       logger?.log("job.sink-failed", { error: describeError(error) });
     }
   };
+  const ttlMode: SessionTtlMode = timeline.sessionTtlMode ?? engineConfig.sessionTtlMode;
   const requestedTtl = timeline.sessionTtl ?? engineConfig.sessionTtl;
   const ttl = Number.isFinite(requestedTtl) && requestedTtl > 0 ? Math.min(requestedTtl, maxSessionTtl) : engineConfig.sessionTtl;
   if (ttl !== requestedTtl) {
@@ -322,19 +328,55 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     },
     ...(deps.brake ? { brake: { brake: deps.brake, jobId: spec.id } } : {}),
     session,
+    // OR-SESSION-E (R2-Rest): Beleg nach Fristablauf wird aufgezeichnet (synchron, fristunabhängig); der Login folgt mit
+    // demselben Beleg beim nächsten Session-Einstieg dieses Auftrags.
+    evidenceUsable: () => !session.foreignProtection(spec.id),
+    onLateLogout: (page, requestEpoch) => {
+      const evidence = logoutEvidence(page, requestEpoch);
+      if (evidence !== null && session.reportEvidence(evidence, spec.id)) {
+        lateEvidence = evidence;
+      }
+    },
   });
 
   /**
    * OR-HOST §3: Jeder Load des Runners über das Gate. Lehnt die Zulassung wegen des Stopps ab (nichts gestartet), endet
    * der Lauf still über den Stopp; ein Ergebnis einer schon gesendeten Anfrage wird angenommen, danach folgt nichts.
    */
+  /**
+   * GP43 F2 (OR-SESSION-C §1): Epoche, mit der die Anfrage einer gelesenen Seite zugelassen wurde – vor dem `await`
+   * festgehalten und an die Seite gebunden. Ein Beleg trägt nur diese Epoche, nie die beim Melden aktuelle.
+   */
+  const requestEpochOf = new WeakMap<PageSnapshot, number>();
   const loadGate = async (...args: Parameters<RequestGate["load"]>): Promise<Result<PageSnapshot>> => {
+    const requestEpoch = args[0].epoch;
     const loaded = await gate.load(...args);
     if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "stopped") {
       throw new JobStopped();
     }
+    if (loaded.ok) requestEpochOf.set(loaded.value, requestEpoch);
+    if (isSuspect(loaded.ok ? loaded.value : null)) {
+      await untilStopped(() => suspectRenewal());
+    }
     return loaded;
   };
+  const isSuspect = (page: PageSnapshot | null): boolean => page?.kind === "UNEXPECTED_PAGE" && page.pageClass === "session-suspect";
+  /**
+   * OR-SESSION-E: Abweisung wahrscheinlich, aber nicht zuordenbar (`session-suspect`): kein Beleg, stattdessen eine
+   * planmäßige Erneuerung über die Lease. Ohne fremdes Schutzfenster startet sie sofort (Einzelauftrag: AC-11), sonst
+   * wird sie verschoben (Schutz geht vor, D-098 Punkt 3). Die Seite zählt als unerwartete Seite (Folgezähler D-113).
+   */
+  const suspectRenewal = async (): Promise<void> => {
+    if (session.current.phase !== "LOGGED_IN") {
+      logger?.log("job.session-suspect", { outcome: "no-session" });
+      return;
+    }
+    const renewed = await session.renewScheduled({ jobId: spec.id, kind: "suspect", deadline: notAfter(), clock: deps.clock });
+    const outcome = renewed === "deferred" || renewed === "kept" ? renewed : renewed.ok ? "renewed" : "failed";
+    logger?.log("job.session-suspect", { outcome });
+  };
+  /** OR-SESSION-E (R2-Rest): nach Fristablauf aufgezeichneter Beleg, für den nächsten Session-Einstieg. */
+  let lateEvidence: LogoutEvidence | null = null;
   /**
    * OR-GP18 §2.3: späteste Feuerfrist der Bindung als Wert; Pflichtfrist jedes Session-Einstiegs und Obergrenze aller
    * Vorbereitungs-Loads (das Gate verkürzt nach Zweck weiter).
@@ -395,10 +437,18 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * Session-Pfad holen bzw. erneuern und die Kurs-URL neu auflösen (04 §9). N2: Pfad und Epoche werden als ein Stand
    * gelesen (nach dem Warten auf `ensure`), damit die URL nie einer neueren Epoche zugeschrieben wird.
    */
-  const resolve = async (): Promise<boolean> => {
+  const resolve = async (request?: LoginRequest): Promise<boolean> => {
     stopGuard();
     // OR-GP18 §2.3 (F3): einziger Session-Einstieg des Auftrags, mit der spätesten Feuerfrist der Bindung als Pflicht.
-    const base = await untilStopped(() => session.ensure(spec.id, notAfter(), deps.clock));
+    // LB-34-AUDIT-N3 (OR-SESSION §3.1/§3.4): Ein Login startet nur mit Grund (`initial`, Logout-Beleg der Epoche der
+    // gelesenen Seite); ohne Grund (URL-Neuauflösung) übernimmt `ensure` nur eine Session bzw. tritt einem Login bei,
+    // sonst planmäßig mit freier Lease.
+    let effective = request;
+    if (effective === undefined && lateEvidence !== null && session.current.phase !== "LOGGED_IN") {
+      effective = { reason: "logout-observed", evidence: lateEvidence };
+    }
+    lateEvidence = null;
+    const base = await untilStopped(() => session.ensure(spec.id, notAfter(), deps.clock, effective));
     if (!base.ok && base.error.code === "timeout" && base.error.details?.startsWith("too-late") === true) {
       tooLateForLogin(base.error.details);
     }
@@ -407,6 +457,23 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       target = { url: courseUrl(now.baseUrl ?? base.value, spec.sppId), epoch: now.epoch };
     }
     return base.ok;
+  };
+  /**
+   * OR-SESSION-C §1: Logout-Beleg nur aus einem positiv erkannten Dokument (`classifyDocument`) mit der Epoche der
+   * Anfrage (GP43 F2: an die Seite gebunden, `requestEpochOf`). Ohne erkanntes Dokument oder ohne bekannte
+   * Anfrage-Epoche (z. B. `session-changed`, verlorene Session aus dem Zustand) gibt es keinen Beleg, nur die
+   * Neuauflösung (D-260).
+   */
+  const logoutSeen = (page: PageSnapshot | null): LoginRequest | undefined => {
+    if (page?.kind === "LOGGED_OUT" && page.loginHostLoaded === true) {
+      // OR-SESSION-D D4: Der Kurs-Tab hat den Login-Host geladen – der Netzfilter hätte das sperren müssen (laut).
+      logger?.log("course-tab.login-host-loaded", { phase: state.phase });
+      notify("info", "course-tab.login-host-loaded");
+    }
+    const requestEpoch = page === null ? undefined : requestEpochOf.get(page);
+    if (requestEpoch === undefined) return undefined;
+    const evidence = logoutEvidence(page, requestEpoch);
+    return evidence === null ? undefined : { reason: "logout-observed", evidence };
   };
   /** Session wurde erneuert oder verlassen (OR-N3 §1.5): laut und weiter, neue URL (die alte wird nie geladen). */
   const rebaseUrl = async (): Promise<boolean> => {
@@ -483,21 +550,20 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     if (!first.ok || first.value.kind !== "LOGGED_OUT") {
       return first;
     }
-    session.reportExpired(target.epoch);
-    return (await resolve()) ? loadGate(target, "prep", prepDeadline()) : first;
+    return (await resolve(logoutSeen(first.value))) ? loadGate(target, "prep", prepDeadline()) : first;
   };
   /**
    * Session-Erholung aus einer aktiven Phase (AC-11): NEEDS_ATTENTION mit Alarm, Re-Login über den SessionManager
    * (bei interaktivem Login wartet er auf den Nutzer), neue Kurs-URL, dann `resume` zurück (PREFLIGHT bzw. FIRING).
    */
-  const recover = async (reason: AttentionReason): Promise<boolean> => {
+  const recover = async (reason: AttentionReason, page: PageSnapshot | null): Promise<boolean> => {
     stopGuard();
     if (!step({ type: "problem", reason })) {
       return false;
     }
-    // N2: Die ausgeloggte Seite gehört zur Epoche der URL; ist die Session schon erneuert, bleibt sie gültig.
-    session.reportExpired(target.epoch);
-    if (!(await resolve())) {
+    // N2: Die ausgeloggte Seite gehört zur Epoche der URL; ist die Session schon erneuert, bleibt sie gültig (ein Beleg
+    // einer älteren Epoche entwertet nichts und startet keinen Login, OR-SESSION §3.1).
+    if (!(await resolve(logoutSeen(page)))) {
       return false;
     }
     return step({ type: "resume" });
@@ -594,7 +660,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           if (expired()) {
             return "done";
           }
-          if (!(await recover("login"))) {
+          if (!(await recover("login", loaded.value))) {
+            return "failed";
+          }
+          continue;
+        case "unexpected":
+          // OR-SESSION-C §3: wie ein erfolgloser Versuch (laut, Folgezähler), der nächste Load im regulären Takt.
+          if (!unexpectedPage(verdict.pageClass, "recovering")) {
             return "failed";
           }
           continue;
@@ -632,11 +704,29 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     return "failed";
   };
   /**
+   * OR-SESSION-C §3 (laut und weiter, L5): Antwort außerhalb des Session-Präfixes ohne Beleg. Keine Entwertung, kein
+   * Login; der nächste Load folgt dem regulären Takt (kein Zusatz-Request, L3). Folgezähler wie D-113: die erste
+   * Abweichung warnt, ab der zweiten in Folge NEEDS_ATTENTION mit Alarm (`layout`, Details `unexpected-page`).
+   * Liefert false, wenn der Auftrag angehalten wurde.
+   */
+  let unexpectedPages = 0;
+  const unexpectedPage = (pageClass: PageClass, at: string): boolean => {
+    unexpectedPages += 1;
+    logger?.log("job.unexpected-page", { at, pageClass, count: unexpectedPages });
+    if (unexpectedPages >= 2) {
+      step({ type: "problem", reason: "layout", details: "unexpected-page" });
+      return false;
+    }
+    notify("info", "job.unexpected-page");
+    return true;
+  };
+  /**
    * Prüfung einer schon geladenen Seite vor dem Feuern (Preflight, Keepalive, FINAL_SYNC; 04 §9, L5): Netzfehler,
    * Layout, fehlende Wunsch-LV und verschobene Öffnung → NEEDS_ATTENTION (laut). Lädt selbst nichts (L3).
-   * Liefert die Seite, „logged-out“ (Erholung beim Aufrufer) oder null (Problem gemeldet).
+   * Liefert die Seite, die ausgeloggte Seite (Erholung beim Aufrufer, sie ist die Quelle des Belegs), „unexpected“
+   * (OR-SESSION-C §3: laut und weiter im regulären Takt) oder null (Problem gemeldet).
    */
-  const checkPage = (loaded: Result<PageSnapshot> | "suppressed", opensAt: Opening | null): Groups | "logged-out" | "suppressed" | null => {
+  const checkPage = (loaded: Result<PageSnapshot> | "suppressed", opensAt: Opening | null): Groups | LoggedOut | "unexpected" | "suppressed" | null => {
     if (loaded === "suppressed") {
       return loaded;
     }
@@ -653,12 +743,16 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     }
     const snapshot = loaded.value;
     if (snapshot.kind === "LOGGED_OUT") {
-      return "logged-out";
+      return snapshot;
+    }
+    if (snapshot.kind === "UNEXPECTED_PAGE") {
+      return unexpectedPage(snapshot.pageClass, state.phase) ? "unexpected" : null;
     }
     if (snapshot.kind !== "GROUPS") {
       step({ type: "problem", reason: "layout", details: snapshot.kind });
       return null;
     }
+    unexpectedPages = 0;
     if (!spec.groups.some((lv) => snapshot.rowsByLv[lv])) {
       step({ type: "problem", reason: "lv-missing" });
       return null;
@@ -688,11 +782,16 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         networkFailures = 0;
       }
       const checked = checkPage(loaded, opensAt);
-      if (checked === "logged-out") {
-        if (!(await recover("login"))) {
+      if (checked !== null && typeof checked === "object" && checked.kind === "LOGGED_OUT") {
+        if (!(await recover("login", checked))) {
           return null;
         }
         continue;
+      }
+      if (checked === "unexpected") {
+        // OR-SESSION-C §3: laut und weiter wie ein ungeprüfter Preflight (D-173); der nächste Takt prüft erneut.
+        logger?.log("job.preflight-unchecked", { reason: "unexpected-page", note: "Inhalt seit dem ersten Load nicht neu geprüft" });
+        return "unchecked";
       }
       return checked;
     }
@@ -703,7 +802,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   /** Ablauf des Auftrags; eine unerwartete Ausnahme setzt nur diesen Auftrag auf NEEDS_ATTENTION (AC-29). */
   const body = async (): Promise<void> => {
     // 1. Session, Seite, Validierung (READY verlangt keine Kollision im Planpunkt, L6).
-    if (!(await resolve())) {
+    if (!(await resolve({ reason: "initial" }))) {
       notify("alarm", "job.session-unavailable");
       return;
     }
@@ -785,7 +884,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       notify("info", "job.clock-measure-truncated");
     };
     if (openNow || lateOpen) {
-      releaseRenewalBarrier = session.protectRenewalFrom(clock.now());
+      // OR-SESSION §3.3: Sofortauftrag betritt sein Schutzfenster (bricht eine fremde planmäßige Lease sofort ab).
+      releaseRenewalBarrier = session.enterProtection(spec.id, clock.now());
       // „Jetzt anmelden“ (AC-26) bzw. bekannte Öffnung schon offen (in Z): PREFLIGHT → FIRING sofort.
       if (!step({ type: "fireNow", opensAt: snapshot?.opensAt ?? null, buttonActive: true, conflicts })) {
         return;
@@ -826,9 +926,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const holdingSince = clock.now();
       // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle, Wunsch-LV, Öffnungszeit und Netz prüfen (04 §9, N-2).
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
-      releaseRenewalBarrier = session.protectRenewalFrom(finalSyncAt());
+      releaseRenewalBarrier = session.protectRenewalFrom(finalSyncAt(), spec.id);
       const renewLead = timeline.earlyRenewLead ?? engineConfig.earlyRenewLead;
-      let renewAt = engineAt(opensAt - renewLead);
+      // D-098 Punkt 5: Im Modus sliding entfällt die frühe Erneuerung; es zählt nur die letzte bestätigte Aktivität.
+      let renewAt = ttlMode === "sliding" ? Number.POSITIVE_INFINITY : engineAt(opensAt - renewLead);
       let earlyRenewalFailed = false;
       // N5: Das Raster folgt dem tatsächlichen letzten Start (auch nach Erholung, verspätetem Keepalive oder Ersatz-Load).
       // D-113 (GP10 F6): Ein reiner Netzfehler stoppt nicht. Erster Fehler Warnung, ab dem zweiten in Folge Alarm; der
@@ -879,10 +980,17 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         if (kept === "suppressed") {
           break;
         }
-        if (kept === "logged-out") {
-          if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
+        if (kept === "unexpected") {
+          // OR-SESSION-C §3: keine Aktivität bestätigt, kein Login; nächster Keepalive im regulären Takt.
+          continue;
+        }
+        if (kept.kind === "LOGGED_OUT") {
+          if (!(await recover("login", kept)) || !(await preflight(opensAt)) || !step({ type: "preflightOk" })) {
             return;
           }
+        } else if (loaded !== "suppressed") {
+          // D-098 Punkt 5: erfolgreicher Keepalive mit angemeldeter Seite = bestätigte Aktivität (ab Start des Loads).
+          session.confirmActivity(target.epoch, lastAttempt);
         }
       }
       // 4. FINAL_SYNC: Uhr neu messen, fireAt neu berechnen, letzter Reload mit Session-Prüfung.
@@ -890,6 +998,14 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (!step({ type: "finalSyncDue" })) {
         return;
       }
+      // OR-SESSION §3.3: Beginn des Schutzfensters (FINAL_SYNC bis Ende FIRING); synchron, bricht eine fremde
+      // planmäßige Lease ab. Die Ankündigung ab HOLDING bleibt bis zum Ende des Auftrags bestehen.
+      const releaseAnnounced = releaseRenewalBarrier;
+      const releaseEntered = session.enterProtection(spec.id, clock.now());
+      releaseRenewalBarrier = () => {
+        releaseAnnounced?.();
+        releaseEntered();
+      };
       // GP17 I1b, OR-GP18 §2.3: Die Messfrist rechnet ab dem geplanten Beginn von FINAL_SYNC (nicht ab dem Aufwachen),
       // also auch vor einer möglichen Session-Erneuerung; nie später als Z.start − tabReplaceReserve.
       const plannedFinalSync = Math.max(finalSyncAt(), holdingSince);
@@ -902,17 +1018,53 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
       // D-048: kostenlose Prüfung ohne Request. Ist die Session älter als TTL − Marge (gemessen ab dem Login, also
       // auch für absolute Abläufe sicher), erneuern wir sie jetzt, damit die Erholung nicht erst in FIRING nötig wird.
+      // D-098 Punkt 4/6: absolute → Login-Alter oder letzte bestätigte Aktivität älter als TTL − Marge (Wortlaut D-048);
+      // sliding → nur die letzte bestätigte Aktivität.
       const current = session.current;
-      if (current.phase === "LOGGED_IN" && current.since !== null && clock.now() - current.since > ttl - engineConfig.sessionRenewMargin) {
-        logger?.log("job.session-renew", { age: clock.now() - current.since, ttl });
+      const activity = session.lastActivity();
+      const limit = ttl - engineConfig.sessionRenewMargin;
+      const loginOld = ttlMode === "absolute" && current.since !== null && clock.now() - current.since > limit;
+      const activityOld = activity !== null && clock.now() - activity > limit;
+      // LB-34-AUDIT-N2 (GP39 R1/R2): planmäßiger Login (Altersrückfall oder Wiederholung nach gescheiterter
+      // Früh-Erneuerung ohne Logout-Befund) nur über den einen Eingang `renewScheduled`: Frist bis zur frühesten fremden
+      // Schutzgrenze für Start, Dauer und Ergebnisannahme. Verschoben → bestehende Session weiter (D-098 Punkt 3);
+      // ohne Session laut anhalten (kein Login im Schutzfenster eines anderen Auftrags).
+      const due = current.phase === "LOGGED_IN" && (loginOld || activityOld);
+      // OR-SESSION §3.4: Eine gescheiterte Früh-Erneuerung lässt die Session bestehen; die Wiederholung (sie reicht sonst
+      // nicht bis zum Ende des Feuerfensters, LB-TTL1) ist ebenfalls planmäßig und läuft über denselben Eingang.
+      // Nur solange die Session noch nicht bis zum Ende des Feuerfensters reicht (z. B. nicht inzwischen durch einen
+      // anderen Auftrag oder die sichtbare Anmeldung erneuert, D-098 T-b).
+      const expiry = session.absoluteExpiry(ttl);
+      const neededUntil = engineAt(opensAt + engineConfig.giveUpAfter + engineConfig.openingUncertainty);
+      // Wartet die Session schon auf die sichtbare Anmeldung, bringt ein weiterer stiller Login nichts (L3).
+      const retry = !due && earlyRenewalFailed && !session.awaitingUserLogin &&
+        !(expiry !== null && neededUntil < expiry - engineConfig.sessionRenewMargin);
+      if (due || retry) {
+        const ages = { age: clock.now() - (current.since ?? clock.now()), activityAge: clock.now() - (activity ?? clock.now()), ttl, mode: ttlMode };
+        logger?.log(due ? "job.session-renew" : "job.session-renew-retry", ages);
         // OR-GP18 F3: Nach der Feuerfrist kein Login-Einstieg; auch die gemeinsame Session wird dann nicht verworfen.
         if (expired(notAfter(), clock.now())) {
           tooLateForLogin("too-late:fire-deadline");
         }
-        session.reportExpired(target.epoch);
-        if (!(await resolve())) {
+        stopGuard();
+        const renewed = await untilStopped(() => session.renewScheduled({ jobId: spec.id, kind: due ? "final-sync" : "retry", deadline: notAfter(), clock: deps.clock }));
+        if (renewed === "deferred" || renewed === "kept") {
+          // OR-SESSION §3.4: verschoben oder nicht übernommen (gescheitert, abgebrochen) → bestehende Session weiter.
+          logger?.log(renewed === "deferred" ? "job.session-renew-deferred" : "job.session-renew-kept", { job: spec.id, ...ages });
+          if (session.current.phase !== "LOGGED_IN") {
+            step({ type: "problem", reason: "login" });
+            return;
+          }
+          // Bestehende Session weiter; die Kurs-URL bleibt nur in derselben Epoche gültig (Gate prüft).
+        } else if (!renewed.ok) {
+          if (renewed.error.code === "timeout" && renewed.error.details?.startsWith("too-late") === true && expired(notAfter(), clock.now())) {
+            tooLateForLogin(renewed.error.details);
+          }
           step({ type: "problem", reason: "login" });
           return;
+        } else {
+          const fresh = session.snapshot();
+          target = { url: courseUrl(fresh.baseUrl ?? renewed.value, spec.sppId), epoch: fresh.epoch };
         }
       } else if (earlyRenewalFailed && !(await resolve())) {
         step({ type: "problem", reason: "login" });
@@ -952,7 +1104,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (last === null) {
         return;
       }
-      if (last === "logged-out") {
+      // OR-SESSION-C §3: unerwartete Seite im FINAL_SYNC → laut (checkPage), weiter in die Feuer-Schleife.
+      if (typeof last === "object" && last.kind === "LOGGED_OUT") {
         // GP17 F3-Rest: Liefert der FINAL_SYNC-Reload LOGGED_OUT erst nach der Feuerfrist (langsame Navigation, BUSY),
         // gibt es keinen Login-Einstieg mehr: laut abschließen wie in der Feuerphase (K1/K2).
         if (clock.now() >= anchor.fireDeadline) {
@@ -961,7 +1114,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           }
           return;
         }
-        if (!(await recover("login")) || !(await preflight(opensAt)) || !step({ type: "preflightOk" }) || !step({ type: "finalSyncDue" })) {
+        if (!(await recover("login", last)) || !(await preflight(opensAt)) || !step({ type: "preflightOk" }) || !step({ type: "finalSyncDue" })) {
           return;
         }
       }
@@ -1041,13 +1194,26 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           {
             target, groups: spec.groups, fireAt: anchor.start, waitlist: spec.waitlist, clockWarnings: sync.warnings,
             clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
+            // OR-SESSION-C §3: im Feuern ein erfolgloser Versuch (Backoff der Schleife), laut; die zweite in Folge beendet
+            // die Schleife (UNEXPECTED_PAGES, GP43 F3).
+            onUnexpectedPage: (pageClass) => {
+              logger?.log("job.unexpected-page", { at: "FIRING", pageClass, count: 1 });
+              notify("info", "job.unexpected-page");
+              // OR-SESSION-E: auch im Feuern planmäßig über die Lease (der nächste Load sieht ggf. die neue Session).
+              if (pageClass === "session-suspect") void suspectRenewal().catch((error: unknown) => logger?.log("job.session-suspect", { outcome: "failed", error: describeError(error) }));
+            },
           },
           gate, clock, () => Promise.resolve(), logger,
         );
         // OR-HOST §3: nach dem Stopp keine Auswertung, keine Erholung (ein gesendeter Klick zählt über `clicksByGroup`).
         stopGuard();
         // Ohne neue Beobachtung (das Gate durfte vor der Frist nicht mehr laden) bleibt die letzte stehen: ausgeloggt.
-        fire = report.loads === 0 && previous?.result.kind === "LOGGED_OUT" ? { ...report, result: previous.result } : report;
+        // GP43 F2: nur ein Ergebnis ohne Beobachtung wird ersetzt, nie ein Halt (Bremse, unklarer Start, Klickausgang).
+        const unobserved = report.result.kind === "GAVE_UP" || report.result.kind === "NEVER_OPENED";
+        fire = report.loads === 0 && unobserved && previous?.result.kind === "LOGGED_OUT" ? { ...report, result: previous.result } : report;
+        if (fire.result.kind === "LOGGED_OUT" && fire.result.page !== null && fire.result.epoch !== null) {
+          requestEpochOf.set(fire.result.page, fire.result.epoch);
+        }
         if (fire.result.kind !== "LOGGED_OUT" || clock.now() >= deadline) {
           break;
         }
@@ -1064,7 +1230,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           step({ type: "problem", reason: "login" });
           return;
         }
-      } else if (!(await recover("login"))) {
+      } else if (!(await recover("login", fire?.result.kind === "LOGGED_OUT" ? fire.result.page : null))) {
         // D-056: nach der Erholung nie direkt feuern, sondern über RECOVERING mit Mini-Vorprüfung.
         return;
       }
@@ -1078,6 +1244,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     }
     if (fire.result.kind === "UNCLEAR_START") {
       unclearStart({ ok: false, error: { code: "invalid-state", details: "unclear-start" } });
+      return;
+    }
+    if (fire.result.kind === "UNEXPECTED_PAGES") {
+      // GP43 F3 (D-113): zweite unerwartete Seite in Folge im Feuern → laut anhalten (Alarm über `layout`).
+      logger?.log("job.unexpected-page", { at: "FIRING", pageClass: fire.result.pageClass, count: 2 });
+      step({ type: "problem", reason: "layout", details: "unexpected-page" });
       return;
     }
     if (fire.result.kind === "SESSION_BRAKE") {

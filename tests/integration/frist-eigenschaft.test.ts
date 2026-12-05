@@ -57,9 +57,10 @@ async function runOnce(random: () => number) {
   const entries: { at: number; notAfter: number; loginsBefore: number }[] = [];
   const accepted: { at: number; notAfter: number }[] = [];
   const ensure = session.ensure.bind(session);
-  session.ensure = async (jobId: string, notAfter: Deadline, clock) => {
+  // LB-34-AUDIT-N3: den Grund (4. Argument, OR-SESSION §3.1) unverändert durchreichen.
+  session.ensure = async (jobId: string, notAfter: Deadline, clock, request) => {
     entries.push({ at: h.clock.time, notAfter: notAfter.at, loginsBefore: loginStarts.length });
-    const result = await ensure(jobId, notAfter, clock);
+    const result = await ensure(jobId, notAfter, clock, request);
     if (result.ok) accepted.push({ at: h.clock.time, notAfter: notAfter.at });
     return result;
   };
@@ -96,7 +97,7 @@ async function runOnce(random: () => number) {
         h.clock.time += prep ? random() * 40 : random() * 0.5;
         // Ausgeloggte Seite nur in HOLDING (Keepalive, Erholung mit Login); der erste Load bleibt unverändert.
         const holding = startedAt > opensAt - engineConfig.preflightBefore + 1;
-        const answer: Result<PageSnapshot> = prep && holding && result.ok && random() < loggedOutChance ? { ok: true, value: { kind: "LOGGED_OUT" } } : result;
+        const answer: Result<PageSnapshot> = prep && holding && result.ok && random() < loggedOutChance ? { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } } : result;
         if (answer.ok && h.clock.time > calledAt + limit.budgetMs / 1000) lateOk.push(h.clock.time);
         return answer;
       },

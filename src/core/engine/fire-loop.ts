@@ -3,7 +3,7 @@ import { describeError } from "./describe-error.js";
 import type { ClockWarning } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
 import type { Classification } from "../lpis/classify.js";
-import type { PageSnapshot } from "../lpis/model.js";
+import type { PageClass, PageSnapshot } from "../lpis/model.js";
 import { deadlineAt, isNetworkError, type Clock, type FireLastAnswer, type Logger, type Result } from "../ports.js";
 import { chooseTarget, evaluateDocument, type DocumentContext } from "./evaluate-document.js";
 import { isUnclearStart, nextLoadAt, retryPause, type CourseTarget, type RequestGate } from "./request-gate.js";
@@ -24,12 +24,24 @@ export interface FireJob {
   readonly clicksByGroup?: Readonly<Record<string, number>>;
   /** Meldet jeden ausgelösten Klick (der JobRunner führt `clicksByGroup` im Zustand). */
   readonly onClick?: (lv: string) => void;
+  /** OR-SESSION-C §3: unerwartete Seite im Feuern (erfolgloser Versuch, normales Backoff); der Runner warnt laut. */
+  readonly onUnexpectedPage?: (pageClass: PageClass) => void;
 }
+
+type LoggedOutPage = Extract<PageSnapshot, { kind: "LOGGED_OUT" }>;
 
 export type FireResult =
   /** Zeile zeigt Fixplatz bzw. Warteliste; `classification` stammt aus `evaluateDocument` (AC-09, K1.2). */
   | { readonly kind: "REGISTERED" | "WAITLISTED"; readonly lv: string; readonly classification: Classification }
-  | { readonly kind: "NEVER_OPENED" | "GAVE_UP" | "LAYOUT" | "LOGGED_OUT" }
+  | { readonly kind: "NEVER_OPENED" | "GAVE_UP" | "LAYOUT" }
+  /** GP43 F3 (OR-SESSION-C §3, D-113): zweite unerwartete Seite in Folge ohne Klick → laut anhalten beim Runner. */
+  | { readonly kind: "UNEXPECTED_PAGES"; readonly pageClass: PageClass }
+  /**
+   * Ausgeloggt (Erholung beim Runner). `page`: das positiv erkannte Dokument (Quelle des Belegs, OR-SESSION-C); `null`
+   * bei `session-changed` (nie ein Beleg, nur Neuauflösung). `epoch`: Epoche, mit der die Anfrage dieses Dokuments
+   * zugelassen wurde (GP43 F2: vor dem `await` festgehalten, nie die beim Melden aktuelle).
+   */
+  | { readonly kind: "LOGGED_OUT"; readonly page: LoggedOutPage | null; readonly epoch: number | null }
   /** Session-Fehlerbremse ausgelöst (D-049 a): keine Navigation mehr, laut anhalten (L5). */
   | { readonly kind: "SESSION_BRAKE" }
   /** GP11 R1: Der Adapter hat ohne Zulassung möglicherweise geladen (Vertragsbruch): keine Navigation mehr, laut anhalten. */
@@ -81,6 +93,8 @@ export async function runFireLoop(
   let firstLockedAt: number | null = null;
   let last: FireReport["last"] = null;
   let lastAnswer: FireLastAnswer = "none";
+  /** GP43 F3: unerwartete Seiten in Folge (eine Kursseite setzt zurück). */
+  let unexpectedInRow = 0;
   const report = (result: FireResult): FireReport => {
     const loads = gate.stats.loads - loadsBefore;
     logger?.log("fire.finished", { kind: result.kind, loads, clicks });
@@ -94,8 +108,9 @@ export async function runFireLoop(
    * Behandelt ein gelesenes Dokument über die einzige Auswertung `evaluateDocument` (K1.2); liefert ein Ergebnis,
    * wenn der Lauf endet. Kein eigener Weg zu einem Endzustand, auch nicht für die Klickantwort.
    */
-  async function handle(snapshot: PageSnapshot, context: DocumentContext): Promise<FireResult | null> {
+  async function handle(snapshot: PageSnapshot, context: DocumentContext, requestEpoch: number): Promise<FireResult | null> {
     if (snapshot.kind === "GROUPS") {
+      unexpectedInRow = 0;
       last = { snapshot, afterClick: context === "click-response" };
       // Nur eine explizite Null für jede Wunschgruppe belegt „voll“. Ein neuer Klickkandidat kann bis zum
       // nächsten zulässigen Klick weiter an einem ausgetauschten Button scheitern (Budgetablehnung zählt nicht).
@@ -109,7 +124,22 @@ export async function runFireLoop(
     logger?.log("fire.verdict", { context, kind: verdict.kind });
     switch (verdict.kind) {
       case "logged-out":
-        return { kind: "LOGGED_OUT" };
+        return { kind: "LOGGED_OUT", page: snapshot.kind === "LOGGED_OUT" ? snapshot : null, epoch: requestEpoch };
+      case "unexpected":
+        logger?.log("fire.unexpected-page", { context, pageClass: verdict.pageClass });
+        if (context === "click-response") {
+          // B10: Nach einem ausgelösten Klick ohne erkennbare Antwortseite gilt der Ausgang als unklar (kein zweiter Klick).
+          return { kind: "CLICK_REFUSED", lv: [...tries.keys()].at(-1) ?? job.groups[0] ?? "", reason: "click-outcome-unknown" };
+        }
+        if (++unexpectedInRow >= 2) {
+          return { kind: "UNEXPECTED_PAGES", pageClass: verdict.pageClass };
+        }
+        try {
+          job.onUnexpectedPage?.(verdict.pageClass);
+        } catch (error) {
+          logger?.log("fire.notify-failed", { error: describeError(error) });
+        }
+        return null;
       case "layout":
         return { kind: "LAYOUT" };
       case "busy":
@@ -144,10 +174,11 @@ export async function runFireLoop(
     }
     tries.set(verdict.lv, (tries.get(verdict.lv) ?? 0) + 1);
     let after: Result<PageSnapshot>;
+    const submitEpoch = job.target.epoch;
     try {
       // OR-N5 (D-215): Die Antwort eines ausgelösten Klicks hat ihre eigene Frist (Klickstart + navTimeout), auch über die
       // Feuerfrist hinaus; währenddessen kein weiterer Request. Danach gilt der Ausgang als unklar.
-      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, job.target.epoch, fireDeadline);
+      after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, submitEpoch, fireDeadline);
     } catch (error) {
       // GP2: Eine Ausnahme nach dem Start des Submits kann nach einem ausgelösten Klick kommen: zählen, unklar enden.
       logger?.log("fire.submit-exception", { lv: verdict.lv, error: describeError(error) });
@@ -160,7 +191,7 @@ export async function runFireLoop(
       // N2 (LB-40b-N3): Session erneuert, Klick vor dem Auslösen abgelehnt; der Runner löst die URL neu auf.
       tries.set(verdict.lv, (tries.get(verdict.lv) ?? 1) - 1);
       logger?.log("fire.session-changed", { lv: verdict.lv, at: "submit" });
-      return { kind: "LOGGED_OUT" };
+      return { kind: "LOGGED_OUT", page: null, epoch: null };
     }
     if (!after.ok && (after.error.code === "timeout" || after.error.code === "invalid-state") && after.error.details === "late-start") {
       // F5 (OR-N3 §1.6): Frist zwischen Prüfung und Zulassung verstrichen. Sicherer Abbruch vor dem Klick: kein Klick
@@ -193,7 +224,7 @@ export async function runFireLoop(
     if (!after.ok || after.value.kind === "BUSY") {
       return { kind: "CLICK_REFUSED", lv: verdict.lv, reason: "click-outcome-unknown" };
     }
-    return handle(after.value, "click-response");
+    return handle(after.value, "click-response", submitEpoch);
   }
 
   while (clock.now() < deadline) {
@@ -203,6 +234,7 @@ export async function runFireLoop(
       break;
     }
     const busyBefore = gate.stats.loads;
+    const loadEpoch = job.target.epoch;
     const loaded = await gate.load(job.target, "fire", fireDeadline);
     const started = gate.lastStartedAt;
     firstLoadLate ??= started - job.fireAt;
@@ -216,7 +248,7 @@ export async function runFireLoop(
     if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-changed") {
       // N2: Die alte Kurs-URL wird nicht geladen; der Runner löst sie neu auf (laut und weiter).
       logger?.log("fire.session-changed", { at: "load" });
-      return report({ kind: "LOGGED_OUT" });
+      return report({ kind: "LOGGED_OUT", page: null, epoch: null });
     }
     const context: DocumentContext = gate.lastSettledBusy ? "after-busy" : "initial";
     if (gate.stats.loads === busyBefore) {
@@ -229,7 +261,7 @@ export async function runFireLoop(
       continue;
     }
     if (loaded.ok) {
-      const result = await handle(loaded.value, context);
+      const result = await handle(loaded.value, context, loadEpoch);
       if (result) {
         return report(result);
       }

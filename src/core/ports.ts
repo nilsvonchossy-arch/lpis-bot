@@ -129,8 +129,12 @@ export type SessionStatus =
 
 export interface SessionPort {
   check(): Promise<Result<SessionStatus>>;
-  /** Vor dem tatsächlichen Login-Start gegen die übergebene monotone Uhr prüfen. */
-  silentLogin(notAfter: Deadline, clock: Pick<Clock, "now">): Promise<Result<SessionStatus>>;
+  /**
+   * Vor dem tatsächlichen Login-Start gegen die übergebene monotone Uhr prüfen. `signal` (LB-34-AUDIT-N3, OR-SESSION
+   * §3.2): Lease eines planmäßigen Logins. Wird es abgebrochen, schließt der Host das versteckte Fenster sofort, räumt
+   * seine Listener und liefert einen Fehler; späte Ereignisse ändern nichts mehr. Einziger Aufrufer: `SessionManager.login`.
+   */
+  silentLogin(notAfter: Deadline, clock: Pick<Clock, "now">, signal?: AbortSignal): Promise<Result<SessionStatus>>;
 }
 
 export interface HttpDateSample {

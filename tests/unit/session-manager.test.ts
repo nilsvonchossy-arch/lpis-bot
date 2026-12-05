@@ -34,9 +34,11 @@ describe("SessionManager: einziges Login-Tor (04 §3.1, L2/L4/L5)", () => {
     const p = port([loggedIn("https://lpis.fake.test/kdcs/i/a/"), loggedIn("https://lpis.fake.test/kdcs/i/b/")]);
     const manager = new SessionManager(p);
     await manager.ensure("job-1", OPEN, ANY_TIME);
+    const old = manager.epoch;
     manager.reportExpired();
     manager.reportExpired();
-    expect(await manager.ensure("job-1", OPEN, ANY_TIME)).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/b/" });
+    // LB-34-AUDIT-N5 (D-260): Der neue Login braucht den Logout-Beleg der abgemeldeten Epoche.
+    expect(await manager.ensure("job-1", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: old, evidence: "logout-document" } })).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/b/" });
     expect(p.calls()).toBe(2);
   });
 
@@ -156,7 +158,8 @@ describe("LB-TTL1: vorgezogener Login ist sessionweit", () => {
     const short = manager.renewEarly?.(renewal(clock, "short", 1010));
     await Promise.resolve();
     expect(seen).toHaveLength(2);
-    expect(seen[1]).toEqual(deadlineAt(1100, "session-renewal"));
+    // LB-34-AUDIT-N3 (OR-SESSION §3.2): Port-Frist = Lease-Ende (Start + loginMaxDuration 30 s) statt 1100.
+    expect(seen[1]).toEqual(deadlineAt(1030, "session-renewal"));
     now = 1011;
     release();
     expect(await short).toMatchObject({ ok: false, error: { code: "timeout" } });
@@ -176,8 +179,10 @@ describe("LB-TTL1: vorgezogener Login ist sessionweit", () => {
     expect(p.calls()).toBe(1);
     release?.();
     now = 1001;
-    expect(await manager.ensure("final", OPEN, clock)).toMatchObject({ ok: true });
-    expect(p.calls()).toBe(2);
+    // LB-34-AUDIT-N3 (OR-SESSION §3.4): Der abgebrochene planmäßige Login entwertet nichts; die alte Session gilt
+    // weiter, also braucht `ensure` keinen weiteren Login (vorher: LOGGED_OUT, zweiter Portaufruf).
+    expect(await manager.ensure("final", OPEN, clock)).toEqual({ ok: true, value: "https://lpis.fake.test/kdcs/i/old/" });
+    expect(p.calls()).toBe(1);
   });
 
   test("eine verspätete Antwort des Login-Ports wird als Erneuerungsfehler verworfen", async () => {
@@ -193,7 +198,8 @@ describe("LB-TTL1: vorgezogener Login ist sessionweit", () => {
     const manager = new SessionManager(p);
     await manager.ensure("initial", OPEN, clock);
     expect(await manager.renewEarly?.(renewal(clock, "early"))).toMatchObject({ ok: false, error: { code: "timeout" } });
-    expect(manager.current.phase).toBe("LOGGED_OUT");
+    // LB-34-AUDIT-N3 (OR-SESSION §3.4): transaktional, die bestehende Session bleibt (vorher LOGGED_OUT).
+    expect(manager.current).toMatchObject({ phase: "LOGGED_IN", baseUrl: "https://lpis.fake.test/kdcs/i/old/" });
   });
 
   test("eine erneute Landung unter derselben Session-Wurzel bestätigt keine Erneuerung", async () => {

@@ -13,7 +13,9 @@ export const knownDetails: ReadonlySet<string> = new Set([
   // PortError-Codes (ports.ts)
   "timeout", "unavailable", "invalid-state", "busy", "io", "crashed",
   // Seitenarten (model.ts)
-  "GROUPS", "LOGGED_OUT", "BUSY", "NO_TABLE",
+  "GROUPS", "LOGGED_OUT", "BUSY", "NO_TABLE", "UNEXPECTED_PAGE",
+  // OR-SESSION-C §3 (Detail zu `layout`)
+  "unexpected-page",
 ]);
 
 export function closedDetails(reason: AttentionReason, details: string | null | undefined): string | null {

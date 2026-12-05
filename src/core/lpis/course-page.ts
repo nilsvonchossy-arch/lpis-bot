@@ -20,7 +20,14 @@ export type CourseScan =
     readonly rowsByLv: Readonly<Record<string, CourseRow>>;
     readonly alert: string | null;
   }
-  | { readonly kind: "BUSY" | "NO_TABLE" };
+  | { readonly kind: "BUSY" }
+  /** Ohne Kurstabelle; `page` grob nach Inhalt (Fehler-/Hinweisseite), nur für `pageClass` (OR-SESSION-C §3). */
+  | { readonly kind: "NO_TABLE"; readonly page?: "error" | "info" | null }
+  /**
+   * OR-SESSION-C §1 (Merkmale unbelegt bis S-03, Stand Fake): Anmeldeformular (Passwortfeld) bzw. Abmelde-/„Sitzung
+   * abgelaufen“-Seite, jeweils nur ohne Kurstabelle. Ob daraus ein Beleg wird, entscheidet `classifyDocument`.
+   */
+  | { readonly kind: "LOGIN_FORM" | "LOGOUT_PAGE" };
 
 export interface ClickableElement extends InspectElement {
   click(): void;
@@ -157,6 +164,22 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
     return byLv;
   }
 
+  const logoutPhrase = /^\W*(ihre\s+)?(sitzung\s+(ist\s+)?abgelaufen|session\s+(has\s+)?expired|sie\s+wurden\s+(erfolgreich\s+)?abgemeldet|sie\s+sind\s+(jetzt\s+)?abgemeldet)\b/i;
+  const isStatusArea = (element: InspectElement) =>
+    /^h[1-3]$/.test(element.localName) || classes(element).includes("b3k_alert_content");
+  const inputs = (form: InspectElement) => {
+    const found: InspectElement[] = [];
+    find(form, (element) => {
+      if (element.localName === "input") found.push(element);
+      return false;
+    });
+    return found;
+  };
+  const isLoginForm = (form: InspectElement) => {
+    const types = inputs(form).map((input) => (input.getAttribute("type") ?? "text").toLowerCase());
+    return types.includes("password") && types.some((type) => type === "text" || type === "email");
+  };
+
   const pinnedNodesKey = "__platzhirschScannedNodes";
   const pinnedNodes = (root: InspectNode) =>
     (root as unknown as Record<string, Map<string, InspectElement> | undefined>)[pinnedNodesKey];
@@ -164,7 +187,21 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
   function scan(root: InspectNode): CourseScan {
     const table = find(root, (element) => element.localName === "table" && classes(element).includes("b3k-data"));
     if (!table) {
-      return { kind: /bitte warten/i.test(text(root)) ? "BUSY" : "NO_TABLE" };
+      const content = text(root);
+      if (/bitte warten/i.test(content)) {
+        return { kind: "BUSY" };
+      }
+      // OR-SESSION-C §1 b (GP43 F1): nur ein echtes Anmeldeformular – ein <form> mit Passwortfeld **und** Benutzerfeld.
+      if (find(root, (element) => element.localName === "form" && isLoginForm(element))) {
+        return { kind: "LOGIN_FORM" };
+      }
+      // OR-SESSION-C §1 (GP43 F1): Abmelde-/Ablaufseite nur über das bestimmte Merkmal – Überschrift oder LPIS-Statusbereich
+      // (`b3k_alert_content`), nie über den Text des ganzen Dokuments (z. B. zitierter Satz auf einer Hilfeseite).
+      if (find(root, (element) => isStatusArea(element) && logoutPhrase.test(text(element)))) {
+        return { kind: "LOGOUT_PAGE" };
+      }
+      const page = /fehler|error/i.test(content) ? "error" : /hinweis|information/i.test(content) ? "info" : null;
+      return page === null ? { kind: "NO_TABLE" } : { kind: "NO_TABLE", page };
     }
     let pins = pinnedNodes(root);
     if (!pins) {
@@ -267,7 +304,8 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
  */
 export function snapshotFromScan(scan: CourseScan, snapshotId: number): PageSnapshot {
   if (scan.kind !== "GROUPS") {
-    return scan;
+    // Anmelde-/Abmeldeseite wird nur in `classifyDocument` (session-evidence.ts) zum Beleg; hier ohne Tabelle.
+    return { kind: scan.kind === "BUSY" ? "BUSY" : "NO_TABLE" };
   }
   const opening = scan.opensAt === null ? null : pageOpening(scan.opensAt);
   const rejected = scan.openingRejected ?? (scan.opensAt !== null && opening === null ? String(scan.opensAt) : null);

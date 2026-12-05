@@ -200,8 +200,8 @@ describe("LB-40c-A-N1 F4 (GP15): Keepalive-Markierung nach Neuauflösung der URL
         if (!renewed && h.events.at(-1) === "job.keepalive") {
           renewed = true;
           // Ein anderer Auftrag erneuert die Session: die alte Kurs-URL wird abgelehnt (session-changed).
-          h.session.reportExpired();
-          await h.session.ensure("job-x", OPEN, ANY_TIME);
+          // LB-34-AUDIT-N5 (D-260): Erholung nur mit Logout-Beleg der aktuellen Epoche (nicht über eine Neuauflösung).
+          await userRelogin(h.session, "job-x");
         }
         return real.loadAndScan(url, admit, OPEN_LIMIT);
       },
@@ -219,3 +219,9 @@ describe("LB-40c-A-N1 F4 (GP15): Keepalive-Markierung nach Neuauflösung der URL
     expect(marked).toHaveLength(h.events.filter((event) => event === "job.keepalive").length);
   });
 });
+
+/** D-272: Session-Wechsel während eines fremden Schutzfensters nur über den sichtbaren Login (Nutzeraktion, Grund `user-visible`). */
+function userRelogin(session: ReturnType<typeof engineHarness>["session"], job: string): ReturnType<ReturnType<typeof engineHarness>["session"]["ensure"]> {
+  session.reportExpired(session.epoch);
+  return session.ensure(job, OPEN, ANY_TIME, { reason: "user-visible" });
+}

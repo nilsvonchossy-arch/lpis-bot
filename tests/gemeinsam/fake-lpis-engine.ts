@@ -5,9 +5,10 @@ import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { checkClick } from "../../src/core/lpis/click-guard.js";
-import { courseReader, snapshotFromScan } from "../../src/core/lpis/course-page.js";
+import { courseReader } from "../../src/core/lpis/course-page.js";
+import { classifyDocument, redirectStations, type RedirectHop } from "../../src/core/lpis/session-evidence.js";
 import type { ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
-import { leftSession, sessionBaseOf } from "../../src/core/lpis/session-path.js";
+import { sessionBaseOf } from "../../src/core/lpis/session-path.js";
 import type { EngineNotice, NavigationAdmission, PageAdapter, Result, SessionPort, TimeTransport } from "../../src/core/ports.js";
 import { exchange, initialClientTime } from "./fake-lpis-http.js";
 import { elements, parseHtml, type TreeElement } from "./html-tree.js";
@@ -53,18 +54,21 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
     let url = new URL(target, origin).href;
     let verb = method;
     let payload = body;
+    const hops: RedirectHop[] = [];
     for (let hop = 0; hop < 10; hop++) {
       // A3: Der Zweck gilt nur für den ersten Request, nicht für Redirect-Folgen (sonst Abstand 0 im Zähler).
       const { "x-fake-purpose": purpose, ...rest } = headers;
       const response = await exchange(server, pathOf(url), verb, payload, hop === 0 && purpose !== undefined ? headers : rest);
       const location = response.headers.location;
       if (response.status >= 300 && response.status < 400 && location) {
-        url = new URL(location, url).href;
+        const next = new URL(location, url).href;
+        hops.push({ from: url, status: response.status, to: next });
+        url = next;
         verb = "GET";
         payload = "";
         continue;
       }
-      return { url, status: response.status, body: response.body, date: response.headers.date };
+      return { url, hops, status: response.status, body: response.body, date: response.headers.date };
     }
     throw new Error("Zu viele Redirects");
   }
@@ -79,6 +83,8 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
     private base: string | null = null;
     private root: ReturnType<typeof parseHtml> | null = null;
     private token: string | null = null;
+    private hops: readonly RedirectHop[] = [];
+    private status: number | null = null;
     private current: PageSnapshot | null = null;
     private lastClicked: number | null = null;
 
@@ -159,21 +165,24 @@ export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab
     private async show(url: string, method = "GET", body = "", extra: Record<string, string> = {}) {
       const response = await navigate(url, method, body, { ...this.headers, ...extra });
       this.url = response.url;
+      this.hops = response.hops;
+      this.status = response.status;
       this.root = parseHtml(response.body);
       this.token = null;
     }
 
     private read(): Result<PageSnapshot> {
-      if (!this.root || leftSession(this.url, this.base)) {
-        this.current = { kind: "LOGGED_OUT" };
-        return { ok: true, value: this.current };
+      if (!this.root) {
+        return { ok: false, error: { code: "invalid-state", details: "no-document" } };
       }
+      // OR-SESSION-C §2 (wie die echten Adapter): erst scannen, dann einordnen (`classifyDocument`). Der Fake kennt keine
+      // Selbstnavigation: das gelesene Dokument ist immer das der letzten zugelassenen Anfrage (GP45 R1).
       const candidate = `doc-${this.nextId}`;
       const token = reader.stamp(this.root, candidate);
       const id = token === this.token && this.current?.kind === "GROUPS" ? this.current.snapshotId : this.nextId++;
       this.token = token;
       const scan = reader.scan(this.root);
-      const snapshot: PageSnapshot = snapshotFromScan(scan, id);
+      const snapshot: PageSnapshot = classifyDocument({ url: this.url, stations: redirectStations(this.hops, this.base), status: this.status, expectedBase: this.base, scan, admitted: true }, id);
       this.current = snapshot;
       return { ok: true, value: snapshot };
     }

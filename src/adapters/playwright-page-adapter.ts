@@ -4,14 +4,15 @@ import { engineConfig } from "../core/config.js";
 import { describeError } from "../core/engine/describe-error.js";
 import { checkClick } from "../core/lpis/click-guard.js";
 import type { ClickMode } from "../core/lpis/click-signatures.js";
-import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
+import { courseClickScript, courseScanScript, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
+import { classifyDocument, evidenceFromRedirects, lpisRejectedSession, redirectStations, sessionSuspect } from "../core/lpis/session-evidence.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
-import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
+import { sessionBaseOf } from "../core/lpis/session-path.js";
 import { unclearStart } from "../core/engine/request-gate.js";
 import { safeLogger } from "../core/engine/safe-logger.js";
 import type { ClickTiming, Logger, OperationLimit, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
 import {
-  CdpTab, classifyLoadAbort, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers,
+  CdpTab, classifyLoadAbort, Operation, OperationAborted, type CdpTransport, type DocumentRef, type OperationTimers, type OwnLoader,
 } from "./cdp-operation.js";
 
 /** Feste Zeitgrenze für das Entsorgen eines Tabs (Schließen, `detach`), außerhalb jedes Vorgangs (OR-40d §1.1). */
@@ -72,6 +73,10 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private lastClicked: number | null = null;
   /** Session-Pfad, zu dem das aktuelle Dokument gehören muss (LB-15). */
   private base: string | null = null;
+  /** GP45 R1: Loader der zuletzt zugelassenen eigenen Navigation bzw. Klick-POST; nur er kann belegen. */
+  private admittedLoader: string | null = null;
+  /** OR-SESSION-E Messauftrag: Fehlerausgänge ohne `loaderId` (Zähler `navigation.no-loader-id`). */
+  private noLoaderId = 0;
   readonly dialogs: string[] = [];
   /** Navigationen früherer Tabs bzw. durch Laden/Klick dieses Adapters (D-061 e). */
   private earlierNavigations = 0;
@@ -137,11 +142,21 @@ export class PlaywrightPageAdapter implements PageAdapter {
       if (outcome.kind === "refused") {
         return { ok: false, error: refusal ?? { code: "invalid-state", details: "refused" } };
       }
-      if (outcome.kind === "failed") {
+      if (outcome.kind === "failed" || outcome.kind === "unloaded") {
+        const settled = this.settleFailedNavigation(tab, outcome);
+        if (settled !== null) {
+          if (outcome.kind === "unloaded") this.poisoned = true;
+          this.current = settled;
+          this.currentToken = null;
+          this.currentDocument = null;
+          return { ok: true, value: settled };
+        }
+        if (outcome.kind === "unloaded") throw outcome.error;
         // L5: Page.navigate meldet Netzfehler nur in der Antwort; gestartet war die Navigation (gebucht), also io.
         return { ok: false, error: { code: "io", details: outcome.details } };
       }
-      return this.read(op, tab, outcome.document);
+      this.admittedLoader = outcome.document.loaderId;
+      return this.read(op, tab, outcome.document, true);
     }, limit);
   }
 
@@ -156,7 +171,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
         return { ok: false, error: { code: "io", details: "navigation-in-progress" } };
       }
       op.phase = "loaded";
-      return this.read(op, tab, document);
+      // GP45 R1: Hat der Hauptframe seit der zugelassenen Anfrage den Loader gewechselt, erbt das neue Dokument nichts.
+      return this.read(op, tab, document, document.loaderId === this.admittedLoader);
     }, limit);
   }
 
@@ -231,7 +247,8 @@ export class PlaywrightPageAdapter implements PageAdapter {
       }
       // R3 (OR-POST): Klickantwort ist nur das Dokument der POST-Navigation, die dieser Klick ausgelöst hat.
       const next = await tab.nextDocument(op, document, clicked.postMark);
-      return this.read(op, tab, next);
+      this.admittedLoader = next.loaderId;
+      return this.read(op, tab, next, true);
     }, limit);
   }
 
@@ -370,6 +387,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
     }
     this.earlierNavigations += tab.navigations;
     this.tab = null;
+    this.admittedLoader = null;
     tab.dispose(DISPOSE_LIMIT_MS, (error) => this.logger?.log("adapter.cdp-dispose-failed", { error: describeError(error) }));
   }
 
@@ -377,21 +395,55 @@ export class PlaywrightPageAdapter implements PageAdapter {
    * Liest das bestätigte Dokument. Ein Dokument ohne Token ist neu und bekommt eine neue Snapshot-Kennung; trägt es
    * das Token des bisherigen Snapshots, bleibt die Kennung (scan() auf demselben Dokument).
    */
-  private async read(op: Operation, tab: CdpTab, document: DocumentRef): Promise<Result<PageSnapshot>> {
-    // Ausgeloggt, wenn das Dokument nicht mehr zur erwarteten Session gehört (Login-Kette, neue Session).
-    if (leftSession(tab.currentUrl, this.base)) {
-      this.current = { kind: "LOGGED_OUT" };
+  /**
+   * GP45 R2, OR-SESSION-E: Fehlerausgang einer eigenen Navigation. Belegen können nur die Stationen des bestätigt
+   * zugeordneten Loaders (`loaderId` aus der Antwort); fehlt er, zeigen Stationen einer seit der Zulassung beobachteten
+   * Hauptframe-Anfrage nur einen Verdacht (`session-suspect`, planmäßige Erneuerung über die Lease). Sonst `null`.
+   */
+  private settleFailedNavigation(tab: CdpTab, outcome: { readonly kind: "failed" | "unloaded"; readonly own: OwnLoader; readonly details?: string }): PageSnapshot | null {
+    const stationsOf = (loaderId: string) => redirectStations(tab.documentFacts({ frameId: "", loaderId }).hops, this.base);
+    if (outcome.own.document !== null) {
+      const evidence = evidenceFromRedirects(stationsOf(outcome.own.document.loaderId), true);
+      if (evidence !== null) this.logger?.log("adapter.evidence-without-document", { outcome: outcome.kind });
+      return evidence;
+    }
+    if (outcome.details === "Page.navigate: same-document") return null;
+    // Messauftrag OR-SESSION-E: wie oft fehlt der `loaderId` im Fehlerausgang (nur Anzahl und Klasse, P-003).
+    this.noLoaderId += 1;
+    this.logger?.log("navigation.no-loader-id", { outcome: outcome.kind, error: outcome.kind === "failed" ? outcome.details ?? "" : "aborted", count: this.noLoaderId });
+    return outcome.own.observed.some((loaderId) => lpisRejectedSession(stationsOf(loaderId))) ? sessionSuspect : null;
+  }
+
+  private async read(op: Operation, tab: CdpTab, document: DocumentRef, admitted: boolean): Promise<Result<PageSnapshot>> {
+    const candidate = `pz-${this.nextId}-${randomUUID()}`;
+    let read: { token: string; scan: CourseScan };
+    try {
+      read = await tab.evaluate<{ token: string; scan: CourseScan }>(op, document, courseScanScript(candidate));
+    } catch (error) {
+      // GP46 R2-Rest: Scheitert der DOM-Scan, belegen die schon erfassten Stationen des zugelassenen Loaders trotzdem.
+      const evidence = evidenceFromRedirects(redirectStations(tab.documentFacts(document).hops, this.base), admitted);
+      if (evidence === null) throw error;
+      this.logger?.log("adapter.evidence-without-document", { outcome: "scan-failed" });
+      this.poisoned = true;
+      this.current = evidence;
       this.currentToken = null;
       this.currentDocument = null;
-      return { ok: true, value: this.current };
+      return { ok: true, value: evidence };
     }
-    const candidate = `pz-${this.nextId}-${randomUUID()}`;
-    const { token, scan } = await tab.evaluate<{ token: string; scan: CourseScan }>(op, document, courseScanScript(candidate));
+    const { token, scan } = read;
     op.phase = "scanned";
+    // OR-SESSION-C §2: erst scannen, dann einordnen; eine Pfadabweichung allein ist nie „ausgeloggt“.
     const id = token !== candidate && token === this.currentToken && this.current?.kind === "GROUPS"
       ? this.current.snapshotId
       : this.nextId++;
-    const snapshot: PageSnapshot = snapshotFromScan(scan, id);
+    const facts = tab.documentFacts(document);
+    const snapshot: PageSnapshot = classifyDocument({ url: tab.currentUrl, stations: redirectStations(facts.hops, this.base), status: facts.status, expectedBase: this.base, scan, admitted }, id);
+    if (snapshot.kind !== "GROUPS") {
+      this.current = snapshot;
+      this.currentToken = null;
+      this.currentDocument = null;
+      return { ok: true, value: snapshot };
+    }
     this.current = snapshot;
     this.currentToken = token;
     this.currentDocument = document;

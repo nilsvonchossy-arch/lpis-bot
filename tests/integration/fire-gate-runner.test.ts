@@ -56,7 +56,8 @@ describe("FireGate im JobRunner (LB-40b)", () => {
       onEvent: (event) => {
         if (event === "fire.gate-closed" && oldBase === null) {
           oldBase = h.session.current.baseUrl;
-          h.session.reportExpired();
+          // D-272: Im fremden Schutzfenster startet ein Beleg keinen Login; der Wechsel kommt vom sichtbaren Login (Nutzeraktion).
+          void userRelogin(h.session, "job-x");
         }
       },
     });
@@ -134,7 +135,8 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
         // LB-51: Andere Tabs haben das Session-Limit verbraucht (Historie im Fenster), die Bremse löst aus.
         brake.register("job-x", Symbol("andere Tabs"), key, () => Array.from({ length: 150 }, () => fireAt));
         expect(brake.admit(key, { start: fireAt - 1, end: fireAt + 1 })).toBe(false);
-        h.session.reportExpired();
+        // D-272: Im fremden Schutzfenster startet ein Beleg keinen Login; der Wechsel kommt vom sichtbaren Login (Nutzeraktion).
+        void userRelogin(h.session, "job-x");
         await h.clock.sleepUntil(fireAt);
         return released(fireAt);
       },
@@ -151,8 +153,8 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
     const fireGate: FireGateHandle = {
       join: async (_opensAt, fireAt) => {
         oldBase = h.session.current.baseUrl;
-        h.session.reportExpired();
-        expect((await h.session.ensure("job-2", OPEN, ANY_TIME)).ok).toBe(true);
+        // D-272: Im fremden Schutzfenster startet ein Beleg keinen Login; der Wechsel kommt vom sichtbaren Login (Nutzeraktion).
+        expect((await userRelogin(h.session, "job-2")).ok).toBe(true);
         await h.clock.sleepUntil(fireAt);
         return released(fireAt);
       },
@@ -264,8 +266,8 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
           loadAndScan: async (url, admit) => {
             if (oldBase === null && h.clock.time * 1000 >= h.fake.opensAtMs - 50) {
               oldBase = h.session.current.baseUrl;
-              h.session.reportExpired();
-              expect((await h.session.ensure("job-2", OPEN, ANY_TIME)).ok).toBe(true);
+              // D-272: Im fremden Schutzfenster startet ein Beleg keinen Login; der Wechsel kommt vom sichtbaren Login (Nutzeraktion).
+              expect((await userRelogin(h.session, "job-2")).ok).toBe(true);
             }
             return real.loadAndScan(url, admit, OPEN_LIMIT);
           },
@@ -289,7 +291,8 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
     expect((await h.session.ensure("job-1", OPEN, ANY_TIME)).ok).toBe(true);
     const old = h.session.epoch;
     h.session.reportExpired(old);
-    expect((await h.session.ensure("job-1", OPEN, ANY_TIME)).ok).toBe(true);
+    // LB-34-AUDIT-N5 (D-260): Erholung mit Logout-Beleg der abgemeldeten Epoche.
+    expect((await h.session.ensure("job-1", OPEN, ANY_TIME, { reason: "logout-observed", evidence: { epoch: old, evidence: "logout-document" } })).ok).toBe(true);
     h.session.reportExpired(old);
     expect(h.session.current.phase).toBe("LOGGED_IN");
     // LB-51: Die Epoche steigt beim Verlassen von LOGGED_IN und beim neuen LOGGED_IN.
@@ -307,7 +310,7 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
         if (loads === 3) {
           // Erster Keepalive: Seite ausgeloggt, die Erholung dauert 20 s (Re-Login).
           await h.clock.sleepUntil(h.clock.time + 20);
-          return { ok: true, value: { kind: "LOGGED_OUT" } };
+          return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } };
         }
         return result;
       },
@@ -364,3 +367,9 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
     expect(result).toEqual({ ok: true, value: "http://127.0.0.1/kdcs/i/s1/" });
   });
 });
+
+/** D-272: Session-Wechsel während eines fremden Schutzfensters nur über den sichtbaren Login (Nutzeraktion, Grund `user-visible`). */
+function userRelogin(session: Harness["session"], job: string): ReturnType<Harness["session"]["ensure"]> {
+  session.reportExpired(session.epoch);
+  return session.ensure(job, OPEN, ANY_TIME, { reason: "user-visible" });
+}

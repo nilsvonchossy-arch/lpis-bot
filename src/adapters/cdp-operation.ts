@@ -7,6 +7,7 @@
  * hat die Form `await op.race(…)`; ausgenommen ist nur `return await body(this)` in `Operation.run`.
  */
 
+import type { RedirectHop } from "../core/lpis/session-evidence.js";
 import { describeError } from "../core/engine/describe-error.js";
 import type { ClickTiming } from "../core/ports.js";
 
@@ -218,7 +219,24 @@ interface RequestWillBeSent {
   readonly loaderId?: string;
   readonly frameId?: string;
   readonly type?: string;
-  readonly request?: { readonly method?: string };
+  readonly request?: { readonly method?: string; readonly url?: string };
+  /** OR-SESSION-D: Antwort der vorigen Station einer Weiterleitung des Dokuments (Status und Adresse). */
+  readonly redirectResponse?: { readonly url?: string; readonly status?: number };
+}
+/** `Network.responseReceived` (nur Status des Hauptframe-Dokuments, OR-SESSION-C §2). */
+interface ResponseReceived {
+  readonly loaderId?: string;
+  readonly frameId?: string;
+  readonly type?: string;
+  readonly response?: { readonly status?: number };
+}
+/**
+ * Weiterleitungsstationen und Status eines Hauptframe-Dokuments, soweit gemeldet (OR-SESSION-C/-D). Die Adressen bleiben
+ * im Adapterspeicher; der Adapter wandelt sie sofort in Klassen (`redirectStations`), nichts davon wird geloggt (P-003).
+ */
+export interface DocumentFacts {
+  readonly hops: readonly RedirectHop[];
+  readonly status: number | null;
 }
 interface ContextDestroyed {
   readonly executionContextId?: number;
@@ -237,7 +255,31 @@ export interface DocumentRef {
 export type NavigateOutcome =
   | { readonly kind: "loaded"; readonly document: DocumentRef }
   | { readonly kind: "refused" }
-  | { readonly kind: "failed"; readonly details: string };
+  | { readonly kind: "failed"; readonly details: string; readonly own: OwnLoader }
+  /**
+   * GP45 R2: eigene Navigation, aber ohne Ladeereignis abgebrochen. Der Adapter prüft die Stationen des bestätigten
+   * Loaders (Beleg) bzw. der beobachteten (nur Verdacht) und wirft sonst `error` weiter (Einstufung wie bisher).
+   */
+  | { readonly kind: "unloaded"; readonly own: OwnLoader; readonly error: OperationAborted };
+
+/**
+ * OR-SESSION-E: Zuordnung im Fehlerausgang. `document` nur bei bestätigter Zuordnung (`loaderId` aus der Antwort von
+ * `Page.navigate`); sonst `null`. `observed`: Hauptframe-Dokumentanfragen seit der Zulassung – nie Beleg, nur Verdacht.
+ */
+export interface OwnLoader {
+  readonly document: DocumentRef | null;
+  readonly observed: readonly string[];
+}
+
+/**
+ * GP45 R4: `errorText` von `Page.navigate` nur als Klasse weitergeben (z. B. `net::ERR_BLOCKED_BY_CLIENT`), nie
+ * freien Text mit möglichen Adresswerten (P-003).
+ */
+export function navigateErrorClass(errorText: string | undefined): string {
+  if (!errorText) return "download";
+  const match = /^net::ERR_[A-Z0-9_]+/.exec(errorText.trim());
+  return match ? match[0] : "other";
+}
 
 /** Ergebnis eines Klickskripts. */
 export type ClickScriptOutcome<T> =
@@ -264,6 +306,8 @@ export class CdpTab {
    */
   private readonly posts = new Map<string, number>();
   private postSeq = 0;
+  /** OR-SESSION-C/-D: `loaderId` → Weiterleitungsstationen und Status des Hauptframe-Dokuments. */
+  private readonly documents = new Map<string, { hops: RedirectHop[]; status: number | null }>();
   /** Hauptframe-Navigationen seit dem Aktivieren (eigene und selbst ausgelöste). */
   navigations = 0;
   crashed = false;
@@ -298,6 +342,14 @@ export class CdpTab {
     });
     on("Network.requestWillBeSent", (params) => {
       const request = params as RequestWillBeSent;
+      const facts = this.documentEntry(request);
+      const redirect = request.redirectResponse;
+      if (facts !== null && redirect?.url !== undefined && typeof redirect.status === "number" && request.request?.url !== undefined) {
+        facts.hops.push({ from: redirect.url, status: redirect.status, to: request.request.url });
+      }
+      if (facts !== null && redirect === undefined && request.loaderId && request.request?.url !== undefined) {
+        this.emit({ kind: "document-request", loaderId: request.loaderId, url: request.request.url });
+      }
       if (request.type !== "Document" || request.request?.method !== "POST" || !request.loaderId) {
         return;
       }
@@ -309,6 +361,13 @@ export class CdpTab {
         this.posts.delete(this.posts.keys().next().value ?? request.loaderId);
       }
       this.emit({ kind: "post", loaderId: request.loaderId });
+    });
+    on("Network.responseReceived", (params) => {
+      const response = params as ResponseReceived;
+      const facts = this.documentEntry(response);
+      if (facts !== null && typeof response.response?.status === "number") {
+        facts.status = response.response.status;
+      }
     });
     on("Runtime.executionContextDestroyed", (params) => {
       const id = (params as ContextDestroyed).executionContextId;
@@ -336,6 +395,25 @@ export class CdpTab {
   /** Aktuelle Adresse des Hauptframes (aus `frameNavigated`). */
   get currentUrl(): string {
     return this.url;
+  }
+
+  /** Weiterleitungsstationen und Status eines Dokuments (leer bzw. null, wenn nicht gemeldet). */
+  documentFacts(document: DocumentRef): DocumentFacts {
+    const facts = this.documents.get(document.loaderId);
+    return { hops: [...(facts?.hops ?? [])], status: facts?.status ?? null };
+  }
+
+  private documentEntry(event: { readonly type?: string; readonly loaderId?: string; readonly frameId?: string }): { hops: RedirectHop[]; status: number | null } | null {
+    if (event.type !== "Document" || !event.loaderId) return null;
+    // GP45 R3: nur bei bestätigter Hauptframe-Zuordnung (Hauptframe bekannt, `frameId` gemeldet und gleich).
+    if (this.mainFrame === null || event.frameId === undefined || event.frameId !== this.mainFrame) return null;
+    let facts = this.documents.get(event.loaderId);
+    if (facts === undefined) {
+      facts = { hops: [], status: null };
+      this.documents.set(event.loaderId, facts);
+      if (this.documents.size > 64) this.documents.delete(this.documents.keys().next().value ?? event.loaderId);
+    }
+    return facts;
   }
 
   /** Aktives Dokument des Hauptframes, falls bekannt. */
@@ -380,6 +458,10 @@ export class CdpTab {
         op.abort("document-changed", "loader-before-load");
       }
     };
+    // OR-SESSION-E: Hauptframe-Dokumentanfragen seit der Zulassung, nur für den Verdacht (`session-suspect`), nie als
+    // Zuordnung. Bestätigt ist allein der `loaderId` aus der Antwort von `Page.navigate`.
+    let admitted = false;
+    const observed = new Set<string>();
     this.hook(op, (event) => {
       if (event.kind === "switched" && event.loaderId !== null) {
         if (own === null) {
@@ -387,11 +469,19 @@ export class CdpTab {
         } else {
           foreign(event.loaderId);
         }
+      } else if (event.kind === "document-request" && admitted) {
+        observed.add(event.loaderId);
       }
     });
+    const ownLoader = (response?: NavigateResponse): OwnLoader => {
+      const frameId = response?.frameId ?? this.mainFrame;
+      const document = response?.loaderId && frameId ? { frameId, loaderId: response.loaderId } : null;
+      return { document, observed: [...observed] };
+    };
     if (!admit()) {
       return { kind: "refused" };
     }
+    admitted = true;
     const sent = this.transport.send("Page.navigate", { url }) as Promise<NavigateResponse>;
     op.phase = "sent";
     let response: NavigateResponse;
@@ -399,17 +489,23 @@ export class CdpTab {
       response = await op.race(sent);
     } catch (error) {
       if (error instanceof OperationAborted) {
+        if (error.cause !== "crashed" && error.cause !== "closed") {
+          return { kind: "unloaded", own: ownLoader(), error };
+        }
         throw error;
       }
       // Ablehnung nach dem Absenden (Tab weg, Session geschlossen): möglicherweise gestartet, ungeklärt.
       throw new OperationAborted(this.crashed ? "crashed" : "rejected", describeError(error));
     }
     if (response.errorText || response.isDownload) {
-      return { kind: "failed", details: `Page.navigate: ${response.errorText || "download"}` };
+      return {
+        kind: "failed", details: `Page.navigate: ${navigateErrorClass(response.errorText)}`,
+        own: response.isDownload ? { document: null, observed: [] } : ownLoader(response),
+      };
     }
     if (!response.loaderId || !response.frameId) {
       // Same-Document-Navigation: kein neues Dokument; für eine Kurs-URL nie erwartet, also laut.
-      return { kind: "failed", details: "Page.navigate: same-document" };
+      return { kind: "failed", details: "Page.navigate: same-document", own: { document: null, observed: [] } };
     }
     const document = { frameId: response.frameId, loaderId: response.loaderId };
     op.phase = "answered";
@@ -420,7 +516,14 @@ export class CdpTab {
     for (const loaderId of early.splice(0)) {
       foreign(loaderId);
     }
-    await op.race(loadedNow(document.loaderId));
+    try {
+      await op.race(loadedNow(document.loaderId));
+    } catch (error) {
+      if (error instanceof OperationAborted && error.cause !== "crashed" && error.cause !== "closed") {
+        return { kind: "unloaded", own: { document, observed: [...observed] }, error };
+      }
+      throw error;
+    }
     op.phase = "loaded";
     return { kind: "loaded", document };
   }
@@ -687,6 +790,8 @@ type TabEvent =
   | { readonly kind: "loaded"; readonly loaderId: string }
   | { readonly kind: "switched"; readonly loaderId: string | null }
   | { readonly kind: "post"; readonly loaderId: string }
+  /** GP45 R2: Beginn einer Hauptframe-Dokumentanfrage (erste Station, ohne `redirectResponse`). */
+  | { readonly kind: "document-request"; readonly loaderId: string; readonly url: string }
   | { readonly kind: "context-destroyed"; readonly contextId: number }
   | { readonly kind: "crashed" }
   | { readonly kind: "closed" };

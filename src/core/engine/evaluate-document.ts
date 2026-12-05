@@ -1,7 +1,7 @@
 import { engineConfig } from "../config.js";
 import { classify, type Classification } from "../lpis/classify.js";
 import type { CourseRow } from "../lpis/course-page.js";
-import type { ClickAction, GroupRow, PageSnapshot } from "../lpis/model.js";
+import type { ClickAction, GroupRow, PageClass, PageSnapshot } from "../lpis/model.js";
 
 /** Wo das Dokument herkommt (Skizze §2, D-061 f). Die Regeln sind in allen Kontexten dieselben. */
 export type DocumentContext = "initial" | "click-response" | "after-busy" | "recovering";
@@ -16,6 +16,8 @@ export interface DocumentJob {
 
 export type DocumentVerdict =
   | { readonly kind: "busy" | "logged-out" | "layout" }
+  /** OR-SESSION-C §3: Antwort außerhalb des Session-Präfixes ohne Beleg; kein Logout, kein Login (laut und weiter). */
+  | { readonly kind: "unexpected"; readonly pageClass: PageClass }
   /** Eine Wunschzeile zeigt eindeutig Fixplatz bzw. Warteliste; die Einstufung der Zielzeile ist beigefügt (AC-09). */
   | { readonly kind: "settled"; readonly lv: string; readonly row: "REGISTERED" | "WAITLISTED"; readonly classification: Classification }
   /** Laut abbrechen, nie klicken, nie Erfolg melden (L2, L5). */
@@ -70,6 +72,9 @@ export function evaluateDocument(
   }
   if (snapshot.kind === "LOGGED_OUT") {
     return { kind: "logged-out" };
+  }
+  if (snapshot.kind === "UNEXPECTED_PAGE") {
+    return { kind: "unexpected", pageClass: snapshot.pageClass };
   }
   if (snapshot.kind === "NO_TABLE") {
     return { kind: "layout" };
