@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   debuggerTransport, ElectronPageAdapter, hiddenJobWindows, jobWebPreferences, type JobWindow,
 } from "../../src/adapters/electron-page-adapter.js";
@@ -43,7 +43,7 @@ describe("ElectronPageAdapter", () => {
   test("Debugger von außen getrennt (DevTools, Absturz des Hosts) → vor der nächsten Zulassung neu verbunden, nichts gebucht", async () => {
     const tabs = electronFakeTabs();
     const events: string[] = [];
-    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter, { log: (event) => events.push(event) }, "fake");
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, { log: (event) => events.push(event) }, "fake");
     expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
     const entry = tabs.entries[0]!;
     entry.dbg.detach();
@@ -60,7 +60,7 @@ describe("ElectronPageAdapter", () => {
   test("render-process-gone → crashed (laut), kein Laden mehr auf diesem Tab", async () => {
     const tabs = electronFakeTabs();
     const events: string[] = [];
-    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter, { log: (event) => events.push(event) }, "fake");
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, { log: (event) => events.push(event) }, "fake");
     expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
     tabs.entries[0]!.crash("oom");
     expect(await adapter.loadAndScan(url, fixtureAdmission)).toEqual({ ok: false, error: { code: "crashed" } });
@@ -70,7 +70,7 @@ describe("ElectronPageAdapter", () => {
 
   test("Dialoge werden nur abgelehnt (accept: false), Text in der Timeline", async () => {
     const tabs = electronFakeTabs();
-    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter, undefined, "fake");
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, undefined, "fake");
     expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
     const fake = tabs.entries[0]!.fake;
     const handled: unknown[] = [];
@@ -83,7 +83,7 @@ describe("ElectronPageAdapter", () => {
 
   test("Modus live: synthetische Signatur wird nicht geklickt (E-013, L1)", async () => {
     const tabs = electronFakeTabs();
-    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter, undefined, "live");
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, undefined, "live");
     const loaded = await adapter.loadAndScan(url, fixtureAdmission);
     if (!loaded.ok || loaded.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
     const clicked = await adapter.clickAndWait({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" }, fixtureAdmission);
@@ -112,69 +112,99 @@ describe("hiddenJobWindows (OR-SHELL §1)", () => {
   });
 });
 
-describe("UI-3-H1-N1: Klick-Erlaubnis permitSubmit (OR-POST §2, D-197)", () => {
-  async function loaded(order?: string[]) {
+describe("UI-3-H1-N1/N2: Klick-Erlaubnis (OR-POST §2, D-197, D-198)", () => {
+  async function loaded(mode: "live" | "fake" = "fake", order?: string[]) {
     const tabs = electronFakeTabs();
     const permitter = tabs.permitter;
     const permit = permitter.permitSubmit.bind(permitter);
     permitter.permitSubmit = (id, until) => { order?.push("permit"); return permit(id, until); };
-    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, permitter, undefined, "fake", { now: () => permitter.now });
-    const result = await adapter.loadAndScan(url, fixtureAdmission);
-    if (!result.ok || result.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
-    return { adapter, tabs, permitter, snapshot: result.value };
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, permitter.permission, undefined, mode);
+    const fresh = async () => {
+      const result = await adapter.loadAndScan(url, fixtureAdmission);
+      if (!result.ok || result.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+      return result.value;
+    };
+    return { adapter, tabs, permitter, fresh, snapshot: await fresh() };
   }
+  const click = (snapshotId: number, lv = "9001") => ({ snapshotId, lv, action: "register" as const });
 
-  test("genau ein Aufruf je Klick: nach admit, vor dem Klickskript, für genau diesen Tab, bis jetzt + 3 s; POST am Server", async () => {
+  test("genau ein Aufruf je Klick: admit → permit → Klick → start; untilMonoMs = Feuerfrist (monoton, kein Date.now); 1 POST", async () => {
     const order: string[] = [];
-    const { adapter, tabs, permitter, snapshot } = await loaded(order);
+    const { adapter, tabs, permitter, snapshot } = await loaded("fake", order);
     const fake = tabs.entries[0]!.fake;
     const evaluate = fake.evaluate.bind(fake);
     fake.evaluate = (params) => { const before = fake.clicks; const value = evaluate(params); if (fake.clicks > before) order.push("click"); return value; };
-    const admit = () => { order.push("admit"); return { ok: true as const, value: { start: () => order.push("start") } }; };
-    const clicked = await adapter.clickAndWait({ snapshotId: snapshot.snapshotId, lv: "9001", action: "register" }, admit);
+    const wall = vi.spyOn(Date, "now");
+    const clicked = await adapter.clickAndWait(click(snapshot.snapshotId), () => {
+      order.push("admit");
+      return { ok: true, value: { start: () => order.push("start") } };
+    });
     expect(clicked.ok && clicked.value.kind).toBe("GROUPS");
     expect(order).toEqual(["admit", "permit", "click", "start"]);
-    expect(permitter.calls).toEqual([{ webContentsId: tabs.entries[0]!.contents.id, untilMs: permitter.now + 3_000 }]);
-    expect({ posts: permitter.posts, blocked: permitter.blocked }).toEqual({ posts: 1, blocked: 0 });
+    expect(permitter.calls).toEqual([{ webContentsId: tabs.entries[0]!.contents.id, untilMonoMs: permitter.deadline }]);
+    expect(wall).not.toHaveBeenCalled();
+    wall.mockRestore();
+    expect({ posts: permitter.posts, blocked: permitter.blocked, revokes: permitter.revokes }).toEqual({ posts: 1, blocked: 0, revokes: [] });
   });
 
-  test("ohne positiven click-guard (fremde Snapshot-Kennung, Zeile ohne Knopf) → keine Erlaubnis, kein Klick", async () => {
+  test("ohne positiven click-guard oder bei abgelehnter Zulassung → keine Erlaubnis, kein Klick", async () => {
     const { adapter, tabs, permitter, snapshot } = await loaded();
-    const wrongSnapshot = await adapter.clickAndWait({ snapshotId: snapshot.snapshotId + 7, lv: "9001", action: "register" }, fixtureAdmission);
-    expect(wrongSnapshot.ok).toBe(false);
-    const noButton = await adapter.clickAndWait({ snapshotId: snapshot.snapshotId, lv: "4711", action: "register" }, fixtureAdmission);
-    expect(noButton.ok).toBe(false);
+    expect((await adapter.clickAndWait(click(snapshot.snapshotId + 7), fixtureAdmission)).ok).toBe(false);
+    expect((await adapter.clickAndWait(click(snapshot.snapshotId, "4711"), fixtureAdmission)).ok).toBe(false);
+    expect(await adapter.clickAndWait(click(snapshot.snapshotId), () => ({ ok: false, error: { code: "invalid-state", details: "session-brake" } })))
+      .toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
     expect(permitter.calls).toHaveLength(0);
     expect(tabs.entries[0]!.fake.clicks).toBe(0);
   });
 
-  test("Zulassung abgelehnt → keine Erlaubnis (Reihenfolge admit vor permit)", async () => {
-    const { adapter, permitter, snapshot } = await loaded();
-    const refused = await adapter.clickAndWait({ snapshotId: snapshot.snapshotId, lv: "9001", action: "register" },
-      () => ({ ok: false, error: { code: "invalid-state", details: "session-brake" } }));
-    expect(refused).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
-    expect(permitter.calls).toHaveLength(0);
-  });
-
   test("zweiter Klick ohne neuen frisch geladenen Versuch → keine zweite Erlaubnis (L1)", async () => {
     const { adapter, permitter, snapshot } = await loaded();
-    await adapter.clickAndWait({ snapshotId: snapshot.snapshotId, lv: "9001", action: "register" }, fixtureAdmission);
-    const again = await adapter.clickAndWait({ snapshotId: snapshot.snapshotId, lv: "9001", action: "register" }, fixtureAdmission);
-    expect(again.ok).toBe(false);
+    await adapter.clickAndWait(click(snapshot.snapshotId), fixtureAdmission);
+    expect((await adapter.clickAndWait(click(snapshot.snapshotId), fixtureAdmission)).ok).toBe(false);
     expect(permitter.calls).toHaveLength(1);
     expect(permitter.posts).toBe(1);
   });
 
-  test("Erlaubnis abgelehnt (schon eine offen) bzw. Permitter wirft → kein Klick, nichts gebucht, laut", async () => {
-    for (const mode of ["refused", "throws"] as const) {
-      const { adapter, tabs, permitter, snapshot } = await loaded();
-      permitter.permitSubmit = () => { if (mode === "throws") throw new Error("Filter weg"); return false; };
-      let started = 0;
-      const result = await adapter.clickAndWait({ snapshotId: snapshot.snapshotId, lv: "9001", action: "register" },
-        () => ({ ok: true, value: { start: () => { started += 1; } } }));
-      expect(result).toEqual({ ok: false, error: { code: "invalid-state", details: "submit-permit-refused" } });
-      expect(started).toBe(0);
-      expect(tabs.entries[0]!.fake.clicks).toBe(0);
-    }
+  test.each([
+    ["busy (schon offen)", { ok: false, error: { code: "busy", details: "permit-open" } }],
+    ["expired (Frist vorbei)", { ok: false, error: { code: "invalid-state", details: "expired" } }],
+    ["Ausnahme", null],
+  ] as const)("Ablehnung als Result: %s → kein Klick, nichts gebucht, laut submit-permit-refused", async (_name, answer) => {
+    const { adapter, tabs, permitter, snapshot } = await loaded();
+    permitter.permitSubmit = () => { if (answer === null) throw new Error("Filter weg"); return answer; };
+    let started = 0;
+    const result = await adapter.clickAndWait(click(snapshot.snapshotId), () => ({ ok: true, value: { start: () => { started += 1; } } }));
+    expect(result).toEqual({ ok: false, error: { code: "invalid-state", details: "submit-permit-refused" } });
+    expect(started).toBe(0);
+    expect(tabs.entries[0]!.fake.clicks).toBe(0);
+  });
+
+  test("abgelehntes Klickskript (synthetische Signatur im Modus live) → revoke; im nächsten frischen Versuch neue Erlaubnis", async () => {
+    const { adapter, tabs, permitter, fresh, snapshot } = await loaded("live");
+    const id = tabs.entries[0]!.contents.id;
+    expect(await adapter.clickAndWait(click(snapshot.snapshotId), fixtureAdmission))
+      .toEqual({ ok: false, error: { code: "invalid-state", details: "synthetic-signature" } });
+    expect(permitter.revokes).toEqual([id]);
+    expect(permitter.isOpen(id)).toBe(false);
+    const next = await fresh();
+    await adapter.clickAndWait(click(next.snapshotId), fixtureAdmission);
+    expect(permitter.calls).toHaveLength(2);
+    expect(permitter.revokes).toEqual([id, id]);
+    expect(permitter.posts + permitter.blocked).toBe(0);
+  });
+
+  test("unklarer Ausgang (Abbruch nach dem Senden des Klickskripts) → kein revoke (POST kann unterwegs sein)", async () => {
+    const { adapter, tabs, permitter, snapshot } = await loaded();
+    const fake = tabs.entries[0]!.fake;
+    fake.behave["Runtime.evaluate"] = (params, self) => {
+      const before = self.clicks;
+      const value = self.evaluate(params);
+      if (self.clicks > before) throw new Error("Verbindung weg");
+      return value;
+    };
+    const result = await adapter.clickAndWait(click(snapshot.snapshotId), fixtureAdmission);
+    expect(result.ok).toBe(false);
+    expect(permitter.revokes).toEqual([]);
+    expect(permitter.posts).toBe(1);
   });
 });

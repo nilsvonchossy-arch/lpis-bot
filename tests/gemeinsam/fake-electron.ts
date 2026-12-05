@@ -1,4 +1,5 @@
-import type { ElectronDebugger, ElectronTab, ElectronTabs, SubmitPermitter } from "../../src/adapters/electron-page-adapter.js";
+import type { ElectronDebugger, ElectronTab, ElectronTabs, SubmitPermission, SubmitPermitter } from "../../src/adapters/electron-page-adapter.js";
+import type { Result } from "../../src/core/ports.js";
 import { FakeCdp } from "./fake-cdp.js";
 
 /**
@@ -107,22 +108,40 @@ export function electronFakeTabs(setup: (fake: FakeCdp, index: number) => void =
 }
 
 /**
- * Fake des Netzfilters mit Klick-Erlaubnis (OR-POST §2): je Tab höchstens eine offene Erlaubnis, eine zweite wird
- * abgelehnt; ein Klick im FakeCdp gilt nur dann als POST am Server, wenn eine gültige Erlaubnis für den Tab offen ist
- * (sie wird verbraucht), sonst als gesperrt.
+ * Fake des Netzfilters mit Klick-Erlaubnis (OR-POST §2, D-198): monotone Zeit, je Tab höchstens eine offene Erlaubnis
+ * (eine zweite → `busy`), Gültigkeit min(jetzt + 3 s, untilMonoMs), `revokeSubmit` schließt sie. Ein Klick im FakeCdp
+ * gilt nur mit gültiger Erlaubnis als POST am Server (verbraucht sie), sonst als gesperrt.
  */
 export class FakePermitter implements SubmitPermitter {
-  readonly calls: { webContentsId: number; untilMs: number }[] = [];
+  readonly calls: { webContentsId: number; untilMonoMs: number }[] = [];
+  readonly revokes: number[] = [];
   private readonly open = new Map<number, number>();
   posts = 0;
   blocked = 0;
-  now = 1_000_000;
+  /** Monotone Uhr des Filters (ms). */
+  now = 50_000;
+  /** Feuerfrist der Bindung (monotone ms), die der Host dem Adapter gibt. */
+  deadline = 60_000;
 
-  permitSubmit(webContentsId: number, untilMs: number): boolean {
-    this.calls.push({ webContentsId, untilMs });
-    if (this.open.has(webContentsId)) return false;
-    this.open.set(webContentsId, untilMs);
-    return true;
+  get permission(): SubmitPermission {
+    return { permitter: this, untilMonoMs: () => this.deadline };
+  }
+
+  permitSubmit(webContentsId: number, untilMonoMs: number): Result<void> {
+    this.calls.push({ webContentsId, untilMonoMs });
+    if (!Number.isFinite(untilMonoMs) || untilMonoMs <= this.now) return { ok: false, error: { code: "invalid-state", details: "expired" } };
+    if (this.open.has(webContentsId)) return { ok: false, error: { code: "busy", details: "permit-open" } };
+    this.open.set(webContentsId, Math.min(this.now + 3_000, untilMonoMs));
+    return { ok: true, value: undefined };
+  }
+
+  revokeSubmit(webContentsId: number): void {
+    this.revokes.push(webContentsId);
+    this.open.delete(webContentsId);
+  }
+
+  isOpen(webContentsId: number): boolean {
+    return this.open.has(webContentsId);
   }
 
   /** Server-Seite: jeder Klick im Fake wird hier als POST geprüft. */

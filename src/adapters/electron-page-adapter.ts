@@ -131,20 +131,23 @@ export function debuggerTransport(tab: ElectronTab): CdpTransport {
 }
 
 /**
- * Klick-Erlaubnis des Netzfilters (OR-POST §2, D-197; gebaut in `session-electron.cts`, UI-3-H2-N1). Der Filter lässt
- * einen POST im Kurs-Tab nur mit offener Erlaubnis für genau diesen Tab zu und verbraucht sie. `false` = abgelehnt
- * (z. B. schon eine offene Erlaubnis): dann kein Klick, laut.
+ * Klick-Erlaubnis des Netzfilters (OR-POST §2, D-197, D-198). Lokale Spiegelung der gemeinsamen Deklaration aus
+ * `src/shared/submit-permit.ts` (worker-4, UI-3-H2-N2); beim Anschluss auf den Import umstellen. `untilMonoMs` auf der
+ * monotonen Uhr (P-009); der Filter kappt selbst auf jetzt + 3 s. Ablehnung als `Result` (nie als Wahrheitswert lesen).
  */
 export interface SubmitPermitter {
-  permitSubmit(webContentsId: number, untilMs: number): boolean;
+  permitSubmit(webContentsId: number, untilMonoMs: number): Result<void>;
+  revokeSubmit(webContentsId: number): void;
 }
 
-/** Gültigkeit einer Klick-Erlaubnis ab dem Erteilen (OR-POST §2: Vorschlag 3 s). */
-export const SUBMIT_PERMIT_WINDOW_MS = 3_000;
+/** Klick-Erlaubnis für den Adapter: Netzfilter und Feuerfrist der Bindung (monotone ms, vom Host aus dem Runner). */
+export interface SubmitPermission {
+  readonly permitter: SubmitPermitter;
+  /** Feuerfrist der Bindung in monotonen Millisekunden (gleiche Basis wie der Netzfilter, z. B. `performance.now`). */
+  readonly untilMonoMs: () => number;
+}
 
 export interface ElectronAdapterOptions {
-  /** Wanduhr für `untilMs` der Klick-Erlaubnis (Standard `Date.now`, gleiche Zeitbasis wie der Netzfilter). */
-  readonly now?: () => number;
   /** Transport je Tab (Standard: `debuggerTransport`); Tests setzen einen Fake. */
   readonly transportFor?: (tab: ElectronTab) => Promise<CdpTransport>;
   /** Budget je Vorgang (Standard `navTimeout`); nur Tests verkürzen es. */
@@ -183,7 +186,7 @@ export class ElectronPageAdapter implements PageAdapter {
   constructor(
     private contents: ElectronTab,
     private readonly tabs: ElectronTabs,
-    private readonly permitter: SubmitPermitter,
+    private readonly submit: SubmitPermission,
     logger?: Logger,
     private readonly mode: ClickMode = "live",
     private readonly options: ElectronAdapterOptions = {},
@@ -257,6 +260,19 @@ export class ElectronPageAdapter implements PageAdapter {
       }
       const button = allowed.value.button;
       const booking: { start: (() => void) | null; refusal: PortError | null } = { start: null, refusal: null };
+      // Tab, für den eine Erlaubnis offen ist; bei sicher abgelehntem Klickskript widerrufen (D-198).
+      let permitContents: ElectronTab | null = null;
+      const revoke = () => {
+        if (permitContents !== null) {
+          const id = permitContents.id;
+          permitContents = null;
+          try {
+            this.submit.permitter.revokeSubmit(id);
+          } catch (error) {
+            this.logger?.log("adapter.submit-revoke-failed", { error: describeFailure(error) });
+          }
+        }
+      };
       const script = courseClickScript(target.lv, target.action, token, button?.path ?? "", button?.facts ?? null, this.mode);
       const clicked = await tab.click<ClickOutcome>(op, document, script, () => {
         const admitted = admit();
@@ -266,17 +282,18 @@ export class ElectronPageAdapter implements PageAdapter {
         }
         // OR-POST §2 (D-197): Erlaubnis genau einmal je Klick, nach `admit` und nach positivem click-guard (oben),
         // unmittelbar vor dem Klickskript. Abgelehnt oder Fehler → kein Klick, nichts gebucht, laut.
-        let permitted = false;
+        let permit: Result<void>;
         try {
-          permitted = this.permitter.permitSubmit(this.contents.id, (this.options.now ?? Date.now)() + SUBMIT_PERMIT_WINDOW_MS);
+          permit = this.submit.permitter.permitSubmit(this.contents.id, this.submit.untilMonoMs());
         } catch (error) {
-          this.logger?.log("adapter.submit-permit-failed", { error: describeFailure(error) });
+          permit = { ok: false, error: { code: "io", details: describeFailure(error) } };
         }
-        if (!permitted) {
+        if (!permit.ok) {
           booking.refusal = { code: "invalid-state", details: "submit-permit-refused" };
-          this.logger?.log("adapter.submit-permit-refused", { lv: target.lv });
+          this.logger?.log("adapter.submit-permit-refused", { lv: target.lv, code: permit.error.code, details: permit.error.details ?? "" });
           return false;
         }
+        permitContents = this.contents;
         booking.start = admitted.value.start;
         this.lastClicked = target.snapshotId;
         return true;
@@ -286,6 +303,7 @@ export class ElectronPageAdapter implements PageAdapter {
         throw error;
       });
       if (clicked.kind === "stale") {
+        revoke();
         this.current = null;
         this.currentToken = null;
         return { ok: false, error: { code: "invalid-state", details: "stale-snapshot" } };
@@ -298,6 +316,9 @@ export class ElectronPageAdapter implements PageAdapter {
         this.logger?.log("adapter.click-facts-diff", { lv: target.lv, outcome, changed: diff.join(",") });
       }
       if (outcome !== "clicked") {
+        // Klickskript hat sicher nicht abgesendet: Erlaubnis widerrufen, damit der nächste frische Versuch eine neue
+        // bekommt (D-198). Bei unklarem Ausgang (Abbruch nach dem Senden) wird nicht widerrufen.
+        revoke();
         if (outcome === "stale-snapshot") {
           this.current = null;
           this.currentToken = null;
