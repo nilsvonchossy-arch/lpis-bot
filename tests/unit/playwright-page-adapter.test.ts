@@ -1,10 +1,12 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { engineConfig } from "../../src/core/config.js";
+import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapter.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import { el, root, text } from "../gemeinsam/dom-nodes.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
-import type { NavigationAdmission } from "../../src/core/ports.js";
+import type { NavigationAdmission, Result } from "../../src/core/ports.js";
 import { fixtureAdmission } from "../gemeinsam/admission.js";
 import { boundGate, course } from "../gemeinsam/gate.js";
 
@@ -133,17 +135,42 @@ test("R3: fristgerecht gestartete Navigation darf später liefern", async () => 
 });
 
 /** LB-40d (D-130): Tab mit vorbereiteter CDP-Session; `navigate` antwortet wie Page.navigate. */
-function cdpPage(navigate: (url: string) => Promise<Record<string, unknown>>) {
+type Lifecycle = { frameId: string; loaderId: string; name: string; timestamp: number };
+function cdpPage(navigate: (url: string) => Promise<Record<string, unknown>>, options: { autoLoad?: boolean } = {}) {
   const { page, url } = pageWithSubmit();
   const order: string[] = [];
-  let sessions = 0;
+  const sessions: { listeners: Map<string, ((payload: unknown) => void)[]>; detached: boolean; closed: boolean }[] = [];
   let waiters = 0;
+  /** Lebenszyklus-Ereignis an die zuletzt angelegte Session (wie Chromium an die eigene Session). */
+  const emit = (event: string, payload: unknown) => {
+    const last = sessions.at(-1);
+    if (event === "close" && last) last.closed = true;
+    for (const listener of sessions.at(-1)?.listeners.get(event) ?? []) listener(payload);
+  };
+  const lifecycle = (loaderId: string, name = "DOMContentLoaded") => emit("Page.lifecycleEvent", { frameId: "f", loaderId, name, timestamp: 0 } satisfies Lifecycle);
   Object.assign(page as object, {
     goto: async () => { order.push("goto"); return null; },
     context: () => ({
       newCDPSession: async () => {
-        sessions += 1;
-        return { send: (method: string, params: { url: string }) => { order.push(`send:${method}`); return navigate(params.url); } };
+        const session = { listeners: new Map<string, ((payload: unknown) => void)[]>(), detached: false, closed: false };
+        sessions.push(session);
+        return {
+          on: (event: string, listener: (payload: unknown) => void) => {
+            session.listeners.set(event, [...(session.listeners.get(event) ?? []), listener]);
+          },
+          detach: async () => { session.detached = true; },
+          send: async (method: string, params: { url: string }) => {
+            if (session.closed) throw new Error("Protocol error: Session closed");
+            if (method !== "Page.navigate") return {};
+            order.push(`send:${method}`);
+            const response = await navigate(params.url);
+            if (options.autoLoad !== false && typeof response.loaderId === "string") {
+              const loaderId = response.loaderId;
+              queueMicrotask(() => { if (sessions.at(-1) === session) lifecycle(loaderId); });
+            }
+            return response;
+          },
+        };
       },
     }),
     waitForEvent: async (event: string) => { waiters += 1; order.push(`wait:${event}`); return null; },
@@ -153,11 +180,12 @@ function cdpPage(navigate: (url: string) => Promise<Record<string, unknown>>) {
     queueMicrotask(() => order.push("microtask"));
     return { ok: true, value: { start: () => order.push("start") } };
   };
-  return { page, url, order, admit, sessions: () => sessions, waiters: () => waiters };
+  return { page, url, order, admit, sessions: () => sessions.length, session: (index: number) => sessions[index], waiters: () => waiters, emit, lifecycle };
 }
 
 test("LB-40d: Load über Page.navigate; Zulassung, Buchung und Absenden ohne Unterbrechung, Warter danach, eine Session je Tab", async () => {
-  const tab = cdpPage(async () => ({ frameId: "f", loaderId: "l" }));
+  let loader = 0;
+  const tab = cdpPage(async () => ({ frameId: "f", loaderId: `l${++loader}` }));
   const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
   for (let round = 0; round < 2; round++) {
     const scanned = await adapter.loadAndScan(tab.url, tab.admit);
@@ -182,17 +210,17 @@ test.each([
   expect(gate.stats).toMatchObject({ loads: 1, inWindow: 1 });
 });
 
-test("LB-40d: Page.navigate wirft (Tab weg) → io, gebucht", async () => {
+test("LB-40d (N1 F3): Page.navigate wirft (Tab weg, kein Absturz) → ungeklärter Start, gebucht", async () => {
   const tab = cdpPage(async () => { throw new Error("Target page, context or browser has been closed"); });
   const clock = new JumpClock(1000.5);
   const gate = boundGate(new PlaywrightPageAdapter(tab.page, undefined, "fake"), clock, { fireAt: 1000 }).gate;
   const result = await gate.load(course(tab.url), "fire");
-  expect(result.ok ? null : result.error.code).toBe("io");
+  expect(result).toEqual({ ok: false, error: { code: "invalid-state", details: "unclear-start" } });
   expect(gate.stats.loads).toBe(1);
 });
 
 test("LB-40d: Zulassung verweigert → kein Page.navigate, keine Buchung", async () => {
-  const tab = cdpPage(async () => ({ frameId: "f" }));
+  const tab = cdpPage(async () => ({ frameId: "f", loaderId: "l" }));
   const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
   const refused = await adapter.loadAndScan(tab.url, () => ({ ok: false, error: { code: "timeout", details: "late-start" } }));
   expect(refused).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
@@ -201,11 +229,110 @@ test("LB-40d: Zulassung verweigert → kein Page.navigate, keine Buchung", async
 });
 
 test("LB-40d: ohne CDP (Session nicht anlegbar) → page.goto, laut protokolliert", async () => {
-  const tab = cdpPage(async () => ({ frameId: "f" }));
+  const tab = cdpPage(async () => ({ frameId: "f", loaderId: "l" }));
   Object.assign(tab.page as object, { context: () => ({ newCDPSession: async () => { throw new Error("CDP nur in Chromium"); } }) });
   const events: string[] = [];
   const adapter = new PlaywrightPageAdapter(tab.page, { log: (event) => events.push(event) }, "fake");
   expect((await adapter.loadAndScan(tab.url, tab.admit)).ok).toBe(true);
   expect(tab.order).toEqual(["admit", "start", "goto", "microtask"]);
   expect(events).toEqual(["adapter.cdp-unavailable"]);
+});
+
+describe("LB-40d-N1 (GP13)", () => {
+  const unclear = { ok: false, error: { code: "invalid-state", details: "unclear-start" } };
+  afterEach(() => { vi.useRealTimers(); });
+
+  test("F1: Page.navigate antwortet nie → nach navTimeout ungeklärter Start (gebucht, laut), Session verworfen", async () => {
+    vi.useFakeTimers();
+    const tab = cdpPage(() => new Promise(() => undefined));
+    const events: string[] = [];
+    const clock = new JumpClock(1000.5);
+    const gate = boundGate(new PlaywrightPageAdapter(tab.page, { log: (event) => events.push(event) }, "fake"), clock, { fireAt: 1000 }).gate;
+    let settled: Result<PageSnapshot> | null = null;
+    void gate.load(course(tab.url), "fire").then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 - 1);
+    expect(settled).toBeNull();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(settled).toEqual(unclear);
+    expect(gate.stats).toMatchObject({ loads: 1, inWindow: 1 });
+    expect(events).toContain("adapter.navigate-unclear");
+    expect(tab.session(0)?.detached).toBe(true);
+  });
+
+  test("F1: Antwort kommt, Dokument lädt nie → timeout nach navTimeout (gebucht), kein Hängen", async () => {
+    vi.useFakeTimers();
+    const tab = cdpPage(async () => ({ frameId: "f", loaderId: "l" }), { autoLoad: false });
+    const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.loadAndScan(tab.url, tab.admit).then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+    expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "Page.navigate: domcontentloaded" } });
+  });
+
+  test("F2: überlappende Navigation (fremdes DOMContentLoaded zuerst) erfüllt den Warter nicht; gelesen wird erst nach dem eigenen Dokument", async () => {
+    const tab = cdpPage(async () => ({ frameId: "f", loaderId: "eigen" }), { autoLoad: false });
+    let reads = 0;
+    const evaluate = (tab.page as unknown as { evaluate: (script: string) => Promise<unknown> }).evaluate.bind(tab.page);
+    Object.assign(tab.page as object, { evaluate: (script: string) => { reads += 1; return evaluate(script); } });
+    const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
+    const pending = adapter.loadAndScan(tab.url, tab.admit);
+    for (let tick = 0; tick < 5; tick++) await Promise.resolve();
+    tab.lifecycle("fremd");
+    tab.lifecycle("eigen", "load");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(reads).toBe(0);
+    tab.lifecycle("eigen");
+    const scanned = await pending;
+    expect(scanned.ok && scanned.value.kind).toBe("GROUPS");
+    expect(reads).toBe(1);
+  });
+
+  test("F2: Antwort ohne loaderId (Same-Document) → laut io, kein stilles Weiter", async () => {
+    const tab = cdpPage(async () => ({ frameId: "f" }));
+    const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
+    expect(await adapter.loadAndScan(tab.url, tab.admit)).toEqual({ ok: false, error: { code: "io", details: "Page.navigate: same-document" } });
+  });
+
+  test("F3: send nach dem Absenden abgelehnt (kein Absturz) → ungeklärter Start, gebucht; nächster Load mit neuer Session", async () => {
+    let calls = 0;
+    const tab = cdpPage(async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("Protocol error (Page.navigate): Session closed");
+      return { frameId: "f", loaderId: "l2" };
+    });
+    const clock = new JumpClock(1000.5);
+    const gate = boundGate(new PlaywrightPageAdapter(tab.page, undefined, "fake"), clock, { fireAt: 1000 }).gate;
+    expect(await gate.load(course(tab.url), "fire")).toEqual(unclear);
+    expect(gate.stats.loads).toBe(1);
+    expect(tab.sessions()).toBe(1);
+    clock.time = 1001;
+    expect((await gate.load(course(tab.url), "fire")).ok).toBe(true);
+    expect(tab.sessions()).toBe(2);
+  });
+
+  test("F3: Session vor dem Versand geschlossen → vor der Zulassung verworfen und neu angelegt; keine Buchung für die tote Session", async () => {
+    let loader = 0;
+    const tab = cdpPage(async () => ({ frameId: "f", loaderId: `l${++loader}` }));
+    const clock = new JumpClock(1000.5);
+    const gate = boundGate(new PlaywrightPageAdapter(tab.page, undefined, "fake"), clock, { fireAt: 1000 }).gate;
+    expect((await gate.load(course(tab.url), "fire")).ok).toBe(true);
+    tab.emit("close", null);
+    // Eine geschlossene Session lehnt jeden Befehl ab: an 8cd9bac scheiterte der nächste Load daran (gebucht, io).
+    const navigateOnOld = tab.session(0);
+    clock.time = 1001;
+    expect((await gate.load(course(tab.url), "fire")).ok).toBe(true);
+    expect(tab.sessions()).toBe(2);
+    expect(navigateOnOld?.detached).toBe(true);
+    expect(gate.stats.loads).toBe(2);
+  });
+
+  test("F3: Absturz nach dem Absenden bleibt crashed (Ersatz-Tab über das Gate)", async () => {
+    const tab = cdpPage(async () => { throw new Error("Target crashed"); });
+    let crash: (() => void) | undefined;
+    const on = (tab.page as unknown as { on: (event: string, handler: () => void) => void }).on;
+    Object.assign(tab.page as object, { on: (event: string, handler: () => void) => { if (event === "crash") crash = handler; on(event, handler); } });
+    const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
+    const admit: NavigationAdmission = () => ({ ok: true, value: { start: () => crash?.() } });
+    expect(await adapter.loadAndScan(tab.url, admit)).toMatchObject({ ok: false, error: { code: "crashed" } });
+  });
 });
