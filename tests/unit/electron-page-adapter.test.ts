@@ -3,6 +3,8 @@ import {
   debuggerTransport, ElectronPageAdapter, hiddenJobWindows, jobWebPreferences, type JobWindow,
 } from "../../src/adapters/electron-page-adapter.js";
 import { fixtureAdmission } from "../gemeinsam/admission.js";
+import { OPEN_LIMIT } from "../gemeinsam/frist.js";
+import { deadlineAt, type ClickTiming } from "../../src/core/ports.js";
 import { courseUrl as url, FakeCdp } from "../gemeinsam/fake-cdp.js";
 import { electronFakeTabs, fakeContents } from "../gemeinsam/fake-electron.js";
 
@@ -145,6 +147,21 @@ describe("UI-3-H1-N1/N2: Klick-Erlaubnis (OR-POST §2, D-197, D-198)", () => {
     expect(wall).not.toHaveBeenCalled();
     wall.mockRestore();
     expect({ posts: permitter.posts, blocked: permitter.blocked, revokes: permitter.revokes }).toEqual({ posts: 1, blocked: 0, revokes: [] });
+  });
+
+  test("LB-INT10 (D-198, LB-40c-A-N8): mit Klick-Zeitvertrag gilt die Erlaubnis bis min(Feuerfrist des Hosts, startBy des Gates)", async () => {
+    const timing = (startBy: number): ClickTiming => ({
+      startBy: deadlineAt(startBy, "fire-deadline"),
+      now: () => 50,
+      awaitingConfirmation: () => ({ budgetMs: 5_000, reason: "fire-deadline" }),
+      clicked: () => ({ budgetMs: 30_000, reason: "click-outcome" }),
+    });
+    for (const [startBy, expected] of [[55, 55_000], [70, 60_000]] as const) {
+      const { adapter, permitter, snapshot } = await loaded();
+      const clicked = await adapter.clickAndWait(click(snapshot.snapshotId), fixtureAdmission, OPEN_LIMIT, timing(startBy));
+      expect(clicked.ok).toBe(true);
+      expect(permitter.calls.map((call) => call.untilMonoMs)).toEqual([expected]);
+    }
   });
 
   test("ohne positiven click-guard oder bei abgelehnter Zulassung → keine Erlaubnis, kein Klick", async () => {
