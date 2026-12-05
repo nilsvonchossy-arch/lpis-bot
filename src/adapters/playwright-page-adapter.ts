@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Dialog, Page } from "@playwright/test";
+import type { CDPSession, Dialog, Page } from "@playwright/test";
 import { engineConfig } from "../core/config.js";
 import { checkClick } from "../core/lpis/click-guard.js";
 import type { ClickMode } from "../core/lpis/click-signatures.js";
@@ -7,6 +7,14 @@ import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcom
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
 import type { Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
+
+/** Antwort von `Page.navigate` (Chrome DevTools Protocol): Fehler stehen in `errorText`, nicht in einer Ausnahme. */
+interface NavigateResponse {
+  readonly frameId: string;
+  readonly loaderId?: string;
+  readonly errorText?: string;
+  readonly isDownload?: boolean;
+}
 
 /** Playwright-Meldungen, wenn ein evaluate das Dokument wegen einer Navigation verliert. */
 const NAVIGATION_IN_PROGRESS = /Execution context was destroyed|Cannot find context with specified id/;
@@ -30,6 +38,11 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private navigations = 0;
   private ownNavigations = 0;
   private reportedSelf = 0;
+  /**
+   * LB-40d (D-130, AC-10): vorbereitete CDP-Session des Tabs für `Page.navigate`. `undefined`: noch nicht versucht;
+   * `null`: nicht verfügbar (dann `page.goto`, gleiche Navigation über die Playwright-Schicht).
+   */
+  private cdp: CDPSession | null | undefined;
 
   constructor(private readonly page: Page, private readonly logger?: Logger, private readonly mode: ClickMode = "live") {
     page.on("crash", () => { this.didCrash = true; });
@@ -46,7 +59,14 @@ export class PlaywrightPageAdapter implements PageAdapter {
 
   loadAndScan(url: string, admit: NavigationAdmission): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
-      // D-128: Zulassung (Frist, Bremse, Budget) und Buchung unmittelbar vor goto, nach jeder Wartezeit davor.
+      if (this.cdp === undefined) {
+        // Einmal je Tab beim ersten Load (lange vor FINAL_SYNC und Feuern), nie zwischen Zulassung und Navigation.
+        await this.prepareNavigation();
+      }
+      const cdp = this.cdp ?? null;
+      const timeout = engineConfig.navTimeout * 1000;
+      // D-128, OR-N3 §4.2: Zulassung (Frist, Bremse, Budget, Epoche) und Buchung unmittelbar vor der Navigation; von
+      // hier bis zum Absenden kein await.
       const admitted = admit();
       if (!admitted.ok) {
         return { ok: false, error: admitted.error };
@@ -54,9 +74,36 @@ export class PlaywrightPageAdapter implements PageAdapter {
       admitted.value.start();
       this.base = sessionBaseOf(url);
       this.ownNavigations += 1;
-      await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
+      if (cdp === null) {
+        await this.page.goto(url, { waitUntil: "domcontentloaded", timeout });
+        return this.read();
+      }
+      // L1: echte Top-Level-Navigation des Browsers (GET mit Cookies, Kopfzeilen, Routen); Playwright schickt bei goto
+      // denselben Befehl, hier ohne die Schichten davor (Spike LB-40d-M).
+      const sent = cdp.send("Page.navigate", { url }) as Promise<NavigateResponse>;
+      // Der Lade-Warter wird nach dem Absenden angemeldet (nächster Mikrotask): Ereignisse des Browsers kommen erst
+      // über I/O, also danach; der synchrone Teil bis zum Absenden bleibt so kurz wie möglich (AC-10).
+      await null;
+      const loaded = this.page.waitForEvent("domcontentloaded", { timeout });
+      void loaded.catch(() => undefined);
+      const response = await sent;
+      if (response.errorText || response.isDownload) {
+        // L5: Page.navigate meldet Netzfehler nur in der Antwort; gestartet war die Navigation (gebucht), also io.
+        return { ok: false, error: { code: "io", details: `Page.navigate: ${response.errorText || "download"}` } };
+      }
+      await loaded;
       return this.read();
     });
+  }
+
+  /** Legt die CDP-Session des Tabs an; ohne CDP (z. B. anderer Browser) bleibt es bei page.goto, laut protokolliert. */
+  private async prepareNavigation(): Promise<void> {
+    try {
+      this.cdp = await this.page.context().newCDPSession(this.page);
+    } catch (error) {
+      this.cdp = null;
+      this.logger?.log("adapter.cdp-unavailable", { error: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   scan(): Promise<Result<PageSnapshot>> {

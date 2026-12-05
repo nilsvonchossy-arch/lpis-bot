@@ -131,3 +131,81 @@ test("R3: fristgerecht gestartete Navigation darf später liefern", async () => 
   expect(clock.time).toBeGreaterThan(1001);
   expect(result.ok).toBe(true);
 });
+
+/** LB-40d (D-130): Tab mit vorbereiteter CDP-Session; `navigate` antwortet wie Page.navigate. */
+function cdpPage(navigate: (url: string) => Promise<Record<string, unknown>>) {
+  const { page, url } = pageWithSubmit();
+  const order: string[] = [];
+  let sessions = 0;
+  let waiters = 0;
+  Object.assign(page as object, {
+    goto: async () => { order.push("goto"); return null; },
+    context: () => ({
+      newCDPSession: async () => {
+        sessions += 1;
+        return { send: (method: string, params: { url: string }) => { order.push(`send:${method}`); return navigate(params.url); } };
+      },
+    }),
+    waitForEvent: async (event: string) => { waiters += 1; order.push(`wait:${event}`); return null; },
+  });
+  const admit: NavigationAdmission = () => {
+    order.push("admit");
+    queueMicrotask(() => order.push("microtask"));
+    return { ok: true, value: { start: () => order.push("start") } };
+  };
+  return { page, url, order, admit, sessions: () => sessions, waiters: () => waiters };
+}
+
+test("LB-40d: Load über Page.navigate; Zulassung, Buchung und Absenden ohne Unterbrechung, Warter danach, eine Session je Tab", async () => {
+  const tab = cdpPage(async () => ({ frameId: "f", loaderId: "l" }));
+  const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
+  for (let round = 0; round < 2; round++) {
+    const scanned = await adapter.loadAndScan(tab.url, tab.admit);
+    expect(scanned.ok && scanned.value.kind).toBe("GROUPS");
+  }
+  // Kein Mikrotask (also kein await) zwischen Zulassung und Absenden; kein goto.
+  expect(tab.order).toEqual([
+    "admit", "start", "send:Page.navigate", "microtask", "wait:domcontentloaded",
+    "admit", "start", "send:Page.navigate", "microtask", "wait:domcontentloaded",
+  ]);
+  expect(tab.sessions()).toBe(1);
+});
+
+test.each([
+  ["errorText", { frameId: "f", errorText: "net::ERR_CONNECTION_REFUSED" }, "Page.navigate: net::ERR_CONNECTION_REFUSED"],
+  ["isDownload", { frameId: "f", isDownload: true }, "Page.navigate: download"],
+] as const)("LB-40d: Page.navigate mit %s → io (laut, gebucht), nicht still", async (_name, response, details) => {
+  const tab = cdpPage(async () => response);
+  const clock = new JumpClock(1000.5);
+  const gate = boundGate(new PlaywrightPageAdapter(tab.page, undefined, "fake"), clock, { fireAt: 1000 }).gate;
+  expect(await gate.load(course(tab.url), "fire")).toEqual({ ok: false, error: { code: "io", details } });
+  expect(gate.stats).toMatchObject({ loads: 1, inWindow: 1 });
+});
+
+test("LB-40d: Page.navigate wirft (Tab weg) → io, gebucht", async () => {
+  const tab = cdpPage(async () => { throw new Error("Target page, context or browser has been closed"); });
+  const clock = new JumpClock(1000.5);
+  const gate = boundGate(new PlaywrightPageAdapter(tab.page, undefined, "fake"), clock, { fireAt: 1000 }).gate;
+  const result = await gate.load(course(tab.url), "fire");
+  expect(result.ok ? null : result.error.code).toBe("io");
+  expect(gate.stats.loads).toBe(1);
+});
+
+test("LB-40d: Zulassung verweigert → kein Page.navigate, keine Buchung", async () => {
+  const tab = cdpPage(async () => ({ frameId: "f" }));
+  const adapter = new PlaywrightPageAdapter(tab.page, undefined, "fake");
+  const refused = await adapter.loadAndScan(tab.url, () => ({ ok: false, error: { code: "timeout", details: "late-start" } }));
+  expect(refused).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
+  expect(tab.order).toEqual([]);
+  expect(tab.sessions()).toBe(1);
+});
+
+test("LB-40d: ohne CDP (Session nicht anlegbar) → page.goto, laut protokolliert", async () => {
+  const tab = cdpPage(async () => ({ frameId: "f" }));
+  Object.assign(tab.page as object, { context: () => ({ newCDPSession: async () => { throw new Error("CDP nur in Chromium"); } }) });
+  const events: string[] = [];
+  const adapter = new PlaywrightPageAdapter(tab.page, { log: (event) => events.push(event) }, "fake");
+  expect((await adapter.loadAndScan(tab.url, tab.admit)).ok).toBe(true);
+  expect(tab.order).toEqual(["admit", "start", "goto", "microtask"]);
+  expect(events).toEqual(["adapter.cdp-unavailable"]);
+});
