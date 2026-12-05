@@ -92,6 +92,13 @@ jobs:
           ELECTRON_H6_E2E: "1"
           ELECTRON_ADAPTER_E2E: "1"
           H6_MESSORT: ci
+      # LB-ESPEC2: Zähler navigation.no-loader-id und Weg E2/E3 (nur Zahlen, P-003). if: always(), damit das Artefakt auch
+      # bei roter Spec kommt; ohne if-no-files-found: error, damit ein Upload-Fehler den Spec-Fehler nicht verdeckt (PR-57d).
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: espec2-navigation-zaehler-${{ matrix.os }}
+          path: test-results/espec2/*.json
       # Messexport S18 (nur Zahlen und Phasen, P-003): entsteht in jedem vollständigen S18-Lauf, deshalb error.
       - uses: actions/upload-artifact@v4
         with:
