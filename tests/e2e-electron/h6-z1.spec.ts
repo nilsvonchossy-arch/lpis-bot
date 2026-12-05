@@ -11,7 +11,7 @@ import { evaluateZ1, fakeSessionBase } from "../gemeinsam/h6-auswertung.js";
  * Läuft nur in CI mit Electron (P-008, LE-032) und `ELECTRON_H6_E2E=1`. Bis UI-3-ANSCHLUSS den Host in `main.cts` lädt,
  * ist der Fall fixme; danach fällt nur diese Bedingung (Marke `hostWired` in `anschluss-status.ts`, D-204).
  * Voraussetzung im Hauptprozess: unter `PLATZHIRSCH_TESTNETZ=sperren` und `--h6` stellt der Host
- * `globalThis.__platzhirschH6.z1({ base, opensAtMs, serverClockOffsetMs })` bereit (`src/host/test-hooks.ts`, `runZ1`). Der Haken legt zwei Aufträge derselben Öffnung an
+ * `globalThis.__platzhirschH6.z1({ base, opensAtMs, serverClockOffsetMs })` bereit (`src/testhaken/test-hooks.ts`, `runZ1`). Der Haken legt zwei Aufträge derselben Öffnung an
  * (job-a, job-b, Header `x-fake-job`), lässt den ersten Load von job-a bis nach der Öffnung hängen (später Anker) und
  * liefert je Auftrag Phase, Gate-Starts und höchsten Fensterzähler (`gate.navigate`) sowie den Anker relativ zur Öffnung.
  */

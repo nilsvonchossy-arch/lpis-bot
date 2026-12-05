@@ -82,6 +82,9 @@ jobs:
       # ein fehlender Testhaken wirft laut (D-204). H6-Z1 braucht nur ELECTRON_H6_E2E (Fake-LPIS auf 127.0.0.1 startet die
       # Spec selbst). Dauer: S18 mit 20 Läufen je ~1,5–2 min. ENGINE_PROBE (h6-engine-probe) bleibt hier aus: nur
       # informativ, AC-06 hat seinen Nachweis in tests/e2e/engine-probe.spec.ts; Messlauf bei Nils (nils-probe).
+      # GP32 F1: Die Testhaken sind nicht im Produkt-dist; eigener Build nach dist-test (nur hier, nie im Installer-Job).
+      - name: Testhaken bauen (dist-test)
+        run: npx tsc -p tsconfig.electron-test.json
       - name: Electron-Specs (H6, Adapter-Vertrag)
         run: npx playwright test -c tests/e2e-electron/playwright.config.ts
         env:

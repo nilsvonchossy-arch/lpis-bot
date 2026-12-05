@@ -2,7 +2,7 @@ import { chromium, expect, test, type Browser } from "./riegel.js";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
 import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapter.js";
-import { runScheduledJobs, runZ1, s18Jobs } from "../../src/host/test-hooks.js";
+import { runScheduledJobs, runZ1, s18Jobs } from "../../src/testhaken/test-hooks.js";
 import { evaluateZ1, fakeSessionBase, summarizeS18 } from "../gemeinsam/h6-auswertung.js";
 import { probeUrl } from "../../src/core/clock/clock-probe.js";
 import type { EngineClock } from "../../src/core/clock/engine-clock.js";
@@ -21,7 +21,7 @@ const fetchTransport = (clock: EngineClock): TimeTransport => ({
 });
 
 /**
- * UI-3-ANSCHLUSS: Der Läufer der Electron-Testhaken (`src/host/test-hooks.ts`) lokal in echtem Chromium, mit dem
+ * UI-3-ANSCHLUSS: Der Läufer der Electron-Testhaken (`src/testhaken/test-hooks.ts`) lokal in echtem Chromium, mit dem
  * Playwright-Adapter statt des Electron-Adapters (Electron nur in CI, P-008). Belegt Z1 (Server = Gate, ≤ 15 im
  * Fenster) und einen S18-Lauf mit derselben Auswertung wie die Electron-Specs. Dauer je Fall ~80 s → nur mit H6_HAKEN=1.
  */
@@ -90,7 +90,7 @@ test("Läufer S18: 5 Aufträge, ein Lauf → alle REGISTERED, Staffel gemessen",
 
 /** Der Vertragsläufer der App (`test-hooks-vertrag.ts`) gegen den Playwright-Adapter: gleiche Erwartungen wie der Vertrag. */
 test("Vertragsläufer der App mit dem Playwright-Adapter: alle Fälle wie erwartet", async () => {
-  const { runAdapterContract } = await import("../../src/host/test-hooks-vertrag.js");
+  const { runAdapterContract } = await import("../../src/testhaken/test-hooks-vertrag.js");
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext();

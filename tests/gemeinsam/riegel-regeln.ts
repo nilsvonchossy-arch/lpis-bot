@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { exportedNames, filesUnder, relativeImports, resolveSpecifier } from "./import-graph.js";
+import { exportedNames, filesUnder, loadProblems, packageNames, relativeImports, resolveSpecifier } from "./import-graph.js";
 
 /**
  * Riegel nach D-191 (c), Nachfolger von D-069 (UI-3-ANSCHLUSS). Der Electron-Einstieg darf den Engine-Host laden, aber
@@ -8,11 +9,16 @@ import { exportedNames, filesUnder, relativeImports, resolveSpecifier } from "./
  * - **R1** Erkundungspfad, Preload und Oberfläche (`src/main/**` außer `main.cts`, `src/preload/**`, `src/renderer/**`)
  *   erreichen nie `src/host/**` und nie ein Engine-Modul.
  * - **R1b** `main.cts` erreicht Engine-Module nur über `src/host/**` (ohne den Host-Teilbaum: kein Engine-Modul).
- * - **R1c** Der ganze Graph ab `main.cts` (durch den Host hindurch) erreicht nie Test- oder Fake-Code
- *   (Playwright-Adapter, `tests/`, `fakelpis/`): nichts davon darf in die App.
+ * - **R1c** Der ganze Graph ab allen App-Einstiegen (`src/main/**` inkl. `main.cts` durch den Host hindurch,
+ *   `src/preload/**`, `src/renderer/**`) erreicht nie Test- oder Fake-Code (Playwright-Adapter, `src/testhaken/`,
+ *   `tests/`, `fakelpis/`): nichts davon darf in die App (GP32 F1/F2).
  * - **R2** Nur `src/main/main.cts` importiert `src/host/**` direkt; jede andere Datei außerhalb von `src/host` nicht.
  * - **R3** Der Import steht erst im Anschluss-Commit (Prozessregel; Marke `hostWired` + `anschluss-status.test.ts`).
  * - **R4** Gegenproben: `tests/fixtures/riegel/` verletzt jede Regel einzeln, der Walker muss jede finden.
+ * - **R5** (GP32 F2) Geschlossener Graph: In jedem Modul des Sperrbereichs (alles, was die Walker oben erreichen) sind
+ *   Ladeformen verboten, die der Walker nicht verfolgen kann: berechnete Spezifizierer, Template-Literale, `require` mit
+ *   Variablen, nichtrelative interne Aliasse. Einzige Ausnahme, wörtlich: der Testhaken-Loader in `main.cts`
+ *   (`allowedComputedLoads`), der nur den getrennten Test-Build `dist-test` lädt.
  *
  * Gleicher Walker wie bisher (nur `fs`/`path`, rekursiv über `import`, `import(…)`, `require(…)`, `export … from`, auch
  * `import type`, bewusst streng).
@@ -32,8 +38,13 @@ export const engineModules = [
 /** Nie in der App, auch nicht über den Host (R1c). */
 const testOnlyModules = ["src/adapters/playwright-page-adapter"] as const;
 
+/** R5: einzige berechnete Ladestelle im Sperrbereich, je Modul wörtlich und genau einmal (GP32 F1). */
+export const allowedComputedLoads: Readonly<Record<string, readonly string[]>> = {
+  "src/main/main.cts": ["import(pathToFileURL(join(__dirname, ...testHooksEntry)).href)"],
+};
+
 export interface Violation {
-  readonly rule: "R1" | "R1b" | "R1c" | "R2";
+  readonly rule: "R1" | "R1b" | "R1c" | "R2" | "R5";
   readonly module: string;
   readonly reason: string;
   readonly chain: readonly string[];
@@ -90,6 +101,8 @@ const existing = (root: string, dir: string) => {
   }
 };
 
+const repoRoot = join(new URL(".", import.meta.url).pathname, "..", "..");
+
 /** Alle Regeln R1–R2 über einen Baum (`root` = Repo oder Fixture). Leere Verstoßliste = Riegel stimmt. */
 export function riegelProblems(root: string, main = "src/main/main.cts") {
   const mainPath = join(root, main);
@@ -117,15 +130,35 @@ export function riegelProblems(root: string, main = "src/main/main.cts") {
     if (reason) violations.push({ rule: "R1b", module, reason, chain: r1b.chainOf(path) });
   }
 
-  // R1c: ganzer Graph ab main.cts ohne Test- und Fake-Code.
+  // R1c: ganzer Graph ab allen App-Einstiegen (main.cts zuerst, dann Erkundung, Preload, Oberfläche) ohne Test- und
+  // Fake-Code (GP32 F2: auch ab dem Preload).
   const all = walk(root, [mainPath]);
-  unresolved.push(...all.unresolved);
-  for (const path of all.paths) {
-    const module = all.rel(path);
+  const app = walk(root, [mainPath, ...r1Entries]);
+  unresolved.push(...app.unresolved);
+  for (const path of app.paths) {
+    const module = app.rel(path);
     const stem = stemOf(module);
     const testOnly = testOnlyModules.find((forbidden) => stem === forbidden) ??
-      (module.startsWith("tests/") || module.startsWith("fakelpis/") || module.startsWith("../") ? module : undefined);
-    if (testOnly) violations.push({ rule: "R1c", module, reason: `Testcode ${testOnly}`, chain: all.chainOf(path) });
+      (module.startsWith("src/testhaken/") || module.startsWith("tests/") || module.startsWith("fakelpis/") || module.startsWith("../") ? module : undefined);
+    if (testOnly) violations.push({ rule: "R1c", module, reason: `Testcode ${testOnly}`, chain: app.chainOf(path) });
+  }
+
+  // R5: geschlossener Graph über den ganzen Sperrbereich (alle von den App-Einstiegen erreichten Module).
+  const packages = packageNames(existsSync(join(root, "package.json")) ? join(root, "package.json") : join(repoRoot, "package.json"));
+  for (const path of app.paths) {
+    const module = app.rel(path);
+    const allowed = [...(allowedComputedLoads[module] ?? [])];
+    for (const problem of loadProblems(path, packages)) {
+      const at = problem.kind === "computed" ? allowed.indexOf(problem.text) : -1;
+      if (at >= 0) {
+        allowed.splice(at, 1);
+        continue;
+      }
+      violations.push({
+        rule: "R5", module, reason: problem.kind === "computed" ? `berechneter Ladeweg ${problem.text}` : `nichtrelativer Spezifizierer ${problem.text}`,
+        chain: app.chainOf(path),
+      });
+    }
   }
 
   // R2: direkte Importe von src/host nur aus main.cts.

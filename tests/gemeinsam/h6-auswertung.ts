@@ -71,10 +71,10 @@ export interface ProbeRun {
 
 /**
  * Testhaken des Hosts im Hauptprozess (nur unter Testschalter und `--h6`): seit UI-3-ANSCHLUSS der Typ aus
- * `src/host/test-hooks-electron.ts` (dort auch `declare global`). ENGINE_PROBE liefert nur die Phasen; die Ankunft
+ * `src/testhaken/test-hooks-electron.ts` (dort auch `declare global`). ENGINE_PROBE liefert nur die Phasen; die Ankunft
  * am Fake liest die Spec selbst (`fake.getRequests()`).
  */
-export type { TestHooks as H6Hooks } from "../../src/host/test-hooks-electron.js";
+export type { TestHooks as H6Hooks } from "../../src/testhaken/test-hooks-electron.js";
 
 /** AC-08: höchstens 15 Navigationen je Auftrag in [A, A + 10 s). */
 export const navigationsPerWindow = 15;

@@ -7,8 +7,8 @@
  * (jede Nutzlast geprüft), Standby (AC-14), Alarm und Strom/Netz (UI-5b). Electron kommt als Schnittstelle herein; die
  * Logik ist mit Fakes getestet (P-008), echt läuft sie nur in CI bzw. bei Nils.
  *
- * Unter dem Testschalter (`PLATZHIRSCH_TESTNETZ=sperren`, ungepackt) stellt `installTestHooks` zusätzlich die Haken für
- * die Electron-Specs bereit (`test-hooks.ts`); in der gepackten App nie.
+ * Die Testhaken der Electron-Specs liegen getrennt in `src/testhaken/` (eigener Build `dist-test`, GP32 F1); `main.cts`
+ * lädt sie unter dem Testschalter statt dieses Moduls, nie zusätzlich.
  */
 import { join } from "node:path";
 import type { BrowserWindow as BrowserWindowType, Session as ElectronSessionType } from "electron";
@@ -31,7 +31,6 @@ import { resolveClickMode } from "./click-mode.js";
 import { errorKind } from "./details.js";
 import { EngineHost } from "./engine-host.js";
 import { PowerWatch, type PowerSourceLike } from "./power-watch.js";
-import { installTestHooks, type TestHookElectron } from "./test-hooks-electron.js";
 
 /** Die Teile von Electron, die der Host braucht (Fakes in Tests). */
 export interface HostElectron {
@@ -209,25 +208,4 @@ export function startHost(options: HostOptions): StartedHost {
     session,
     dispose: () => bridge.dispose(),
   };
-}
-
-/** Was `wireApp` gestartet hat (Protokoll und Tests). */
-export type Wiring = "test-hooks" | "host";
-
-/**
- * Einstieg aus `main.cts` (nicht im Erkundungsmodus, D-191 R1): Unter dem Testschalter mit `--h6` oder
- * `--adapter-vertrag` nur die Testhaken (Testpartition, Fake-LPIS auf 127.0.0.1), kein voller Host, damit die Specs
- * keinen Store und kein Login-Profil berühren. Sonst der volle Host. Ohne Testschalter gibt es die Haken nie, auch wenn
- * jemand die Schalter übergibt.
- */
-export function wireApp(options: HostOptions & {
-  readonly argv: readonly string[];
-  readonly underTest: boolean;
-  readonly testElectron: TestHookElectron;
-}): { readonly wiring: Wiring; readonly started: StartedHost | null } {
-  if (options.underTest && (options.argv.includes("--h6") || options.argv.includes("--adapter-vertrag"))) {
-    installTestHooks(options.testElectron, options.argv, options.logger);
-    return { wiring: "test-hooks", started: null };
-  }
-  return { wiring: "host", started: startHost(options) };
 }

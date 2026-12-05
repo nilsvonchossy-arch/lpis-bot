@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { describe, expect, test } from "vitest";
-import { exportedNames, relativeImports, resolveSpecifier } from "../gemeinsam/import-graph.js";
+import { code, exportedNames, filesUnder, relativeImports, resolveSpecifier } from "../gemeinsam/import-graph.js";
 import { riegelProblems, walk as walkRiegel } from "../gemeinsam/riegel-regeln.js";
 
 /**
@@ -114,6 +115,75 @@ describe("Riegel D-191 (Nachfolger D-069): Engine nur über main.cts → src/hos
     expect(riegelProblems(riegel("r1c")).violations.map(({ rule, module }) => ({ rule, module }))).toEqual([
       { rule: "R1c", module: "src/adapters/playwright-page-adapter.ts" },
     ]);
+  });
+
+  test("Gegenprobe R5 (GP32 F2): berechneter Spezifizierer (Variable) → gefunden", () => {
+    expect(riegelProblems(riegel("r5-berechnet")).violations.map(({ rule, module, reason }) => ({ rule, module, reason }))).toEqual([
+      { rule: "R5", module: "src/main/main.cts", reason: "berechneter Ladeweg import(target)" },
+    ]);
+  });
+
+  test("Gegenprobe R5 (GP32 F2): Template-Literal → gefunden", () => {
+    expect(riegelProblems(riegel("r5-template")).violations.map(({ rule, module, reason }) => ({ rule, module, reason }))).toEqual([
+      { rule: "R5", module: "src/main/main.cts", reason: "berechneter Ladeweg import(`../host/${name}.js`)" },
+    ]);
+  });
+
+  test("Gegenprobe R5 (GP32 F2): require mit Variable im Erkundungspfad → gefunden", () => {
+    expect(riegelProblems(riegel("r5-require")).violations.map(({ rule, module, reason }) => ({ rule, module, reason }))).toEqual([
+      { rule: "R5", module: "src/main/exploration-electron.cts", reason: "berechneter Ladeweg require(modul)" },
+    ]);
+  });
+
+  test("Gegenprobe R5 (GP32 F2): nichtrelativer interner Alias → gefunden", () => {
+    expect(riegelProblems(riegel("r5-alias")).violations.map(({ rule, module, reason }) => ({ rule, module, reason }))).toEqual([
+      { rule: "R5", module: "src/main/exploration-electron.cts", reason: "nichtrelativer Spezifizierer #engine/scheduler" },
+    ]);
+  });
+
+  test("Gegenprobe R5 (GP32 F1): die erlaubte Testhaken-Ladestelle gilt genau einmal; die zweite Kopie → gefunden", () => {
+    expect(riegelProblems(riegel("r5-zweimal")).violations.map(({ rule, module, reason }) => ({ rule, module, reason }))).toEqual([
+      { rule: "R5", module: "src/main/main.cts", reason: "berechneter Ladeweg import(pathToFileURL(join(__dirname, ...testHooksEntry)).href)" },
+    ]);
+  });
+
+  test("Gegenprobe R1c (GP32 F2): der Preload zieht src/testhaken → gefunden, mit Kette ab dem Preload", () => {
+    expect(riegelProblems(riegel("r1c-preload")).violations).toEqual([
+      { rule: "R1c", module: "src/testhaken/haken.ts", reason: "Testcode src/testhaken/haken.ts", chain: ["src/preload/preload.cts", "src/testhaken/haken.ts"] },
+    ]);
+  });
+
+  test("GP32 F1: main.cts lädt den Host nur dynamisch im Modus host, die Testhaken nur im Modus test-hooks; kein statischer Host-Import", () => {
+    const main = code(join(repo, "src/main/main.cts"));
+    expect(main).not.toMatch(/\bfrom\s*["']\.\.\/host\//);
+    expect(main).not.toMatch(/\bimport\s*["']\.\.\/host\//);
+    expect(main.match(/import\(\s*["']\.\.\/host\/[^"']+["']\s*\)/g)).toEqual(['import("../host/app-main.js")']);
+    // Lexikalisch: der Host-Import steht im Zweig `mode === "host"`, der Haken-Loader im Zweig `mode === "test-hooks"`.
+    const hostBranch = main.indexOf('if (mode === "host") {');
+    const hooksBranch = main.indexOf('if (mode === "test-hooks") {');
+    expect(hostBranch).toBeGreaterThan(0);
+    expect(hooksBranch).toBeGreaterThan(hostBranch);
+    const hostImport = main.indexOf('import("../host/app-main.js")');
+    expect(hostImport).toBeGreaterThan(hostBranch);
+    expect(hostImport).toBeLessThan(hooksBranch);
+    expect(main.indexOf("import(pathToFileURL(join(__dirname, ...testHooksEntry)).href)")).toBeGreaterThan(hooksBranch);
+    // Die Moduswahl steht vor dem ersten Laden und entscheidet „--erkundung“ zuerst (start-modus.ts).
+    expect(main.indexOf("const mode = startMode(process.argv, underTest);")).toBeLessThan(hostBranch);
+  });
+
+  test("GP32 F1: Produkt-Build (tsconfig.electron.json: src/main, src/preload) erreicht keine Testhaken; der Test-Build ist getrennt", () => {
+    const entries = [...filesUnder(join(repo, "src/main")), ...filesUnder(join(repo, "src/preload"))];
+    const product = walkRiegel(repo, entries);
+    expect(product.reached.filter((module) => module.startsWith("src/testhaken/"))).toEqual([]);
+    expect(product.reached).toContain("src/host/app-main.ts");
+    const electronConfig = JSON.parse(readFileSync(join(repo, "tsconfig.electron.json"), "utf8")) as { include: string[]; compilerOptions: { outDir: string } };
+    const testConfig = JSON.parse(readFileSync(join(repo, "tsconfig.electron-test.json"), "utf8")) as { include: string[]; compilerOptions: { outDir: string } };
+    expect(electronConfig.include).toEqual(["src/main", "src/preload"]);
+    expect(electronConfig.compilerOptions.outDir).toBe("dist");
+    expect(testConfig.include).toEqual(["src/testhaken"]);
+    expect(testConfig.compilerOptions.outDir).toBe("dist-test");
+    // Das Produktartefakt packt nur dist (Installer und Weg-B-Bündel).
+    expect(readFileSync(join(repo, "build/electron-builder.yml"), "utf8")).toMatch(/\nfiles:\n {2}- dist\/\*\*\/\*\n(?! {2}-)/);
   });
 
   test("Gegenprobe R4 · R2: zweite Datei importiert src/host (auch nur als Typ) → gefunden", () => {

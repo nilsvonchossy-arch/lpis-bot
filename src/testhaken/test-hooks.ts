@@ -67,7 +67,30 @@ export interface RunResult {
 }
 
 /** Ein Lauf aller Aufträge derselben Öffnung über den Kern-Scheduler (wie `tests/e2e/scheduler.spec.ts`). */
+/**
+ * GP32 G1: Die Haken laufen im Klickmodus `fake` mit Test-Permitter. Deshalb vor jedem Tab: `base` und `sessionBase`
+ * müssen dieselbe Loopback-Gegenstelle sein (http, 127.0.0.1 / localhost / [::1], gleicher Port), die Session-Basis
+ * unter `base`. Sonst laut abbrechen (L5); der Netzriegel der Testpartition bleibt die zweite Sperre (P-001).
+ */
+export function assertLoopbackTarget(base: string, sessionBase: string): void {
+  const parse = (value: string) => {
+    try {
+      return new URL(value);
+    } catch {
+      return null;
+    }
+  };
+  const target = parse(base);
+  const session = parse(sessionBase);
+  const loopback = (url: URL | null) => url !== null && url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) &&
+    url.username === "" && url.password === "";
+  if (!target || !session || !loopback(target) || !loopback(session) || target.origin !== session.origin || !sessionBase.startsWith(`${target.origin}/`)) {
+    throw new Error("Testhaken nur gegen dieselbe Loopback-Gegenstelle (base und sessionBase, P-001)");
+  }
+}
+
 export async function runScheduledJobs(options: RunOptions): Promise<RunResult> {
+  assertLoopbackTarget(options.base, options.sessionBase);
   const clock = new EngineClock({ timeOrigin: performance.timeOrigin, now: () => performance.now() });
   const sessionPort: SessionPort = {
     check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
@@ -190,6 +213,7 @@ export interface Z1Outcome {
 export async function runZ1(options: Pick<RunOptions, "base" | "sessionBase" | "transport" | "createTab"> & {
   readonly opensAtMs: number; readonly serverClockOffsetMs: number;
 }): Promise<Z1Outcome> {
+  assertLoopbackTarget(options.base, options.sessionBase);
   let measuring: () => void = () => undefined;
   const measureStarted = new Promise<void>((resolve) => { measuring = resolve; });
   let navigated: () => void = () => undefined;

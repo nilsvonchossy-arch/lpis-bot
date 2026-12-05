@@ -1,13 +1,6 @@
-import { describe, expect, test, vi } from "vitest";
-
-// Vitest lädt TypeScript in `.cts` nicht (UI-3-H4); die Session (H2) hat eigene Tests (session-electron.test.ts).
-// Hier zählt nur, ob `wireApp` den Host-Zweig nimmt: Der Mock meldet den Aufruf laut.
-vi.mock("../../src/main/session-electron.cjs", () => ({
-  createElectronSession: () => { throw new Error("Host-Zweig: createElectronSession aufgerufen"); },
-}));
-
-const { wireApp } = await import("../../src/host/app-main.js");
-import { installTestHooks, testPartition, testTabs, type TestHookElectron } from "../../src/host/test-hooks-electron.js";
+import { describe, expect, test } from "vitest";
+import { startMode, testHooksEntry } from "../../src/main/start-modus.js";
+import { installTestHooks, testPartition, testTabs, type TestHookElectron } from "../../src/testhaken/test-hooks-electron.js";
 import { fakeContents } from "../gemeinsam/fake-electron.js";
 
 /**
@@ -48,30 +41,33 @@ function fakeElectron() {
   return { electron, partitions, created, headersFor };
 }
 
-describe("wireApp: Testhaken nur unter dem Testschalter, sonst voller Host", () => {
-  test("Testschalter + --h6 bzw. --adapter-vertrag → nur Haken, kein Host (kein Store, kein Login-Profil)", () => {
+describe("GP32 F1: Moduswahl vor dem Laden (Erkundung lädt keinen Host, Haken nur unter dem Testschalter)", () => {
+  test("--erkundung gewinnt immer, auch mit Testschalter und Hakenschalter", () => {
+    expect(startMode([".", "--erkundung"], false)).toBe("exploration");
+    expect(startMode([".", "--erkundung", "--h6"], true)).toBe("exploration");
+    expect(startMode([".", "--adapter-vertrag", "--erkundung"], true)).toBe("exploration");
+  });
+
+  test("Testschalter + --h6 bzw. --adapter-vertrag → nur Haken; ohne Testschalter nie", () => {
+    for (const flag of ["--h6", "--adapter-vertrag"]) {
+      expect(startMode([".", flag], true)).toBe("test-hooks");
+      expect(startMode([".", flag], false)).toBe("host");
+    }
+    expect(startMode(["."], true)).toBe("host");
+    expect(startMode(["."], false)).toBe("host");
+  });
+
+  test("Haken kommen aus dem getrennten Test-Build dist-test, nie aus dist", () => {
+    expect(testHooksEntry).toEqual(["..", "..", "dist-test", "testhaken", "test-hooks-electron.js"]);
+  });
+
+  test("installTestHooks setzt die Haken je Schalter", () => {
     for (const flag of ["--h6", "--adapter-vertrag"]) {
       const { electron } = fakeElectron();
-      const result = wireApp({
-        electron: null as never, testElectron: electron, window: () => null, userData: "/nicht/benutzt", env: {},
-        argv: [".", flag], underTest: true,
-      });
-      expect(result).toEqual({ wiring: "test-hooks", started: null });
+      expect(installTestHooks(electron, [".", flag])).toEqual([flag === "--h6" ? "h6" : "adapter-vertrag"]);
     }
     expect(typeof globalThis.__platzhirschH6?.z1).toBe("function");
     expect(typeof globalThis.__platzhirschAdapterVertrag).toBe("function");
-  });
-
-  test("ohne Testschalter: --h6 öffnet keine Haken, sondern startet den vollen Host", () => {
-    const { electron } = fakeElectron();
-    expect(() => wireApp({
-      electron: {} as never, testElectron: electron, window: () => null, userData: "/nicht/benutzt", env: {},
-      argv: [".", "--h6"], underTest: false,
-    })).toThrow("Host-Zweig: createElectronSession aufgerufen");
-    expect(() => wireApp({
-      electron: {} as never, testElectron: electron, window: () => null, userData: "/nicht/benutzt", env: {},
-      argv: ["."], underTest: true,
-    })).toThrow("Host-Zweig: createElectronSession aufgerufen");
   });
 });
 
@@ -103,5 +99,32 @@ describe("Testhaken: Tabs in der Testpartition, Kennung je Auftrag", () => {
     expect(installTestHooks(electron, ["."])).toEqual([]);
     expect(globalThis.__platzhirschH6).toBeUndefined();
     expect(globalThis.__platzhirschAdapterVertrag).toBeUndefined();
+  });
+});
+
+describe("GP32 G1: Testhaken nur gegen dieselbe Loopback-Gegenstelle", () => {
+  test("gleiche Loopback-Gegenstelle → erlaubt; fremder Host, https, anderer Port, Zugangsdaten, kaputte URL → laut", async () => {
+    const { assertLoopbackTarget, runScheduledJobs } = await import("../../src/testhaken/test-hooks.js");
+    expect(() => assertLoopbackTarget("http://127.0.0.1:4173/", "http://127.0.0.1:4173/kdcs/demo/s/")).not.toThrow();
+    expect(() => assertLoopbackTarget("http://localhost:4173/", "http://localhost:4173/kdcs/demo/s/")).not.toThrow();
+    for (const [base, sessionBase] of [
+      ["https://lpis.example/", "https://lpis.example/kdcs/1/2/"],
+      ["http://127.0.0.1:4173/", "http://127.0.0.1:4174/kdcs/demo/s/"],
+      ["http://127.0.0.1:4173/", "http://10.0.0.1:4173/kdcs/demo/s/"],
+      ["https://127.0.0.1:4173/", "https://127.0.0.1:4173/kdcs/demo/s/"],
+      ["http://nutzer:pw@127.0.0.1:4173/", "http://nutzer:pw@127.0.0.1:4173/kdcs/demo/s/"],
+      ["kein url", "http://127.0.0.1:4173/"],
+    ]) {
+      expect(() => assertLoopbackTarget(base as string, sessionBase as string), `${base} / ${sessionBase}`)
+        .toThrow("Testhaken nur gegen dieselbe Loopback-Gegenstelle (base und sessionBase, P-001)");
+    }
+    // Vor jedem Tab: der Läufer bricht ab, ohne einen Tab zu erzeugen.
+    let tabs = 0;
+    await expect(runScheduledJobs({
+      base: "https://lpis.example/", sessionBase: "https://lpis.example/kdcs/1/2/", jobs: [{ id: "job-1", sppId: "900001", lv: "9001" }],
+      transport: () => { throw new Error("nicht erwartet"); },
+      createTab: () => { tabs += 1; throw new Error("nicht erwartet"); },
+    } as never)).rejects.toThrow("Loopback-Gegenstelle");
+    expect(tabs).toBe(0);
   });
 });

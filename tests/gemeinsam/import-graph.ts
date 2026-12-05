@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
 /**
@@ -44,6 +45,55 @@ export function relativeImports(path: string): string[] {
   return importPatterns
     .flatMap((pattern) => [...text.matchAll(pattern)].map((match) => match[1] ?? ""))
     .filter((name) => name.startsWith("./") || name.startsWith("../"));
+}
+
+/**
+ * GP32 F2: Ladeformen, die der Walker nicht verfolgen kann, sind im Sperrbereich verboten (laut statt ungeprüft):
+ * `import(…)`/`require(…)` ohne einzelnes Stringliteral (berechnet, Variable, Template-Literal) und nichtrelative
+ * Spezifizierer, die weder ein Node-Baustein (`node:…` bzw. eingebaut) noch eine Abhängigkeit aus `package.json` sind
+ * (interne Aliasse wie `#…`, `src/…`, `@/…`, `~/…`, absolute Pfade). Liefert je Fund die Fundstelle im Quelltext.
+ */
+export interface LoadProblem {
+  readonly kind: "computed" | "alias";
+  readonly text: string;
+}
+
+const literalCall = /^\(\s*(["'])[^"'`]+\1\s*\)/;
+
+export function loadProblems(path: string, packages: ReadonlySet<string>): LoadProblem[] {
+  const text = code(path);
+  const problems: LoadProblem[] = [];
+  for (const match of text.matchAll(/(?<![.\w$])(import|require)\s*\(/g)) {
+    const rest = text.slice((match.index ?? 0) + match[1]!.length);
+    if (!literalCall.test(rest)) {
+      // Bis zur passenden schließenden Klammer (für eine lesbare, wörtlich vergleichbare Fundstelle).
+      let depth = 0;
+      let end = 0;
+      for (let index = 0; index < rest.length; index++) {
+        if (rest[index] === "(") depth += 1;
+        if (rest[index] === ")" && --depth === 0) {
+          end = index + 1;
+          break;
+        }
+      }
+      problems.push({ kind: "computed", text: `${match[1]}${rest.slice(0, end).trim()}` });
+    }
+  }
+  const specifiers = importPatterns.flatMap((pattern) => [...text.matchAll(pattern)].map((found) => found[1] ?? ""));
+  for (const specifier of specifiers) {
+    if (specifier.startsWith("./") || specifier.startsWith("../")) continue;
+    if (specifier.startsWith("node:") || isBuiltin(specifier)) continue;
+    const name = specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0] ?? "";
+    if (/^[a-z0-9@][\w.-]*(?:\/[\w.-]+)?$/i.test(name) && !name.startsWith("@/") && packages.has(name)) continue;
+    problems.push({ kind: "alias", text: specifier });
+  }
+  return problems;
+}
+
+/** Paketnamen aus `dependencies` und `devDependencies` einer `package.json`. */
+export function packageNames(packageJson: string): Set<string> {
+  const parsed = JSON.parse(readFileSync(packageJson, "utf8")) as { dependencies?: object; devDependencies?: object };
+  return new Set([...Object.keys(parsed.dependencies ?? {}), ...Object.keys(parsed.devDependencies ?? {})]);
 }
 
 /** Namen aller exportierten Deklarationen und Export-Listen einer Datei. */

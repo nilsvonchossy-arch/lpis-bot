@@ -20,21 +20,21 @@ const sources = files(join(root, "src")).map((path) => ({ path: relative(root, p
 const hits = (pattern: RegExp) => sources.flatMap(({ path, text }) => (text.match(new RegExp(pattern, "g")) ?? []).map(() => path));
 
 /**
- * UI-3-ANSCHLUSS (D-244): Die Testhaken der Electron-Specs müssen in der App liegen (die App lädt keinen Testcode,
- * Riegel R1c) und laufen nur unter dem Testschalter mit `--h6`/`--adapter-vertrag` (`wireApp`, app-main.test.ts). Nur
+ * UI-3-ANSCHLUSS (D-244): Die Testhaken der Electron-Specs laufen im Hauptprozess (die App lädt keinen Testcode aus tests/,
+ * Riegel R1c), deshalb in `src/testhaken/` mit eigenem Build `dist-test` (GP32 F1), und laufen nur unter dem Testschalter mit `--h6`/`--adapter-vertrag` (`startMode` in `src/main/start-modus.ts`, app-main.test.ts). Nur
  * die folgenden Stellen sind ausgenommen, jede wörtlich geprüft (unten „Testhaken: Ausnahmen genau so“); alles andere
  * in diesen Dateien unterliegt denselben Regeln. Zur Prüfung durch den Prüfer gemeldet (Regel 6, Rückgabe).
  */
 const hookExceptions = {
   // Durchreichung im Läufer: dieselbe Zulassung des Gates, nur gezählt (Zeitpunkt, Auftrag). Kein eigener Ladeweg.
-  "src/host/test-hooks.ts": [
+  "src/testhaken/test-hooks.ts": [
     "adapter.loadAndScan(url, counted(job.id, admit), limit)",
     "adapter.scan(limit)",
     "adapter.clickAndWait(target, counted(job.id, admit), limit, timing)",
   ],
   // PageAdapter-Vertrag (wie tests/gemeinsam/adapter-vertrag.ts): prüft den Adapter selbst, ohne Gate, gegen den eigenen
   // Loopback-Server; `location.replace` steht nur im HTML der Demo-Seite „self“ (Dokumentwechsel nach dem Laden).
-  "src/host/test-hooks-vertrag.ts": [
+  "src/testhaken/test-hooks-vertrag.ts": [
     ...Array.from({ length: 7 }, () => "tab.adapter.loadAndScan("),
     'location.replace("DLVO?SPP=9")',
   ],
@@ -107,8 +107,8 @@ describe("Testhaken (UI-3-ANSCHLUSS): Ausnahmen genau so, sonst dieselben Regeln
       const location = text.match(/\blocation\.(?:assign|replace)\s*\([^)]*\)|\blocation\s*=(?!=)/g) ?? [];
       return path.endsWith("vertrag.ts") ? [...vertrag, ...location] : [...durchreichung, ...location];
     };
-    expect(found("src/host/test-hooks.ts")).toEqual(hookExceptions["src/host/test-hooks.ts"]);
-    expect(found("src/host/test-hooks-vertrag.ts")).toEqual(hookExceptions["src/host/test-hooks-vertrag.ts"]);
+    expect(found("src/testhaken/test-hooks.ts")).toEqual(hookExceptions["src/testhaken/test-hooks.ts"]);
+    expect(found("src/testhaken/test-hooks-vertrag.ts")).toEqual(hookExceptions["src/testhaken/test-hooks-vertrag.ts"]);
   });
 
   test("Testhaken bauen keine Requests (kein fetch, kein XMLHttpRequest) und kein .click()", () => {
@@ -119,7 +119,7 @@ describe("Testhaken (UI-3-ANSCHLUSS): Ausnahmen genau so, sonst dieselben Regeln
   });
 
   test("Der Vertragsläufer navigiert nur zu seinem eigenen Loopback-Server (server.base)", () => {
-    const text = sources.find((entry) => entry.path === "src/host/test-hooks-vertrag.ts")?.text ?? "";
+    const text = sources.find((entry) => entry.path === "src/testhaken/test-hooks-vertrag.ts")?.text ?? "";
     const targets = text.match(/tab\.adapter\.loadAndScan\(`([^`]*)`/g) ?? [];
     expect(targets).toHaveLength(7);
     expect(targets.every((target) => target.includes("`${server.base}"))).toBe(true);

@@ -1,10 +1,10 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, net, Notification, powerMonitor, powerSaveBlocker, session } from "electron";
-// UI-3-ANSCHLUSS (D-191, D-244): einziger Import aus src/host (Riegel R2); die Erkundung erreicht ihn nie (R1).
-import { consoleLogger, wireApp } from "../host/app-main.js";
 import { attachExploration } from "./exploration-electron.cjs";
+import { startMode, testHooksEntry } from "./start-modus.js";
 import { installTestNetwork, testNetworkVariable } from "./test-netz.js";
 
 // Netzriegel nur für Tests (LB-CI2, D-077): wirkt nur mit PLATZHIRSCH_TESTNETZ=sperren und nicht gepackter App.
@@ -20,7 +20,43 @@ const underTest = !app.isPackaged && process.env[testNetworkVariable] === "sperr
 const debugRequested = debugSwitches.some((name) => app.commandLine.hasSwitch(name)) ||
   process.argv.some((argument) => /^--(?:remote-debugging-|inspect)/.test(argument));
 
-const exploration = process.argv.includes("--erkundung");
+// GP32 F1: Moduswahl vor jedem Laden von Host oder Testhaken (beides nur per dynamischem Import, siehe unten).
+const mode = startMode(process.argv, underTest);
+const exploration = mode === "exploration";
+
+/** Was der Test-Build der Haken bereitstellt (`src/testhaken/test-hooks-electron.ts`); bewusst ohne Typ-Import (R1c). */
+interface TestHooksModule {
+  installTestHooks(electron: unknown, argv: readonly string[], logger?: { log(event: string, fields?: Readonly<Record<string, string | number | boolean | null>>): void }): string[];
+}
+
+const logLine = (event: string, fields?: Readonly<Record<string, string | number | boolean | null>>) =>
+  console.log(JSON.stringify({ event, ...(fields ?? {}) }));
+
+/**
+ * UI-3-ANSCHLUSS (D-191, D-244) und GP32 F1: einziger Import aus src/host (Riegel R2), dynamisch und nur im Modus
+ * `host`. Der Erkundungsstart lädt ihn nie (R1); die Testhaken laden ihn nie.
+ */
+async function wire(): Promise<void> {
+  if (mode === "host") {
+    const { consoleLogger, startHost } = await import("../host/app-main.js");
+    startHost({
+      electron: { BrowserWindow, ipcMain, powerSaveBlocker, powerMonitor, net, session, Notification, dialog },
+      window: () => mainWindow,
+      userData: app.getPath("userData"),
+      env: process.env,
+      logger: consoleLogger,
+    });
+    logLine("app.wiring", { wiring: "host" });
+    return;
+  }
+  if (mode === "test-hooks") {
+    // Getrennter Test-Build (`dist-test`), nur unter dem Testschalter; berechneter Pfad, damit `tsconfig.electron.json`
+    // ihn nie ins Produkt-`dist` übersetzt (einzige erlaubte Stelle, Importtest R5).
+    const hooks = (await import(pathToFileURL(join(__dirname, ...testHooksEntry)).href)) as TestHooksModule;
+    const installed = hooks.installTestHooks({ BrowserWindow, session, net }, process.argv, { log: logLine });
+    logLine("app.wiring", { wiring: "test-hooks", hooks: installed.join(",") });
+  }
+}
 
 // Unter dem Testschalter ein frisches Profil je Lauf: kein Store, keine Cookies aus früheren Läufen (Specs, P-003).
 if (underTest) {
@@ -108,20 +144,12 @@ if (debugRequested && !underTest) {
     });
     session.defaultSession.on("will-download", (event) => event.preventDefault());
     openWindow();
-    // Engine-Host (UI-3): nicht im Erkundungsmodus. Der Host liest beim Start nur den Store, kein Netz.
-    if (!exploration) {
-      const { wiring } = wireApp({
-        electron: { BrowserWindow, ipcMain, powerSaveBlocker, powerMonitor, net, session, Notification, dialog },
-        testElectron: { BrowserWindow, session, net },
-        window: () => mainWindow,
-        userData: app.getPath("userData"),
-        env: process.env,
-        logger: consoleLogger,
-        argv: process.argv,
-        underTest,
-      });
-      console.log(JSON.stringify({ event: "app.wiring", wiring }));
-    }
+    // Engine-Host (UI-3) bzw. Testhaken: nie im Erkundungsmodus. Der Host liest beim Start nur den Store, kein Netz.
+    // Ein Fehler beim Laden scheitert laut (L5) und beendet die App.
+    wire().catch((error: unknown) => {
+      logLine("app.wiring-failed", { mode, error: error instanceof Error ? error.name : "unknown" });
+      app.exit(1);
+    });
   });
 } else {
   app.quit();

@@ -1,5 +1,5 @@
 import { _electron as electron, expect, test } from "@playwright/test";
-import type { ContractCase as CaseResult } from "../../src/host/test-hooks-vertrag.js";
+import type { ContractCase as CaseResult } from "../../src/testhaken/test-hooks-vertrag.js";
 import { hookValue, hostWired, notWiredReason, type HookAnswer } from "./anschluss-status.js";
 
 /**
@@ -10,9 +10,9 @@ import { hookValue, hostWired, notWiredReason, type HookAnswer } from "./anschlu
  * Voraussetzung (UI-3-ANSCHLUSS nach D-191 a–c): Der Host stellt unter dem Testschalter PLATZHIRSCH_TESTNETZ=sperren
  * und `--adapter-vertrag` im Hauptprozess `globalThis.__platzhirschAdapterVertrag(base)` bereit. Der Haken öffnet ein
  * verstecktes Auftragsfenster (`hiddenJobWindows`), baut den ElectronPageAdapter (Modus fake, Budget 5 s) und spielt die
- * Fälle aus `src/host/test-hooks-vertrag.ts` (gleiche Erwartungen wie `tests/gemeinsam/adapter-vertrag.ts`; die App
+ * Fälle aus `src/testhaken/test-hooks-vertrag.ts` (gleiche Erwartungen wie `tests/gemeinsam/adapter-vertrag.ts`; die App
  * darf keinen Testcode laden, Riegel R1c) gegen einen Loopback-Server (P-001) durch. Typ und `declare global` stehen
- * seit UI-3-ANSCHLUSS in `src/host/test-hooks-electron.ts`. Partition `platzhirsch-test` (nicht `persist:wu`). Er liefert je Fall
+ * seit UI-3-ANSCHLUSS in `src/testhaken/test-hooks-electron.ts`. Partition `platzhirsch-test` (nicht `persist:wu`). Er liefert je Fall
  * Ergebnis und Serverzähler. Bis der Riegel fällt, darf der Einstieg den Adapter nicht erreichen (Sperrtest), deshalb
  * fixme, gebunden an die Marke `hostWired` (D-204); danach wirft die Spec laut, wenn der Haken fehlt.
  */

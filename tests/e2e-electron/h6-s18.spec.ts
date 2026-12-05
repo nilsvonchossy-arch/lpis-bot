@@ -17,7 +17,7 @@ import {
  * docs/anleitungen/messung-s18-electron.md). Messexport nach `H6_S18_OUT` (Standard evidence-entwurf/h6-s18-electron.json).
  *
  * Nur mit Electron und `ELECTRON_H6_E2E=1` (P-008); fixme, bis UI-3-ANSCHLUSS den Host in `main.cts` lädt. Voraussetzung
- * im Hauptprozess: `globalThis.__platzhirschH6.s18({ base, jobs })` (`src/host/test-hooks.ts`, `runScheduledJobs`)
+ * im Hauptprozess: `globalThis.__platzhirschH6.s18({ base, jobs })` (`src/testhaken/test-hooks.ts`, `runScheduledJobs`)
  * legt `jobs` Aufträge derselben Öffnung an (Header `x-fake-job`) und liefert je Auftrag den Beginn von `Page.navigate`
  * nach `admit` (ms, `performance.now()` des Hauptprozesses) und die Endphase.
  */
