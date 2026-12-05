@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { engineConfig } from "../../src/core/config.js";
+import { clickSignatures, type ClickSignature } from "../../src/core/lpis/click-signatures.js";
 import type { JobRunnerDeps, JobRunReport, JobSpec } from "../../src/core/engine/job-runner.js";
 import { initialJobState, type JobState } from "../../src/core/engine/job-machine.js";
 import type { EngineNotice, Result } from "../../src/core/ports.js";
@@ -845,5 +846,69 @@ describe("D-250 (OR-ANSCHLUSS F5): Bestätigung „synthetische Signatur“ nur 
     expect(second.ok).toBe(false);
     expect(host.snapshot().jobs[0]?.phase).toBe("DRAFT");
     expect(calls).toBe(2);
+  });
+});
+
+describe("GP37 A5 (UI-3-ANSCHLUSS-N5): Live-Modus – erkundete Signatur ohne Dialog, synthetische mit Dialog", () => {
+  /** Erkundete Signaturen nur für die Dauer eines Tests ergänzen (gleiches Array, das Host und Kern lesen). */
+  async function withExplored<T>(actions: readonly ClickSignature["action"][], body: () => Promise<T>): Promise<T> {
+    const list = clickSignatures as ClickSignature[];
+    const before = list.length;
+    for (const action of actions) {
+      list.push({ formPrefix: action === "register" ? "LVA_" : "WLADD_", tag: "button", type: "submit", label: "Demo", action, quelle: "erkundung" });
+    }
+    try {
+      return await body();
+    } finally {
+      list.splice(before);
+    }
+  }
+  const counting = () => {
+    const asked: string[] = [];
+    const harness = setup(null, opening - 3600, { confirmSynthetic: (async (title: string) => { asked.push(title); return true; }) as never }, false);
+    return { ...harness, asked };
+  };
+
+  test("Live, alle Zielaktionen erkundet (Anmelden und Warteliste) → kein Dialog, scharf, kein Hinweis", async () => {
+    await withExplored(["register", "waitlist"], async () => {
+      const { host, asked } = counting();
+      await host.start();
+      const id = await created(host, "900001");
+      const armed = await host.invoke("job.arm", { id });
+      expect(armed.ok && armed.value.phase).toBe("ARMED");
+      expect(armed.ok && armed.value.hints).not.toContain("synthetic-signature");
+      expect(asked).toEqual([]);
+    });
+  });
+
+  test("Live, nur Anmelden erkundet, Warteliste aktiv → Dialog (die Warteliste ist noch synthetisch)", async () => {
+    await withExplored(["register"], async () => {
+      const { host, asked } = counting();
+      await host.start();
+      const id = await created(host, "900001");
+      expect((await host.invoke("job.arm", { id })).ok).toBe(true);
+      expect(asked).toHaveLength(1);
+    });
+  });
+
+  test("Live, nur Anmelden erkundet, ohne Warteliste → kein Dialog", async () => {
+    await withExplored(["register"], async () => {
+      const { host, asked } = counting();
+      await host.start();
+      const reply = await host.invoke("job.create", { draft: { ...draft("900001"), waitlist: "none" } });
+      if (!reply.ok) throw new Error(reply.error.code);
+      expect((await host.invoke("job.arm", { id: reply.value.id })).ok).toBe(true);
+      expect(asked).toEqual([]);
+    });
+  });
+
+  test("Live, synthetische Signatur (Auslieferungsstand) → Dialog genau einmal, danach scharf mit Hinweis", async () => {
+    expect(clickSignatures.every((signature) => signature.quelle === "synthetisch")).toBe(true);
+    const { host, asked } = counting();
+    await host.start();
+    const id = await created(host, "900001");
+    const armed = await host.invoke("job.arm", { id });
+    expect(armed.ok && armed.value.hints).toContain("synthetic-signature");
+    expect(asked).toHaveLength(1);
   });
 });
