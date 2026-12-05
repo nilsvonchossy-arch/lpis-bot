@@ -76,6 +76,11 @@ export interface GateOptions {
   readonly brake?: { readonly brake: SessionBrake; readonly jobId: string };
   /** Session-Epoche (OR-N3 §1.5); jede Zulassung prüft sie. */
   readonly session: SessionView;
+  /**
+   * LB-40c-A-N4 (OR-HOST §3, D-191): Auftrag entschärft bzw. gestoppt. Die Zulassung lehnt dann jede Navigation ab
+   * (`invalid-state/stopped`, nichts gestartet, nicht gebucht, still: die Karte zeigt „entschärft“).
+   */
+  readonly stopped?: () => boolean;
 }
 
 /** Ausgang einer Zulassung (OR-N3 §1.6). */
@@ -298,6 +303,10 @@ export class RequestGate {
       if (outcome.state !== "not-asked") {
         // Eine Zulassung gilt für genau einen Navigationsaufruf.
         return refuse({ code: "invalid-state", details: "admission-reused" });
+      }
+      if (this.options.stopped?.()) {
+        this.logger?.log("gate.stopped", { kind, purpose });
+        return refuse({ code: "invalid-state", details: "stopped" });
       }
       const now = this.clock.now();
       if (purpose === "fire" && !this.binding.anchor()) {

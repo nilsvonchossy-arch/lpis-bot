@@ -14,7 +14,7 @@ import { clickSignatures, liveSignatureWarning, type ClickMode, type ClickSignat
 import type { Classification, WaitlistPosition } from "../lpis/classify.js";
 import { describeError } from "./describe-error.js";
 import {
-  initialJobState, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
+  initialJobState, isTerminal, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
 } from "./job-machine.js";
 import type { SessionManager } from "./session-manager.js";
 
@@ -67,6 +67,12 @@ export interface JobRunnerDeps {
   readonly openings?: OpeningRegister;
   /** Stopp durch den Nutzer (Scheduler.stop); direkt nach der Freigabe geprüft, dann kein Request (A3). */
   readonly stopRequested?: () => boolean;
+  /**
+   * LB-40c-A-N4 (OR-HOST §3, D-191): Stopp-Signal des Auftrags. Löst es aus, enden alle Wartestellen sofort (Schlaf,
+   * Uhrmessung, präzises Warten, Wartepunkt), die Zulassung lehnt jede Navigation ab, und es gibt keine Erholung und
+   * kein Login-Fenster mehr. Eine schon gesendete Anfrage läuft zu Ende; danach folgt nichts.
+   */
+  readonly stopSignal?: AbortSignal;
   /** Wird bei jedem Zustandswechsel gerufen (Scheduler: Belegung der Planpunkte für L6). */
   readonly onPhase?: (phase: JobPhase) => void;
   /** Erzeugt nach einem Tab-Absturz einen neuen Tab (AC-29); ohne diese Funktion bleibt der Fehler bestehen. */
@@ -145,9 +151,54 @@ function positionOf(classification: Classification): WaitlistPosition | null {
  * SessionManager (stiller Re-Login, neuer Session-Pfad, Kurs-URL neu), dann weiter. Der JobRunner löst nie selbst
  * einen Login aus und meldet nie ab (L2/L4).
  */
+/** Abbruch eines Laufs durch den Nutzer (Entschärfen); wird bis an den Rand von `runJob` durchgereicht. */
+class JobStopped extends Error {
+  constructor() {
+    super("Auftrag gestoppt");
+    this.name = "JobStopped";
+  }
+}
+
 export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRunReport> {
-  const { clock, session, clockService } = deps;
+  const { session } = deps;
   const logger = safeLogger(deps.logger);
+  const stopSignal = deps.stopSignal;
+  const isStopped = (): boolean => stopSignal?.aborted === true || deps.stopRequested?.() === true;
+  /** OR-HOST §3: Jede Wartestelle endet sofort mit dem Stopp (Wurf `JobStopped`, gefangen am Rand von runJob). */
+  const untilStopped = <T>(promise: Promise<T>): Promise<T> => {
+    if (isStopped()) {
+      promise.catch(() => undefined);
+      return Promise.reject(new JobStopped());
+    }
+    if (stopSignal === undefined) {
+      return promise;
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(new JobStopped());
+      stopSignal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => { stopSignal.removeEventListener("abort", onAbort); resolve(value); },
+        (error: unknown) => { stopSignal.removeEventListener("abort", onAbort); reject(error); },
+      );
+    });
+  };
+  /** Uhr und Uhrdienst des Laufs mit Stopp-Wirkung; das Gate behält die rohe Uhr (Abwarten nach einem Klick bleibt). */
+  const clock: Clock = { now: () => deps.clock.now(), sleepUntil: (deadline) => untilStopped(deps.clock.sleepUntil(deadline)) };
+  const clockService: JobClock = {
+    measure: (deadline?: number) => untilStopped(deps.clockService.measure(deadline)),
+    current: () => untilStopped(deps.clockService.current()),
+    fireAt: (opensAt, sync, fireUrl) => deps.clockService.fireAt(opensAt, sync, fireUrl),
+    waitPrecisely: (deadline) => untilStopped(deps.clockService.waitPrecisely(deadline)),
+    get latest() {
+      return deps.clockService.latest ?? null;
+    },
+  };
+  /** Nach dem Stopp keine Erholung, kein Login-Fenster, keine neue URL. */
+  const stopGuard = (): void => {
+    if (isStopped()) {
+      throw new JobStopped();
+    }
+  };
   const timeline = deps.timeline ?? engineConfig;
   let state = initialJobState;
   const phases: JobPhase[] = [];
@@ -172,7 +223,15 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     if (event.type !== "clicked") {
       phases.push(state.phase);
     }
-    deps.onPhase?.(state.phase);
+    // OR-HOST §3 (b), D-193: jeder Übergang synchron (FIRING vor der Zulassung des ersten Feuer-Loads); der Klickzähler
+    // ist kein Phasenwechsel. Der Rückruf unterbricht die Engine nie (Fehler nur protokolliert).
+    if (event.type !== "clicked") {
+      try {
+        deps.onPhase?.(state.phase);
+      } catch (error) {
+        logger?.log("job.on-phase-failed", { phase: state.phase, error: describeError(error) });
+      }
+    }
     for (const effect of result.effects) {
       if (effect.type === "notify") {
         notify(effect.level, effect.code);
@@ -223,7 +282,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   // Tab-Absturz beim Laden (AC-29): neuen Tab erzeugen und über das Gate fortsetzen. Ein möglicher Klick beim
   // Absturz zählt und beendet den Lauf unklar (B10). Jede Navigation dieses
   // Auftrags läuft über ein einziges RequestGate (L3.1/L3.2); den PageAdapter selbst ruft der JobRunner nie auf.
-  const gate = new RequestGate(deps.page, clock, binding, {
+  const gate = new RequestGate(deps.page, deps.clock, binding, {
+    stopped: isStopped,
     ...(logger ? { logger } : {}),
     onCrash: () => {
       if (!deps.recreatePage) {
@@ -238,6 +298,17 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     session,
   });
 
+  /**
+   * OR-HOST §3: Jeder Load des Runners über das Gate. Lehnt die Zulassung wegen des Stopps ab (nichts gestartet), endet
+   * der Lauf still über den Stopp; ein Ergebnis einer schon gesendeten Anfrage wird angenommen, danach folgt nichts.
+   */
+  const loadGate = async (...args: Parameters<RequestGate["load"]>): Promise<Result<PageSnapshot>> => {
+    const loaded = await gate.load(...args);
+    if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "stopped") {
+      throw new JobStopped();
+    }
+    return loaded;
+  };
   /** Kurs-URL mit der Epoche, zu der sie aufgelöst wurde (OR-N3 §1.5); vor der ersten Auflösung ungültig. */
   let target: CourseTarget = { url: "", epoch: -1 };
   /**
@@ -245,7 +316,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * gelesen (nach dem Warten auf `ensure`), damit die URL nie einer neueren Epoche zugeschrieben wird.
    */
   const resolve = async (): Promise<boolean> => {
-    const base = await session.ensure(spec.id);
+    stopGuard();
+    const base = await untilStopped(session.ensure(spec.id));
     if (base.ok) {
       const now = session.snapshot();
       target = { url: courseUrl(now.baseUrl ?? base.value, spec.sppId), epoch: now.epoch };
@@ -302,7 +374,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    */
   const prepLoad = async (): Promise<Result<PageSnapshot> | "suppressed"> => {
     for (let attempt = 0; ; attempt++) {
-      const loaded = await gate.load(target, "prep");
+      const loaded = await loadGate(target, "prep");
       if (isError(loaded, "timeout", "late-start")) {
         logger?.log("job.prep-suppressed", { phase: state.phase });
         return "suppressed";
@@ -315,21 +387,22 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   };
   /** Erster Load mit einmaliger Session-Erholung, falls die Seite ausgeloggt ist (vor ARMED, ohne Zustandswechsel). */
   const loadFresh = async (): Promise<Result<PageSnapshot>> => {
-    let first = await gate.load(target, "prep");
+    let first = await loadGate(target, "prep");
     if (changed(first) && (await rebaseUrl())) {
-      first = await gate.load(target, "prep");
+      first = await loadGate(target, "prep");
     }
     if (!first.ok || first.value.kind !== "LOGGED_OUT") {
       return first;
     }
     session.reportExpired(target.epoch);
-    return (await resolve()) ? gate.load(target, "prep") : first;
+    return (await resolve()) ? loadGate(target, "prep") : first;
   };
   /**
    * Session-Erholung aus einer aktiven Phase (AC-11): NEEDS_ATTENTION mit Alarm, Re-Login über den SessionManager
    * (bei interaktivem Login wartet er auf den Nutzer), neue Kurs-URL, dann `resume` zurück (PREFLIGHT bzw. FIRING).
    */
   const recover = async (reason: AttentionReason): Promise<boolean> => {
+    stopGuard();
     if (!step({ type: "problem", reason })) {
       return false;
     }
@@ -395,7 +468,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (expired()) {
         return "done";
       }
-      const loaded = await gate.load(target, "fire", deadline);
+      const loaded = await loadGate(target, "fire", deadline);
       if (!loaded.ok && loaded.error.code === "timeout" && expired()) {
         return "done";
       }
@@ -741,8 +814,12 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     if (deps.fireGate && !openNow && !lateOpen && opensAt !== null) {
       let release: FireRelease;
       try {
-        release = await deps.fireGate.join(opensAt, anchor.start);
+        release = await untilStopped(stopSignal ? deps.fireGate.join(opensAt, anchor.start, stopSignal) : deps.fireGate.join(opensAt, anchor.start));
       } catch (error) {
+        // OR-HOST §3: gestoppt am Wartepunkt → kein Fehler des Wartepunkts (still, Stopp am Rand von runJob).
+        if (error instanceof JobStopped || isStopped()) {
+          throw new JobStopped();
+        }
         // A4: Fehler des Wartepunkts laut, dann der bestehende Ausnahmeweg (NEEDS_ATTENTION) ohne Request.
         logger?.log("fire.gate-error", { error: describeError(error) });
         notify("alarm", "fire.gate-error");
@@ -754,7 +831,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         notify("info", "fire.late-join");
       }
       // A3: entschärft/gestoppt zwischen Beitritt und Freigabe → kein Request (laut über job.stopped-by-user).
-      if (deps.stopRequested?.()) {
+      if (isStopped()) {
         logger?.log("fire.stopped-before-release", { rank: release.rank });
         step({ type: "stop" });
         return;
@@ -766,7 +843,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     } else {
       await clockService.waitPrecisely(anchor.start);
       // D-128 Punkt 7: Stopp auch im Einzel-Wartepfad (ohne Wartepunkt) vor dem ersten Request.
-      if (deps.stopRequested?.()) {
+      if (isStopped()) {
         logger?.log("fire.stopped-before-release", { rank: null });
         step({ type: "stop" });
         return;
@@ -805,6 +882,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           },
           gate, clock, () => Promise.resolve(), logger,
         );
+        // OR-HOST §3: nach dem Stopp keine Auswertung, keine Erholung (ein gesendeter Klick zählt über `clicksByGroup`).
+        stopGuard();
         // Ohne neue Beobachtung (das Gate durfte vor der Frist nicht mehr laden) bleibt die letzte stehen: ausgeloggt.
         fire = report.loads === 0 && previous?.result.kind === "LOGGED_OUT" ? { ...report, result: previous.result } : report;
         if (fire.result.kind !== "LOGGED_OUT" || clock.now() >= deadline) {
@@ -864,7 +943,19 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
 
   try {
     await body();
+    // OR-HOST §3: Endet der Lauf nach dem Stopp ohne Endzustand (z. B. Feuer-Schleife nach abgelehnter Zulassung), gilt der Stopp.
+    if (isStopped() && !isTerminal(state.phase)) {
+      throw new JobStopped();
+    }
   } catch (error) {
+    if (error instanceof JobStopped || (isStopped() && !isTerminal(state.phase))) {
+      // OR-HOST §3: Stopp ist kein Fehler (still und weiter, LE-026). Eine laufende Anfrage war schon zu Ende; danach nichts mehr.
+      logger?.log("job.stopped", { phase: state.phase });
+      if (!isTerminal(state.phase)) {
+        step({ type: "stop" });
+      }
+      return done();
+    }
     const details = describeError(error);
     logger?.log("job.exception", { details });
     if (!step({ type: "problem", reason: "exception", details })) {

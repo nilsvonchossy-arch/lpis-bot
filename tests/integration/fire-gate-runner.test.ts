@@ -42,7 +42,8 @@ describe("FireGate im JobRunner (LB-40b)", () => {
     expect(codesOf(h, "job-2")).toContain("job.stopped-by-user");
     expect(atOpening(h, "job-2")).toHaveLength(0);
     for (const id of ["job-1", "job-3", "job-4", "job-5"]) expect(results.get(id)?.state.phase).toBe("REGISTERED");
-    expect(h.events).toContain("fire.stopped-before-release");
+    // OR-HOST §3 (LB-40c-A-N4): Der gestoppte Auftrag verlässt den Wartepunkt sofort (früher erst nach der Freigabe).
+    expect(h.events).toContain("fire.gate-left");
   });
 
   test("A3: Session-Verlust zwischen Beitritt und Freigabe → kein Request mit der alten Session, laut über die Erholung, danach Ergebnis", async () => {

@@ -149,21 +149,23 @@ export type JobTransition =
   | { readonly ok: false; readonly error: JobRejection };
 
 const disarmResult = "READY | UNCLEAR (Klick erfasst)";
+const stopResult = "GAVE_UP | UNCLEAR (Klick erfasst)";
 
 /**
  * Erlaubte Übergänge je Zustand (Ereignis → Folgezustand). Ein Paar außerhalb dieser Tabelle wird abgelehnt.
  * `*` steht für einen vom Ereignis abhängigen Folgezustand.
  */
 export const jobTransitionTable: Readonly<Record<JobPhase, Partial<Record<JobEventType, string>>>> = {
-  DRAFT: { validate: "READY", halt: "NEEDS_ATTENTION" },
-  READY: { edit: "DRAFT", arm: "ARMED", fireNow: "PREFLIGHT", halt: "NEEDS_ATTENTION" },
-  ARMED: { disarm: disarmResult, preflightDue: "PREFLIGHT", fireNow: "PREFLIGHT", problem: "NEEDS_ATTENTION" },
-  PREFLIGHT: { disarm: disarmResult, preflightOk: "HOLDING | FIRING (immediate)", problem: "NEEDS_ATTENTION", tabCrashed: "PREFLIGHT" },
-  HOLDING: { disarm: disarmResult, finalSyncDue: "FINAL_SYNC", problem: "NEEDS_ATTENTION", tabCrashed: "HOLDING" },
-  FINAL_SYNC: { disarm: disarmResult, fireDue: "FIRING", problem: "NEEDS_ATTENTION", tabCrashed: "FINAL_SYNC" },
-  FIRING: { finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "FIRING", stop: "GAVE_UP", clicked: "FIRING" },
-  RECOVERING: { recovered: "FIRING", finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "RECOVERING", stop: "GAVE_UP" },
-  NEEDS_ATTENTION: { resume: "PREFLIGHT | RECOVERING", disarm: disarmResult },
+  // LB-40c-A-N4 (OR-HOST §3): `stop` (Entschärfen im Lauf) aus jeder Phase, in der ein Lauf aktiv sein kann.
+  DRAFT: { validate: "READY", halt: "NEEDS_ATTENTION", stop: stopResult },
+  READY: { edit: "DRAFT", arm: "ARMED", fireNow: "PREFLIGHT", halt: "NEEDS_ATTENTION", stop: stopResult },
+  ARMED: { disarm: disarmResult, preflightDue: "PREFLIGHT", fireNow: "PREFLIGHT", problem: "NEEDS_ATTENTION", stop: stopResult },
+  PREFLIGHT: { disarm: disarmResult, preflightOk: "HOLDING | FIRING (immediate)", problem: "NEEDS_ATTENTION", tabCrashed: "PREFLIGHT", stop: stopResult },
+  HOLDING: { disarm: disarmResult, finalSyncDue: "FINAL_SYNC", problem: "NEEDS_ATTENTION", tabCrashed: "HOLDING", stop: stopResult },
+  FINAL_SYNC: { disarm: disarmResult, fireDue: "FIRING", problem: "NEEDS_ATTENTION", tabCrashed: "FINAL_SYNC", stop: stopResult },
+  FIRING: { finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "FIRING", stop: stopResult, clicked: "FIRING" },
+  RECOVERING: { recovered: "FIRING", finished: "* (Ergebnis)", problem: "NEEDS_ATTENTION", tabCrashed: "RECOVERING", stop: stopResult },
+  NEEDS_ATTENTION: { resume: "PREFLIGHT | RECOVERING", disarm: disarmResult, stop: stopResult },
   MISSED: { fireNow: "PREFLIGHT", disarm: disarmResult },
   REGISTERED: {},
   WAITLISTED: {},
@@ -346,9 +348,17 @@ export function transitionJob(state: JobState, event: JobEvent): JobTransition {
         [notify(outcomeLevel[event.outcome], `job.outcome.${event.outcome}`), { type: "archive" }],
       );
     case "stop":
+      // OR-HOST §3 (LB-40c-A-N4): Entschärfen ist eine Nutzeraktion, kein Fehler: Info, kein Alarm (LE-026).
+      // Wie J1/H1: Ein erfasster Klick kann wirksam sein → UNCLEAR mit Alarm, kein sicheres „aufgegeben“.
+      if (Object.values(state.clicksByGroup).some((clicks) => clicks > 0)) {
+        return ok(
+          { phase: "UNCLEAR", immediate: false, attention: null, outcome: { lv: null, position: null, alert: null } },
+          [{ type: "stop-firing" }, notify("info", "job.stopped-by-user"), notify("alarm", "job.outcome.UNCLEAR"), { type: "archive" }],
+        );
+      }
       return ok(
         { phase: "GAVE_UP", outcome: { lv: null, position: null, alert: null } },
-        [{ type: "stop-firing" }, notify("alarm", "job.stopped-by-user"), { type: "archive" }],
+        [{ type: "stop-firing" }, notify("info", "job.stopped-by-user"), { type: "archive" }],
       );
   }
 }

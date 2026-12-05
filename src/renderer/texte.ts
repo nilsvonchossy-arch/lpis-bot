@@ -2,6 +2,8 @@ import { engineConfig } from "../core/config.js";
 
 /** PR-28 G8 (P-004): Grenze je Öffnung aus der zentralen Konfiguration, nicht als feste Zahl im Text. */
 const perOpening = engineConfig.maxJobsPerOpening;
+/** OR-HOST §4: Höchstzahl gleichzeitiger Aufträge, ebenfalls aus der Konfiguration. */
+const parallelJobs = engineConfig.maxParallelJobs;
 
 export const texts = {
   title: "Platzhirsch",
@@ -48,7 +50,7 @@ export const texts = {
     "job.outcome.NEVER_OPENED": "Die Anmeldung hat sich nicht geöffnet. Bitte die Öffnungszeit in LPIS prüfen.",
     "job.outcome.GAVE_UP": "Kein Platz erhalten. Platzhirsch hat nach der Höchstdauer aufgehört.",
     "job.outcome.UNCLEAR": "Das Ergebnis ist unklar. Bitte selbst in LPIS nachsehen.",
-    "job.stopped-by-user": "Du hast den Auftrag während der Anmeldung gestoppt.",
+    "job.stopped-by-user": "Du hast den Auftrag gestoppt. Platzhirsch sendet für ihn nichts mehr an LPIS.",
     "job.rearmed-after-restart": "Nach dem Neustart wieder scharf.",
     "job.missed": "Die Öffnung ist verpasst. Du kannst jetzt selbst „Jetzt anmelden“ wählen.",
     "job.interrupted-while-firing": "Platzhirsch wurde während der Anmeldung beendet. Bitte in LPIS prüfen, ob die Anmeldung geklappt hat.",
@@ -77,6 +79,12 @@ export const texts = {
     waitlist: "Warteliste",
     tooClose: "Die Öffnung ist weniger als 60 Sekunden entfernt. Das ist zu knapp, lieber mehrere Minuten vorher starten.",
     openingFull: `Für diese Öffnung sind schon ${perOpening} Aufträge angelegt. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.`,
+    /** OR-HOST §4 (LB-40c-A-N4): Ablehnungen beim Anlegen bzw. Starten, nach Fehlercode des Hosts. */
+    errors: {
+      "opening-running": "Die Aufträge für diese Öffnung laufen schon. Ein neuer Auftrag kann jetzt nicht mehr dazukommen. Lege ihn für eine spätere Öffnung an oder melde dich selbst in LPIS an.",
+      "opening-passed": "Diese Öffnung ist schon vorbei. Möglich ist nur noch „Jetzt anmelden“.",
+      "too-many-jobs": `Es laufen schon ${parallelJobs} Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sicher auslösen.`,
+    },
   },
   greeting: "Hallo, Platzhirsch!",
   exploration: {

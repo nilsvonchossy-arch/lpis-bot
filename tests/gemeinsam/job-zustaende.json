@@ -142,7 +142,7 @@
       "name": "Nutzer stoppt während FIRING",
       "from": { "phase": "FIRING" },
       "event": { "type": "stop" },
-      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:alarm:job.stopped-by-user", "archive"] }
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:info:job.stopped-by-user", "archive"] }
     },
     {
       "name": "Jetzt anmelden aus READY (AC-26): PREFLIGHT, dann direkt FIRING",
@@ -256,7 +256,55 @@
       "name": "D-056: Nutzer stoppt in RECOVERING",
       "from": { "phase": "RECOVERING" },
       "event": { "type": "stop" },
-      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:alarm:job.stopped-by-user", "archive"] }
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:info:job.stopped-by-user", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N4 (OR-HOST §3): Nutzer stoppt in DRAFT → GAVE_UP, Info",
+      "from": { "phase": "DRAFT" },
+      "event": { "type": "stop" },
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:info:job.stopped-by-user", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N4 (OR-HOST §3): Nutzer stoppt in READY → GAVE_UP, Info",
+      "from": { "phase": "READY" },
+      "event": { "type": "stop" },
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:info:job.stopped-by-user", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N4 (OR-HOST §3): Nutzer stoppt in ARMED → GAVE_UP, Info",
+      "from": { "phase": "ARMED" },
+      "event": { "type": "stop" },
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:info:job.stopped-by-user", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N4 (OR-HOST §3): Nutzer stoppt in PREFLIGHT → GAVE_UP, Info",
+      "from": { "phase": "PREFLIGHT" },
+      "event": { "type": "stop" },
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:info:job.stopped-by-user", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N4 (OR-HOST §3): Nutzer stoppt in HOLDING → GAVE_UP, Info",
+      "from": { "phase": "HOLDING" },
+      "event": { "type": "stop" },
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:info:job.stopped-by-user", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N4 (OR-HOST §3): Nutzer stoppt in FINAL_SYNC → GAVE_UP, Info",
+      "from": { "phase": "FINAL_SYNC" },
+      "event": { "type": "stop" },
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:info:job.stopped-by-user", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N4 (OR-HOST §3): Nutzer stoppt in NEEDS_ATTENTION → GAVE_UP, Info",
+      "from": { "phase": "NEEDS_ATTENTION" },
+      "event": { "type": "stop" },
+      "expected": { "phase": "GAVE_UP", "effects": ["stop-firing", "notify:info:job.stopped-by-user", "archive"] }
+    },
+    {
+      "name": "LB-40c-A-N4: Stopp nach erfasstem Klick → UNCLEAR mit Alarm (Klick kann wirksam sein)",
+      "from": { "phase": "FIRING", "clicksByGroup": { "9001": 1 } },
+      "event": { "type": "stop" },
+      "expected": { "phase": "UNCLEAR", "effects": ["stop-firing", "notify:info:job.stopped-by-user", "notify:alarm:job.outcome.UNCLEAR", "archive"] }
     },
     {
       "name": "D-056: Klicks je Gruppe werden im Zustand gezählt",

@@ -22,6 +22,7 @@ export function boundGate(page: PageAdapter, clock: Clock, options: {
   readonly brake?: { readonly brake: SessionBrake; readonly jobId: string };
   readonly session?: SessionView;
   readonly register?: OpeningRegister;
+  readonly stopped?: () => boolean;
 } = {}) {
   const register = options.register ?? new OpeningRegister(clock, options.logger);
   const { fireAt } = options;
@@ -36,6 +37,7 @@ export function boundGate(page: PageAdapter, clock: Clock, options: {
     ...(options.logger ? { logger: options.logger } : {}),
     ...(options.onCrash ? { onCrash: options.onCrash } : {}),
     ...(options.brake ? { brake: options.brake } : {}),
+    ...(options.stopped ? { stopped: options.stopped } : {}),
   };
   return { gate: new RequestGate(page, clock, binding, gateOptions), binding, register };
 }

@@ -22,6 +22,11 @@ export interface SchedulerDeps {
   readonly timeline?: JobTimeline;
   /** Klickmodus der Tabs für die Signaturwarnung beim Scharfschalten (Standard `live`, LB-40c-A A4). */
   readonly clickMode?: ClickMode;
+  /**
+   * LB-40c-A-N4 (OR-HOST §3 b, D-193): jeder Phasenwechsel eines Auftrags, synchron im Übergang (FIRING vor der
+   * Zulassung des ersten Feuer-Loads). Ein werfender Rückruf ändert den Ablauf nicht (Fehler nur im Log).
+   */
+  readonly onPhase?: (jobId: string, phase: JobPhase) => void;
 }
 
 /**
@@ -100,15 +105,19 @@ export class Scheduler {
   private readonly openingSlots = new Map<OpeningKey, Set<string>>();
   /** Aufträge, deren Lauf gestartet und noch nicht beendet ist (ein Platz wird erst am Ende frei, kein sechster Schuss). */
   private readonly running = new Set<string>();
+  /** OR-HOST §3: Stopp-Signal je Auftrag (weckt alle Wartestellen; Zulassung lehnt ab). */
+  private readonly aborts = new Map<string, AbortController>();
 
   constructor(private readonly deps: SchedulerDeps) {}
 
   /**
-   * Stopp durch den Nutzer: Ein Auftrag am Wartepunkt feuert nach der Freigabe nicht (A3, PR-12). Wirkt am Übergang
-   * Wartepunkt → erster Request; eine laufende Feuer-Schleife beendet er nicht.
+   * Stopp durch den Nutzer (OR-HOST §3, D-191): wirkt sofort in jeder Phase. Wartestellen enden, die Zulassung lehnt
+   * jede weitere Navigation ab, keine Erholung, kein Login-Fenster; der Wartepunkt lässt den Auftrag los. Eine schon
+   * gesendete Anfrage läuft zu Ende, danach folgt nichts.
    */
   stop(jobId: string): void {
     this.stopped.add(jobId);
+    this.aborts.get(jobId)?.abort();
     // PR-28 G3: Ein Auftrag, der noch nicht läuft, gibt seinen Platz sofort frei; ein laufender am Ende (siehe run).
     if (!this.running.has(jobId)) {
       this.release(jobId);
@@ -208,8 +217,14 @@ export class Scheduler {
       const { spec } = job;
       // In einer eigenen Task gestartet, damit auch ein synchroner Fehler (z. B. in createPage) nur diesen Auftrag trifft.
       this.running.add(spec.id);
+      const abort = new AbortController();
+      this.aborts.set(spec.id, abort);
+      if (this.stopped.has(spec.id)) {
+        abort.abort();
+      }
       const report = Promise.resolve().then(() => {
         const deps: JobRunnerDeps = {
+          stopSignal: abort.signal,
           fireGate: fireGates.forJob(index),
           openings,
           stopRequested: () => this.stopped.has(spec.id),
@@ -223,6 +238,11 @@ export class Scheduler {
           conflicts: () => this.conflictsFor(spec),
           onPhase: (phase) => {
             job.phase = phase;
+            try {
+              this.deps.onPhase?.(spec.id, phase);
+            } catch (error) {
+              logger?.log("scheduler.on-phase-failed", { job: spec.id, phase, error: describeError(error) });
+            }
           },
           recreatePage: () => this.deps.createPage(spec.id),
           brake,
@@ -242,6 +262,7 @@ export class Scheduler {
       }).finally(() => {
         // PR-28 G3: Ende des Auftrags → Plätze frei (auch nach Ausnahme).
         this.running.delete(spec.id);
+        this.aborts.delete(spec.id);
         this.release(spec.id);
       });
       each.set(spec.id, report);
