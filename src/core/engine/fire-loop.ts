@@ -70,6 +70,11 @@ export async function runFireLoop(
   const loadsBefore = gate.stats.loads;
   let clicks = 0;
   let firstLoadLate: number | null = null;
+  /**
+   * D-052 (1): NEVER_OPENED zählt ab der ersten gesperrten **Antwort** (Zeit des Lesens), nicht ab fireAt. Bei 15–35 s
+   * Ladezeit gäbe der Bezug fireAt nach dem ersten Load auf, obwohl die Öffnung noch nicht sichtbar sein konnte.
+   */
+  let firstLockedAt: number | null = null;
   let last: FireReport["last"] = null;
   const report = (result: FireResult): FireReport => {
     const loads = gate.stats.loads - loadsBefore;
@@ -100,8 +105,14 @@ export async function runFireLoop(
         // L2/L5: mehrdeutige Bedienung oder Anmeldung nur per Link (D-054) — laut abbrechen, nie klicken.
         logger?.log("fire.refused", { lv: verdict.lv, reason: verdict.reason });
         return { kind: "CLICK_REFUSED", lv: verdict.lv, reason: verdict.reason };
-      case "none":
-        return verdict.allLocked && clock.now() > job.fireAt + engineConfig.giveUpIfLocked ? { kind: "NEVER_OPENED" } : null;
+      case "none": {
+        if (!verdict.allLocked) {
+          return null;
+        }
+        const answeredAt = clock.now();
+        firstLockedAt ??= answeredAt;
+        return answeredAt > firstLockedAt + engineConfig.giveUpIfLocked ? { kind: "NEVER_OPENED" } : null;
+      }
       case "target":
         break;
     }

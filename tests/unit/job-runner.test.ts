@@ -693,8 +693,10 @@ describe("LB-40b R2: ein Fristanker für Feuer-Schleife, Erholung und Gate-Fenst
     const report = await run(env, { fireOffset: 5 });
     expect(env.events).not.toContain("job.recovery-deadline");
     expect(env.urls.some((url) => url.includes("/s2/"))).toBe(true);
-    // Die Feuer-Schleife endet an derselben Frist (Anker + 120 s), nicht 5 s früher oder später.
-    expect(report.state.phase).toBe("NEVER_OPENED");
+    // Die Feuer-Schleife endet an derselben Frist (Anker + 120 s), nicht 5 s früher oder später. GAVE_UP statt
+    // NEVER_OPENED (LB-20, D-052 (1)): Die erste gesperrte Antwort kommt erst nach dem Re-Login (122,5 s), die 30 s
+    // ab dieser Antwort laufen vor der Frist nicht ab.
+    expect(report.state.phase).toBe("GAVE_UP");
     expect(env.urls.filter((url) => url.includes("/s2/")).length).toBeGreaterThan(1);
     expect(env.clock.now()).toBeGreaterThan(opensAt + 123);
     expect(env.clock.now()).toBeLessThan(opensAt + 126);

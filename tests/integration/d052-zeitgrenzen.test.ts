@@ -15,12 +15,9 @@ import { rowControl } from "../gemeinsam/row-control.js";
  * Engine-Tests: echte Feuer-Schleife und echtes RequestGate mit Bindung, Zählfenster, Zulassung (`admit`) und
  * Session-Bremse; nur die Seite ist ein skriptbarer Adapter mit simulierter Ladezeit (Vorlage: PR-22-probe-d052).
  *
- * A und C sind bis zur Umsetzung (LB-20 Teil A) **erwartet rot** und deshalb mit `test.fails` markiert: Die Suite bleibt
- * grün, solange sie scheitern, und wird rot, sobald sie unerwartet bestehen. Scharf schalten:
- *   D052_SCHARF=1 npx vitest run tests/integration/d052-zeitgrenzen.test.ts
- * Nach der Umsetzung `pending` durch `test` ersetzen (Schalter entfernen).
+ * A und C waren bis zur Umsetzung (LB-20 Teil A) erwartet rot (`test.fails`, LB-20-T); seit LB-20 sind sie scharf.
+ * Gegenprobe: NEVER_OPENED in `fire-loop.ts` wieder ab fireAt rechnen → A und C rot.
  */
-const pending = process.env.D052_SCHARF === "1" ? test : test.fails;
 
 /** Feste Sollwerte (AC-08, D-052), nie aus der Konfiguration übernommen. */
 const acLoadLimit = 15;
@@ -93,7 +90,7 @@ function expectGentle(run: Awaited<ReturnType<typeof fire>>) {
 }
 
 describe("D-052 (1): NEVER_OPENED ab der ersten gesperrten Antwort (PR-22 §2, Fälle A–D)", () => {
-  pending("A: Ladezeit 35 s, erste Antwort gesperrt, zweite offen → weiterladen bis 30 s nach der ersten gesperrten Antwort, REGISTERED", async () => {
+  test("A: Ladezeit 35 s, erste Antwort gesperrt, zweite offen → weiterladen bis 30 s nach der ersten gesperrten Antwort, REGISTERED", async () => {
     const run = await fire(35, (index) => (index === 0 ? locked(1) : open(index + 1)));
     // Erste gesperrte Antwort ≈ fireAt + 35 s; der zweite Load startet vor fireAt + 35 + 30 s.
     expect(run.answers[0]).toBeCloseTo(35, 0);
@@ -112,7 +109,7 @@ describe("D-052 (1): NEVER_OPENED ab der ersten gesperrten Antwort (PR-22 §2, F
     expectGentle(run);
   });
 
-  pending("C: Ladezeit 20 s, zwei gesperrt, dritte offen → weiterladen (zweite gesperrte Antwort erst 20 s nach der ersten), REGISTERED", async () => {
+  test("C: Ladezeit 20 s, zwei gesperrt, dritte offen → weiterladen (zweite gesperrte Antwort erst 20 s nach der ersten), REGISTERED", async () => {
     const run = await fire(20, (index) => (index < 2 ? locked(index + 1) : open(index + 1)));
     expect(run.answers[1]! - run.answers[0]!).toBeLessThan(acGiveUpIfLocked);
     expect(run.report.result.kind).toBe("REGISTERED");
@@ -130,7 +127,7 @@ describe("D-052 (1): NEVER_OPENED ab der ersten gesperrten Antwort (PR-22 §2, F
   });
 
   test("Grenze bleibt laut: Ladezeit 35 s, immer gesperrt → NEVER_OPENED, höchstens 2 Loads, kein Request nach 120 s", async () => {
-    // Heute nach 1 Load (Bezug fireAt), nach D-052 (1) nach 2 Loads (zweite gesperrte Antwort > erste + 30 s).
+    // Nach D-052 (1) nach 2 Loads (zweite gesperrte Antwort > erste + 30 s); früher nach 1 Load (Bezug fireAt).
     const run = await fire(35, (index) => locked(index + 1));
     expect(run.report.result.kind).toBe("NEVER_OPENED");
     expect(run.log.starts.length).toBeLessThanOrEqual(2);
