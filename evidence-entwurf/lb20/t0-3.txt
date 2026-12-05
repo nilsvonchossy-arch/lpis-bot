@@ -1,0 +1,130 @@
+
+Running 1 test using 1 worker
+
+[1/1] tests/e2e/engine-probe.spec.ts:86:1 › Engine-Probe über S01–S04 gegen den Fake-LPIS
+tests/e2e/engine-probe.spec.ts:86:1 › Engine-Probe über S01–S04 gegen den Fake-LPIS
+Lauf 1 c/S01: Fake-LPIS 127.0.0.1:35409 (PID 32), PC 2000 ms, RTT 20 ms
+
+  → {"series":"c","run":1,"scenario":"S01","pcErrorMs":2000,"rttMs":20,"forwardShare":0.5,"forwardMs":10,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":55.8,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:35409 beendet
+
+Lauf 2 c/S02: Fake-LPIS 127.0.0.1:39273 (PID 32), PC 2000 ms, RTT 50 ms
+
+  → {"series":"c","run":2,"scenario":"S02","pcErrorMs":2000,"rttMs":50,"forwardShare":0.5,"forwardMs":26,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":41.4,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:39273 beendet
+
+Lauf 3 c/S03: Fake-LPIS 127.0.0.1:40281 (PID 32), PC 2000 ms, RTT 100 ms
+
+  → {"series":"c","run":3,"scenario":"S03","pcErrorMs":2000,"rttMs":100,"forwardShare":0.5,"forwardMs":49.5,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":6.9,"arrivalMs":37.1,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:40281 beendet
+
+Lauf 4 c/S04: Fake-LPIS 127.0.0.1:41607 (PID 32), PC 2000 ms, RTT 150 ms
+
+  → {"series":"c","run":4,"scenario":"S04","pcErrorMs":2000,"rttMs":150,"forwardShare":0.5,"forwardMs":74.5,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":6.3,"arrivalMs":34.1,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:41607 beendet
+
+Lauf 5 c/S01: Fake-LPIS 127.0.0.1:46483 (PID 32), PC -2000 ms, RTT 200 ms
+
+  → {"series":"c","run":5,"scenario":"S01","pcErrorMs":-2000,"rttMs":200,"forwardShare":0.5,"forwardMs":100.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":38.4,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:46483 beendet
+
+Lauf 6 c/S02: Fake-LPIS 127.0.0.1:41137 (PID 32), PC -2000 ms, RTT 20 ms
+
+  → {"series":"c","run":6,"scenario":"S02","pcErrorMs":-2000,"rttMs":20,"forwardShare":0.5,"forwardMs":10.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":50.3,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:41137 beendet
+
+Lauf 7 c/S03: Fake-LPIS 127.0.0.1:46089 (PID 32), PC -2000 ms, RTT 50 ms
+
+  → {"series":"c","run":7,"scenario":"S03","pcErrorMs":-2000,"rttMs":50,"forwardShare":0.5,"forwardMs":24,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":6.4,"arrivalMs":33.4,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:46089 beendet
+
+Lauf 8 c/S04: Fake-LPIS 127.0.0.1:40225 (PID 32), PC -2000 ms, RTT 100 ms
+
+  → {"series":"c","run":8,"scenario":"S04","pcErrorMs":-2000,"rttMs":100,"forwardShare":0.5,"forwardMs":51,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":7,"arrivalMs":32.8,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:40225 beendet
+
+Lauf 9 c/S01: Fake-LPIS 127.0.0.1:39511 (PID 32), PC 1500 ms, RTT 150 ms
+
+  → {"series":"c","run":9,"scenario":"S01","pcErrorMs":1500,"rttMs":150,"forwardShare":0.5,"forwardMs":76.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":41.3,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:39511 beendet
+
+Lauf 10 c/S02: Fake-LPIS 127.0.0.1:41689 (PID 32), PC 2000 ms, RTT 200 ms
+
+  → {"series":"c","run":10,"scenario":"S02","pcErrorMs":2000,"rttMs":200,"forwardShare":0.5,"forwardMs":101,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":43.1,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:41689 beendet
+
+Lauf 11 c/S03: Fake-LPIS 127.0.0.1:38985 (PID 32), PC 1500 ms, RTT 20 ms
+
+  → {"series":"c","run":11,"scenario":"S03","pcErrorMs":1500,"rttMs":20,"forwardShare":0.5,"forwardMs":10,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":6.7,"arrivalMs":31.2,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:38985 beendet
+
+Lauf 12 c/S04: Fake-LPIS 127.0.0.1:43281 (PID 32), PC 1500 ms, RTT 50 ms
+
+  → {"series":"c","run":12,"scenario":"S04","pcErrorMs":1500,"rttMs":50,"forwardShare":0.5,"forwardMs":25.5,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":5.8,"arrivalMs":40.5,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:43281 beendet
+
+Lauf 13 c/S01: Fake-LPIS 127.0.0.1:35627 (PID 32), PC -1200 ms, RTT 100 ms
+
+  → {"series":"c","run":13,"scenario":"S01","pcErrorMs":-1200,"rttMs":100,"forwardShare":0.5,"forwardMs":49.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":45.9,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:35627 beendet
+
+Lauf 14 c/S02: Fake-LPIS 127.0.0.1:33003 (PID 32), PC -2000 ms, RTT 150 ms
+
+  → {"series":"c","run":14,"scenario":"S02","pcErrorMs":-2000,"rttMs":150,"forwardShare":0.5,"forwardMs":75,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":46,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:33003 beendet
+
+Lauf 15 c/S03: Fake-LPIS 127.0.0.1:38473 (PID 32), PC -1200 ms, RTT 200 ms
+
+  → {"series":"c","run":15,"scenario":"S03","pcErrorMs":-1200,"rttMs":200,"forwardShare":0.5,"forwardMs":100.5,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":6.1,"arrivalMs":38.8,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:38473 beendet
+
+Lauf 16 c/S04: Fake-LPIS 127.0.0.1:39989 (PID 32), PC -1200 ms, RTT 20 ms
+
+  → {"series":"c","run":16,"scenario":"S04","pcErrorMs":-1200,"rttMs":20,"forwardShare":0.5,"forwardMs":10.5,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":7.4,"arrivalMs":32.1,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:39989 beendet
+
+Lauf 17 c/S01: Fake-LPIS 127.0.0.1:42455 (PID 32), PC 700 ms, RTT 50 ms
+
+  → {"series":"c","run":17,"scenario":"S01","pcErrorMs":700,"rttMs":50,"forwardShare":0.5,"forwardMs":23.5,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":43.8,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:42455 beendet
+
+Lauf 18 c/S02: Fake-LPIS 127.0.0.1:34333 (PID 32), PC 2000 ms, RTT 100 ms
+
+  → {"series":"c","run":18,"scenario":"S02","pcErrorMs":2000,"rttMs":100,"forwardShare":0.5,"forwardMs":51,"processingMs":0,"source":"ntp","warnings":"–","uncertaintyMs":15,"arrivalMs":53.5,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:34333 beendet
+
+Lauf 19 c/S03: Fake-LPIS 127.0.0.1:37055 (PID 32), PC 700 ms, RTT 150 ms
+
+  → {"series":"c","run":19,"scenario":"S03","pcErrorMs":700,"rttMs":150,"forwardShare":0.5,"forwardMs":75,"processingMs":0,"source":"web","warnings":"–","uncertaintyMs":5.9,"arrivalMs":36.7,"inWindow":true,"window":"0–150","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:37055 beendet
+
+Lauf 20 c/S04: Fake-LPIS 127.0.0.1:40309 (PID 32), PC 700 ms, RTT 200 ms
+
+  → {"series":"c","run":20,"scenario":"S04","pcErrorMs":700,"rttMs":200,"forwardShare":0.5,"forwardMs":100,"processingMs":0,"source":"web","warnings":"ntp-rejected","uncertaintyMs":6.2,"arrivalMs":30.4,"inWindow":true,"window":"0–60","inFlightAtArrival":1,"result":"REGISTERED","loads":1,"clicks":1,"gentle":true,"spinLateMs":0}
+
+  Fake-LPIS 127.0.0.1:40309 beendet
+
+Treffer 0–60 ms: 20/20
+
+  Slow test file: tests/e2e/engine-probe.spec.ts (6.1m)
+  Consider running tests from slow files in parallel. See: https://playwright.dev/docs/test-parallel
+  1 passed (6.1m)

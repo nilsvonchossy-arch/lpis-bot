@@ -1,5 +1,34 @@
 # LB-T0-3 Engine-Probe (Entwurf, worker-2, LB-03b + LB-03c)
 
+## LB-20 Teil B: Messung am Endstand `af51bcc` (2026-12-05, worker-2)
+
+- Konfiguration: `ENGINE_PROBE=1 ENGINE_PROBE_SERIES=c ENGINE_PROBE_RUNS=5` (S01–S04 je 5 = 20 Läufe), Spec prüft selbst (min(arrival) ≥ 0, Treffer 0–60 ms ≥ 95 %, LB-20 Teil B, 0b171f9). Prüfkopie per git archive; Rohdaten `evidence-entwurf/lb20/t0-3-runs.json`, Log `lb20/t0-3.txt`.
+- **Ergebnis: 20/20 in 0–60 ms, Ankunft min 30.4 / Median 40.5 / max 55.8 ms, keine Ankunft < 0 ms**; Spec grün (1 passed, 6,1 min).
+
+| Lauf | Szenario | PC-Fehler ms | RTT ms | Quelle | Unsicherheit ms | Ankunft ms | 0–60 ms | inFlight | Ergebnis | Loads | Klicks | sanft |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | S01 | 2000 | 20 | ntp | 15 | 55.8 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 2 | S02 | 2000 | 50 | ntp | 15 | 41.4 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 3 | S03 | 2000 | 100 | web | 6.9 | 37.1 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 4 | S04 | 2000 | 150 | web | 6.3 | 34.1 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 5 | S01 | -2000 | 200 | ntp | 15 | 38.4 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 6 | S02 | -2000 | 20 | ntp | 15 | 50.3 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 7 | S03 | -2000 | 50 | web | 6.4 | 33.4 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 8 | S04 | -2000 | 100 | web | 7 | 32.8 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 9 | S01 | 1500 | 150 | ntp | 15 | 41.3 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 10 | S02 | 2000 | 200 | ntp | 15 | 43.1 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 11 | S03 | 1500 | 20 | web | 6.7 | 31.2 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 12 | S04 | 1500 | 50 | web | 5.8 | 40.5 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 13 | S01 | -1200 | 100 | ntp | 15 | 45.9 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 14 | S02 | -2000 | 150 | ntp | 15 | 46 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 15 | S03 | -1200 | 200 | web | 6.1 | 38.8 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 16 | S04 | -1200 | 20 | web | 7.4 | 32.1 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 17 | S01 | 700 | 50 | ntp | 15 | 43.8 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 18 | S02 | 2000 | 100 | ntp | 15 | 53.5 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 19 | S03 | 700 | 150 | web | 5.9 | 36.7 | ja | 1 | REGISTERED | 1 | 1 | ja |
+| 20 | S04 | 700 | 200 | web | 6.2 | 30.4 | ja | 1 | REGISTERED | 1 | 1 | ja |
+
+
 - **LB-03c-Messungen auf Commit `91603e7`** (HEAD nach Merge e135650, D-037 Präzisierung b, LB-R4 mit BUSY-Fix). Messwerkzeug: `tests/e2e/engine-probe.spec.ts` mit `ENGINE_PROBE=1 ENGINE_PROBE_SERIES=<serie> ENGINE_PROBE_RUNS=10`; Tabelle: `node scripts/engine-probe-tabelle.mjs <commit>`.
 - Aufbau je Lauf: frischer Fake-LPIS (LB-10/LB-13, `openingAlignment: "exact"`, `opensInSec: 18`) auf 127.0.0.1, Client im selben Prozess: Playwright-Chromium 1.65.1, `PlaywrightPageAdapter`, `ClockService` (HTTP-Date-HEADs gegen denselben Ursprung, Sekundenkanten-Messung), `fireAt`, `runFireLoop` mit echtem DOM-Klick.
 - **Ankunft = `relativeToOpeningMs` des ersten Kurs-GETs nach fireAt laut Server**, erfasst nach dem Hinweg `forwardMs`. `processingMs` = Verarbeitungszeit des Servers vor dem Date-Stempel bei diesem Request.

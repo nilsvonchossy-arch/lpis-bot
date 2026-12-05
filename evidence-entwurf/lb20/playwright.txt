@@ -1,0 +1,109 @@
+
+Running 54 tests using 1 worker
+
+[1/54] tests/e2e/click-guard-s27.spec.ts:11:1 › S27: falsch beschrifteter Abmeldebutton wird im Browser gesperrt, kein POST
+[2/54] tests/e2e/engine-probe.spec.ts:86:1 › Engine-Probe über S01–S04 gegen den Fake-LPIS
+[3/54] tests/e2e/exploration-dom.spec.ts:84:3 › Fixture studienplan: kein Submit, kein Klick, kein Netz, keine Navigation
+[4/54] tests/e2e/exploration-dom.spec.ts:84:3 › Fixture lv-offen: kein Submit, kein Klick, kein Netz, keine Navigation
+[5/54] tests/e2e/exploration-dom.spec.ts:84:3 › Fixture lv-gebucht: kein Submit, kein Klick, kein Netz, keine Navigation
+[6/54] tests/e2e/exploration-dom.spec.ts:84:3 › Fixture lv-gesperrt: kein Submit, kein Klick, kein Netz, keine Navigation
+[7/54] tests/e2e/exploration-dom.spec.ts:102:1 › Studienplan: Erkennung und Ansichtslinks im echten DOM
+[8/54] tests/e2e/exploration-dom.spec.ts:119:1 › Offene LV: Formularstruktur bleibt, Seed und Freitext verschwinden
+[9/54] tests/e2e/exploration-dom.spec.ts:133:1 › Gesperrte und gebuchte LVs erhalten Buttonzustand und Formularmerkmale
+[10/54] tests/e2e/exploration-dom.spec.ts:145:1 › Synthetische Prüfung erhält GP-Pfadmuster und Anordnung der Zellen ohne Notenwerte
+[11/54] tests/e2e/exploration-dom.spec.ts:158:1 › Gegenprobe: die Instrumentierung erkennt Klick, Submit und Netzanfragen
+[12/54] tests/e2e/exploration-dom.spec.ts:175:1 › Aktionszellen erfassen nur Token in passivem Text und passiven spans
+[13/54] tests/e2e/fake-lb26.spec.ts:68:1 › a) S24: bis-Frist, aktiver Submit in LVA_9001 → genau 1 POST, REGISTERED
+tests/e2e/fake-lb26.spec.ts:68:1 › a) S24: bis-Frist, aktiver Submit in LVA_9001 → genau 1 POST, REGISTERED
+{"phases":["READY","PREFLIGHT","FIRING","REGISTERED"],"posts":1,"gentleness":[{"sessionId":"b2b04cca73fc420486c10faadd98cb3c","jobId":"job-1","pageLoadsFirst10s":0,"navigationsFirst10s":0,"minKeepaliveGapMs":null,"maxConcurrentRequests":1,"jobPageLoadsFirst10s":0,"jobNavigationsFirst10s":0,"jobMinKeepaliveGapMs":null,"passed":true}]}
+
+[14/54] tests/e2e/fake-lb26.spec.ts:77:1 › b) S31: nur Aktionslink → früh erkannt, laut abgelehnt (Alarm), 0 POST, 0 GET auf LV=9001
+tests/e2e/fake-lb26.spec.ts:77:1 › b) S31: nur Aktionslink → früh erkannt, laut abgelehnt (Alarm), 0 POST, 0 GET auf LV=9001
+{"phases":[],"phase":"DRAFT","notices":["alarm:job.guard-failed"]}
+
+[15/54] tests/e2e/fake-lb26.spec.ts:109:1 › c) D-061 (e): S12 mit meta refresh 2 s → Selbst-Navigationen in der Timeline, 0 Gate-Loads während BUSY
+tests/e2e/fake-lb26.spec.ts:109:1 › c) D-061 (e): S12 mit meta refresh 2 s → Selbst-Navigationen in der Timeline, 0 Gate-Loads während BUSY
+{"phase":"REGISTERED","busyEnded":"GROUPS","ownNavigations":3,"selfTotal":1,"busyGets":[8669],"requests":4}
+
+  1) tests/e2e/fake-lb26.spec.ts:109:1 › c) D-061 (e): S12 mit meta refresh 2 s → Selbst-Navigationen in der Timeline, 0 Gate-Loads während BUSY 
+
+    Error: expect(received).toBeGreaterThanOrEqual(expected)
+
+    Expected: >= 2
+    Received:    1
+
+      110 |   const { gate, firstSelf, busyEnded, busyGets } = await runBusyRefresh();
+      111 |   // Die Warteseite wurde getroffen, und der meta refresh lud sie während BUSY mindestens einmal selbst neu.
+    > 112 |   expect(busyGets.length).toBeGreaterThanOrEqual(2);
+          |                           ^
+      113 |   // Timeline: Selbst-Navigationen werden aufgezeichnet und gezählt.
+      114 |   expect(firstSelf).toBeGreaterThanOrEqual(0);
+      115 |   // Während BUSY (erste Selbst-Navigation bis busy-ended) stößt das Gate kein eigenes Laden an.
+        at /tmp/claude-1000/lb20m/k/tests/e2e/fake-lb26.spec.ts:112:27
+
+    Error Context: test-results/fake-lb26-c-D-061-e-S12-mi-aeb28-e-0-Gate-Loads-während-BUSY/error-context.md
+
+
+[16/54] tests/e2e/fake-lb26.spec.ts:123:1 › c2) D-061 (e): nach BUSY erscheint die Kurstabelle, REGISTERED, Server sah nur Gate- und Selbst-Navigationen
+tests/e2e/fake-lb26.spec.ts:123:1 › c2) D-061 (e): nach BUSY erscheint die Kurstabelle, REGISTERED, Server sah nur Gate- und Selbst-Navigationen
+{"phase":"REGISTERED","busyEnded":"GROUPS","ownNavigations":3,"selfTotal":2,"busyGets":[7350,9398],"requests":5}
+
+[17/54] tests/e2e/fire-loop-gentleness.spec.ts:36:1 › B3: volle Gruppen ohne Warteliste → Server zählt ≤ 15 Seitenaufrufe in 10 s, nie parallel
+[18/54] tests/e2e/fire-loop-gentleness.spec.ts:51:1 › B4/S12: Warteseite 20 s → genau ein Kurs-GET bis Sekunde 20, danach angemeldet
+[19/54] tests/e2e/fire-loop-gentleness.spec.ts:62:1 › D-043: Dauer-Navigation (jeder Klick trifft ein neues Dokument) → Server zählt ≤ 15 in 10 s, 0 POST, nie parallel
+[20/54] tests/e2e/job-runner.spec.ts:65:1 › S14: Session läuft in HOLDING ab → stiller Re-Login, neue Kurs-URL, REGISTERED; Server-Zähler bestanden
+[21/54] tests/e2e/job-runner.spec.ts:80:1 › S23: offen ohne ab-Zeitstempel → Jetzt anmelden sofort → REGISTERED; Server-Zähler bestanden
+[22/54] tests/e2e/lb20-strategie.spec.ts:47:1 › LB-20 Strategievergleich gegen die Fake-Öffnungsschlange
+[23/54] tests/e2e/lb27-gegenprobe.spec.ts:120:3 › 1 B10 dritter POST mit Tab-Absturz → genau 3 POST, UNCLEAR, Alarm, danach kein DLVO
+[24/54] tests/e2e/lb27-gegenprobe.spec.ts:120:3 › 1 B10 dritter POST mit hängender Antwort → genau 3 POST, UNCLEAR, Alarm, danach kein DLVO
+[25/54] tests/e2e/lb27-gegenprobe.spec.ts:143:3 › 2 B10 Warteseite + Absturz → 1 POST, 0 eigene GETs danach, UNCLEAR
+[26/54] tests/e2e/lb27-gegenprobe.spec.ts:143:3 › 2 B10 Warteseite + Absturz mit recreatePage → 1 POST, 0 eigene GETs danach, UNCLEAR
+[27/54] tests/e2e/lb27-gegenprobe.spec.ts:168:1 › 3 B11 Logout in FIRING, Seite nach Re-Login ohne Wunsch-LV → NEEDS_ATTENTION lv-missing, 0 POST
+[28/54] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 HOLDING: opening-changed → NEEDS_ATTENTION opening-changed, danach kein GET
+[29/54] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 HOLDING: layout → NEEDS_ATTENTION layout, danach kein GET
+[30/54] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 HOLDING: network → laut, kein Stopp (D-113)
+[31/54] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 FINAL_SYNC: opening-changed → NEEDS_ATTENTION opening-changed, danach kein GET
+[32/54] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 FINAL_SYNC: layout → NEEDS_ATTENTION layout, danach kein GET
+[33/54] tests/e2e/lb27-gegenprobe.spec.ts:207:5 › 5 N-2 FINAL_SYNC: network → laut, kein Stopp (D-113)
+[34/54] tests/e2e/lb27-gegenprobe.spec.ts:257:1 › 4 B12 gemeinsame Bremse über eine Sekundengrenze und doppelte Schleife → ≤ 30 Navigationen, Sperre trifft beide Aufträge
+[35/54] tests/e2e/lb28-gegenprobe.spec.ts:63:5 › 1 input LVA_/anmelden im Modus fake
+[36/54] tests/e2e/lb28-gegenprobe.spec.ts:63:5 › 1 input LVA_/anmelden im Modus live
+[37/54] tests/e2e/lb28-gegenprobe.spec.ts:63:5 › 1 button LVA_/anmelden im Modus fake
+[38/54] tests/e2e/lb28-gegenprobe.spec.ts:63:5 › 1 button LVA_/anmelden im Modus live
+[39/54] tests/e2e/lb28-gegenprobe.spec.ts:83:1 › 2 Knotentausch per cloneNode → button-changed, 0 POST; nächster Load über das Gate, dann genau 1 POST
+[40/54] tests/e2e/lb28-gegenprobe.spec.ts:111:1 › 2b Dauertausch → 0 POST, Server ≤ 15 Kurs-GETs in 10 s, nie parallel, GAVE_UP
+[41/54] tests/e2e/lb28-gegenprobe.spec.ts:218:3 › 3 PR-04 im echten DOM: zweites Formular mit neutralem Submit (Erstseite, Klickantwort, nach BUSY) → nie geklickt
+[42/54] tests/e2e/lb28-gegenprobe.spec.ts:218:3 › 3 PR-04 im echten DOM: äußeres WLDEL_-Formular um die Tabelle (Erstseite, Klickantwort, nach BUSY) → nie geklickt
+[43/54] tests/e2e/lb28-gegenprobe.spec.ts:218:3 › 3 PR-04 im echten DOM: Submit über form= einem WLDEL_-Formular zugeordnet (Erstseite, Klickantwort, nach BUSY) → nie geklickt
+[44/54] tests/e2e/lb28-gegenprobe.spec.ts:218:3 › 3 PR-04 im echten DOM: doppelte LV, eine Zeile scheinbar angemeldet (Erstseite, Klickantwort, nach BUSY) → nie geklickt
+[45/54] tests/e2e/lb28-gegenprobe.spec.ts:218:3 › 3 PR-04 im echten DOM: Label anmelden ohne bekannten Code (XYZ_) (Erstseite, Klickantwort, nach BUSY) → nie geklickt
+[46/54] tests/e2e/lb28-gegenprobe.spec.ts:258:1 › 3b Matrix im echten DOM: 1.386 Verbots-, 8 Mehrdeutigkeits- und 51 gemeinsame Klickfälle
+tests/e2e/lb28-gegenprobe.spec.ts:258:1 › 3b Matrix im echten DOM: 1.386 Verbots-, 8 Mehrdeutigkeits- und 51 gemeinsame Klickfälle
+{"documents":1445,"failures":0}
+
+[47/54] tests/e2e/lb28-gegenprobe.spec.ts:371:3 › 4a Tab-Absturz im Submit → UNCLEAR, Alarm, genau 1 POST, danach keine Anfrage
+tests/e2e/lb28-gegenprobe.spec.ts:371:3 › 4a Tab-Absturz im Submit → UNCLEAR, Alarm, genau 1 POST, danach keine Anfrage
+{"phases":["READY","PREFLIGHT","FIRING","UNCLEAR"],"codes":["clock-warnings","job.click-outcome-unknown","job.outcome.UNCLEAR","job-finished"],"requests":["GET","GET","POST"],"events":["click ok=false"]}
+
+[48/54] tests/e2e/lb28-gegenprobe.spec.ts:371:3 › 4b Tab-Absturz im Submit mit recreatePage → UNCLEAR, Alarm, genau 1 POST, danach keine Anfrage
+tests/e2e/lb28-gegenprobe.spec.ts:371:3 › 4b Tab-Absturz im Submit mit recreatePage → UNCLEAR, Alarm, genau 1 POST, danach keine Anfrage
+{"phases":["READY","PREFLIGHT","FIRING","UNCLEAR"],"codes":["clock-warnings","job.click-outcome-unknown","job.outcome.UNCLEAR","job-finished"],"requests":["GET","GET","POST"],"events":["click ok=false"]}
+
+[49/54] tests/e2e/lb38-diag.spec.ts:28:1 › LB-38 S18-Diagnose
+[50/54] tests/e2e/netzriegel.spec.ts:29:1 › Navigation, fetch und WebSocket zu einer fremden Domain werden abgebrochen und gezählt; Loopback geht durch
+tests/e2e/netzriegel.spec.ts:29:1 › Navigation, fetch und WebSocket zu einer fremden Domain werden abgebrochen und gezählt; Loopback geht durch
+Riegel-Probe: lokaler Server 127.0.0.1:36809, PID 506
+
+Riegel-Probe: lokaler Server 127.0.0.1:36809 beendet
+
+[51/54] tests/e2e/netzriegel.spec.ts:72:1 › Statik: jede Browser-Spec nutzt den Riegel (kein chromium/firefox/webkit direkt aus @playwright/test)
+[52/54] tests/e2e/request-gate-busy.spec.ts:13:1 › Warteseite mit meta refresh: 1 eigenes Laden, Selbst-Navigationen gezählt, Server sieht nur diese
+tests/e2e/request-gate-busy.spec.ts:13:1 › Warteseite mit meta refresh: 1 eigenes Laden, Selbst-Navigationen gezählt, Server sieht nur diese
+{"stats":{"loads":1,"submits":0,"selfNavigations":4,"inWindow":1},"gets":5,"kind":"GROUPS"}
+
+[53/54] tests/e2e/scheduler.spec.ts:41:1 › S18: 5 Tabs derselben Öffnung → Dispatch-Staffel am Auslösepunkt ≤ 10 ms, kein Makrotask zwischen Freigabe und Dispatch, alle REGISTERED
+[54/54] tests/e2e/snapshot-identity.spec.ts:11:1 › eigenständige Navigation zwischen Scan und Klick → stale-snapshot, kein POST; nach neuem Scan klickt es
+  1 failed
+    tests/e2e/fake-lb26.spec.ts:109:1 › c) D-061 (e): S12 mit meta refresh 2 s → Selbst-Navigationen in der Timeline, 0 Gate-Loads während BUSY 
+  22 skipped
+  31 passed (1.3m)
