@@ -1,3 +1,4 @@
+import { allowedLoaderUses, loaderBanProblems, readSources } from "../gemeinsam/loader-bann.js";
 import { readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -247,5 +248,78 @@ describe("Walker-Gegenproben (LB-INT1, UI-3-H1)", () => {
     const clean = walk(root, [join(root, "src/main/clean.ts")]);
     expect(clean.reached).toEqual(["src/core/lpis/harmless.ts", "src/main/clean.ts"]);
     expect(clean.violations).toEqual([]);
+  });
+});
+
+describe("D-250 F2 (OR-ANSCHLUSS): Verbotsliste der Loader-Interna in src/** und Laufzeit-Marker", () => {
+  test("Repo: keine verbotene Form außerhalb der Positivliste; jede Positivstelle belegt und begründet", () => {
+    const files = readSources(repo);
+    expect(files.size).toBeGreaterThan(50);
+    expect(loaderBanProblems(files)).toEqual([]);
+    for (const entry of allowedLoaderUses) {
+      expect(entry.reason.length).toBeGreaterThan(20);
+      expect(files.get(entry.file)?.split(entry.snippet)).toHaveLength(2);
+    }
+  });
+
+  test("Gegenprobe: ohne Positivliste wird der Haken-Import in main.cts gefunden", () => {
+    expect(loaderBanProblems(readSources(repo), [])).toEqual([
+      expect.objectContaining({ file: "src/main/main.cts", form: "import( mit nicht-literalem Argument" }),
+    ]);
+  });
+
+  // Synthetischer Baum wie R4: je verbotener Form eine Vorlage, die genau diese Form findet.
+  const samples: readonly (readonly [string, string])[] = [
+    ["require.cache", "delete require.cache[key];"],
+    ["require.resolve", "const where = require . resolve(name);"],
+    ["Module._load", "const host = Module._load(name, null, false);"],
+    ["_resolveFilename", "const file = loader._resolveFilename(name, parent);"],
+    ["module.constructor", "const Loader = module.constructor;"],
+    ["process.mainModule", "const top = process.mainModule;"],
+    ["\"module\" als Importziel", "import Module from \"node:module\";"],
+    ["\"module\" als Importziel", "const Module = require('module');"],
+    ["createRequire", "const load = createRequire(import.meta.url);"],
+    ["require[", "const load = globalThis.require[\"resolve\"];"],
+    ["import( mit nicht-literalem Argument", "const host = await import(name);"],
+    ["import( mit nicht-literalem Argument", "const host = await import(`../host/${name}.js`);"],
+    ["import( mit nicht-literalem Argument", "const host = await import(\"../host/\" + name);"],
+  ];
+  test.each(samples)("Gegenprobe Form %s: %s → gefunden", (form, code) => {
+    const found = loaderBanProblems(new Map([["src/main/exploration-electron.cts", `// Vorlage\n${code}\n`]]), []);
+    expect(found.map((problem) => problem.form)).toContain(form);
+    expect(found.every((problem) => problem.line === 2)).toBe(true);
+  });
+
+  test("Literaler dynamischer Import (Host in main.cts) und Typ-Importe sind erlaubt", () => {
+    const code = "const { startHost } = await import(\"../host/app-main.js\");\ntype T = import(\"electron\").Session;\n";
+    expect(loaderBanProblems(new Map([["src/main/x.cts", code]]), [])).toEqual([]);
+  });
+
+  test("Positivliste mit veraltetem Ausschnitt oder ohne Begründung → rot", () => {
+    const files = new Map([["src/main/main.cts", "const x = 1;\n"]]);
+    expect(loaderBanProblems(files, [{ file: "src/main/main.cts", snippet: "import(a)", reason: "Begründung lang genug, aber Ausschnitt fehlt." }]))
+      .toEqual([expect.objectContaining({ form: "Positivliste unbelegt: import(a)" })]);
+  });
+
+  test("Marker: das Host-Modul setzt __platzhirschHostLoaded bei der Auswertung (auf oberster Ebene, nur ein Boolean)", () => {
+    const host = readFileSync(join(repo, "src/host/app-main.ts"), "utf8");
+    expect(host).toMatch(/^globalThis\.__platzhirschHostLoaded = true;$/m);
+    // Sonst setzt niemand den Marker.
+    const setters = [...readSources(repo)].filter(([, text]) => /__platzhirschHostLoaded\s*=/.test(text)).map(([file]) => file);
+    expect(setters).toEqual(["src/host/app-main.ts"]);
+  });
+});
+
+describe("D-250 F5 A7: Bestätigungsdialoge nur im Hauptprozess", () => {
+  test("showMessageBox nur in src/main/**; die Auftragsdialoge nur in confirm-dialogs.ts; Renderer ohne eigenen Bestätigungsdialog", () => {
+    const files = readSources(repo);
+    const users = [...files].filter(([, text]) => /showMessageBox\s*\(/.test(text)).map(([file]) => file).sort();
+    expect(users.every((file) => file.startsWith("src/main/"))).toBe(true);
+    expect(users).toEqual(["src/main/confirm-dialogs.ts", "src/main/exploration-electron.cts", "src/main/session-electron.cts"]);
+    const dialogs = files.get("src/main/confirm-dialogs.ts") ?? "";
+    expect(dialogs).toMatch(/texts\.app\.jobs\.syntheticConfirm/);
+    // Kein Renderer-Code kennt die Bestätigung oder ein Token.
+    const renderer = [...files].filter(([file]) => file.startsWith("src/renderer/") || file.startsWith("src/preload/"));
+    expect(renderer.filter(([, text]) => /confirmSynthetic|confirm-required/.test(text)).map(([file]) => file)).toEqual([]);
   });
 });

@@ -190,3 +190,44 @@ test("Gegenprobe: login unter dem Testschalter → Anfrage an lpisEntry abgebroc
     await application.close();
   }
 });
+
+/**
+ * D-250 F2 (OR-ANSCHLUSS): Laufzeit-Nachweis im gebauten Programm. Das Host-Modul setzt bei seiner Auswertung
+ * `__platzhirschHostLoaded`. Im Erkundungsstart darf das nie geschehen, auch nicht nach dem Öffnen des Login-Fensters
+ * (unter aktivem Riegel, gleiche Vorbedingung wie die Gegenprobe oben, D-077). Gegenprobe: Produktstart → gesetzt.
+ */
+const hostLoaded = (application: ElectronApp) =>
+  application.evaluate(() => Reflect.get(globalThis, "__platzhirschHostLoaded") === true);
+
+test("D-250 F2: Erkundung lädt keinen Host (Marker nicht gesetzt, auch nach dem Login-Fenster)", async () => {
+  const application = await launch([".", "--erkundung"]);
+  try {
+    const window = await application.firstWindow();
+    await expect(window.getByRole("heading", { name: "LPIS-Erkundung" })).toBeVisible();
+    expect(await hostLoaded(application)).toBe(false);
+    // Vorbedingung: Riegel aktiv, sonst kein login (D-077).
+    const active = await application.evaluate(() => (globalThis.__platzhirschTestnetz?.sessions ?? 0) >= 2);
+    expect(active).toBe(true);
+    await window.evaluate(() => {
+      const bridge = Reflect.get(globalThis, "exploration") as { run(command: unknown): Promise<unknown> };
+      void bridge.run({ action: "login", names: [] });
+    });
+    await expect.poll(async () => (await blockedIn(application))?.some((url) => url.startsWith(lpisEntry)) ?? false,
+      { timeout: 15_000 }).toBe(true);
+    expect(await hostLoaded(application)).toBe(false);
+  } finally {
+    await application.close();
+  }
+});
+
+test("D-250 F2 Gegenprobe: Produktstart lädt den Host (Marker gesetzt)", async () => {
+  const application = await launch(["."]);
+  try {
+    const window = await application.firstWindow();
+    await expect(window.getByRole("heading", { name: "Aufträge" })).toBeVisible();
+    expect(await hostLoaded(application)).toBe(true);
+    expect(await blockedIn(application)).toEqual([]);
+  } finally {
+    await application.close();
+  }
+});
