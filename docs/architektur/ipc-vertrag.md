@@ -1,13 +1,13 @@
-# IPC-Vertrag Engine-Host ↔ Oberfläche (UI-0)
+# IPC-Vertrag Engine-Host ↔ Oberfläche (UI-0, Stand UI-3-H4)
 
-Stand: UI-0, Basis 9f3c099. Code: [`src/shared/app-bridge.ts`](../../src/shared/app-bridge.ts) (Typen), [`src/renderer/demo-bridge.ts`](../../src/renderer/demo-bridge.ts) (Schein-API), Test `tests/unit/demo-bridge.test.ts`. Vorgabe: OR-UI1 §3, Zeile UI-0.
+Stand: UI-3-H4 (Branch `agent/worker-4-host`, auf fa657cc mit LB-40c-A). Code: [`src/shared/app-bridge.ts`](../../src/shared/app-bridge.ts) (Typen), [`src/shared/ipc-contract.ts`](../../src/shared/ipc-contract.ts) (Laufzeitprüfung, D-179), [`src/preload/preload.cts`](../../src/preload/preload.cts) (`window.platzhirsch`), [`src/main/ipc.ts`](../../src/main/ipc.ts) (Kanäle, Absender-Prüfung), [`src/renderer/demo-bridge.ts`](../../src/renderer/demo-bridge.ts) (Schein-API). Vorgaben: OR-UI1 §3 (UI-0), OR-SHELL §5, OR-HOST §4.
 
 Kurzfassung:
 - **Was:** Ein typisierter Vertrag mit 10 Befehlen und 8 Ereignissen zwischen dem künftigen Engine-Host im Main-Prozess (UI-3) und der Oberfläche (UI-1/UI-4). Die Ereignisse spiegeln `EngineNotice` aus `src/core/ports.ts`.
 - **Kann:** Die Oberfläche lässt sich mit `demo-bridge` ohne Electron und ohne Engine im Browser bauen, fotografieren und testen. Die Demo deckt alle Kartenzustände ab.
 - **Nie:** Texte im Vertrag (nur Schlüssel aus `texte.ts`, Ausnahme LPIS-Originaltext), echte Daten in der Demo (P-003), ein Klick oder Request im Renderer.
 - **Womit:** TypeScript-Typen, eine reine Abbildung `toAppEvent`, keine neuen Pakete (P-007).
-- **Entscheidung:** neuer Vertrag `app-bridge.ts` neben dem älteren `ipc-contract.ts`. Zusammenführen in UI-3 (Abschnitt 6).
+- **Entscheidung:** `app-bridge.ts` ist der Vertrag; `ipc-contract.ts` prüft ihn zur Laufzeit in beide Richtungen (D-179, Abschnitt 6).
 
 ## 1. Aufbau
 
@@ -15,11 +15,13 @@ Kurzfassung:
 Engine (src/core) ──EngineEventSink.report(EngineNotice)──► Engine-Host (Main, UI-3)
                                                               │  toAppEvent(notice, serverOffset)
                                                               ▼
-Renderer ◄──── AppEvent (subscribe) ─────────── window.api (Preload)  ── im Browser: demo-bridge
+Renderer ◄──── AppEvent (subscribe) ─────── window.platzhirsch (Preload)  ── im Browser: demo-bridge
 Renderer ───── invoke(type, payload) → Result ─►
 ```
 
-- Der Renderer kennt nur `AppBridge` (`invoke`, `subscribe`). In Electron stellt der Preload sie als `window.api` bereit (03 §3), im Browser `createDemoBridge()`.
+- Der Renderer kennt nur `AppBridge` (`invoke`, `subscribe`). In Electron stellt der Preload sie als `window.platzhirsch` bereit (OR-SHELL §5; ersetzt `window.api` aus 03 §3), im Browser `createDemoBridge()`.
+- Kanäle: `platzhirsch:invoke` (Befehl als `{ type, payload }`) und `platzhirsch:event` (Ereignis). Der Preload reicht nie `ipcRenderer` selbst durch und läuft im Sandbox-Preload nur mit `require("electron")`.
+- Der Hauptprozess nimmt Befehle nur vom eigenen Hauptfenster an (WebContents-ID, Hauptframe, `file:`). Jede Nutzlast geht durch `validateCommand`; Unbekanntes wird mit `invalid-payload` abgelehnt und ohne Inhalt protokolliert. Antworten und Ereignisse prüft er vor dem Senden (`validateReply`, `validateEvent`); was nicht dem Vertrag entspricht, wird nicht gesendet.
 - Jeder Befehl antwortet mit `Result<Antwort, AppCommandError>`. Fehler sind Werte, keine Ausnahmen (L5).
 - Beim Start holt die Oberfläche `app.snapshot`, danach kommen nur Ereignisse.
 
@@ -44,7 +46,12 @@ Fehler (`AppCommandError`):
 - `invalid-payload`, `unknown-job`, `unavailable`;
 - `invalid-transition` mit Phase (`JobRejection`);
 - `guard-failed` mit `ValidationProblem[]`, also Feldmeldungen wie in 05 §3.4;
-- `opening-full` mit `opensAt` und `limit` (D-172).
+- `opening-full` mit `opensAt` und `limit` (D-172);
+- `opening-running` mit `opensAt`: Die Aufträge dieser Öffnung laufen schon. Ein weiterer kann nicht beitreten, weil Wartepunkt, Zählfenster und Session-Bremse nur innerhalb eines Engine-Laufs gemeinsam sind (D-109, D-128, D-049 a). Der Host startet den Lauf einer Öffnung gemeinsam zum Startpunkt `opensAt − preflightBefore − keepaliveEvery`;
+- `opening-passed` mit `opensAt`: Die Öffnung ist ab Beginn des Zählfensters (`opensAt − openingUncertainty`) verstrichen; möglich ist nur „Jetzt anmelden“ (AC-26);
+- `too-many-jobs` mit `limit`: Höchstzahl gleichzeitiger Aufträge (`engineConfig.maxParallelJobs`, AC-10).
+
+Die Texte zu den drei neuen Fehlern kommen in `texte.ts` (P-004, worker-3, OR-HOST §4); bis dahin stehen sie nur im Klickdummy (`entwurf-texte.ts`).
 
 ## 3. Ereignisse (Main → Renderer)
 
@@ -91,31 +98,17 @@ Daten:
 
 Die Übergänge sind vereinfacht, gerade genug für den Klickdummy. Maßgeblich bleibt `job-machine.ts`. Die Demo hat keine Zeitgeber; ein Lauf schreitet nicht von selbst fort.
 
-## 6. Verhältnis zu `src/shared/ipc-contract.ts` (LB-T2a, 03.12.)
+## 6. Laufzeitprüfung `src/shared/ipc-contract.ts` (D-179)
 
-Es gibt schon einen älteren Vertrag mit Laufzeitprüfung (`validateCommand`/`validateEvent`). Er folgt der Skizze in 03 §4 und ist älter als die heutige Engine. Ich habe ihn nicht geändert (Regel 5, nur neue Dateien). Abweichungen:
+Die ältere Skizze (LB-T2a, 03.12.) ist in UI-3-H4 umgebaut. Die Guards sind geblieben (geschlossene Objekte, keine Getter, kein fremder Prototyp, keine Symbol-Schlüssel); die Schemas folgen jetzt `app-bridge.ts`:
+- `validateCommand` für die 10 Befehle, `validateEvent` für die 8 Ereignisse, `validateReply` für die Erfolgsantworten.
+- Die Typprüfung `contractMatches` verlangt, dass Guards und App-Bridge-Typen in beide Richtungen übereinstimmen; sonst bricht `tsc`.
+- Die Guards dienen auch dem Store beim Lesen (OR-SHELL §4).
+- Nicht übernommen aus der Skizze: `run.check`/`run.dry`, `settings.*`, `diagnostics.export`, `update.status`. Sie kommen mit ihrem Auftrag.
 
-| Punkt | `ipc-contract.ts` | Engine heute / `app-bridge.ts` |
-|---|---|---|
-| Auftragszustände | u. a. `WATCHING`, `ENDED`; keine `NEEDS_ATTENTION`-Gründe, kein `RECOVERING` | `JobPhase` aus `job-machine.ts` |
-| Wartelistenregel | `firstChoice` / `inOrder` / `none` + `preferSeatOverWaitlist` | `JobSpec.waitlist`: `firstChoice` / `none` |
-| Meldungen | `notice { level, text }` mit **Freitext** | `notify { code }` mit Text-Schlüssel (P-004) |
-| Ergebnis | `waitlistPosition` (Zahl) | `position { position, total }`, `alert` |
-| Stoppen | fehlt | `job.stop` |
-| Grenzen | fehlt | `limits.changed`, `opening-full` |
-| Prüflauf/Trockenlauf, Einstellungen, Diagnose, Update | vorhanden | noch nicht im UI-0-Umfang |
+## 7. Angleich an LB-40c-A (erledigt in UI-3-H4)
 
-Vorschlag für UI-3:
-- `ipc-contract.ts` wird zur Laufzeitprüfung **dieser** Typen. Die Guards bleiben, die Schemas folgen `app-bridge.ts`.
-- `run.check`/`run.dry`, `settings.*`, `diagnostics.export` und `update.status` werden übernommen, sobald ihr Auftrag kommt.
-- Bis dahin gilt für die Oberfläche `app-bridge.ts`.
-
-## 7. Nach dem Merge von LB-40c-A angleichen
-
-Stand `agent/worker-3-40c` (8275b04). Typprüfung und Test laufen auch gegen dessen `src/core` und `texte.ts` grün. Danach können entfallen:
-- in `app-bridge.ts` die Vorgriffe `AppAttentionReason` (`unclear-start`, `started-too-late`), `source: "opening"` und `position` in `FinishedPayload`. Sie sind dann deckungsgleich mit `ports.ts`/`job-machine.ts`.
-- in `tests/unit/demo-bridge.test.ts` die Liste `awaitingLb40cA` (`job.started-too-late`, `job.opening-full`);
-- `maxJobsPerOpeningDefault` wird durch `engineConfig.maxJobsPerOpening` ersetzt.
+Die Vorgriffe aus UI-0 sind entfallen: `AppAttentionReason` ist gleich `AttentionReason`, `NotifyPayload` gleich der Engine-Meldung (inkl. `source: "opening"`), `position` kommt aus `ports.ts`. `maxJobsPerOpeningDefault` liest `engineConfig.maxJobsPerOpening`. Die Liste `awaitingLb40cA` im demo-bridge-Test ist leer.
 
 ## 8. Offen für UI-2/UI-3
 

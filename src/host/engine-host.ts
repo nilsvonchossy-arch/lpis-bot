@@ -27,7 +27,6 @@ import {
 import { safeLogger } from "../core/engine/safe-logger.js";
 import { Scheduler } from "../core/engine/scheduler.js";
 import { SessionManager } from "../core/engine/session-manager.js";
-import type { ClickMode } from "../core/lpis/click-signatures.js";
 import { exactInstant } from "../core/lpis/opening.js";
 import type { Clock, EngineEventSink, EngineNotice, Logger, PageAdapter, Result, SessionPort } from "../core/ports.js";
 import {
@@ -36,6 +35,7 @@ import {
   type SessionView,
 } from "../shared/app-bridge.js";
 import type { AppStore, StoredJob } from "../main/store-app.js";
+import { resolveClickMode } from "./click-mode.js";
 
 export interface EngineHostDeps {
   /** Monotone Engine-Uhr (Unix-Sekunden). */
@@ -52,8 +52,12 @@ export interface EngineHostDeps {
   /** Ereignisse an die Oberfläche (IPC prüft sie gegen den Vertrag). */
   readonly emit: (event: AppEvent) => void;
   readonly logger?: Logger;
-  /** Klickmodus für die Signaturwarnung (PR-28 G9): `fake` nur gegen das Fake-LPIS, sonst `live`. */
-  readonly clickMode?: ClickMode;
+  /**
+   * Umgebung und LPIS-Basis-URL der Aufträge für den Klickmodus (OR-HOST §2): `fake` nur mit Testschalter und
+   * Loopback-Basis (`resolveClickMode`), sonst `live`. Ohne Angabe gilt die Basis-URL der aktuellen Session.
+   */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly lpisBaseUrl?: string;
   readonly timeline?: JobTimeline;
   readonly newId?: () => string;
   /** H2: sichtbares Login-Fenster öffnen. */
@@ -444,6 +448,11 @@ export class EngineHost {
     }, (error: unknown) => this.logger?.log("host.wake-failed", { error: String(error) }));
   }
 
+  /** Klickmodus je Lauf (OR-HOST §2); ohne Umgebung oder ohne Loopback-Basis immer `live`. */
+  clickMode(): "live" | "fake" {
+    return resolveClickMode(this.deps.env ?? {}, this.deps.lpisBaseUrl ?? this.session.snapshot().baseUrl);
+  }
+
   private startRun(run: Run): void {
     const scheduler = new Scheduler({
       clock: this.deps.clock,
@@ -453,7 +462,7 @@ export class EngineHost {
       sink: { report: (notice) => this.onNotice(notice) },
       ...(this.logger ? { logger: this.logger } : {}),
       ...(this.deps.timeline ? { timeline: this.deps.timeline } : {}),
-      clickMode: this.deps.clickMode ?? "live",
+      clickMode: this.clickMode(),
     });
     run.scheduler = scheduler;
     for (const id of [...run.jobIds]) {

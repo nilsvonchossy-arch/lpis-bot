@@ -31,7 +31,8 @@ const opening = 2_000_000_040;
 const draft = (sppId: string, opensAt: number | null = opening) => ({ sppId, groups: ["9001"], waitlist: "firstChoice" as const, opensAt });
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup(stored: readonly StoredJob[] | null = null, start = opening - 3600) {
+function setup(stored: readonly StoredJob[] | null = null, start = opening - 3600,
+  mode: { env?: Record<string, string>; lpisBaseUrl?: string } = {}) {
   const clock = new FakeClock(start);
   const events: AppEvent[] = [];
   const logs: { event: string; fields: unknown }[] = [];
@@ -63,6 +64,7 @@ function setup(stored: readonly StoredJob[] | null = null, start = opening - 360
     logger: { log: (event, fields) => void logs.push({ event, fields }) },
     newId: () => `job-${++next}`,
     onActiveChange: (value) => active.push(value),
+    ...mode,
   });
   const notices = (code: string) => events.filter((event) => event.type === "notify" && event.notice.code === code);
   const phaseOf = (id: string) => host.snapshot().jobs.find((job) => job.id === id)?.phase;
@@ -137,6 +139,7 @@ describe("Scharfschalten und gemeinsamer Lauf je Öffnung (D-109, D-128, D-049 a
     // Ein Lauf: gemeinsames Register der Öffnung und gemeinsame Bremse.
     expect(runs[0]?.deps.openings).toBe(runs[1]?.deps.openings);
     expect(runs[0]?.deps.brake).toBe(runs[1]?.deps.brake);
+    // OR-HOST §2: ohne Testschalter und Loopback-Basis immer `live` (hier: Session-Basis lpis.example).
     expect(runs[0]?.deps.clickMode).toBe("live");
     const c = await created(host, "900003");
     expect(await host.invoke("job.arm", { id: c })).toEqual({ ok: false, error: { code: "opening-running", opensAt: opening } });
@@ -194,6 +197,24 @@ describe("Scharfschalten und gemeinsamer Lauf je Öffnung (D-109, D-128, D-049 a
     await tick();
     expect(runs.map(({ spec }) => [spec.id, spec.opensAt])).toEqual([[id, null]]);
     expect(await host.invoke("job.runNow", { id })).toMatchObject({ ok: false, error: { code: "invalid-transition" } });
+  });
+});
+
+describe("Klickmodus (OR-HOST §2)", () => {
+  test("der Host reicht resolveClickMode durch: fake nur mit Schalter und Loopback-Basis", async () => {
+    const cases = [
+      [{ env: { PLATZHIRSCH_TESTNETZ: "sperren" }, lpisBaseUrl: "http://127.0.0.1:4173/" }, "fake"],
+      [{ env: { PLATZHIRSCH_TESTNETZ: "sperren" }, lpisBaseUrl: "https://lpis.example/" }, "live"],
+      [{ lpisBaseUrl: "http://127.0.0.1:4173/" }, "live"],
+      [{ env: { PLATZHIRSCH_TESTNETZ: "sperren" } }, "live"],
+    ] as const;
+    for (const [mode, expected] of cases) {
+      runs.length = 0;
+      const { host } = setup(null, opening - 3600, mode);
+      await host.invoke("job.runNow", { id: await created(host, "900001") });
+      await tick();
+      expect(runs[0]?.deps.clickMode).toBe(expected);
+    }
   });
 });
 
