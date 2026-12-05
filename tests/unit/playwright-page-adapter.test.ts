@@ -391,3 +391,113 @@ describe("scan() und Klick im bestätigten Dokument", () => {
     expect(adapter.state.poisoned).toBe(true);
   });
 });
+
+describe("PR-32 Hinweise A (LB-40e-MERGE)", () => {
+  test("A-G1: Klick ausgelöst, kein Folgedokument → timeout/click-budget im Budget, gebucht, Tab ersetzt", async () => {
+    vi.useFakeTimers();
+    const { adapter, tabs } = adapterWith((tab, index) => { if (index === 0) tab.navigateOnClick = false; });
+    const scanned = await adapter.loadAndScan(url, fixtureAdmission);
+    if (!scanned.ok || scanned.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+    let booked = 0;
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.clickAndWait({ snapshotId: scanned.value.snapshotId, lv: "9001", action: "register" }, () => ({ ok: true, value: { start: () => { booked += 1; } } }))
+      .then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 - 1);
+    expect(settled).toBeNull();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "click-budget" } });
+    expect(booked).toBe(1);
+    expect(tabs[0]!.fake.clicks).toBe(1);
+    expect(adapter.state.poisoned).toBe(true);
+    expect(adapter.lastOperation?.openResources()).toBe(0);
+    // A-G2: auch nach dem Abbruch keine Tab-Hooks (Warten auf das Folgedokument wurde abgemeldet).
+    expect(adapter.openTabHooks).toBe(0);
+    vi.useRealTimers();
+    expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+    expect(adapter.state).toEqual({ poisoned: false, replacements: 1 });
+    expect(tabs).toHaveLength(2);
+  });
+
+  test("A-G2: nach jedem Vorgang (Laden, scan, Klick, Abbruch) sind keine Tab-Hooks mehr angemeldet", async () => {
+    const { adapter } = adapterWith();
+    const loaded = await adapter.loadAndScan(url, fixtureAdmission);
+    expect(adapter.openTabHooks).toBe(0);
+    if (!loaded.ok || loaded.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+    expect((await adapter.scan()).ok).toBe(true);
+    expect(adapter.openTabHooks).toBe(0);
+    for (let keepalive = 0; keepalive < 5; keepalive++) expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+    expect(adapter.openTabHooks).toBe(0);
+    const again = await adapter.scan();
+    if (!again.ok || again.value.kind !== "GROUPS") throw new Error("keine Gruppenseite");
+    expect((await adapter.clickAndWait({ snapshotId: again.value.snapshotId, lv: "9001", action: "register" }, fixtureAdmission)).ok).toBe(true);
+    expect(adapter.openTabHooks).toBe(0);
+    expect(await adapter.loadAndScan(url, () => ({ ok: false, error: { code: "timeout", details: "late-start" } }))).toMatchObject({ ok: false });
+    expect(adapter.openTabHooks).toBe(0);
+  });
+
+  test("A-G3: CDP-Session erst nach dem Budget geliefert → not-started, danach sofort geschlossen", async () => {
+    vi.useFakeTimers();
+    const fake = new FakeCdp();
+    const { page } = fakePage();
+    const adapter = new PlaywrightPageAdapter(page, undefined, "fake", {
+      transportFor: () => new Promise((resolve) => { setTimeout(() => resolve(fake.transport()), engineConfig.navTimeout * 1000 + 500); }),
+    });
+    let asked = 0;
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.loadAndScan(url, () => { asked += 1; return { ok: true, value: { start: () => undefined } }; }).then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+    expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "not-started" } });
+    expect(asked).toBe(0);
+    expect(fake.closeCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(fake.closeCalls).toBe(1);
+    expect(fake.calls).not.toContain("Page.navigate");
+    vi.useRealTimers();
+  });
+
+  test("A-G4: scan() auf frisch ersetztem Tab (about:blank) → kein Dokument, nicht LOGGED_OUT; nach eigenem Laden wieder normal", async () => {
+    vi.useFakeTimers();
+    const { adapter } = adapterWith((tab, index) => {
+      if (index === 0) tab.autoLoad = false;
+      if (index === 1) tab.url = "about:blank";
+    });
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.loadAndScan(url, fixtureAdmission).then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(engineConfig.navTimeout * 1000 + 1);
+    expect(settled).toEqual({ ok: false, error: { code: "timeout", details: "domcontentloaded" } });
+    vi.useRealTimers();
+    expect(await adapter.scan()).toEqual({ ok: false, error: { code: "invalid-state", details: "no-document" } });
+    expect(adapter.state).toEqual({ poisoned: false, replacements: 1 });
+    // Eine abgelehnte Zulassung lädt nichts: weiter kein Dokument.
+    await adapter.loadAndScan(url, () => ({ ok: false, error: { code: "timeout", details: "late-start" } }));
+    expect(await adapter.scan()).toEqual({ ok: false, error: { code: "invalid-state", details: "no-document" } });
+    expect((await adapter.loadAndScan(url, fixtureAdmission)).ok).toBe(true);
+    expect((await adapter.scan()).ok).toBe(true);
+  });
+
+  test("A-G5: Selbst-Navigation vor der Antwort auf Page.navigate → sofort document-changed (nicht erst nach dem Budget), gebucht, Tab bleibt (Selbst-Navigation)", async () => {
+    vi.useFakeTimers();
+    let booked = 0;
+    const { adapter } = adapterWith((tab, index) => {
+      if (index !== 0) return;
+      tab.behave["Page.navigate"] = (params, self) => {
+        // Die alte Seite navigiert selbst weiter, bevor die Antwort kommt; das eigene Dokument lädt nie.
+        self.commit(`${url}#selbst`);
+        self.autoLoad = false;
+        const own = self.standard("Page.navigate", params) as { loaderId: string };
+        self.loaderId = "fremd";
+        self.emit("Page.frameNavigated", { frame: { id: "f", loaderId: "fremd", url } });
+        return own;
+      };
+    });
+    let settled: Result<PageSnapshot> | null = null;
+    void adapter.loadAndScan(url, () => ({ ok: true, value: { start: () => { booked += 1; } } })).then((result) => { settled = result; });
+    await vi.advanceTimersByTimeAsync(5);
+    expect(settled).toEqual({ ok: false, error: { code: "io", details: "document-changed" } });
+    expect(booked).toBe(1);
+    // Wie der Dokumentwechsel nach der Antwort (OR-40d §1.4): Selbst-Navigation ist kein Defekt des Tabs.
+    expect(adapter.state.poisoned).toBe(false);
+    expect(adapter.lastOperation?.openResources()).toBe(0);
+    vi.useRealTimers();
+  });
+});

@@ -71,6 +71,17 @@ describe("Operation", () => {
       expect(unguarded, file).toEqual([]);
     }
   });
+
+  test("Statik (PR-32 A-G1): jedes await in cdp-operation.ts ist `await op.race(…)`, Ausnahme nur Operation.run", () => {
+    const code = readFileSync("src/adapters/cdp-operation.ts", "utf8").split("\n")
+      .map((line, index) => ({ line: line.replace(/\/\/.*$/, ""), index: index + 1 }))
+      .filter(({ line }) => !/^\s*(\*|\/\*\*?)/.test(line));
+    const awaits = code.filter(({ line }) => /\bawait\b/.test(line));
+    const unguarded = awaits.filter(({ line }) => !/\bawait op\.race\(/.test(line) && !/^\s*return await body\(this\);$/.test(line));
+    expect(unguarded.map(({ index, line }) => `${index}: ${line.trim()}`)).toEqual([]);
+    expect(awaits.filter(({ line }) => /return await body\(this\)/.test(line))).toHaveLength(1);
+    expect(awaits.length).toBeGreaterThan(5);
+  });
 });
 
 /** Ein Lauf: Adapter mit Fake-Tabs, Ergebnis, Buchungen, Zeit bis zum Ende (Fake-Timer). */

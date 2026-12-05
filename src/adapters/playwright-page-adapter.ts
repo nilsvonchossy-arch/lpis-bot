@@ -72,6 +72,11 @@ export class PlaywrightPageAdapter implements PageAdapter {
   /** OR-40d §1.4: Nach einem Abbruch ab dem Absenden wird der Tab vor dem nächsten Aufruf ersetzt. */
   private poisoned = false;
   private replacements = 0;
+  /**
+   * PR-32 A-G4: Frisch ersetzter Tab ohne eigenes Dokument (about:blank). `scan()` liefert dann „kein Dokument“
+   * (`invalid-state/no-document`), nie LOGGED_OUT; erst ein eigenes Laden setzt das zurück.
+   */
+  private blank = false;
   /** Zuletzt beendeter Vorgang (nur für Tests: offene Ressourcen, Phase). */
   lastOperation: Operation | null = null;
   private readonly logger: Logger | undefined;
@@ -84,6 +89,11 @@ export class PlaywrightPageAdapter implements PageAdapter {
   /** Zustand für Tests und Timeline. */
   get state(): { readonly poisoned: boolean; readonly replacements: number } {
     return { poisoned: this.poisoned, replacements: this.replacements };
+  }
+
+  /** Nur für Tests (PR-32 A-G2): angemeldete Hooks des aktuellen Tabs. */
+  get openTabHooks(): number {
+    return this.tab?.openHooks ?? 0;
   }
 
   loadAndScan(url: string, admit: NavigationAdmission): Promise<Result<PageSnapshot>> {
@@ -110,6 +120,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
         admitted.value.start();
         this.base = sessionBaseOf(url);
         this.ownNavigations += 1;
+        this.blank = false;
         return true;
       });
       if (outcome.kind === "refused") {
@@ -126,6 +137,9 @@ export class PlaywrightPageAdapter implements PageAdapter {
   scan(): Promise<Result<PageSnapshot>> {
     return this.exclusive("scan", async (op) => {
       const tab = await this.ready(op);
+      if (this.blank) {
+        return { ok: false, error: { code: "invalid-state", details: "no-document" } };
+      }
       const document = tab.activeDocument;
       if (document === null) {
         return { ok: false, error: { code: "io", details: "navigation-in-progress" } };
@@ -243,6 +257,7 @@ export class PlaywrightPageAdapter implements PageAdapter {
       this.watchPage(fresh);
       this.didCrash = false;
       this.poisoned = false;
+      this.blank = true;
       this.replacements += 1;
       this.current = null;
       this.currentToken = null;
