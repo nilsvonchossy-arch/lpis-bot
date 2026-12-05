@@ -354,21 +354,56 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
 
   test("T-c4 (GP39 R1): zugelassener Rückfall-Login bekommt A's Schutzgrenze als Frist; verzögertes Erfolgsergebnis danach wird verworfen", async () => {
     const opensA = T + 60;
+    // OR-SESSION-B Auflage T-c4 (a): Ende des Host-Logins von B (Abbruch = Fenster geschlossen) aufzeichnen.
+    let closedAt: number | null = null;
+    let endedAt: number | null = null;
     const env = setup({
       start: T - 920,
       opensFor: (url) => (url.includes(specA.sppId) ? opensA : T),
-      login: async (index, now) => {
+      login: async (index, now, signal) => {
         if (index !== 2) return loggedIn(now, index);
-        await env.clock.sleepUntil(now + 40); // B's Login: Ergebnis erst nach T−15 (A's FINAL_SYNC)
-        return loggedIn(env.clock.time, index);
+        // B's Login: Ergebnis erst nach T−15 (A's FINAL_SYNC), außer der Host schließt das Fenster beim Abbruch.
+        return new Promise<Result<SessionStatus>>((resolve) => {
+          let done = false;
+          const finish = (result: Result<SessionStatus>) => {
+            if (done) return;
+            done = true;
+            endedAt = env.clock.time;
+            resolve(result);
+          };
+          signal?.addEventListener("abort", () => {
+            closedAt = env.clock.time;
+            finish({ ok: false, error: { code: "timeout", details: "login-aborted" } });
+          }, { once: true });
+          void env.clock.sleepUntil(now + 40).then(() => finish(loggedIn(env.clock.time, index)));
+        });
       },
     });
-    const [, b] = await drive(env.clock, Promise.all([
-      env.run(specA, opensA, { finalSyncBefore: 70 }),
-      // B tritt nach Ablauf seiner Früh-Erneuerungsfrist (T−47) in HOLDING ein; FINAL_SYNC bei T−45 (Budget ≈ 35 s).
-      env.later(T - 50, specB, T, { sessionTtl: 400 }),
-    ]));
+    const epochs: { at: number; epoch: number }[] = [];
+    const watch = setInterval(() => epochs.push({ at: env.clock.time, epoch: env.session.epoch }), 0);
+    let a: Awaited<ReturnType<typeof env.run>>;
+    let b: Awaited<ReturnType<typeof env.run>>;
+    try {
+      [a, b] = await drive(env.clock, Promise.all([
+        env.run(specA, opensA, { finalSyncBefore: 70 }),
+        // B tritt nach Ablauf seiner Früh-Erneuerungsfrist (T−47) in HOLDING ein; FINAL_SYNC bei T−45 (Budget ≈ 35 s).
+        env.later(T - 50, specB, T, { sessionTtl: 400 }),
+      ]));
+    } finally {
+      clearInterval(watch);
+    }
     const boundary = opensA - 70;
+    // (a) B's Login-Intervall endet spätestens an A's Grenze: Abbruch ≤ Grenze, Host-Fenster geschlossen. Die Grenze
+    // ist A's Eintritt in FINAL_SYNC auf der Engine-Uhr (Öffnung − Vorlauf − Uhr-Offset von wenigen Millisekunden).
+    const entered = env.eventTimes("session.scheduled-renewal-aborted")[0]!;
+    expect(closedAt).not.toBeNull();
+    expect(endedAt).toBe(closedAt);
+    expect(closedAt!).toBeLessThanOrEqual(boundary + 0.01);
+    expect(closedAt!).toBeLessThanOrEqual(entered);
+    // (b) keine neue Epoche übernommen: von B's Login-Start bis zum Ende dieselbe Epoche, kein Übergang.
+    expect(new Set(epochs.filter((entry) => entry.at >= env.logins[1]!).map((entry) => entry.epoch)).size).toBe(1);
+    expect(env.eventTimes("session.transition").filter((at) => at >= env.logins[1]!)).toEqual([]);
+    expect(a.state.phase).toBe("REGISTERED");
     expect(env.events.filter((entry) => entry.event === "session.scheduled-renewal").map((entry) => entry.data?.kind)).toEqual(["final-sync"]);
     expect(env.logins[1]).toBeCloseTo(T - 45, 0);
     // Grenze auf der Engine-Uhr (Öffnung − Vorlauf − Uhr-Offset von wenigen Millisekunden).
@@ -409,6 +444,11 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
     // Kein Login durch B im Schutzfenster von A, keine Entwertung: A behält seine Session und muss sich nicht selbst
     // anmelden (vorher: dritter Login aus A's FINAL_SYNC nach dem Sessionverlust, B nicht REGISTERED).
     expect(env.logins).toHaveLength(2);
+    // OR-SESSION-B Auflage T-c5: in A's Schutzfenster (ab FINAL_SYNC T−45 bis Ende) startet kein Login von B – weder
+    // am Port noch als Login-Start der Engine.
+    const protectedFrom = T - 45;
+    expect(env.logins.filter((at) => at >= protectedFrom)).toEqual([]);
+    expect(env.events.filter((entry) => entry.event === "session.login-start" && entry.at >= protectedFrom)).toEqual([]);
     expect(env.events.filter((entry) => entry.event === "session.transition" && entry.data?.event === "expired")).toEqual([]);
     expect(env.eventTimes("job.session-changed").filter((at) => at > T - 45)).toEqual([]);
     expect(b.state.phase).toBe("REGISTERED");

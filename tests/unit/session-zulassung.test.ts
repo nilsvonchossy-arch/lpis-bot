@@ -177,6 +177,32 @@ describe("LB-34-AUDIT-N3 (OR-SESSION §4): Lease, Grund, transaktionale Erneueru
   });
 });
 
+describe("OR-SESSION-B: Beitritt zur Lease (joinLease)", () => {
+  test("ein Beitritt verlängert die Lease nie (Ende = Start + loginMaxDuration) und ein Abbruch gilt für alle Beigetretenen", async () => {
+    const { manager, clock, control, events } = await loggedInManager();
+    const epoch = manager.epoch;
+    const first = manager.renewEarly(early(clock, "job-b", 1100));
+    await flush();
+    expect(control.calls).toHaveLength(2);
+    const leaseEnd = 1000 + engineConfig.loginMaxDuration;
+    expect(control.calls[1]!.notAfter.at).toBe(leaseEnd);
+    // Zweiter Auftrag derselben Öffnung mit späterer Frist tritt bei: kein zweiter Port-Aufruf, Frist unverändert.
+    clock.set(1010);
+    const joined = manager.renewEarly(early(clock, "job-c", 1500));
+    await flush();
+    expect(control.calls).toHaveLength(2);
+    expect(control.calls[1]!.notAfter.at).toBe(leaseEnd);
+    expect(events.filter((entry) => entry.event === "session.login-start").at(-1)?.data?.lease).toBe(leaseEnd);
+    // Ein fremder Fensterbeginn bricht die Lease ab: beide erhalten kein Ergebnis, das Fenster ist einmal geschlossen.
+    manager.enterProtection("job-a", clock.now());
+    expect(control.closes()).toBe(1);
+    control.calls[1]!.finish(ok(2, clock.now()));
+    expect(await first).toMatchObject({ ok: false, error: { code: "timeout" } });
+    expect(await joined).toMatchObject({ ok: false, error: { code: "timeout" } });
+    expect(manager.snapshot()).toEqual({ baseUrl: base(1), epoch });
+  });
+});
+
 describe("S7: eine Aufrufstelle des Login-Ports, kein Login-Start ohne Grund (statisch)", () => {
   const root = fileURLToPath(new URL("../../src/", import.meta.url));
   const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => {
