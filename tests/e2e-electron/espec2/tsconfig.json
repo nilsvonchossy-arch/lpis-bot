@@ -1,0 +1,11 @@
+{
+  "//": "LB-ESPEC2: Testbau des Electron-Testhauptprozesses (nur von espec2-filterabbruch.spec.ts übersetzt, nie Teil der App). Ausgabe unter /test-results (git-ignoriert).",
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "../../..",
+    "outDir": "../../../test-results/espec2-build",
+    "types": ["node"]
+  },
+  "include": ["haupt.cts"]
+}
