@@ -788,7 +788,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       notify("info", "job.clock-measure-truncated");
     };
     if (openNow || lateOpen) {
-      releaseRenewalBarrier = session.protectRenewalFrom(clock.now());
+      releaseRenewalBarrier = session.protectRenewalFrom(clock.now(), spec.id);
       // „Jetzt anmelden“ (AC-26) bzw. bekannte Öffnung schon offen (in Z): PREFLIGHT → FIRING sofort.
       if (!step({ type: "fireNow", opensAt: snapshot?.opensAt ?? null, buttonActive: true, conflicts })) {
         return;
@@ -829,7 +829,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const holdingSince = clock.now();
       // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle, Wunsch-LV, Öffnungszeit und Netz prüfen (04 §9, N-2).
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
-      releaseRenewalBarrier = session.protectRenewalFrom(finalSyncAt());
+      releaseRenewalBarrier = session.protectRenewalFrom(finalSyncAt(), spec.id);
       const renewLead = timeline.earlyRenewLead ?? engineConfig.earlyRenewLead;
       // D-098 Punkt 5: Im Modus sliding entfällt die frühe Erneuerung; es zählt nur die letzte bestätigte Aktivität.
       let renewAt = ttlMode === "sliding" ? Number.POSITIVE_INFINITY : engineAt(opensAt - renewLead);
@@ -916,7 +916,16 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const limit = ttl - engineConfig.sessionRenewMargin;
       const loginOld = ttlMode === "absolute" && current.since !== null && clock.now() - current.since > limit;
       const activityOld = activity !== null && clock.now() - activity > limit;
-      if (current.phase === "LOGGED_IN" && (loginOld || activityOld)) {
+      // GP38 F1: Zulassung vor reportExpired. Bei fremder Sperre (anderer Auftrag in FINAL_SYNC/FIRING) laut im Log und
+      // weiter mit der bestehenden Session (D-098 Punkt 3); ist sie wirklich abgelaufen, greift die Erholung im Feuern.
+      const due = current.phase === "LOGGED_IN" && (loginOld || activityOld);
+      if (due && !session.admitScheduledRenewal(spec.id, clock.now())) {
+        logger?.log("job.session-renew-deferred", { job: spec.id, age: clock.now() - (current.since ?? clock.now()), activityAge: clock.now() - (activity ?? clock.now()), ttl, mode: ttlMode });
+        if (earlyRenewalFailed && !(await resolve())) {
+          step({ type: "problem", reason: "login" });
+          return;
+        }
+      } else if (due) {
         logger?.log("job.session-renew", { age: clock.now() - (current.since ?? clock.now()), activityAge: clock.now() - (activity ?? clock.now()), ttl, mode: ttlMode });
         // OR-GP18 F3: Nach der Feuerfrist kein Login-Einstieg; auch die gemeinsame Session wird dann nicht verworfen.
         if (expired(notAfter(), clock.now())) {

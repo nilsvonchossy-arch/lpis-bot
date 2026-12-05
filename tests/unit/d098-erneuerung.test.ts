@@ -6,6 +6,7 @@
 import { describe, expect, test } from "vitest";
 import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
+import { engineConfig } from "../../src/core/config.js";
 import { runJob, type JobSpec, type JobTimeline } from "../../src/core/engine/job-runner.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ButtonAction, PageSnapshot } from "../../src/core/lpis/model.js";
@@ -256,7 +257,9 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
       opensFor: (url) => (url.includes(specB.sppId) ? opensB : T),
       login: (index, now) => loggedIn(index === 1 ? T - 1640 : now, index),
     });
-    const [a, b] = await drive(env.clock, Promise.all([env.run(specA, T), env.run(specB, opensB)]));
+    // GP38 F2: mit dem Standard-Vorlauf FINAL_SYNC (engineConfig.finalSyncBefore = 75 s).
+    const finalSyncBefore = engineConfig.finalSyncBefore;
+    const [a, b] = await drive(env.clock, Promise.all([env.run(specA, T, { finalSyncBefore }), env.run(specB, opensB, { finalSyncBefore })]));
     expect(a.state.phase).toBe("REGISTERED");
     expect(b.state.phase).toBe("REGISTERED");
     expect(env.logins).toHaveLength(2);
@@ -268,8 +271,43 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
     const after = env.loads.filter((load) => load.at > renewedAt);
     expect(after.every((load) => load.url.includes("/s2/"))).toBe(true);
     for (const [spec, opens] of [[specA, T], [specB, opensB]] as const) {
-      expect(after.some((load) => load.url.includes(spec.sppId) && load.at < opens - timeline.finalSyncBefore)).toBe(true);
+      expect(after.some((load) => load.url.includes(spec.sppId) && load.at < opens - finalSyncBefore)).toBe(true);
     }
     expect(env.eventTimes("job.session-changed").length).toBeGreaterThanOrEqual(1);
+  });
+
+  test("T-c2 (GP38 F1): B erreicht in FINAL_SYNC die Altersgrenze, während A in FIRING ist → keine Erneuerung, Epoche und Logins unverändert bis A fertig", async () => {
+    const opensB = T + 60;
+    const env = setup({
+      start: T - 920,
+      opensFor: (url) => (url.includes(specB.sppId) ? opensB : T),
+      // A bleibt bis T+25 in FIRING (Knopf gesperrt); B's FINAL_SYNC liegt bei T+15.
+      openFrom: (url) => (url.includes(specB.sppId) ? opensB : T + 25),
+      // Keepalives beider Aufträge scheitern: keine bestätigte Aktivität seit dem Login.
+      failLoad: (_url, now) => now > T - 500 && now < T - timeline.finalSyncBefore,
+      login: (index, now) => loggedIn(now, index),
+    });
+    const epochs: { at: number; epoch: number }[] = [];
+    const watch = setInterval(() => epochs.push({ at: env.clock.time, epoch: env.session.epoch }), 0);
+    try {
+      // B im Modus sliding mit kurzer TTL: in FINAL_SYNC ist die letzte Aktivität älter als TTL − Marge (Punkt 4/5).
+      const [a, b] = await drive(env.clock, Promise.all([
+        env.run(specA, T),
+        env.run(specB, opensB, { sessionTtlMode: "sliding", sessionTtl: 400 }),
+      ]));
+      expect(a.state.phase).toBe("REGISTERED");
+      expect(b.state.phase).toBe("REGISTERED");
+    } finally {
+      clearInterval(watch);
+    }
+    const deferred = env.eventTimes("session.final-renewal-deferred");
+    expect(deferred).toHaveLength(1);
+    expect(deferred[0]).toBeCloseTo(opensB - timeline.finalSyncBefore, 0);
+    expect(env.eventTimes("job.session-renew-deferred")).toHaveLength(1);
+    expect(env.eventTimes("job.session-renew")).toEqual([]);
+    expect(env.logins).toHaveLength(1);
+    expect(env.events.filter((entry) => entry.event === "session.transition" && entry.data?.event === "expired")).toEqual([]);
+    expect(new Set(epochs.filter((entry) => entry.at > T - 600).map((entry) => entry.epoch)).size).toBe(1);
+    expect(env.eventTimes("job.session-changed")).toEqual([]);
   });
 });

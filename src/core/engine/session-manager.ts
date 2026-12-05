@@ -22,7 +22,7 @@ export class SessionManager {
   private state: SessionState = initialSessionState;
   private readonly waiters = new Map<string, LoginWaiter[]>();
   private epochCount = 0;
-  private readonly renewalBarriers = new Map<symbol, number>();
+  private readonly renewalBarriers = new Map<symbol, { readonly at: number; readonly owner: string | undefined }>();
   private readonly renewedOpenings = new Map<number, number>();
   private renewingEpoch: number | null = null;
   private renewalStart: { readonly deadline: Deadline; readonly previous: string } | null = null;
@@ -84,14 +84,26 @@ export class SessionManager {
   }
 
   /** Schützt die Session ab dem geplanten FINAL_SYNC bzw. während einer Sofortanmeldung. */
-  protectRenewalFrom(at: number): () => void {
+  protectRenewalFrom(at: number, owner?: string): () => void {
     const token = Symbol();
-    this.renewalBarriers.set(token, at);
+    this.renewalBarriers.set(token, { at, owner });
     return () => { this.renewalBarriers.delete(token); };
   }
 
   private renewalLimit(deadline: Deadline): Deadline {
-    return earlier(deadline, deadlineAt(Math.min(...this.renewalBarriers.values()), "session-renewal"));
+    return earlier(deadline, deadlineAt(Math.min(...[...this.renewalBarriers.values()].map(({ at }) => at)), "session-renewal"));
+  }
+
+  /**
+   * LB-34-AUDIT-N1 (GP38 F1, D-098 Punkt 3): Zulassung der planmäßigen Erneuerung in FINAL_SYNC, geprüft **vor** dem
+   * Entwerten der Epoche. Die eigene Sperre des Auftrags zählt nicht; steckt ein anderer Auftrag in FINAL_SYNC oder
+   * FIRING (seine Sperre ist erreicht), wird nicht erneuert, nur protokolliert.
+   */
+  admitScheduledRenewal(jobId: string, now: number): boolean {
+    const foreign = [...this.renewalBarriers.values()].filter(({ at, owner }) => owner !== jobId && at <= now);
+    if (foreign.length === 0) return true;
+    this.logger?.log("session.final-renewal-deferred", { job: jobId, blockedBy: foreign.length });
+    return false;
   }
 
   /**
