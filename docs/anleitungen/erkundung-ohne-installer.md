@@ -39,7 +39,7 @@ Die erste Zeile stellt sicher, dass der Testschalter `PLATZHIRSCH_TESTNETZ` nich
 
 Für den Neustart in Schritt 4 von `erkundung.md` nimmst du dieselben zwei Zeilen statt `Platzhirsch.exe`.
 
-Hängt das Anmeldefenster nach Microsofts „Angemeldet bleiben“ länger als 2 Minuten, schließe es und speichere den Bericht. Das Feld `loginOutcome` im Bericht zeigt dann, wo der Login hing (Erklärung in `erkundung.md`, Schritt 6).
+Zeigt das Anmeldefenster **Login angehalten**, oder hängt es ohne Meldung länger als 2 Minuten nach Microsofts „Angemeldet bleiben“, schließe es und speichere den Bericht. Das Feld `login.outcome` im Bericht zeigt dann, wo der Login hing (Erklärung in `erkundung.md`, Schritt 6).
 
 ## 4 · Weiter mit der Erkundung
 
