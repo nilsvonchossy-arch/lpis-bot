@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { clockConfig, engineConfig } from "../../src/core/config.js";
+import { clockConfig, configuredSessionTtl, engineConfig } from "../../src/core/config.js";
 
 test("Retry-Takt ist nie schneller als 0,15 s und folgt 04 §10 (AC-08, L3)", () => {
   expect(engineConfig.minRetryPause).toBe(0.15);
@@ -38,4 +38,15 @@ test("F5: finalSyncBefore ≥ finalSyncMeasureBudgetMs/1000 + navTimeout + openi
   // Die Reserve für den Tab-Ersatz liegt innerhalb der Zeit vor Z.start.
   expect(engineConfig.tabReplaceReserve).toBeGreaterThan(0);
   expect(engineConfig.tabReplaceReserve).toBeLessThan(engineConfig.finalSyncBefore - needed + engineConfig.navTimeout);
+});
+
+test("LB-TTL1: Konfiguration weist Werte über 1800 Sekunden beim Laden ab", () => {
+  expect(engineConfig.sessionTtl).toBe(1800);
+  expect(() => configuredSessionTtl(1801)).toThrow(RangeError);
+  expect(configuredSessionTtl(1800)).toBe(1800);
+});
+
+test("LB-TTL1: Standard ist absoluter Ablauf mit fünf Minuten Erneuerungsvorlauf", () => {
+  expect(engineConfig.sessionTtlMode).toBe("absolute");
+  expect(engineConfig.earlyRenewLead).toBe(300);
 });

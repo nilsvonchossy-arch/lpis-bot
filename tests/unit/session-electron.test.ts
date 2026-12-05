@@ -1050,3 +1050,14 @@ describe("LB-INT10 (OR-GP18 §2): silentLogin mit Frist", () => {
     expect(FakeWindow.all.length).toBe(before);
   });
 });
+
+test("LB-TTL1: nach dem Erneuerungslimit fährt die versteckte Login-Kette nicht fort", async () => {
+  const session = await setup();
+  const clock = { now: () => clockMs / 1000 };
+  const pending = session.port.silentLogin({ at: 1001, reason: "session-renewal" }, clock);
+  const window = lastWindow();
+  clockMs += 1_000;
+  expect(step(window.webContents, "https://lpis.wu.ac.at/lpis")).toBe(false);
+  await expect(pending).resolves.toMatchObject({ ok: false, error: { details: "early-renewal-deadline" } });
+  expect(window.isDestroyed()).toBe(true);
+});

@@ -144,7 +144,7 @@ describe("LB-40c-A-N4-FS: FINAL_SYNC pünktlich (OR-FS §4)", () => {
       latencyFor: () => 0,
       timeline: {
         preflightBefore: engineConfig.preflightBefore, keepaliveEvery: engineConfig.keepaliveEvery,
-        finalSyncBefore: engineConfig.finalSyncBefore, sessionTtl: engineConfig.sessionRenewMargin + 1,
+        finalSyncBefore: engineConfig.finalSyncBefore, earlyRenewLead: 0, sessionTtl: engineConfig.sessionRenewMargin + 1,
       },
       onEvent: (h, event) => {
         if (event === "job.session-renew" && Number.isNaN(renewedAt)) {
