@@ -1,5 +1,6 @@
 import { clockConfig, engineConfig } from "../config.js";
-import type { Clock, Logger } from "../ports.js";
+import type { Clock, EngineEventSink, Logger } from "../ports.js";
+import { describeError } from "./describe-error.js";
 import { safeLogger } from "./safe-logger.js";
 import type { OpeningKey } from "./session-brake.js";
 
@@ -62,8 +63,17 @@ export class OpeningRegister {
   private readonly entries = new Map<OpeningKey, Entry>();
   private readonly logger: Logger | undefined;
 
-  constructor(private readonly clock: Pick<Clock, "now">, logger?: Logger) {
+  constructor(private readonly clock: Pick<Clock, "now">, logger?: Logger, private readonly sink?: EngineEventSink) {
     this.logger = safeLogger(logger);
+  }
+
+  /** OR-N3 §1.8, PR-24 H5: laut und weiter, auch für den Nutzer (Sink, Info); ein werfender Empfänger stört nichts. */
+  private inform(code: "opening.window-widened" | "opening.anchor-estimated"): void {
+    try {
+      this.sink?.report({ kind: "notify", source: "opening", jobId: null, level: "info", code });
+    } catch (error) {
+      this.logger?.log("opening.sink-failed", { error: describeError(error) });
+    }
   }
 
   /** Bindung: legt Z mit der Schätzung an; ein späterer Beitritt übernimmt Z (eine abweichende Schätzung erweitert nur). */
@@ -164,6 +174,7 @@ export class OpeningRegister {
     this.logger?.log("fire.anchor", { key, start, estimated });
     if (estimated) {
       this.logger?.log("opening.anchor-estimated", { key, start });
+      this.inform("opening.anchor-estimated");
     }
     return anchor;
   }
@@ -175,6 +186,7 @@ export class OpeningRegister {
     }
     entry.window = { start: Math.min(window.start, needed.start), end: Math.max(window.end, needed.end) };
     this.logger?.log("opening.window-widened", { key, start: entry.window.start, end: entry.window.end, wasStart: window.start, wasEnd: window.end });
+    this.inform("opening.window-widened");
   }
 }
 

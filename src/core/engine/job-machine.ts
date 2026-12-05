@@ -44,11 +44,24 @@ export type AttentionReason =
   | "network"
   /** Session-Fehlerbremse ausgelöst (D-049 a): zu viele Seitenaufrufe aller Tabs in den ersten 10 s. */
   | "load-brake"
-  | "exception";
+  | "exception"
+  /** GP11 R1/PR-24b G2: möglicherweise unkontrollierter Seitenstart (Port-Vertragsbruch); laut anhalten. */
+  | "unclear-start"
+  /** PR-24 H5/H6: `opens:`-Auftrag erst ab Z.start gestartet; er lädt nicht mehr (OR-N3 §1.4). */
+  | "started-too-late";
 
 export const attentionReasons: readonly AttentionReason[] = [
   "login", "lv-missing", "layout", "opening-changed", "lpis-status", "clock", "network", "load-brake", "exception",
+  "unclear-start", "started-too-late",
 ];
+
+/** Gründe, die schon vor READY anhalten können (Ereignis `halt`, kein aktiver Zustand). */
+export type HaltReason = Extract<AttentionReason, "unclear-start" | "started-too-late">;
+
+/** Textschlüssel des Alarms je Grund (P-004): eigene Schlüssel für die LB-40c-Gründe, sonst `job.attention.<grund>`. */
+export function attentionCode(reason: AttentionReason): string {
+  return reason === "unclear-start" || reason === "started-too-late" ? `job.${reason}` : `job.attention.${reason}`;
+}
 
 export type ValidationProblem = "plan-point-missing" | "no-groups" | "no-opening" | "plan-point-conflict";
 
@@ -58,7 +71,8 @@ export interface JobState {
   readonly opensAt: number | null;
   /** „Jetzt anmelden“ (AC-26): PREFLIGHT führt direkt nach FIRING. */
   readonly immediate: boolean;
-  readonly attention: { readonly reason: AttentionReason; readonly from: ActivePhase; readonly details: string | null } | null;
+  /** `from`: Zustand vor dem Anhalten; DRAFT nur über `halt` (vor READY, keine Wiederaufnahme, LB-40c-A). */
+  readonly attention: { readonly reason: AttentionReason; readonly from: ActivePhase | "DRAFT"; readonly details: string | null } | null;
   readonly outcome: {
     readonly lv: string | null;
     readonly position: { readonly position: number; readonly total: number } | null;
@@ -89,6 +103,8 @@ export type JobEvent =
   | { readonly type: "fireDue" }
   | { readonly type: "fireNow"; readonly opensAt: number | null; readonly buttonActive: boolean; readonly conflicts: readonly string[] }
   | { readonly type: "problem"; readonly reason: AttentionReason; readonly details?: string | null }
+  /** Vor READY laut anhalten (unclear-start beim ersten Load, Start zu spät): NEEDS_ATTENTION statt still DRAFT. */
+  | { readonly type: "halt"; readonly reason: HaltReason; readonly details?: string | null }
   | { readonly type: "resume" }
   /** Mini-Vorprüfung nach der Erholung bestanden (Session, URL, Seite ohne Endzustand): zurück nach FIRING (D-056). */
   | { readonly type: "recovered" }
@@ -136,8 +152,8 @@ const disarmResult = "READY | UNCLEAR (Klick erfasst)";
  * `*` steht für einen vom Ereignis abhängigen Folgezustand.
  */
 export const jobTransitionTable: Readonly<Record<JobPhase, Partial<Record<JobEventType, string>>>> = {
-  DRAFT: { validate: "READY" },
-  READY: { edit: "DRAFT", arm: "ARMED", fireNow: "PREFLIGHT" },
+  DRAFT: { validate: "READY", halt: "NEEDS_ATTENTION" },
+  READY: { edit: "DRAFT", arm: "ARMED", fireNow: "PREFLIGHT", halt: "NEEDS_ATTENTION" },
   ARMED: { disarm: disarmResult, preflightDue: "PREFLIGHT", fireNow: "PREFLIGHT", problem: "NEEDS_ATTENTION" },
   PREFLIGHT: { disarm: disarmResult, preflightOk: "HOLDING | FIRING (immediate)", problem: "NEEDS_ATTENTION", tabCrashed: "PREFLIGHT" },
   HOLDING: { disarm: disarmResult, finalSyncDue: "FINAL_SYNC", problem: "NEEDS_ATTENTION", tabCrashed: "HOLDING" },
@@ -246,6 +262,10 @@ export function transitionJob(state: JobState, event: JobEvent): JobTransition {
         );
       }
       const from = state.phase === "NEEDS_ATTENTION" ? state.attention?.from : undefined;
+      if (from === "DRAFT") {
+        // Vor READY angehalten (`halt`): zurück in den Entwurf, nie scharf.
+        return ok({ phase: "DRAFT", immediate: false, attention: null }, [notify("info", "job.disarmed")]);
+      }
       const interruptedFiring = from === "FIRING" || from === "RECOVERING";
       // J1 ohne Klick: laut und anhalten. Der laufende Versuch endet, der Auftrag ist wieder bereit.
       return ok(
@@ -285,11 +305,21 @@ export function transitionJob(state: JobState, event: JobEvent): JobTransition {
       const effects: JobEffect[] = state.phase === "FIRING" ? [{ type: "stop-firing" }] : [];
       return ok(
         { phase: "NEEDS_ATTENTION", attention: { reason: event.reason, from, details: event.details ?? null } },
-        [...effects, notify("alarm", `job.attention.${event.reason}`)],
+        [...effects, notify("alarm", attentionCode(event.reason))],
+      );
+    }
+    case "halt": {
+      return ok(
+        { phase: "NEEDS_ATTENTION", attention: { reason: event.reason, from: "DRAFT", details: event.details ?? null } },
+        [notify("alarm", attentionCode(event.reason))],
       );
     }
     case "resume": {
       const from = state.attention?.from;
+      if (from === "DRAFT") {
+        // Vor READY angehalten: keine Wiederaufnahme, nur `disarm` zurück in den Entwurf.
+        return invalid();
+      }
       if (from === "FIRING" || from === "RECOVERING") {
         // D-056 (PR-03b B1): nie direkt nach FIRING; erst die Mini-Vorprüfung (Session, URL, Seite, schon angemeldet?).
         return ok({ phase: "RECOVERING", attention: null }, [{ type: "run-recovery-check" }]);
@@ -332,7 +362,7 @@ export function restoreJob(persisted: JobState, now: number): { readonly state: 
   }
   const { phase } = persisted;
   if (phase === "NEEDS_ATTENTION") {
-    return { state: persisted, effects: [notify("alarm", `job.attention.${persisted.attention?.reason ?? "exception"}`)] };
+    return { state: persisted, effects: [notify("alarm", attentionCode(persisted.attention?.reason ?? "exception"))] };
   }
   if (!isActive(phase)) {
     return { state: persisted, effects: [] };

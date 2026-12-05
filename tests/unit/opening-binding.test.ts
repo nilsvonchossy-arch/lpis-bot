@@ -3,6 +3,7 @@ import { OpeningBinding, OpeningRegister, countWindowAround } from "../../src/co
 import { openingKey } from "../../src/core/engine/session-brake.js";
 import { exactInstant } from "../../src/core/lpis/opening.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
+import type { EngineNotice } from "../../src/core/ports.js";
 
 /** LB-51 (OR-N3 §1.1–1.2): Register und Bindung, Fehlerwege laut. */
 const key = openingKey(exactInstant(1020), "job-1");
@@ -56,5 +57,37 @@ describe("OpeningBinding", () => {
     expect(binding.window()).toEqual({ start: 997, end: 1013 });
     expect(() => binding.settle(openingKey(null, "job-1"), 1000)).toThrow(/Bindung verletzt/);
     expect(binding.key).toBe(key);
+  });
+});
+
+describe("LB-40c-A A1 (Punkt 15, PR-24 H5): Öffnungs-Hinweise auch an den Nutzer (Sink, Info)", () => {
+  const notices = () => {
+    const list: EngineNotice[] = [];
+    return { list, sink: { report: (notice: EngineNotice) => void list.push(notice) } };
+  };
+
+  test("Z wird erweitert → info opening.window-widened; Anker nur geschätzt → info opening.anchor-estimated", () => {
+    const clock = new JumpClock(900, 0);
+    const { list, sink } = notices();
+    const register = new OpeningRegister(clock, undefined, sink);
+    register.open(key, 1000);
+    register.refine(key, 990);
+    expect(list).toContainEqual({ kind: "notify", source: "opening", jobId: null, level: "info", code: "opening.window-widened" });
+    clock.time = 1000;
+    expect(register.anchor(key)?.start).toBe(990);
+    expect(list).toContainEqual({ kind: "notify", source: "opening", jobId: null, level: "info", code: "opening.anchor-estimated" });
+  });
+
+  test("ohne Änderung von Z und mit festem Anker → keine Hinweise; werfender Empfänger stört nicht", () => {
+    const clock = new JumpClock(900, 0);
+    const register = new OpeningRegister(clock, undefined, { report: () => { throw new Error("UI weg"); } });
+    register.open(key, 1000);
+    register.refine(key, 1000);
+    expect(() => register.fix(key, 1000)).not.toThrow();
+    const { list, sink } = notices();
+    const quiet = new OpeningRegister(clock, undefined, sink);
+    quiet.open(key, 1000);
+    quiet.fix(key, 1000);
+    expect(list).toEqual([]);
   });
 });

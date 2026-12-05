@@ -122,7 +122,8 @@ export type EngineNotice =
   /** Meldung aus Auftrag oder Session (LB-15); `code` hat einen Text in `texte.ts` (P-004), `alarm` laut melden (L5). */
   | {
     readonly kind: "notify";
-    readonly source: "job" | "session";
+    /** `opening`: Meldung zu einer Öffnung aller Aufträge (Zählfenster erweitert, Anker geschätzt; `jobId` null). */
+    readonly source: "job" | "session" | "opening";
     readonly jobId: string | null;
     readonly level: "info" | "result" | "alarm";
     readonly code: string;
@@ -134,6 +135,8 @@ export type EngineNotice =
     readonly outcome: string;
     readonly lv: string | null;
     readonly alert: string | null;
+    /** Wartelistenposition (LB-41, D-114); `null`, wenn LPIS keine anzeigt oder der Auftrag nicht auf der Warteliste ist. */
+    readonly position?: { readonly position: number; readonly total: number } | null;
     readonly clockWarnings: readonly ClockWarning[];
   };
 
