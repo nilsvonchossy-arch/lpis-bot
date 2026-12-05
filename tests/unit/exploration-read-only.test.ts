@@ -5,7 +5,8 @@ import { inspectionScript } from "../../src/core/lpis/exploration-dom.js";
 import { createStructureCollector, type CollectedPage } from "../../src/core/lpis/exploration-structure.js";
 import { limits, vocabulary } from "../../src/shared/exploration-schema.js";
 import {
-  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isOidcOnlyQuery, lpisEntry, readOnlyUrl,
+  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginReturnQuery, loginLandingRoot, loginReturnQuery,
+  lpisEntry, readOnlyUrl,
 } from "../../src/main/exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadRequest, type ReadResponse } from "../../src/main/exploration-tour.js";
 
@@ -173,44 +174,49 @@ test("prüft die bisherige Session ohne erneuten Login", async () => {
   expect(result).toBe("expired");
 });
 
-describe("LB-46: OIDC-Rückleitung von Keycloak zu LPIS, eng freigegeben", () => {
+describe("LB-46/OR-ERK1 §1–2: OIDC-Rückleitung von Keycloak zu LPIS, eng freigegeben", () => {
   const origin = new URL(lpisEntry).origin;
+  const oidc = "code=a.b-c&state=PRIVATE-STATE&session_state=0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b&iss=https%3A%2F%2Fbach-id.wu.ac.at%2Frealms%2Fx";
   const allowed = [
+    `${root}?${oidc}`,
+    `${origin}/lpis?${oidc}`,
+    `${origin}/lpispd?${oidc}`,
     `${origin}/lpispd?state=a&code=b&session_state=c`,
     `${origin}/lpis?code=x&state=y`,
-    `${origin}/lpispd?state=a.b-c_d&session_state=0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b&code=e.f.g&iss=https%3A%2F%2Fbach-id.wu.ac.at%2Frealms%2Fx`,
-    `${root}?state=a&code=b`,
+    // T3: OIDC-Fehlerantwort
+    `${origin}/lpispd?error=login_required&error_description=Login+required&state=a`,
+    `${root}?error=access_denied&error_uri=https%3A%2F%2Fexample.invalid&state=a`,
+    // leerer Wert ist kein leerer Schlüssel
+    `${origin}/lpispd?code=a&session_state=`,
   ];
-  test.each(allowed)("erlaubt GET + mainFrame aus dem Login-Fenster: %s", (url) => {
+  test.each(allowed)("T1/T3: erlaubt GET + mainFrame aus dem Login-Fenster: %s", (url) => {
     expect(canLoadLoginRequest(url, "GET", "mainFrame")).toBe(true);
     expect(canNavigateLogin(url, true)).toBe(true);
   });
 
-  test.each(allowed)("bleibt gesperrt für POST, subFrame, Ressourcen und ohne Hauptframe: %s", (url) => {
+  test.each(allowed)("T2: bleibt gesperrt für POST, subFrame, Ressourcen und ohne Hauptframe: %s", (url) => {
     expect(canLoadLoginRequest(url, "POST", "mainFrame")).toBe(false);
     for (const resourceType of ["subFrame", "image", "script", "stylesheet", "font", "xhr", "other"]) {
       expect(canLoadLoginRequest(url, "GET", resourceType), resourceType).toBe(false);
     }
-    // Lese-Transport, Proben und Subframes rufen ohne Hauptframe-Kennung auf.
+    // Lese-Transport (canReadHost), Proben und Subframes rufen ohne Hauptframe-Kennung auf.
     expect(canNavigateLogin(url)).toBe(false);
-    expect(canNavigateLogin(url, false)).toBe(false);
-  });
-
-  test("getSessionRoot bleibt ohne Query: ein Session-Pfad mit OIDC-Query wird nicht übernommen", () => {
-    expect(getSessionRoot(`${root}?state=a&code=b`)).toBeUndefined();
-    expect(getSessionRoot(root)).toBe(root);
   });
 
   test.each([
     ["fremder Schlüssel", `${origin}/lpispd?state=a&code=b&x=1`],
     ["nur fremder Schlüssel", `${origin}/lpispd?redirect_uri=https%3A%2F%2Fevil.example`],
+    ["WLDEL als Schlüssel", `${origin}/lpispd?code=a&WLDEL=1`],
+    ["WLADD als Schlüssel", `${root}?state=a&WLADD_4711=1`],
+    ["LVDEL als Schlüssel", `${origin}/lpis?LVDEL=1&code=a`],
     ["code doppelt", `${origin}/lpispd?code=a&code=b`],
-    ["state doppelt", `${origin}/lpis?state=a&code=b&state=c`],
-    ["leerer Wert", `${origin}/lpispd?code=&state=a`],
-    ["Schlüssel ohne Wert", `${origin}/lpispd?code`],
+    ["error doppelt", `${origin}/lpispd?error=a&error=b`],
+    ["leerer Schlüssel", `${origin}/lpispd?code=a&=b`],
     ["leerer Parameter", `${origin}/lpispd?code=a&&state=b`],
     ["Semikolon als Trenner", `${origin}/lpispd?code=a;state=b`],
+    ["Query über 4096 Zeichen", `${origin}/lpispd?code=${"a".repeat(4092)}`],
     ["anderer Pfad", `${origin}/lpispd/x?code=a`],
+    ["kdcs ohne Session-Teil", `${origin}/kdcs/x/?code=a`],
     ["Aktionsroute", `${root}WLDEL?code=a&state=b`],
     ["Favicon mit OIDC-Query", `${origin}/favicon.ico?code=a`],
     ["Fragment", `${origin}/lpispd?code=a&state=b#x`],
@@ -222,11 +228,18 @@ describe("LB-46: OIDC-Rückleitung von Keycloak zu LPIS, eng freigegeben", () =>
     ["anderer Host", "https://lpis.wu.ac.at.example.invalid/lpispd?code=a&state=b"],
     ["http", "http://lpis.wu.ac.at/lpispd?code=a&state=b"],
     ["Port", "https://lpis.wu.ac.at:8443/lpispd?code=a&state=b"],
-  ])("sperrt %s", (_name, url) => {
+  ])("T2: sperrt %s", (_name, url) => {
     for (const resourceType of ["mainFrame", "subFrame", "image"]) {
       expect(canLoadLoginRequest(url, "GET", resourceType), resourceType).toBe(false);
     }
     expect(canNavigateLogin(url, true)).toBe(false);
+  });
+
+  test("T2: Query mit genau 4096 Zeichen ist noch erlaubt, 4097 nicht", () => {
+    const query = (length: number) => `?code=${"a".repeat(length - 5)}`;
+    expect(query(4096)).toHaveLength(4097);
+    expect(isLoginReturnQuery(query(4096))).toBe(true);
+    expect(isLoginReturnQuery(query(4097))).toBe(false);
   });
 
   test("unverändert wie vor LB-46: leere Query und reines Fragment sind der bloße Login-Pfad (nichts davon geht als Query zum Server)", () => {
@@ -237,10 +250,33 @@ describe("LB-46: OIDC-Rückleitung von Keycloak zu LPIS, eng freigegeben", () =>
     }
   });
 
-  test("isOidcOnlyQuery prüft die Rohform", () => {
-    expect(isOidcOnlyQuery("?state=a&code=b&session_state=c&iss=d")).toBe(true);
-    expect(isOidcOnlyQuery("")).toBe(false);
-    expect(isOidcOnlyQuery("?")).toBe(false);
-    expect(isOidcOnlyQuery("?st%61te=a")).toBe(false);
+  test("Klassen der Rohform für die Diagnose", () => {
+    expect(loginReturnQuery("")).toBe("none");
+    expect(loginReturnQuery("?code=a&state=b&session_state=c&iss=d")).toBe("oidc-only");
+    expect(loginReturnQuery("?error=login_required&state=b")).toBe("oidc-error");
+    expect(loginReturnQuery("?code=a&x=1")).toBe("oidc-plus-other");
+    expect(loginReturnQuery("?code=a&code=b")).toBe("oidc-plus-other");
+    expect(loginReturnQuery("?st%61te=a")).toBe("other");
+    expect(loginReturnQuery("?SPP=1")).toBe("other");
+  });
+
+  test("T3/T4: loginLandingRoot nimmt Session-Pfad mit reiner OIDC-Query als saubere Wurzel, sonst nichts", () => {
+    expect(loginLandingRoot(`${root}?${oidc}`)).toBe(root);
+    expect(loginLandingRoot(root)).toBe(root);
+    for (const url of [
+      `${root}?error=login_required&state=a`, `${root}?code=a&x=1`, `${root}?code=a#x`, `${root}DLVO?SPP=1`,
+      `${origin}/lpispd?${oidc}`, `${origin}/lpis?${oidc}`, `${origin}/kdcs/x/?code=a`,
+      `https://lpis.wu.ac.at.example.invalid/kdcs/DEMO-INSTANZ/DEMO-SESSION/?code=a`,
+    ]) {
+      expect(loginLandingRoot(url), url).toBeUndefined();
+    }
+    // getSessionRoot bleibt streng.
+    expect(getSessionRoot(`${root}?${oidc}`)).toBeUndefined();
+    expect(getSessionRoot(root)).toBe(root);
+  });
+
+  test("Lese-Schranke unverändert: canReadHost-Grundlage nimmt keine Adresse mit OIDC-Query", () => {
+    for (const url of allowed) expect(canNavigateLogin(url), url).toBe(false);
+    expect(readOnlyUrl(root, `?${oidc}`, "plan")).toBeUndefined();
   });
 });

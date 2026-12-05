@@ -13,6 +13,7 @@ import type {
   createReadTransport as CreateReadTransport, saveJson as SaveJson,
 } from "../../src/main/exploration-electron.cjs";
 import type { ExplorationCommand, ExplorationState } from "../../src/shared/exploration.js";
+import { texts } from "../../src/renderer/texte.js";
 import { emptyExport, schemaWords, type ExplorationExportV3 } from "../../src/shared/exploration-schema.js";
 
 type ExportHandler = (event: unknown, command: ExplorationCommand) => Promise<ExplorationState>;
@@ -28,6 +29,9 @@ const electron = {
   onBeforeRequest: vi.fn<(handler: RequestHandler) => void>(),
   request: vi.fn<(options: { url: string }) => EventEmitter>(),
   openLogin: vi.fn<(contents: EventEmitter) => void>(),
+  showMessageBox: vi.fn<(window: unknown, options: { message: string; title: string }) => Promise<unknown>>(async () => ({ response: 0 })),
+  titles: [] as string[],
+  console: vi.fn<(...values: unknown[]) => void>(),
 };
 
 class LoginWindow extends EventEmitter {
@@ -39,7 +43,8 @@ class LoginWindow extends EventEmitter {
   readonly contentView = { addChildView() {} };
   removeMenu() {}
   getContentSize() { return [900, 720]; }
-  setTitle() {}
+  isDestroyed() { return false; }
+  setTitle(title: string) { electron.titles.push(title); }
   close() { this.emit("closed"); }
 }
 
@@ -60,7 +65,7 @@ const electronModule = {
   BrowserWindow: LoginWindow,
   WebContentsView: LoginView,
   app: { getPath: electron.getPath },
-  dialog: { showSaveDialog: electron.showSaveDialog },
+  dialog: { showSaveDialog: electron.showSaveDialog, showMessageBox: electron.showMessageBox },
   ipcMain: { handle: electron.handle },
   net: { request: electron.request },
   session: {
@@ -106,7 +111,9 @@ async function bundle(path: string): Promise<string> {
   return chunk.code;
 }
 
-async function loadModule(clock: Pick<Performance, "now" | "timeOrigin"> = performance): Promise<ExplorationModule> {
+interface Timers { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout }
+
+async function loadModule(clock: Pick<Performance, "now" | "timeOrigin"> = performance, timers: Timers = { setTimeout, clearTimeout }): Promise<ExplorationModule> {
   const code = await bundle("../../src/main/exploration-electron.cts");
   const exports: Partial<ExplorationModule> = {};
   const require = createRequire(import.meta.url);
@@ -114,8 +121,10 @@ async function loadModule(clock: Pick<Performance, "now" | "timeOrigin"> = perfo
     URL,
     Error,
     performance: clock,
-    setTimeout,
-    clearTimeout,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    // T6: jede Ausgabe des Moduls landet hier und wird auf Markerwerte geprüft.
+    console: { log: electron.console, info: electron.console, warn: electron.console, error: electron.console, debug: electron.console },
     Buffer,
     exports,
     require: (name: string) => name === "electron" ? electronModule : require(name),
@@ -126,7 +135,8 @@ async function loadModule(clock: Pick<Performance, "now" | "timeOrigin"> = perfo
   return { ...exports, code } as ExplorationModule;
 }
 
-const loadExploration = async (clock?: Pick<Performance, "now" | "timeOrigin">) => (await loadModule(clock)).attachExploration;
+const loadExploration = async (clock?: Pick<Performance, "now" | "timeOrigin">, timers?: Timers) =>
+  (await loadModule(clock, timers)).attachExploration;
 
 function element(localName: string, attributes: Record<string, string>, ...childNodes: InspectNode[]): InspectElement {
   return {
@@ -288,7 +298,7 @@ test("Login, Rundgang, drei Proben und Export: nur Schema-Vokabular, Navigation 
       { hostClass: "microsoft-login", allowed: true, count: 1 }, { hostClass: "wu-other", allowed: false, count: 1 },
     ]));
     expect(exported.login).toMatchObject({ truncated: false });
-    expect(exported.login.hostClasses[0]).toBe("microsoft-login");
+    expect(exported.login.trail[0]).toEqual({ hostClass: "microsoft-login", allowed: true });
     expect(exported.probes).toEqual({
       restart: { result: "direct", minutesSinceLogin: 1, durationS: 2, sessionPathChanged: true },
       silent: { result: "direct", minutesSinceLogin: 2, durationS: 0, sessionPathChanged: false },
@@ -483,19 +493,64 @@ test("Aktionsbeobachtung unterscheidet passiven Text und spans von interaktiven 
   expect(JSON.stringify(inspection)).not.toContain("MARKER");
 });
 
-/** LB-46: Fake-Login-Kette wie bei Nils (Keycloak → Microsoft → KMSI → Keycloak → LPIS mit OIDC-Query). */
-async function loginChain(oidcReturn: string, reachSession: boolean) {
+/** Fake-Uhr für das Ruhe-Zeitlimit im Login-Fenster (T5): Zeitgeber laufen nur, wenn der Test die Zeit vorstellt. */
+function fakeTimers() {
+  let now = 0;
+  let next = 1;
+  const pending = new Map<number, { at: number; run: () => void }>();
+  const timers = {
+    setTimeout: ((run: () => void, ms: number) => {
+      const id = next++;
+      pending.set(id, { at: now + ms, run });
+      return id;
+    }) as unknown as typeof setTimeout,
+    clearTimeout: ((id: number | undefined) => { if (id !== undefined) pending.delete(id); }) as unknown as typeof clearTimeout,
+  };
+  const advance = (ms: number) => {
+    now += ms;
+    for (const [id, timer] of [...pending]) {
+      if (timer.at <= now) {
+        pending.delete(id);
+        timer.run();
+      }
+    }
+  };
+  return { timers, advance, pending };
+}
+
+type Send = (url: string, method: string, resourceType: string, webContentsId?: number) => boolean;
+type Navigate = (url: string, isMainFrame?: boolean) => boolean;
+interface ChainControl {
+  readonly send: Send;
+  readonly navigate: Navigate;
+  readonly contents: EventEmitter;
+  readonly close: () => void;
+}
+
+/**
+ * LB-46/OR-ERK1: Fake-Login-Kette wie bei Nils (Keycloak → Microsoft → KMSI → Keycloak → LPIS mit OIDC-Query). `finish`
+ * steuert das Ende; `opened` darf nach dem Öffnen weitere Schritte einspielen (z. B. Zeit vorstellen).
+ */
+async function loginChain(finish: (control: ChainControl) => void, timers?: Timers) {
   const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
   const output = join(directory, "export.json");
+  const reportPath = join(directory, "erkundung-zwischenstand.json");
   electron.getPath.mockReturnValue(directory);
   electron.showSaveDialog.mockResolvedValue({ canceled: false, filePath: output });
+  electron.showMessageBox.mockClear();
+  electron.console.mockClear();
+  electron.titles.length = 0;
   const decisions: [string, boolean][] = [];
   const prevented: string[] = [];
   electron.openLogin.mockImplementation((contents) => {
     const filter = electron.onBeforeRequest.mock.lastCall![0];
-    const send = (url: string, method: string, resourceType: string) =>
-      filter({ url, method, resourceType, webContentsId: 21 }, ({ cancel }) => decisions.push([`${method} ${resourceType} ${url}`, !cancel]));
-    const navigate = (url: string, isMainFrame = true) => {
+    const send: Send = (url, method, resourceType, webContentsId = 21) => {
+      let allowed = false;
+      filter({ url, method, resourceType, webContentsId }, ({ cancel }) => { allowed = !cancel; });
+      decisions.push([`${method} ${resourceType} ${url}`, allowed]);
+      return allowed;
+    };
+    const navigate: Navigate = (url, isMainFrame = true) => {
       let stopped = false;
       contents.emit("will-redirect", { url, isMainFrame, preventDefault: () => { stopped = true; prevented.push(url); } });
       return !stopped;
@@ -507,82 +562,187 @@ async function loginChain(oidcReturn: string, reachSession: boolean) {
     send("https://browser.events.data.microsoft.com/OneCollector/1.0/", "POST", "xhr");
     send("https://login.microsoftonline.com/kmsi", "POST", "mainFrame");
     send("https://bach-id.wu.ac.at/realms/PRIVATE-REALM/broker/wu/endpoint", "POST", "mainFrame");
-    if (navigate(oidcReturn)) send(oidcReturn, "GET", "mainFrame");
-    if (reachSession) contents.emit("did-navigate", {}, root, 200);
-    else LoginWindow.last?.close();
+    finish({ send, navigate, contents, close: () => LoginWindow.last?.close() });
   });
   const mainFrame = {};
   const webContents = { mainFrame, executeJavaScriptInIsolatedWorld: isolatedWorld({ PLAN: planNodes, COURSE: courseNodes }) };
+  const read: string[] = [];
   requests({ [root]: "PLAN", [`${root}DLVO?SPP=900001`]: "COURSE" }, () => undefined);
-  const attach = await loadExploration();
+  const request = electron.request.getMockImplementation()!;
+  electron.request.mockImplementation((options) => {
+    read.push(options.url);
+    return request(options);
+  });
+  const attach = await loadExploration(undefined, timers);
   attach({ webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0]);
   const run = (command: ExplorationCommand) => electron.handle.mock.lastCall![1]({ sender: webContents, senderFrame: mainFrame }, command);
   try {
-    const state = await run({ action: "login" });
-    expect(await run({ action: "export" })).toMatchObject({ result: "saved" });
+    const states = [await run({ action: "login" })];
+    states.push(await run({ action: "export" }));
+    expect(states[1]).toMatchObject({ result: "saved" });
     const json = await readFile(output, "utf8");
-    return { state, json, exported: JSON.parse(json) as ExplorationExportV3, decisions, prevented };
+    const checkpoint = await readFile(reportPath, "utf8");
+    // T6: alles, was die App nach außen gibt oder speichert, als ein Text.
+    // Der Fenstertitel zeigt laut OR-ERK1 §1 bewusst den Host; dort zählen nur Werte- und Pfadmarker.
+    const titles = JSON.stringify(electron.titles).replaceAll(/🔒 [a-z.]+/g, "🔒 HOST");
+    const surfaces = [json, checkpoint, JSON.stringify(states), titles,
+      JSON.stringify(electron.showMessageBox.mock.calls.map(([, options]) => options)), JSON.stringify(electron.console.mock.calls)];
+    return { states, json, exported: JSON.parse(json) as ExplorationExportV3, decisions, prevented, read, surfaces };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 }
 
-const privateMarkers = ["PRIVATE", "wu.ac.at", "microsoft.com", "microsoftonline", "msauth", "OneCollector", "kmsi", "state=", "code=", "/lpispd", "/kdcs"];
+/** T6: Markerwerte von code/state und andere Adressteile dürfen nirgends auftauchen. */
+const privateMarkers = [
+  "PRIVATE", "MARKER-CODE", "MARKER-STATE", "wu.ac.at", "microsoft.com", "microsoftonline", "msauth", "OneCollector", "kmsi",
+  "state=", "code=", "/lpispd", "/kdcs",
+];
+function expectNoMarkers(surfaces: readonly string[]) {
+  for (const [index, surface] of surfaces.entries()) {
+    for (const marker of privateMarkers) expect(surface, `${index}: ${marker}`).not.toContain(marker);
+  }
+}
+const oidcQuery = "state=MARKER-STATE&session_state=MARKER-SESSION-STATE&code=MARKER-CODE&iss=https%3A%2F%2Fbach-id.wu.ac.at%2Frealms%2Fx";
 
-test("LB-46 Ende zu Ende: OIDC-Rückleitung zu /lpispd wird durchgelassen, die Session erreicht und gelesen", async () => {
-  const oidcReturn = "https://lpis.wu.ac.at/lpispd?state=PRIVATE-STATE&session_state=PRIVATE-SESSION-STATE&code=PRIVATE-CODE";
-  const { state, json, exported, decisions, prevented } = await loginChain(oidcReturn, true);
+test("T4/T6 Ende zu Ende: Landung auf dem Session-Pfad mit OIDC-Query (200, ohne 302) schließt, Rundgang mit sauberer Wurzel", async () => {
+  const landing = `${root}?${oidcQuery}`;
+  const { states, exported, decisions, prevented, read, surfaces } = await loginChain(({ send, navigate, contents }) => {
+    if (navigate(landing)) send(landing, "GET", "mainFrame");
+    contents.emit("did-navigate", {}, landing, 200);
+  });
   expect(prevented).toEqual([]);
-  expect(decisions.find(([request]) => request === `GET mainFrame ${oidcReturn}`)).toEqual([`GET mainFrame ${oidcReturn}`, true]);
+  expect(decisions.find(([request]) => request.endsWith(landing))?.[1]).toBe(true);
   expect(decisions.filter(([, allowed]) => !allowed).map(([request]) => request)).toEqual([
     "POST xhr https://browser.events.data.microsoft.com/OneCollector/1.0/",
   ]);
-  expect(state.result).toBeUndefined();
+  // Der Rundgang liest nur die saubere Wurzel und Ansichtslinks, nie die Adresse mit OIDC-Query.
+  expect(read[0]).toBe(root);
+  expect(read.every((url) => !url.includes("MARKER"))).toBe(true);
+  expect(states[0].result).toBeUndefined();
   expect(exported.schemaVersion).toBe(4);
-  expect(exported.loginOutcome).toBe("session-reached");
+  expect(exported.login.outcome).toBe("session");
   expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
-  expect(exported.blocked).toEqual([{ hostClass: "other", resource: "xhr", method: "POST", microsoftDomain: true, count: 1 }]);
-  expect(exported.network).toContainEqual({ hostClass: "lpis", allowed: true, count: 2 });
+  expect(exported.blocked).toEqual([
+    { hostClass: "other", resource: "xhr", method: "POST", lpisPath: "n-a", query: "n-a", otherKind: "ms-family", count: 1 },
+  ]);
+  expect(exported.login.trail.at(-1)).toEqual({ hostClass: "lpis", allowed: true });
+  // Nebenanfrage gesperrt → still und weiter (kein Hinweis).
+  expect(electron.showMessageBox).not.toHaveBeenCalled();
   expect(foreignWords(exported)).toEqual([]);
-  for (const marker of privateMarkers) expect(json, marker).not.toContain(marker);
+  expectNoMarkers(surfaces);
 });
 
-test("LB-46 Gegenfall: Rückleitung mit fremdem Query-Schlüssel bleibt gesperrt → stuck-lpis-blocked mit Diagnose ohne Inhalte", async () => {
-  const oidcReturn = "https://lpis.wu.ac.at/lpispd?state=PRIVATE-STATE&code=PRIVATE-CODE&redirect=PRIVATE-TARGET";
-  const { state, json, exported, prevented } = await loginChain(oidcReturn, false);
-  expect(prevented).toEqual([oidcReturn]);
-  expect(state.result).toBe("login-closed");
-  expect(exported.loginOutcome).toBe("stuck-lpis-blocked");
+test("T4 zweite Variante: Rückleitung auf /lpis?… mit 302 auf die Session-Wurzel", async () => {
+  const back = `https://lpis.wu.ac.at/lpis?${oidcQuery}`;
+  const { exported, prevented, read, surfaces } = await loginChain(({ send, navigate, contents }) => {
+    if (navigate(back)) send(back, "GET", "mainFrame");
+    // Landung auf /lpis mit Query schließt nicht (dort folgt die Weiterleitung von LPIS).
+    contents.emit("did-navigate", {}, back, 200);
+    if (navigate(root)) send(root, "GET", "mainFrame");
+    contents.emit("did-navigate", {}, root, 200);
+  });
+  expect(prevented).toEqual([]);
+  expect(read[0]).toBe(root);
+  expect(exported.login.outcome).toBe("session");
+  expect(electron.showMessageBox).not.toHaveBeenCalled();
+  expectNoMarkers(surfaces);
+});
+
+test("T3: OIDC-Fehlerantwort wird geladen, schließt aber nicht als Session", async () => {
+  const error = `${root}?error=login_required&error_description=MARKER-STATE&state=MARKER-STATE`;
+  const { states, exported, prevented, read, surfaces } = await loginChain(({ send, navigate, contents, close }) => {
+    if (navigate(error)) send(error, "GET", "mainFrame");
+    contents.emit("did-navigate", {}, error, 200);
+    close();
+  });
+  expect(prevented).toEqual([]);
+  expect(read).toEqual([]);
+  expect(states[0].result).toBe("login-closed");
+  expect(exported.login.outcome).toBe("closed-by-user");
+  expectNoMarkers(surfaces);
+});
+
+test("T5/T6: gesperrte Rückleitung (fremder Schlüssel) → sofort sichtbarer Hinweis, angehalten, blocked-redirect", async () => {
+  const blockedReturn = `https://lpis.wu.ac.at/lpispd?state=MARKER-STATE&code=MARKER-CODE&WLDEL=1`;
+  let hintBeforeClose = 0;
+  const { states, exported, prevented, read, surfaces } = await loginChain(({ navigate, close }) => {
+    navigate(blockedReturn);
+    // „innerhalb von 1 s“: der Hinweis steht schon synchron nach der Sperre, vor jedem Zeitfortschritt.
+    hintBeforeClose = electron.showMessageBox.mock.calls.length;
+    close();
+  });
+  expect(prevented).toEqual([blockedReturn]);
+  expect(hintBeforeClose).toBe(1);
+  expect(electron.showMessageBox.mock.calls[0][1]).toMatchObject({ message: texts.exploration.loginBlocked });
+  expect(electron.titles.at(-1)).toBe(`${texts.exploration.loginTitle} · ${texts.exploration.loginHalted}`);
+  expect(read).toEqual([]);
+  expect(states[0].result).toBe("login-closed");
+  expect(exported.login.outcome).toBe("blocked-redirect");
+  expect(exported.login.trail.at(-1)).toEqual({ hostClass: "lpis", allowed: false });
   expect(exported.blocked).toEqual(expect.arrayContaining([
-    { hostClass: "lpis", resource: "mainFrame", method: "other", lpisPath: "lpispd", query: "other", count: 1 },
-    { hostClass: "other", resource: "xhr", method: "POST", microsoftDomain: true, count: 1 },
+    { hostClass: "lpis", resource: "mainFrame", method: "other", lpisPath: "lpispd", query: "oidc-plus-other", otherKind: "n-a", count: 1 },
   ]));
   expect(exported.network).toContainEqual({ hostClass: "lpis", allowed: false, count: 1 });
   expect(exported.structures).toEqual([]);
   expect(foreignWords(exported)).toEqual([]);
-  for (const marker of privateMarkers) expect(json, marker).not.toContain(marker);
+  expectNoMarkers(surfaces);
 });
 
-test("LB-46: Login endet beim Microsoft-Schritt → stuck-auth", async () => {
-  electron.openLogin.mockImplementation(() => {
-    const filter = electron.onBeforeRequest.mock.lastCall![0];
-    filter({ url: "https://login.microsoftonline.com/kmsi", method: "POST", resourceType: "mainFrame", webContentsId: 21 }, () => {});
-    LoginWindow.last?.close();
+test("T2: subFrame, POST und ein anderes Fenster bekommen die Rückleitung nicht; ein gesperrter subFrame bleibt still", async () => {
+  const back = `https://lpis.wu.ac.at/lpispd?${oidcQuery}`;
+  let outcomes: boolean[] = [];
+  const { surfaces } = await loginChain(({ send, navigate, close }) => {
+    outcomes = [
+      navigate(back, false), send(back, "GET", "subFrame"), send(back, "POST", "mainFrame"), send(back, "GET", "mainFrame", 99),
+    ];
+    expect(electron.showMessageBox).toHaveBeenCalledTimes(1); // nur der gesperrte POST-Hauptframe ist laut
+    close();
   });
-  const directory = await mkdtemp(join(process.cwd(), ".lpis-exploration-test-"));
-  try {
-    const output = join(directory, "export.json");
-    electron.getPath.mockReturnValue(directory);
-    electron.showSaveDialog.mockResolvedValue({ canceled: false, filePath: output });
-    const mainFrame = {};
-    const webContents = { mainFrame, executeJavaScriptInIsolatedWorld: isolatedWorld({}) };
-    const attach = await loadExploration();
-    attach({ webContents, once() {} } as unknown as Parameters<typeof AttachExploration>[0]);
-    const run = (command: ExplorationCommand) => electron.handle.mock.lastCall![1]({ sender: webContents, senderFrame: mainFrame }, command);
-    expect(await run({ action: "login" })).toMatchObject({ result: "login-closed" });
-    await run({ action: "export" });
-    expect(JSON.parse(await readFile(output, "utf8"))).toMatchObject({ loginOutcome: "stuck-auth", blocked: [] });
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  expect(outcomes).toEqual([false, false, false, false]);
+  expectNoMarkers(surfaces);
+});
+
+test("T5: Ruhe-Zeitlimit 180 s ohne neuen Hauptschritt → derselbe Hinweis, kein Auto-Schließen, idle-timeout", async () => {
+  const clock = fakeTimers();
+  let closedEarly = false;
+  const { exported, surfaces } = await loginChain(({ send, close }) => {
+    LoginWindow.last?.once("closed", () => { closedEarly = true; });
+    clock.advance(179_000);
+    expect(electron.showMessageBox).not.toHaveBeenCalled();
+    // Ein neuer erlaubter Hauptschritt (z. B. MFA-Seite) setzt die Frist zurück.
+    send("https://login.microsoftonline.com/common/SAS/ProcessAuth", "POST", "mainFrame");
+    clock.advance(179_000);
+    expect(electron.showMessageBox).not.toHaveBeenCalled();
+    clock.advance(1_000);
+    expect(electron.showMessageBox).toHaveBeenCalledTimes(1);
+    expect(electron.showMessageBox.mock.calls[0][1]).toMatchObject({ message: texts.exploration.loginIdle });
+    expect(closedEarly).toBe(false);
+    clock.advance(600_000);
+    expect(electron.showMessageBox).toHaveBeenCalledTimes(1);
+    close();
+  }, clock.timers);
+  expect(exported.login.outcome).toBe("idle-timeout");
+  expect(clock.pending.size).toBe(0);
+  expectNoMarkers(surfaces);
+});
+
+test("T7: die Spur hält die ersten 4 und die letzten 12 Hauptschritte", async () => {
+  const { exported } = await loginChain(({ send, close }) => {
+    // 7 Hauptschritte aus der Kette + 20 weitere: die ersten 4 bleiben, dann die letzten 12.
+    for (let step = 0; step < 20; step++) send(`https://login.microsoftonline.com/common/step${step}`, "GET", "mainFrame");
+    send("https://evil.example/", "GET", "mainFrame");
+    close();
+  });
+  expect(exported.login.steps).toBe(5 + 20 + 1);
+  expect(exported.login.truncated).toBe(true);
+  expect(exported.login.trail).toHaveLength(16);
+  expect(exported.login.trail.slice(0, 4).map(({ hostClass }) => hostClass)).toEqual(["lpis", "wu-auth", "microsoft-login", "microsoft-login"]);
+  expect(exported.login.trail.at(-1)).toEqual({ hostClass: "other", allowed: false });
+  expect(exported.login.outcome).toBe("blocked-redirect");
+});
+
+test("T6 statisch: das Hauptprozessmodul schreibt nichts ins Log", async () => {
+  const { code } = await loadModule();
+  expect(code).not.toMatch(/\bconsole\./);
 });

@@ -57,9 +57,11 @@ export const limits = {
   alerts: 8,
   structures: 6,
   pages: 8,
-  loginSteps: 12,
-  /** LB-46: verschiedene Kombinationen gesperrter Anfragen; mehr setzt `blockedTruncated`. */
-  blocked: 40,
+  /** OR-ERK1 §4: Login-Spur hält die ersten 4 und die letzten 12 Hauptschritte. */
+  trailHead: 4,
+  trailTail: 12,
+  /** OR-ERK1 §4: verschiedene Kombinationen gesperrter Anfragen; mehr setzt `blockedTruncated`. */
+  blocked: 32,
   /** Präfixlänge im Form-Deskriptor; 13 heißt „13 oder mehr“. */
   prefixLength: 13,
   probeMinutes: 720,
@@ -106,12 +108,15 @@ export const vocabulary = {
   /** N2 (D-102): exakter Allowlist-Treffer oder erst nach NFC, trim, lower, Leerraum zusammengefasst. */
   labelMatches: ["exact", "normalized", "none"],
   actionTokenElements: ["text", "span"],
-  /** LB-46: Diagnose gesperrter Anfragen, nur Auswahlwerte (Electron meldet fetch als xhr; `fetch` bleibt reserviert). */
+  /** OR-ERK1 §4: Diagnose gesperrter Anfragen, nur Auswahlwerte (Electron meldet fetch als xhr; `fetch` bleibt reserviert). */
   blockedResources: ["mainFrame", "subFrame", "script", "stylesheet", "image", "font", "xhr", "fetch", "other"],
   blockedMethods: ["GET", "POST", "other"],
-  lpisPaths: ["lpis", "lpispd", "session", "favicon", "other"],
-  queryClasses: ["none", "oidc-only", "other"],
-  loginOutcomes: ["session-reached", "stuck-auth", "stuck-lpis-blocked", "window-closed"],
+  /** `n-a`, wenn die Hostklasse nicht lpis ist. */
+  lpisPaths: ["lpis", "lpispd", "session", "kdcs-other", "favicon", "other", "n-a"],
+  queryClasses: ["none", "oidc-only", "oidc-error", "oidc-plus-other", "other", "n-a"],
+  /** Nur bei Hostklasse other, sonst `n-a`. */
+  otherKinds: ["ms-login-subdomain", "ms-family", "none", "n-a"],
+  loginOutcomes: ["session", "blocked-redirect", "closed-by-user", "idle-timeout"],
 } as const;
 
 const v = vocabulary;
@@ -199,16 +204,16 @@ const probeObservation = obj({
 });
 
 /**
- * LB-46: eine Kombination gesperrter Anfragen. `lpisPath`/`query` nur bei hostClass lpis, `microsoftDomain` nur bei
- * hostClass other (geprüft in `parseExport`). Nie Host, Pfad, Query oder Werte.
+ * OR-ERK1 §4: eine Kombination gesperrter Anfragen. `lpisPath`/`query` sind genau bei hostClass lpis nicht `n-a`,
+ * `otherKind` genau bei hostClass other (geprüft in `parseExport`). Nie Host, Pfad, Query oder Werte.
  */
 const blockedRequest = obj({
   hostClass: enumOf(v.hostClasses),
   resource: enumOf(v.blockedResources),
   method: enumOf(v.blockedMethods),
-  lpisPath: optional(enumOf(v.lpisPaths)),
-  query: optional(enumOf(v.queryClasses)),
-  microsoftDomain: optional(bool),
+  lpisPath: enumOf(v.lpisPaths),
+  query: enumOf(v.queryClasses),
+  otherKind: enumOf(v.otherKinds),
   count: int(1, limits.count),
 });
 
@@ -219,10 +224,15 @@ export const exportSpec = obj({
   rejectedStructures: small,
   probes: obj({ restart: optional(probeObservation), silent: optional(probeObservation), idle: optional(probeObservation) }),
   network: arr(obj({ hostClass: enumOf(v.hostClasses), allowed: bool, count: int(0, limits.count) }), v.hostClasses.length * 2),
-  login: obj({ steps: count, hostClasses: arr(enumOf(v.hostClasses), limits.loginSteps), truncated: bool }),
+  /** `trail`: Hauptschritte, die ersten 4 und die letzten 12; `truncated`, wenn dazwischen Schritte fehlen. */
+  login: obj({
+    steps: count,
+    trail: arr(obj({ hostClass: enumOf(v.hostClasses), allowed: bool }), limits.trailHead + limits.trailTail),
+    truncated: bool,
+    outcome: optional(enumOf(v.loginOutcomes)),
+  }),
   blocked: arr(blockedRequest, limits.blocked),
   blockedTruncated: bool,
-  loginOutcome: optional(enumOf(v.loginOutcomes)),
 });
 
 export type Vocabulary = typeof vocabulary;
@@ -242,7 +252,7 @@ export type ProbeObservationV3 = Infer<typeof probeObservation>;
 
 export const emptyExport: ExplorationExportV3 = {
   schemaVersion: 4, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
-  login: { steps: 0, hostClasses: [], truncated: false }, blocked: [], blockedTruncated: false,
+  login: { steps: 0, trail: [], truncated: false }, blocked: [], blockedTruncated: false,
 };
 
 // ---------- Validator (A2) ----------
@@ -337,12 +347,11 @@ export const schemaTestAccess = { parse, obj, optional, bool } as const;
 
 /** Prüft eine Seitenstruktur und liefert eine frische Kopie nur aus Spec-Feldern. */
 export const parseStructure = (value: unknown): ParseResult<PageStructure> => parse(structureSpec, value);
-/** LB-46: Zusatzfelder gesperrter Anfragen passen zur Hostklasse; sonst ist der Eintrag ungültig. */
+/** OR-ERK1 §4: Zusatzfelder gesperrter Anfragen passen zur Hostklasse; sonst ist der Eintrag ungültig. */
 function blockedConsistent(entry: BlockedRequest): boolean {
   const lpis = entry.hostClass === "lpis";
   const other = entry.hostClass === "other";
-  return (entry.lpisPath !== undefined) === lpis && (entry.query !== undefined) === lpis &&
-    (entry.microsoftDomain !== undefined) === other;
+  return (entry.lpisPath !== "n-a") === lpis && (entry.query !== "n-a") === lpis && (entry.otherKind !== "n-a") === other;
 }
 
 /** Prüft den ganzen Export bzw. Zwischenstand; läuft vor jedem Schreiben (A2). */

@@ -41,14 +41,16 @@ const sample: ExplorationExportV3 = {
   structures: [structure],
   probes: { restart: { result: "direct", minutesSinceLogin: 1, durationS: 2, sessionPathChanged: true } },
   network: [{ hostClass: "lpis", allowed: true, count: 3 }, { hostClass: "other", allowed: false, count: 1 }],
-  login: { steps: 2, hostClasses: ["lpis", "microsoft-login"], truncated: false },
+  login: {
+    steps: 3, trail: [{ hostClass: "lpis", allowed: true }, { hostClass: "microsoft-login", allowed: true }, { hostClass: "lpis", allowed: false }],
+    truncated: false, outcome: "blocked-redirect",
+  },
   blocked: [
-    { hostClass: "lpis", resource: "mainFrame", method: "GET", lpisPath: "lpispd", query: "oidc-only", count: 1 },
-    { hostClass: "other", resource: "script", method: "GET", microsoftDomain: true, count: 12 },
-    { hostClass: "microsoft-login", resource: "subFrame", method: "other", count: 2 },
+    { hostClass: "lpis", resource: "mainFrame", method: "GET", lpisPath: "lpispd", query: "oidc-plus-other", otherKind: "n-a", count: 1 },
+    { hostClass: "other", resource: "script", method: "GET", lpisPath: "n-a", query: "n-a", otherKind: "ms-login-subdomain", count: 12 },
+    { hostClass: "microsoft-login", resource: "subFrame", method: "other", lpisPath: "n-a", query: "n-a", otherKind: "n-a", count: 2 },
   ],
   blockedTruncated: false,
-  loginOutcome: "stuck-lpis-blocked",
 };
 
 /** Alle Pfade zu Objekten im Beispiel (für Mutationen auf jeder Ebene). */
@@ -178,16 +180,18 @@ describe("T1 Schema-Test", () => {
   });
 });
 
-describe("LB-46: Diagnose gesperrter Anfragen", () => {
-  test("Zusatzfelder nur zur passenden Hostklasse", () => {
+describe("LB-46/OR-ERK1 §4: Diagnose gesperrter Anfragen und Login-Spur (T7)", () => {
+  test("Zusatzfelder genau zur passenden Hostklasse, sonst n-a", () => {
     const variants: [string, (blocked: Record<string, unknown>[]) => void][] = [
       ["lpisPath bei other", (blocked) => { blocked[1].lpisPath = "lpis"; }],
-      ["query fehlt bei lpis", (blocked) => { delete blocked[0].query; }],
-      ["lpisPath fehlt bei lpis", (blocked) => { delete blocked[0].lpisPath; }],
-      ["microsoftDomain bei lpis", (blocked) => { blocked[0].microsoftDomain = false; }],
-      ["microsoftDomain fehlt bei other", (blocked) => { delete blocked[1].microsoftDomain; }],
+      ["query bei other", (blocked) => { blocked[1].query = "none"; }],
+      ["lpisPath n-a bei lpis", (blocked) => { blocked[0].lpisPath = "n-a"; }],
+      ["query n-a bei lpis", (blocked) => { blocked[0].query = "n-a"; }],
+      ["otherKind bei lpis", (blocked) => { blocked[0].otherKind = "none"; }],
+      ["otherKind n-a bei other", (blocked) => { blocked[1].otherKind = "n-a"; }],
       ["query bei microsoft-login", (blocked) => { blocked[2].query = "none"; }],
-      ["microsoftDomain bei microsoft-login", (blocked) => { blocked[2].microsoftDomain = true; }],
+      ["otherKind bei microsoft-login", (blocked) => { blocked[2].otherKind = "ms-family"; }],
+      ["Pflichtfeld fehlt", (blocked) => { delete blocked[2].otherKind; }],
     ];
     for (const [name, mutate] of variants) {
       const mutated = clone(sample) as unknown as { blocked: Record<string, unknown>[] };
@@ -196,10 +200,10 @@ describe("LB-46: Diagnose gesperrter Anfragen", () => {
     }
   });
 
-  test("Gegenprobe: Hostname, URL, Pfad oder Wert in einem Diagnosefeld wird abgewiesen", () => {
+  test("Gegenprobe: Hostname, URL, Pfad oder Wert in einem Diagnose- oder Spurfeld wird abgewiesen", () => {
     const leaks: [number, string, unknown][] = [
       [0, "lpisPath", "lpis.wu.ac.at"], [0, "lpisPath", "/kdcs/DEMO-INSTANZ/DEMO-SESSION/"], [0, "query", "?code=abc"],
-      [1, "hostClass", "browser.events.data.microsoft.com"], [1, "microsoftDomain", "login.live.com"],
+      [1, "hostClass", "browser.events.data.microsoft.com"], [1, "otherKind", "device.login.microsoftonline.com"],
       [2, "resource", "https://login.microsoftonline.com/common"], [2, "method", "PUT"], [0, "count", 1_000], [0, "count", 0],
     ];
     for (const [index, key, value] of leaks) {
@@ -207,17 +211,29 @@ describe("LB-46: Diagnose gesperrter Anfragen", () => {
       mutated.blocked[index][key] = value;
       expect(parseExport(mutated).ok, `${key}=${String(value)}`).toBe(false);
     }
-    const loginOutcome = clone(sample) as unknown as Record<string, unknown>;
-    loginOutcome.loginOutcome = "lpis.wu.ac.at";
-    expect(parseExport(loginOutcome).ok).toBe(false);
+    for (const [key, value] of [["outcome", "lpis.wu.ac.at"], ["outcome", "stuck-auth"], ["hostClasses", ["lpis"]]] as const) {
+      const mutated = clone(sample) as unknown as { login: Record<string, unknown> };
+      mutated.login[key] = value;
+      expect(parseExport(mutated).ok, key).toBe(false);
+    }
+    const trailLeak = clone(sample) as unknown as { login: { trail: Record<string, unknown>[] } };
+    trailLeak.login.trail[0].url = "https://lpis.wu.ac.at/lpispd?code=PRIVATE";
+    expect(parseExport(trailLeak).ok).toBe(false);
   });
 
-  test("Grenze: höchstens limits.blocked Einträge; loginOutcome ist optional", () => {
+  test("Grenzen: höchstens 32 Diagnoseeinträge und 4 + 12 Spurschritte; outcome ist optional", () => {
+    expect(limits.blocked).toBe(32);
+    expect(limits.trailHead + limits.trailTail).toBe(16);
     const tooMany = clone(sample) as unknown as { blocked: unknown[] };
     tooMany.blocked = Array.from({ length: limits.blocked + 1 }, () => sample.blocked[2]);
     expect(parseExport(tooMany).ok).toBe(false);
-    const { loginOutcome: _omitted, ...withoutOutcome } = sample;
-    expect(parseExport(withoutOutcome).ok).toBe(true);
+    const longTrail = clone(sample) as unknown as { login: { trail: unknown[] } };
+    longTrail.login.trail = Array.from({ length: 17 }, () => sample.login.trail[0]);
+    expect(parseExport(longTrail).ok).toBe(false);
+    longTrail.login.trail.pop();
+    expect(parseExport(longTrail).ok).toBe(true);
+    const { outcome: _omitted, ...login } = sample.login;
+    expect(parseExport({ ...sample, login }).ok).toBe(true);
     expect(parseExport(emptyExport).ok).toBe(true);
   });
 });

@@ -9,11 +9,15 @@ const entryHosts = new Set(["short.wu.ac.at", "bach.wu.ac.at"]);
 const loginResourceTypes = new Set(["stylesheet", "script", "image", "font"]);
 const sessionPath = /^\/kdcs\/[a-z\d_-]+\/[a-z\d_-]+\/$/i;
 /**
- * LB-46 (OR-ERK1): Keycloak leitet nach dem Microsoft-Login mit einer OIDC-Query zu LPIS zurück. Zugelassen sind nur
- * diese Schlüssel, roh geschrieben (keine %-Kodierung), je höchstens einmal, mit nicht leerem Wert ohne Sonderzeichen.
+ * LB-46 (OR-ERK1 §1, D-135): Keycloak leitet nach dem Microsoft-Login mit einer OIDC-Query zu LPIS zurück, im Fehlerfall
+ * mit der OIDC-Fehlerantwort. Zugelassen sind nur diese Schlüssel, roh geschrieben (keine %-Kodierung), je höchstens
+ * einmal, Werte ohne Sonderzeichen (bereits URL-kodiert), Query höchstens 4096 Zeichen, kein Fragment.
  */
-const oidcReturnKeys = new Set(["state", "session_state", "code", "iss"]);
-const oidcValue = /^[\w.~%+-]+$/;
+const oidcSuccessKeys = new Set(["code", "state", "session_state", "iss"]);
+const oidcErrorKeys = new Set(["error", "error_description", "error_uri"]);
+const oidcValue = /^[\w.~%+-]*$/;
+const maxReturnQuery = 4096;
+export type LoginReturnQuery = "none" | "oidc-only" | "oidc-error" | "oidc-plus-other" | "other";
 
 export function isKnownExplorationHost(host: string): boolean {
   return host === lpisHost || entryHosts.has(host) || isAuthHost(host) || isMicrosoftAssetHost(host);
@@ -48,44 +52,68 @@ export function canNavigateLogin(value: string, mainFrame = false): boolean {
     return false;
   }
   if (url.origin === lpisOrigin) {
-    return isLpisLoginPath(url) || (mainFrame && isOidcReturn(url));
+    return isLpisLoginPath(url, mainFrame);
   }
   return entryHosts.has(url.hostname) || isAuthHost(url.hostname);
 }
 
-function isLpisLoginTarget(url: URL): boolean {
-  return url.pathname === "/lpis" || url.pathname === "/lpispd" || sessionPath.test(url.pathname);
+/**
+ * Eine Regel für Netzfilter und Navigations-Guard (OR-ERK1 §1, P-004): `/lpis`, `/lpispd` oder Session-Pfad ohne Query;
+ * mit `oidcReturn` (nur GET-Hauptframe im Login-Fenster) zusätzlich mit OIDC-Rückleitungs- oder -Fehler-Query.
+ */
+function isLpisLoginPath(url: URL, oidcReturn = false): boolean {
+  if (url.pathname !== "/lpis" && url.pathname !== "/lpispd" && !sessionPath.test(url.pathname)) return false;
+  if (!url.search) return true;
+  return oidcReturn && !url.hash && isLoginReturnQuery(url.search);
 }
 
-function isLpisLoginPath(url: URL): boolean {
-  return !url.search && isLpisLoginTarget(url);
-}
-
-/** Query aus mindestens einem OIDC-Schlüssel, jeder höchstens einmal, sonst nichts; geprüft auf der Rohform. */
-export function isOidcOnlyQuery(search: string): boolean {
-  if (!search.startsWith("?") || search.length < 2) return false;
+/**
+ * Klasse einer Query auf der Rohform (`url.search`), für Freigabe und Diagnose. `oidc-only`/`oidc-error` nur, wenn jeder
+ * Schlüssel aus der OIDC-Liste stammt, keiner doppelt oder leer ist, die Werte unkritisch sind und die Länge passt.
+ */
+export function loginReturnQuery(search: string): LoginReturnQuery {
+  if (!search || search === "?") return "none";
   const seen = new Set<string>();
+  let oidc = false;
+  let foreign = search.length > maxReturnQuery + 1;
   for (const parameter of search.slice(1).split("&")) {
     const separator = parameter.indexOf("=");
     const key = separator < 0 ? parameter : parameter.slice(0, separator);
     const value = separator < 0 ? "" : parameter.slice(separator + 1);
-    if (!oidcReturnKeys.has(key) || seen.has(key) || !oidcValue.test(value)) return false;
+    const known = oidcSuccessKeys.has(key) || oidcErrorKeys.has(key);
+    oidc ||= known;
+    if (!known || seen.has(key) || !oidcValue.test(value)) foreign = true;
     seen.add(key);
   }
-  return true;
+  if (!oidc) return "other";
+  if (foreign) return "oidc-plus-other";
+  return [...seen].some((key) => oidcErrorKeys.has(key)) ? "oidc-error" : "oidc-only";
 }
 
-/** OIDC-Rückleitung: Login-Pfad mit reiner OIDC-Query und ohne Fragment (LB-46). */
-function isOidcReturn(url: URL): boolean {
-  return isLpisLoginTarget(url) && !url.hash && isOidcOnlyQuery(url.search);
+/** Rückleitung oder Fehlerantwort, die das Login-Fenster laden darf (OR-ERK1 §1). */
+export function isLoginReturnQuery(search: string): boolean {
+  const kind = loginReturnQuery(search);
+  return kind === "oidc-only" || kind === "oidc-error";
+}
+
+/**
+ * Landung des Login-Fensters (OR-ERK1 §2): Session-Pfad ohne Query oder mit reiner OIDC-Rückleitung (ohne
+ * Fehlerschlüssel), kein Fragment → die saubere Wurzel ohne Query. `getSessionRoot` bleibt für alles andere streng.
+ */
+export function loginLandingRoot(value: string): string | undefined {
+  const url = httpsUrl(value);
+  if (url?.origin !== lpisOrigin || !sessionPath.test(url.pathname) || url.hash) return undefined;
+  if (url.search && loginReturnQuery(url.search) !== "oidc-only") return undefined;
+  return `${url.origin}${url.pathname}`;
 }
 
 /** Pfadklasse auf dem LPIS-Ursprung für die Diagnose gesperrter Anfragen (LB-46); nie der Pfad selbst. */
-export function lpisPathClass(value: string): "lpis" | "lpispd" | "session" | "favicon" | "other" {
+export function lpisPathClass(value: string): "lpis" | "lpispd" | "session" | "kdcs-other" | "favicon" | "other" {
   const { pathname } = new URL(value);
   if (pathname === "/lpis") return "lpis";
   if (pathname === "/lpispd") return "lpispd";
   if (sessionPath.test(pathname)) return "session";
+  if (pathname.startsWith("/kdcs/")) return "kdcs-other";
   if (pathname === "/favicon.ico") return "favicon";
   return "other";
 }
@@ -97,8 +125,7 @@ export function canLoadLoginRequest(value: string, method: string, resourceType:
   }
   if (url.origin === lpisOrigin) {
     return method === "GET" && (
-      ((resourceType === "mainFrame" || resourceType === "subFrame") && isLpisLoginPath(url)) ||
-      (resourceType === "mainFrame" && isOidcReturn(url)) ||
+      ((resourceType === "mainFrame" || resourceType === "subFrame") && isLpisLoginPath(url, resourceType === "mainFrame")) ||
       (resourceType === "image" && url.pathname === "/favicon.ico" && !url.search)
     );
   }

@@ -2,7 +2,7 @@ import { classify } from "../core/lpis/classify.js";
 import type { AlertObservation, ProbeObservation, ProbeResult } from "../shared/exploration.js";
 import type { BlockedRequest, HostClass, Vocabulary } from "../shared/exploration-schema.js";
 import { isMicrosoftAssetHost, isMicrosoftLoginHost } from "../shared/navigation-allowlist.js";
-import { isKnownExplorationHost, isOidcOnlyQuery, lpisEntry, lpisPathClass } from "./exploration-policy.js";
+import { isKnownExplorationHost, loginReturnQuery, lpisEntry, lpisPathClass } from "./exploration-policy.js";
 
 const email = /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(?:@|%40|&#0*64;|&#x0*40;)[\p{L}\p{N}.-]+\.[\p{L}]{2,}/giu;
 const studentId = /(?<![\p{L}\p{N}])h?\d{7,8}(?![\p{L}\p{N}])/giu;
@@ -124,39 +124,43 @@ export function hostClass(hostname: string): HostClass {
 }
 
 /**
- * LB-46: feste Microsoft-Domains für die Diagnose gesperrter Anfragen der Hostklasse `other` (nur Ja/Nein im Export).
- * Gilt nur für die Diagnose, gibt nichts frei.
+ * OR-ERK1 §4: feste Microsoft-Familie für die Diagnose gesperrter Anfragen der Hostklasse `other` (nur als Klasse im
+ * Export). Einzige Stelle dieser Liste; sie gibt nichts frei.
  */
-const microsoftDiagnosisSuffixes = [
-  "microsoft.com", "microsoftonline.com", "live.com", "msauth.net", "msftauth.net", "msauthimages.net",
-  "msftauthimages.net", "windows.net", "office.com", "office.net", "azure.com", "msn.com",
+const microsoftFamilySuffixes = [
+  "microsoftonline.com", "microsoft.com", "live.com", "msauth.net", "msftauth.net", "msauthimages.net",
+  "msftauthimages.net", "windows.net", "microsoftazuread-sso.com", "office.com", "msn.com", "azure.com",
 ];
 const blockedResources: ReadonlySet<string> = new Set<Vocabulary["blockedResources"][number]>([
   "mainFrame", "subFrame", "script", "stylesheet", "image", "font", "xhr", "fetch",
 ]);
 
+/** Art eines `other`-Hosts: Subdomain eines Microsoft-Login-Hosts, sonst Microsoft-Familie, sonst none. */
+function otherKind(host: string): BlockedRequest["otherKind"] {
+  const labels = host.split(".");
+  for (let index = 1; index < labels.length - 1; index++) {
+    if (isMicrosoftLoginHost(labels.slice(index).join("."))) return "ms-login-subdomain";
+  }
+  return microsoftFamilySuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)) ? "ms-family" : "none";
+}
+
 /**
- * Diagnose einer gesperrten Anfrage (LB-46): nur Auswahlwerte, nie Host, Pfad, Query oder Werte. `count` ergänzt der
- * Aufrufer. Unbekannte Ressourcentypen und Methoden werden `other`; eine ungültige Adresse liefert nichts.
+ * Diagnose einer gesperrten Anfrage (OR-ERK1 §4): nur Auswahlwerte, nie Host, Pfad, Query oder Werte. `count` ergänzt
+ * der Aufrufer. Unbekannte Ressourcentypen und Methoden werden `other`; eine ungültige Adresse liefert nichts.
  */
 export function blockedDiagnosis(value: string, method: string, resourceType: string): Omit<BlockedRequest, "count"> | undefined {
   const url = URL.parse(value);
   if (!url?.hostname) return undefined;
-  const kind = hostClass(url.hostname);
-  const base = {
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  const kind = hostClass(host);
+  return {
     hostClass: kind,
     resource: blockedResources.has(resourceType) ? resourceType as BlockedRequest["resource"] : "other",
     method: method === "GET" || method === "POST" ? method : "other",
-  } as const;
-  if (kind === "lpis") {
-    const query = !url.search ? "none" : isOidcOnlyQuery(url.search) ? "oidc-only" : "other";
-    return { ...base, lpisPath: lpisPathClass(url.href), query };
-  }
-  if (kind === "other") {
-    const host = url.hostname.toLowerCase().replace(/\.$/, "");
-    return { ...base, microsoftDomain: microsoftDiagnosisSuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)) };
-  }
-  return base;
+    lpisPath: kind === "lpis" ? lpisPathClass(url.href) : "n-a",
+    query: kind === "lpis" ? loginReturnQuery(url.search) : "n-a",
+    otherKind: kind === "other" ? otherKind(host) : "n-a",
+  };
 }
 
 export function observeAlert(alert: string): AlertObservation {

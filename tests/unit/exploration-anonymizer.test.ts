@@ -88,24 +88,34 @@ test("passive Alerts enthalten nur die Kategorie und die Regel-ID", () => {
   expect(observeAlert("DEMO-ALERT")).toEqual({ category: "UNCLEAR", ruleId: "alert-insufficient-evidence" });
 });
 
+const lpisDiag = (lpisPath: string, query: string) => ({ lpisPath, query, otherKind: "n-a" });
+const otherDiag = (otherKind: string) => ({ hostClass: "other", lpisPath: "n-a", query: "n-a", otherKind });
 test.each([
-  ["https://lpis.wu.ac.at/lpispd?state=a&code=b&session_state=c", "GET", "mainFrame",
-    { hostClass: "lpis", resource: "mainFrame", method: "GET", lpisPath: "lpispd", query: "oidc-only" }],
-  ["https://lpis.wu.ac.at/lpis?x=1", "GET", "subFrame", { hostClass: "lpis", resource: "subFrame", method: "GET", lpisPath: "lpis", query: "other" }],
+  ["https://lpis.wu.ac.at/lpispd?state=PRIVATE-STATE&code=PRIVATE-CODE&session_state=c", "GET", "subFrame",
+    { hostClass: "lpis", resource: "subFrame", method: "GET", ...lpisDiag("lpispd", "oidc-only") }],
+  ["https://lpis.wu.ac.at/lpis?error=login_required&state=PRIVATE-STATE", "POST", "mainFrame",
+    { hostClass: "lpis", resource: "mainFrame", method: "POST", ...lpisDiag("lpis", "oidc-error") }],
+  ["https://lpis.wu.ac.at/lpispd?code=PRIVATE-CODE&redirect=x", "GET", "mainFrame",
+    { hostClass: "lpis", resource: "mainFrame", method: "GET", ...lpisDiag("lpispd", "oidc-plus-other") }],
   ["https://lpis.wu.ac.at/kdcs/PRIVATE-I/PRIVATE-S/", "POST", "mainFrame",
-    { hostClass: "lpis", resource: "mainFrame", method: "POST", lpisPath: "session", query: "none" }],
-  ["https://lpis.wu.ac.at/favicon.ico?v=2", "GET", "image", { hostClass: "lpis", resource: "image", method: "GET", lpisPath: "favicon", query: "other" }],
+    { hostClass: "lpis", resource: "mainFrame", method: "POST", ...lpisDiag("session", "none") }],
+  ["https://lpis.wu.ac.at/kdcs/PRIVATE-CALLBACK/", "GET", "mainFrame",
+    { hostClass: "lpis", resource: "mainFrame", method: "GET", ...lpisDiag("kdcs-other", "none") }],
+  ["https://lpis.wu.ac.at/favicon.ico?v=2", "GET", "image", { hostClass: "lpis", resource: "image", method: "GET", ...lpisDiag("favicon", "other") }],
   ["https://lpis.wu.ac.at/kdcs/PRIVATE-I/PRIVATE-S/WLDEL?SPP=1", "GET", "ping",
-    { hostClass: "lpis", resource: "other", method: "GET", lpisPath: "other", query: "other" }],
-  ["https://browser.events.data.microsoft.com/OneCollector", "POST", "xhr", { hostClass: "other", resource: "xhr", method: "POST", microsoftDomain: true }],
-  ["https://autologon.microsoftazuread-sso.com/x", "GET", "subFrame", { hostClass: "other", resource: "subFrame", method: "GET", microsoftDomain: false }],
-  ["https://notmicrosoft.com/x", "PUT", "webSocket", { hostClass: "other", resource: "other", method: "other", microsoftDomain: false }],
-  ["https://login.microsoftonline.com/common", "GET", "font", { hostClass: "microsoft-login", resource: "font", method: "GET" }],
-] as const)("LB-46 Diagnose gesperrter Anfrage %s", (url, method, resourceType, expected) => {
+    { hostClass: "lpis", resource: "other", method: "GET", ...lpisDiag("kdcs-other", "other") }],
+  ["https://lpis.wu.ac.at/static/x.css", "GET", "stylesheet", { hostClass: "lpis", resource: "stylesheet", method: "GET", ...lpisDiag("other", "none") }],
+  ["https://device.login.microsoftonline.com/PRIVATE", "GET", "subFrame", { resource: "subFrame", method: "GET", ...otherDiag("ms-login-subdomain") }],
+  ["https://browser.events.data.microsoft.com/OneCollector", "POST", "xhr", { resource: "xhr", method: "POST", ...otherDiag("ms-family") }],
+  ["https://autologon.microsoftazuread-sso.com/x", "GET", "subFrame", { resource: "subFrame", method: "GET", ...otherDiag("ms-family") }],
+  ["https://notmicrosoft.com/x", "PUT", "webSocket", { resource: "other", method: "other", ...otherDiag("none") }],
+  ["https://login.microsoftonline.com/common", "GET", "font",
+    { hostClass: "microsoft-login", resource: "font", method: "GET", lpisPath: "n-a", query: "n-a", otherKind: "n-a" }],
+] as const)("OR-ERK1 §4 Diagnose gesperrter Anfrage %s", (url, method, resourceType, expected) => {
   const diagnosis = blockedDiagnosis(url, method, resourceType);
   expect(diagnosis).toEqual(expected);
   // Nur Auswahlwerte: kein Host-, Pfad- oder Queryteil der Adresse im Ergebnis.
-  expect(JSON.stringify(diagnosis)).not.toMatch(/wu\.ac\.at|microsoft\.com|PRIVATE|state=|SPP|OneCollector|sso/);
+  expect(JSON.stringify(diagnosis)).not.toMatch(/wu\.ac\.at|microsoft\.com|microsoftonline|PRIVATE|state=|SPP|OneCollector|sso|device/);
 });
 
 test("LB-46 Diagnose: ungültige Adresse liefert nichts", () => {

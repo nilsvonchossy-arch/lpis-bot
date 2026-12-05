@@ -12,11 +12,13 @@ import {
   emptyExport, limits, parseExport, saturate, type BlockedRequest, type ExplorationExportV3, type HostClass,
 } from "../shared/exploration-schema.js";
 import { blockedDiagnosis, hostClass, observeProbe } from "./exploration-anonymizer.js";
-import { canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, lpisEntry } from "./exploration-policy.js";
+import { canLoadLoginRequest, canNavigateLogin, chromeUserAgent, lpisEntry, loginLandingRoot } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
 
 const config = {
   idleWaitMs: 35 * 60_000,
+  /** Ruhe-Zeitlimit im Login-Fenster (OR-ERK1 §3, D-135): ohne neuen Hauptschritt danach sichtbarer Hinweis, kein Schließen. */
+  loginIdleMs: 180_000,
   requestTimeoutMs: 25_000,
   maxHtmlBytes: 2 * 1024 * 1024,
   partition: "persist:wu-erkundung",
@@ -223,23 +225,36 @@ export function attachExploration(window: BrowserWindow): void {
   let invalidReport = false;
   // Nur Hostklassen und Zähler, nie Hostnamen oder URLs (D-093).
   const network = new Map<string, { hostClass: HostClass; allowed: boolean; count: number }>();
+  // OR-ERK1 §4: Login-Spur der Hauptschritte (erste 4, letzte 12), nur Hostklasse und erlaubt/gesperrt.
+  type TrailStep = ExplorationExportV3["login"]["trail"][number];
   let loginSteps = 0;
-  const loginClasses: HostClass[] = [];
+  const trailHead: TrailStep[] = [];
+  const trailTail: TrailStep[] = [];
   let loginTruncated = false;
-  // LB-46: gesperrte Anfragen je Kombination aus Auswahlwerten, und wie der letzte Login endete.
+  // Gesperrte Anfragen je Kombination aus Auswahlwerten, und wie der letzte Login endete.
   const blocked = new Map<string, BlockedRequest>();
   let blockedTruncated = false;
-  let loginOutcome: ExplorationExportV3["loginOutcome"];
-  let lastMainStep: { hostClass: HostClass; allowed: boolean } | undefined;
+  let loginOutcome: ExplorationExportV3["login"]["outcome"];
+  // Nur während ein Login-Fenster offen ist: meldet gesperrte bzw. erlaubte Hauptschritte an das Fenster (L5).
+  let onMainStep: ((allowed: boolean) => void) | undefined;
 
   const pathDigest = (root: string) => createHash("sha256").update(new URL(root).pathname).digest("hex");
 
-  function recordLoginStep(value: string): void {
+  /** Hauptschritt (Login-Fenster oder Probe) in die Spur; Hostname und Adresse werden nie gespeichert. */
+  function recordMainStep(value: string, allowed: boolean): void {
     const hostname = URL.parse(value)?.hostname;
     if (!hostname) return;
     loginSteps = Math.min(loginSteps + 1, limits.count);
-    if (loginClasses.length < limits.loginSteps) loginClasses.push(hostClass(hostname));
-    else loginTruncated = true;
+    const step = { hostClass: hostClass(hostname), allowed };
+    if (trailHead.length < limits.trailHead) {
+      trailHead.push(step);
+      return;
+    }
+    trailTail.push(step);
+    if (trailTail.length > limits.trailTail) {
+      trailTail.shift();
+      loginTruncated = true;
+    }
   }
 
   function rememberHost(kind: HostClass, allowed: boolean, count = 1): void {
@@ -259,23 +274,11 @@ export function attachExploration(window: BrowserWindow): void {
     blocked.set(key, { ...entry, count: Math.min((previous?.count ?? 0) + count, limits.count) });
   }
 
-  /** Gesperrte Anfrage: Hostklasse wie bisher zählen, dazu die Diagnose ohne Inhalte (LB-46). */
+  /** Gesperrte Anfrage: Hostklasse wie bisher zählen, dazu die Diagnose ohne Inhalte (OR-ERK1 §4). */
   function recordBlocked(value: string, method: string, resourceType: string): void {
     recordHost(value, false);
     const diagnosis = blockedDiagnosis(value, method, resourceType);
     if (diagnosis) rememberBlocked({ ...diagnosis, count: 1 });
-  }
-
-  /** Letzter Hauptframe-Schritt im Login-Fenster; daraus folgt `loginOutcome`. */
-  function recordMainStep(value: string, allowed: boolean): void {
-    const hostname = URL.parse(value)?.hostname;
-    if (hostname) lastMainStep = { hostClass: hostClass(hostname), allowed };
-  }
-
-  function outcomeOf(root: string | undefined): NonNullable<ExplorationExportV3["loginOutcome"]> {
-    if (root) return "session-reached";
-    if (!lastMainStep || (lastMainStep.hostClass === "lpis" && lastMainStep.allowed)) return "window-closed";
-    return lastMainStep.hostClass === "lpis" ? "stuck-lpis-blocked" : "stuck-auth";
   }
 
   function recordHost(value: string, allowed: boolean): void {
@@ -301,9 +304,9 @@ export function attachExploration(window: BrowserWindow): void {
     } else {
       recordBlocked(details.url, details.method, details.resourceType);
     }
-    if (loginRequest && (details.resourceType === "mainFrame" || details.resourceType === "subFrame")) {
-      recordLoginStep(details.url);
-      if (details.resourceType === "mainFrame") recordMainStep(details.url, login);
+    if (loginRequest && details.resourceType === "mainFrame") {
+      recordMainStep(details.url, login);
+      onMainStep?.(login);
     }
     decide({ cancel: !read && !login });
   });
@@ -313,12 +316,14 @@ export function attachExploration(window: BrowserWindow): void {
     if (checkpoint.report) {
       report = checkpoint.report;
       for (const { hostClass: kind, allowed, count } of checkpoint.report.network) rememberHost(kind, allowed, count);
-      loginSteps = checkpoint.report.login.steps;
-      loginClasses.push(...checkpoint.report.login.hostClasses);
-      loginTruncated = checkpoint.report.login.truncated;
+      const { steps, trail, truncated, outcome } = checkpoint.report.login;
+      loginSteps = steps;
+      trailHead.push(...trail.slice(0, limits.trailHead));
+      trailTail.push(...trail.slice(limits.trailHead));
+      loginTruncated = truncated;
+      loginOutcome = outcome;
       for (const entry of checkpoint.report.blocked) rememberBlocked(entry);
       blockedTruncated = checkpoint.report.blockedTruncated;
-      loginOutcome = checkpoint.report.loginOutcome;
     }
     loginAtMs = checkpoint.loginAtMs;
     lastPathDigest = checkpoint.lastPathDigest;
@@ -329,9 +334,11 @@ export function attachExploration(window: BrowserWindow): void {
     return {
       schemaVersion: 4, pages: report.pages, structures: report.structures, rejectedStructures: report.rejectedStructures,
       probes: report.probes, network: [...network.values()],
-      login: { steps: loginSteps, hostClasses: [...loginClasses], truncated: loginTruncated },
+      login: {
+        steps: loginSteps, trail: [...trailHead, ...trailTail], truncated: loginTruncated,
+        ...(loginOutcome ? { outcome: loginOutcome } : {}),
+      },
       blocked: [...blocked.values()], blockedTruncated,
-      ...(loginOutcome ? { loginOutcome } : {}),
     };
   }
 
@@ -366,7 +373,6 @@ export function attachExploration(window: BrowserWindow): void {
       });
       const contents = view.webContents;
       loginContentsId = contents.id;
-      lastMainStep = undefined;
       login.contentView.addChildView(view);
       function resize(): void {
         const [width, height] = login.getContentSize();
@@ -375,19 +381,50 @@ export function attachExploration(window: BrowserWindow): void {
       login.on("resize", resize);
       resize();
 
+      // L5 (OR-ERK1 §3): gesperrte Hauptnavigation → sofort laut und angehalten; Ruhe-Zeitlimit → derselbe Hinweis.
+      // Kein automatisches Schließen. Der Hinweis nennt nie eine Adresse (OIDC-Werte sind Geheimnisse).
+      let halt: "blocked-redirect" | "idle-timeout" | undefined;
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const warn = (kind: "blocked-redirect" | "idle-timeout") => {
+        if (halt === "blocked-redirect" || halt === kind || login.isDestroyed()) return;
+        halt = kind;
+        login.setTitle(`${texts.exploration.loginTitle} · ${texts.exploration.loginHalted}`);
+        void dialog.showMessageBox(login, {
+          type: "warning", title: texts.exploration.loginHalted,
+          message: kind === "blocked-redirect" ? texts.exploration.loginBlocked : texts.exploration.loginIdle,
+          buttons: [texts.exploration.loginHintOk],
+        }).catch(() => undefined);
+      };
+      const armIdle = () => {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => warn("idle-timeout"), config.loginIdleMs);
+      };
+      onMainStep = (allowed) => {
+        if (!allowed) {
+          warn("blocked-redirect");
+          return;
+        }
+        if (halt === "idle-timeout") halt = undefined;
+        armIdle();
+      };
+      armIdle();
+
       const guard = (event: GuardEvent) => {
         const mainFrame = event.isMainFrame === true;
         if (!canNavigateLogin(event.url, mainFrame)) {
           // Methode ist bei Navigationsereignissen nicht bekannt → `other`.
           recordBlocked(event.url, "other", mainFrame ? "mainFrame" : "subFrame");
-          recordLoginStep(event.url);
-          if (mainFrame) recordMainStep(event.url, false);
           event.preventDefault();
+          if (mainFrame) {
+            recordMainStep(event.url, false);
+            onMainStep?.(false);
+          }
         }
       };
       contents.setWindowOpenHandler(({ url }: { url: string }) => {
         recordBlocked(url, "other", "other");
-        recordLoginStep(url);
+        recordMainStep(url, false);
+        onMainStep?.(false);
         return { action: "deny" };
       });
       contents.on("will-frame-navigate", guard);
@@ -395,17 +432,20 @@ export function attachExploration(window: BrowserWindow): void {
       let root: string | undefined;
       contents.on("did-navigate", (_event: unknown, url: string, status: number) => {
         const host = URL.parse(url)?.hostname;
-        if (host && canNavigateLogin(url)) {
+        if (host && canNavigateLogin(url, true) && !halt) {
           login.setTitle(`${texts.exploration.loginTitle} · 🔒 ${host}`);
         }
-        root = status === 200 ? getSessionRoot(url) : undefined;
+        // OR-ERK1 §2: auch die Landung mit reiner OIDC-Query schließt; der Rundgang startet mit der sauberen Wurzel.
+        root = status === 200 ? loginLandingRoot(url) : undefined;
         if (root) {
           login.close();
         }
       });
       login.on("closed", () => {
         loginContentsId = undefined;
-        loginOutcome = outcomeOf(root);
+        onMainStep = undefined;
+        clearTimeout(idleTimer);
+        loginOutcome = root ? "session" : halt ?? "closed-by-user";
         if (!contents.isDestroyed()) {
           contents.close();
         }
@@ -472,11 +512,11 @@ export function attachExploration(window: BrowserWindow): void {
             const probe = await probeSession({
               ...transport,
               async request(request) {
-                recordLoginStep(request.url);
+                recordMainStep(request.url, true);
                 const response = await transport.request(request);
                 if (response.location) {
                   const redirect = URL.parse(response.location, request.url);
-                  if (redirect) recordLoginStep(redirect.href);
+                  if (redirect) recordMainStep(redirect.href, canNavigateLogin(redirect.href));
                 }
                 return response;
               },
