@@ -6,6 +6,7 @@ import { createStructureCollector, type CollectedPage } from "../../src/core/lpi
 import { limits, vocabulary } from "../../src/shared/exploration-schema.js";
 import {
   canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginReturnQuery, isOidcErrorReturn, isOidcReturn,
+  isReadableLpisUrl,
   loginLandingRoot, loginReturnQuery,
   lpisEntry, readOnlyUrl,
 } from "../../src/main/exploration-policy.js";
@@ -398,6 +399,106 @@ describe("LB-46-N2/OR-ERK2: Probe folgt der Keycloak-Rückleitung", () => {
     for (const url of [`${back}#x`, `${back}&x=1`, `https://lpis.wu.ac.at/x?${oidc}`, `https://bach-id.wu.ac.at/lpis?${oidc}`, "kein url"]) {
       expect(isOidcReturn(url), url).toBe(false);
       expect(isOidcErrorReturn(url), url).toBe(false);
+    }
+  });
+});
+
+describe("LB-46-N3 (GP7): Probe nach dem OIDC-Sprung, Budget, Fragmenttrenner, Lese-Schranke", () => {
+  const keycloak = "https://bach-id.wu.ac.at/realms/wu/protocol/openid-connect/auth?prompt=none&state=MARKER-STATE";
+  const oidc = "code=MARKER-CODE&state=MARKER-STATE&session_state=MARKER-SESSION&iss=https%3A%2F%2Fbach-id.wu.ac.at%2Frealms%2Fwu";
+  const back = `${lpisEntry}?${oidc}`;
+  function fake(routes: Record<string, ReadResponse>) {
+    const requests: string[] = [];
+    const transport = {
+      async request(request: ReadRequest) {
+        requests.push(request.url);
+        return routes[request.url] ?? { status: 404 };
+      },
+      async collect() {
+        return study;
+      },
+    };
+    return { transport, requests };
+  }
+
+  test.each([
+    ["weiteres erlaubtes Login-Ziel (bach-id)", "https://bach-id.wu.ac.at/realms/wu/login-actions/x"],
+    ["weiteres erlaubtes Login-Ziel (Microsoft)", "https://login.microsoftonline.com/common/oauth2/authorize"],
+    ["/lpispd ohne Query", "https://lpis.wu.ac.at/lpispd"],
+    ["Session-Pfad mit Query", `${root}?x=1`],
+  ])("F1: nach der Rückleitung nur die saubere Wurzel – %s → unavailable, kein Folge-Request", async (_name, next) => {
+    const { transport, requests } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: back },
+      [back]: { status: 302, location: next },
+      [next]: { status: 302, location: root },
+      [root]: { status: 200, html: fixture },
+    });
+    expect(await probeSession(transport)).toEqual({ result: "unavailable" });
+    expect(requests).toEqual([lpisEntry, keycloak, back]);
+  });
+
+  /** `hops` Keycloak-Schritte nach lpisEntry, dann die Rückleitung `target`: lpisEntry + hops Requests, dann target. */
+  function chain(hops: number, target: string, ending: ReadResponse) {
+    const hop = (index: number) => `https://bach-id.wu.ac.at/hop${index}`;
+    const routes: Record<string, ReadResponse> = { [lpisEntry]: { status: 302, location: hop(0) } };
+    for (let index = 0; index < hops; index++) routes[hop(index)] = { status: 302, location: index + 1 < hops ? hop(index + 1) : target };
+    routes[target] = ending;
+    routes[root] = { status: 200, html: fixture };
+    return fake(routes);
+  }
+  test.each([
+    ["200-Landung auf dem Session-Pfad", `${root}?${oidc}`, { status: 200 }],
+    ["302 auf die Wurzel", back, { status: 302, location: root }],
+  ] as const)("F4: Rückleitung als 12. Request (%s) → keine Wurzelprüfung als 13. Request", async (_name, target, ending) => {
+    const { transport, requests } = chain(10, target, ending);
+    expect(await probeSession(transport)).toEqual({ result: "unavailable" });
+    expect(requests).toHaveLength(12);
+    expect(requests.at(-1)).toBe(target);
+  });
+
+  test("F4 Gegenstück: mit einem Schritt Luft (11. Request) wird die Wurzel als 12. geprüft → silent", async () => {
+    const { transport, requests } = chain(9, back, { status: 302, location: root });
+    expect(await probeSession(transport)).toEqual({ result: "silent", root });
+    expect(requests).toHaveLength(12);
+  });
+
+  test("F5: ungültige Location → unavailable ohne Ausnahme, kein Rohwert", async () => {
+    const { transport } = fake({ [lpisEntry]: { status: 302, location: "https://[MARKER-CODE" } });
+    await expect(probeSession(transport)).resolves.toEqual({ result: "unavailable" });
+  });
+
+  test("F6: leerer Fragmenttrenner erfüllt keine OIDC-Regel und keine Landung", () => {
+    expect(isOidcReturn(`${back}#`)).toBe(false);
+    expect(isOidcErrorReturn(`${lpisEntry}?error=x&state=y#`)).toBe(false);
+    expect(loginLandingRoot(`${root}?${oidc}#`)).toBeUndefined();
+    expect(canNavigateLogin(`${back}#`, true)).toBe(false);
+    expect(canLoadLoginRequest(`${back}#`, "GET", "mainFrame")).toBe(false);
+    expect(readOnlyUrl(root, "DLVO?SPP=1#", "course")).toBeUndefined();
+    // Gegenprobe ohne Trenner.
+    expect(isOidcReturn(back)).toBe(true);
+    expect(canNavigateLogin(back, true)).toBe(true);
+  });
+
+  test("F6 in der Probe: Rückleitung mit leerem Trenner → unavailable, nie angefragt", async () => {
+    const { transport, requests } = fake({
+      [lpisEntry]: { status: 302, location: keycloak },
+      [keycloak]: { status: 302, location: `${back}#` },
+    });
+    expect(await probeSession(transport)).toEqual({ result: "unavailable" });
+    expect(requests).toEqual([lpisEntry, keycloak]);
+  });
+
+  test("F3: ungekennzeichnet nur Adressen ohne Query oder mit Ansichts-Query (fail closed)", () => {
+    for (const url of [root, `${root}DLVO?SPP=900001`, `${root}DLVO?ASPP=12;SPP=900001`, `${root}GP?GP=1`, `${root}Nummerneingabe`, lpisEntry]) {
+      expect(isReadableLpisUrl(url), url).toBe(true);
+    }
+    for (const url of [
+      `${root}?%63ode=MARKER-CODE&%73tate=MARKER-STATE`, `${root}?%63ode=MARKER-CODE`, `${root}?code=MARKER-CODE`,
+      `${lpisEntry}?error=x`, `${root}DLVO?SPP=1&x=1`, `${root}DLVO?SPP=1#`, `${root}#x`,
+      "https://bach-id.wu.ac.at/", "http://lpis.wu.ac.at/lpis", "kein url",
+    ]) {
+      expect(isReadableLpisUrl(url), url).toBe(false);
     }
   });
 });

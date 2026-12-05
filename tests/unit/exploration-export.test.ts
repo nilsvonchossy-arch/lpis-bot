@@ -430,7 +430,7 @@ test("E1 (PR-08c): Transport fordert fremden Host an → der Filter bricht ab, d
       },
     });
   });
-  const refused = vi.fn<(url: string) => void>();
+  const refused = vi.fn<Parameters<typeof CreateReadTransport>[2]>();
   const browser = { getUserAgent: () => "" } as unknown as Parameters<typeof CreateReadTransport>[0];
   gate = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], refused);
   const read = (url: string) => gate!.transport.request({ url, method: "GET", redirect: "manual" });
@@ -825,7 +825,7 @@ describe("LB-46-N2/OR-ERK2: Lese-Transport und Probe mit Keycloak-Rückleitung",
 
   test("P5: ohne Kennzeichnung bricht der Filter die Rückleitung ab; mit Kennzeichnung nur genau diese URL, ohne Inhalt", async () => {
     const { createReadTransport } = await loadModule();
-    const refused = vi.fn<(url: string) => void>();
+    const refused = vi.fn<Parameters<typeof CreateReadTransport>[2]>();
     let gate: ReturnType<typeof CreateReadTransport> | undefined;
     const { seen, bodies } = network({ [landing]: { status: 200, html: "<p>MARKER-HTML</p>" } }, () => gate!);
     const browser = { getUserAgent: () => "" } as unknown as Parameters<typeof CreateReadTransport>[0];
@@ -939,5 +939,122 @@ describe("LB-46-N2/OR-ERK2: Lese-Transport und Probe mit Keycloak-Rückleitung",
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+});
+
+describe("LB-46-N3 (GP7): Login-Endzustand, Lese-Schranke, Diagnose ohne Adresse, Fragmenttrenner", () => {
+  const landing = `${root}?${oidcQuery}`;
+
+  test("F2: nach blocked-redirect keine Hauptnavigation, keine Übernahme einer Landung, kein Rundgang, Ergebnis bleibt blocked-redirect", async () => {
+    const blockedReturn = `https://lpis.wu.ac.at/lpispd?state=MARKER-STATE&code=MARKER-CODE&WLDEL=1`;
+    let later: boolean[] = [];
+    let open = true;
+    const { states, exported, read, surfaces } = await loginChain(({ send, navigate, contents, close }) => {
+      navigate(blockedReturn);
+      // Eine an sich erlaubte Hauptnavigation und eine verspätete erfolgreiche Landung nach der Sperre.
+      later = [navigate(landing), send(landing, "GET", "mainFrame"), navigate("https://bach-id.wu.ac.at/x"), send("https://bach-id.wu.ac.at/x", "GET", "mainFrame")];
+      contents.emit("did-navigate", {}, landing, 200);
+      contents.emit("did-navigate", {}, root, 200);
+      open = !LoginWindow.last!.isDestroyed();
+      close();
+    });
+    expect(later).toEqual([false, false, false, false]);
+    expect(open).toBe(true);
+    expect(read).toEqual([]);
+    expect(states[0].result).toBe("login-closed");
+    expect(exported.login.outcome).toBe("blocked-redirect");
+    expect(electron.showMessageBox).toHaveBeenCalledTimes(1);
+    expectNoMarkers(surfaces);
+  });
+
+  test("F2: idle-timeout bleibt erholbar – ein neuer erlaubter Schritt und die Landung führen zur Session", async () => {
+    const { timers, advance } = fakeTimers();
+    const { exported, read } = await loginChain(({ send, navigate, contents }) => {
+      advance(180_000);
+      if (navigate(landing)) send(landing, "GET", "mainFrame");
+      contents.emit("did-navigate", {}, landing, 200);
+    }, timers);
+    expect(exported.login.outcome).toBe("session");
+    expect(read[0]).toBe(root);
+  });
+
+  test("F6: Rückleitung mit leerem Fragmenttrenner wird im Guard und im Netzfilter gesperrt", async () => {
+    const withSeparator = `${landing}#`;
+    let outcomes: boolean[] = [];
+    const { exported, surfaces } = await loginChain(({ send, navigate, close }) => {
+      outcomes = [navigate(withSeparator), send(withSeparator, "GET", "mainFrame")];
+      close();
+    });
+    expect(outcomes).toEqual([false, false]);
+    expect(exported.login.outcome).toBe("blocked-redirect");
+    expectNoMarkers(surfaces);
+  });
+
+  /** Netz wie Chromium für den Lese-Transport: isRead entscheidet, Antworten je URL. */
+  function readNetwork(routes: Record<string, { status: number; location?: string }>, isRead: (url: string) => boolean) {
+    const seen: [string, boolean][] = [];
+    electron.request.mockImplementation(({ url }) => {
+      const request = new EventEmitter();
+      return Object.assign(request, {
+        setHeader() {},
+        abort() { request.emit("close"); },
+        end() {
+          const read = isRead(url);
+          seen.push([url, read]);
+          const route = routes[url];
+          if (!read || !route) {
+            request.emit("error", new Error("net::ERR_BLOCKED_BY_CLIENT"));
+          } else if (route.location !== undefined) {
+            request.emit("redirect", route.status, "GET", route.location);
+          } else {
+            const response = Object.assign(new EventEmitter(), { statusCode: route.status, headers: { "content-type": "text/html" } });
+            request.emit("response", response);
+            response.emit("data", Buffer.from("PLAN"));
+            response.emit("end");
+          }
+          request.emit("close");
+        },
+      });
+    });
+    return seen;
+  }
+
+  test("F3: kodierte OIDC-Schlüssel und jede nicht erlaubte Query auf LPIS liest der Transport ungekennzeichnet nie", async () => {
+    const { createReadTransport, canReadHost } = await loadModule();
+    let gate: ReturnType<typeof CreateReadTransport> | undefined;
+    const seen = readNetwork({}, (url) => gate!.isRead({ url, method: "GET" }));
+    const browser = { getUserAgent: () => "" } as unknown as Parameters<typeof CreateReadTransport>[0];
+    gate = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], vi.fn());
+    const encoded = [`${root}?%63ode=MARKER-CODE&%73tate=MARKER-STATE`, `${root}?%63ode=MARKER-CODE`, `${root}DLVO?SPP=1&%73tate=x`, `${root}?x=1`];
+    for (const url of encoded) {
+      expect(canReadHost(url), url).toBe(false);
+      await expect(gate.transport.request({ url, method: "GET", redirect: "manual" }), url).rejects.toThrow("Exploration request failed");
+    }
+    expect(seen.every(([, read]) => !read)).toBe(true);
+    for (const url of [root, `${root}DLVO?SPP=900001`, `${root}GP?SPP=900002`, `${root}Nummerneingabe`, "https://lpis.wu.ac.at/lpis"]) {
+      expect(canReadHost(url), url).toBe(true);
+    }
+  });
+
+  test("F5: refused bekommt nur Auswahlwerte; ungültige Location → feste Fehlermeldung ohne Rohwert", async () => {
+    const { createReadTransport } = await loadModule();
+    const refused = vi.fn<Parameters<typeof CreateReadTransport>[2]>();
+    const foreign = "https://evil.example/?code=MARKER-CODE";
+    const invalid = "https://[MARKER-CODE";
+    readNetwork({
+      "https://lpis.wu.ac.at/lpis": { status: 302, location: foreign },
+      [root]: { status: 302, location: invalid },
+    }, () => true);
+    const browser = { getUserAgent: () => "" } as unknown as Parameters<typeof CreateReadTransport>[0];
+    const { transport } = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], refused);
+    await expect(transport.request({ url: "https://lpis.wu.ac.at/lpis", method: "GET", redirect: "manual" })).resolves.toEqual({ status: 302, location: foreign });
+    expect(refused.mock.calls).toEqual([[
+      { hostClass: "other", resource: "other", method: "GET", lpisPath: "n-a", query: "n-a", otherKind: "none" },
+    ]]);
+    const failure = await transport.request({ url: root, method: "GET", redirect: "manual" }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe("Exploration redirect invalid");
+    expect(JSON.stringify(failure, Object.getOwnPropertyNames(failure as object)) + String(failure)).not.toContain("MARKER");
+    expect(JSON.stringify(refused.mock.calls)).not.toMatch(/MARKER|evil/);
   });
 });

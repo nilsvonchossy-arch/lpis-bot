@@ -67,6 +67,14 @@ function isLpisLoginPath(url: URL, oidcReturn = false): boolean {
   return oidcReturn && oidcReturnKind(url) !== undefined;
 }
 
+/**
+ * GP7 F6: Fragment einschließlich eines leeren Trenners (`…#`). `url.hash` ist dort leer, die serialisierte URL
+ * behält den Trenner; geprüft wird deshalb `href`.
+ */
+function hasFragment(url: URL): boolean {
+  return url.hash !== "" || url.href.includes("#");
+}
+
 function isLpisLoginTarget(url: URL): boolean {
   return url.pathname === "/lpis" || url.pathname === "/lpispd" || sessionPath.test(url.pathname);
 }
@@ -76,7 +84,7 @@ function isLpisLoginTarget(url: URL): boolean {
  * (Erfolg) oder `oidc-error` (Fehlerantwort). Gilt für das Login-Fenster (D-135) und die Probe (OR-ERK2).
  */
 function oidcReturnKind(url: URL): "success" | "error" | undefined {
-  if (url.origin !== lpisOrigin || !isLpisLoginTarget(url) || url.hash) return undefined;
+  if (url.origin !== lpisOrigin || !isLpisLoginTarget(url) || hasFragment(url)) return undefined;
   const kind = loginReturnQuery(url.search);
   return kind === "oidc-only" ? "success" : kind === "oidc-error" ? "error" : undefined;
 }
@@ -85,15 +93,6 @@ function oidcReturnKind(url: URL): "success" | "error" | undefined {
 export function isOidcReturn(value: string): boolean {
   const url = httpsUrl(value);
   return url !== undefined && oidcReturnKind(url) === "success";
-}
-
-/**
- * OR-ERK2 Grenze 7: LPIS-Adresse mit irgendeinem OIDC-Schlüssel in der Query (Rückleitung, Fehlerantwort oder gemischt).
- * Der Lese-Transport liest so eine Adresse nie ohne ausdrückliche Kennzeichnung.
- */
-export function carriesOidcQuery(value: string): boolean {
-  const url = httpsUrl(value);
-  return url?.origin === lpisOrigin && loginReturnQuery(url.search).startsWith("oidc");
 }
 
 /** OR-ERK2 Grenze 5: OIDC-Fehlerantwort auf einem LPIS-Login-Pfad; wird nie geladen. */
@@ -137,7 +136,7 @@ export function isLoginReturnQuery(search: string): boolean {
  */
 export function loginLandingRoot(value: string): string | undefined {
   const url = httpsUrl(value);
-  if (url?.origin !== lpisOrigin || !sessionPath.test(url.pathname) || url.hash) return undefined;
+  if (url?.origin !== lpisOrigin || !sessionPath.test(url.pathname) || hasFragment(url)) return undefined;
   if (url.search && loginReturnQuery(url.search) !== "oidc-only") return undefined;
   return `${url.origin}${url.pathname}`;
 }
@@ -177,10 +176,35 @@ export function chromeUserAgent(userAgent: string): string {
   return platform && chrome && safari ? `${platform[0]} ${chrome[0]} ${safari[0]}` : userAgent;
 }
 
+const courseViewKeys: readonly string[] = ["ASPP", "SPP"];
+const examViewKeys: readonly string[] = ["ASPP", "SPP", "GP"];
+
+/** Query einer Ansichtsroute: nur `SCHLÜSSEL=Ziffern` aus der Liste, je einmal, Trenner `&` oder `;`; sonst undefined. */
+function viewQueryKeys(search: string, allowedKeys: readonly string[]): ReadonlySet<string> | undefined {
+  const keys = new Set<string>();
+  if (!search) return keys;
+  for (const parameter of search.slice(1).split(/[;&]/)) {
+    const match = /^([A-Z]+)=(\d{1,12})$/.exec(parameter);
+    if (!match || !allowedKeys.includes(match[1]) || keys.has(match[1])) return undefined;
+    keys.add(match[1]);
+  }
+  return keys;
+}
+
+/**
+ * GP7 F3 (fail closed): Was der ungekennzeichnete Lese-Transport auf dem LPIS-Ursprung lesen darf. Ohne Fragment und
+ * entweder ohne Query oder nur mit einer Query, wie `readOnlyUrl` sie für Ansichtsrouten zulässt. Jede andere Query,
+ * auch kodierte OIDC-Schlüssel, wird abgewiesen. Gekennzeichnete Rückleitungen prüft `isOidcReturn`.
+ */
+export function isReadableLpisUrl(value: string): boolean {
+  const url = httpsUrl(value);
+  return url?.origin === lpisOrigin && !hasFragment(url) && viewQueryKeys(url.search, examViewKeys) !== undefined;
+}
+
 export function readOnlyUrl(root: string, reference: string, page: ExplorationPage): string | undefined {
   const allowedRoot = getSessionRoot(root);
   const target = httpsUrl(reference, allowedRoot);
-  if (!allowedRoot || !target || target.origin !== lpisOrigin || target.hash) {
+  if (!allowedRoot || !target || target.origin !== lpisOrigin || hasFragment(target)) {
     return undefined;
   }
   const rootPath = new URL(allowedRoot).pathname;
@@ -192,17 +216,9 @@ export function readOnlyUrl(root: string, reference: string, page: ExplorationPa
   }
 
   const endpoint = target.pathname.slice(rootPath.length);
-  const parameters = target.search.slice(1).split(/[;&]/);
-  const keys = new Set<string>();
-  const allowedKeys = page === "exam" ? ["ASPP", "SPP", "GP"] : ["ASPP", "SPP"];
-  if (target.search) {
-    for (const parameter of parameters) {
-      const match = /^([A-Z]+)=(\d{1,12})$/.exec(parameter);
-      if (!match || !allowedKeys.includes(match[1]) || keys.has(match[1])) {
-        return undefined;
-      }
-      keys.add(match[1]);
-    }
+  const keys = viewQueryKeys(target.search, page === "exam" ? examViewKeys : courseViewKeys);
+  if (!keys) {
+    return undefined;
   }
 
   if (page === "course" && endpoint === "DLVO" && keys.has("SPP")) {

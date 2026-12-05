@@ -140,45 +140,51 @@ async function inspectRoot(transport: ReadTransport, root: string, visitedLogin:
   return inspection?.navigation.studyPlan ? { result: visitedLogin ? "silent" : "direct", root } : { result: "unavailable" };
 }
 
+/** GP7 F5: Location nicht werfend auflösen (ein `TypeError` trüge den Rohwert in `input`). */
+function locationOf(response: ReadResponse, base: string): string | undefined {
+  return response.status >= 300 && response.status < 400 && response.location
+    ? URL.parse(response.location, base)?.href
+    : undefined;
+}
+
 /**
- * Folgt nur GET-Weiterleitungen (L1: nur `Location` der Antworten, kein selbst gebauter Request), höchstens 12 Schritte.
- * OR-ERK2: Eine OIDC-Rückleitung zu LPIS wird nur als direkte 3xx-Location von Keycloak geladen, höchstens einmal je
- * Probe, gekennzeichnet (`oidcReturn`); von ihr zählen nur Status und Location. Eine OIDC-Fehlerantwort wird nie geladen
- * und ergibt `manual-required`. Adressen bleiben nur in dieser Funktion (`visited`), nie in Ergebnis oder Fehlern.
+ * Folgt nur GET-Weiterleitungen (L1: nur `Location` der Antworten, kein selbst gebauter Request). Höchstens 12 Requests
+ * je Probe, die abschließende Prüfung der Wurzel eingeschlossen (GP7 F4).
+ * OR-ERK2: Eine OIDC-Rückleitung zu LPIS wird nur als direkte 3xx-Location von Keycloak geladen, gekennzeichnet
+ * (`oidcReturn`); von ihr zählen nur Status und Location. Danach gilt nur noch die saubere Session-Wurzel (3xx dorthin
+ * oder 200-Landung auf dem Session-Pfad), sonst `unavailable`; zurück in die Login-Kette geht es nie (GP7 F1). Eine
+ * OIDC-Fehlerantwort wird nie geladen und ergibt `manual-required`. Adressen bleiben nur in dieser Funktion.
  */
 export async function probeSession(transport: ReadTransport): Promise<SessionProbe> {
   let url = lpisEntry;
   let from: string | undefined;
   let visitedLogin = false;
-  let oidcJumps = 0;
+  let budget = 12;
   const visited = new Set<string>();
-  while (visited.size < 12 && !visited.has(url)) {
-    if (!canNavigateLogin(url)) {
-      const fromKeycloak = from === keycloakHost;
-      if (isOidcErrorReturn(url) && fromKeycloak) return { result: "manual-required" };
-      // Gezählt hat die Location schon der Transport (nur Hostklasse und Diagnose, nie die Adresse).
-      if (!isOidcReturn(url) || !fromKeycloak || oidcJumps > 0) return { result: "unavailable" };
-      oidcJumps++;
-      visited.add(url);
-      const back = await transport.request({ url, method: "GET", redirect: "manual", oidcReturn: true });
-      if (back.status >= 300 && back.status < 400 && back.location) {
-        from = new URL(url).hostname;
-        url = new URL(back.location, url).href;
-        continue;
-      }
-      const landing = back.status === 200 ? loginLandingRoot(url) : undefined;
-      return landing ? inspectRoot(transport, landing, true) : { result: "unavailable" };
-    }
+  while (budget > 0 && !visited.has(url)) {
     visited.add(url);
+    if (!canNavigateLogin(url)) {
+      // Gezählt hat eine verweigerte Location schon der Transport (nur Auswahlwerte, nie die Adresse).
+      if (from !== keycloakHost) return { result: "unavailable" };
+      if (isOidcErrorReturn(url)) return { result: "manual-required" };
+      if (!isOidcReturn(url)) return { result: "unavailable" };
+      budget--;
+      const back = await transport.request({ url, method: "GET", redirect: "manual", oidcReturn: true });
+      const target = locationOf(back, url);
+      const landing = target !== undefined ? getSessionRoot(target) : back.status === 200 ? loginLandingRoot(url) : undefined;
+      return landing && budget > 0 ? inspectRoot(transport, landing, true) : { result: "unavailable" };
+    }
     const root = getSessionRoot(url);
     if (root) return inspectRoot(transport, root, visitedLogin);
-    from = new URL(url).hostname;
-    visitedLogin ||= /^(?:bach-id\.wu\.ac\.at|login\.(?:microsoftonline\.com|microsoft\.com|live\.com))$/.test(from);
+    from = URL.parse(url)?.hostname;
+    visitedLogin ||= /^(?:bach-id\.wu\.ac\.at|login\.(?:microsoftonline\.com|microsoft\.com|live\.com))$/.test(from ?? "");
+    budget--;
     const response = await requestPage(transport, url);
-    if (response.status < 300 || response.status >= 400 || !response.location) {
+    const target = locationOf(response, url);
+    if (target === undefined) {
       return { result: response.status === 200 && visitedLogin ? "manual-required" : "unavailable" };
     }
-    url = new URL(response.location, url).href;
+    url = target;
   }
   return { result: "unavailable" };
 }

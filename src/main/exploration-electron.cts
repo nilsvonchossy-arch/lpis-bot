@@ -13,7 +13,7 @@ import {
 } from "../shared/exploration-schema.js";
 import { blockedDiagnosis, hostClass, observeProbe } from "./exploration-anonymizer.js";
 import {
-  canLoadLoginRequest, canNavigateLogin, carriesOidcQuery, chromeUserAgent, isOidcErrorReturn, isOidcReturn, lpisEntry,
+  canLoadLoginRequest, canNavigateLogin, chromeUserAgent, isOidcErrorReturn, isOidcReturn, isReadableLpisUrl, lpisEntry,
   loginLandingRoot,
 } from "./exploration-policy.js";
 import { probeIdleSession, probeSession, runReadOnlyTour, type ReadResponse, type ReadTransport } from "./exploration-tour.js";
@@ -168,7 +168,8 @@ const lpisOrigin = new URL(lpisEntry).origin;
 export function canReadHost(value: string): boolean {
   const url = URL.parse(value);
   if (!url || url.protocol !== "https:" || url.port || url.username || url.password) return false;
-  return url.origin === lpisOrigin || canNavigateLogin(value);
+  // GP7 F3 (fail closed): auf dem LPIS-Ursprung nur ohne Query oder mit einer Ansichts-Query nach readOnlyUrl.
+  return url.origin === lpisOrigin ? isReadableLpisUrl(value) : canNavigateLogin(value);
 }
 
 interface RequestDetails {
@@ -187,7 +188,12 @@ function isKeycloakReturn(from: string, target: string): boolean {
   return URL.parse(from)?.hostname === "bach-id.wu.ac.at" && (isOidcReturn(target) || isOidcErrorReturn(target));
 }
 
-export function createReadTransport(browser: Session, window: Pick<BrowserWindow, "webContents">, refused: (url: string) => void) {
+/** Gemeldete verweigerte Weiterleitung: nur Auswahlwerte (GP7 F5), nie die Adresse. */
+export type RefusedRedirect = Omit<BlockedRequest, "count">;
+
+export function createReadTransport(
+  browser: Session, window: Pick<BrowserWindow, "webContents">, refused: (blocked: RefusedRedirect) => void,
+) {
   let pendingRead: string | undefined;
   let pendingOidc = false;
   const transport: ReadTransport = {
@@ -197,12 +203,16 @@ export function createReadTransport(browser: Session, window: Pick<BrowserWindow
       pendingOidc = oidcReturn === true;
       try {
         const reply = await get(browser, url, !pendingOidc);
-        // Eine OIDC-Location von Keycloak entscheidet die Probe (folgen, manual-required oder `refuse`).
-        const target = reply.location === undefined ? undefined : URL.parse(reply.location, url)?.href;
-        if (target && !canNavigateLogin(target) && !isKeycloakReturn(url, target)) {
-          refused(target);
+        if (reply.location === undefined) return reply;
+        // GP7 F5: Location nicht werfend auflösen; eine ungültige ergibt einen festen Fehler ohne Rohwert.
+        const target = URL.parse(reply.location, url)?.href;
+        if (!target) throw new Error("Exploration redirect invalid");
+        // Eine OIDC-Location von Keycloak entscheidet die Probe (folgen oder manual-required); alles andere zählt hier.
+        if (!canNavigateLogin(target) && !isKeycloakReturn(url, target)) {
+          const diagnosis = blockedDiagnosis(target, "GET", "other");
+          if (diagnosis) refused(diagnosis);
         }
-        return reply;
+        return { status: reply.status, location: target };
       } finally {
         pendingRead = undefined;
         pendingOidc = false;
@@ -217,7 +227,7 @@ export function createReadTransport(browser: Session, window: Pick<BrowserWindow
   const isRead = (details: RequestDetails) =>
     pendingRead === details.url && details.method === "GET" && details.webContentsId === undefined &&
     // OR-ERK2 Grenze 7: gekennzeichnet nur genau die Rückleitung; ungekennzeichnet nie eine LPIS-Adresse mit OIDC-Query.
-    (pendingOidc ? isOidcReturn(details.url) : canReadHost(details.url) && !carriesOidcQuery(details.url));
+    (pendingOidc ? isOidcReturn(details.url) : canReadHost(details.url));
   return { transport, isRead };
 }
 
@@ -245,6 +255,8 @@ export function attachExploration(window: BrowserWindow): void {
   let loginAtMs: number | undefined;
   let lastPathDigest: string | undefined;
   let loginContentsId: number | undefined;
+  /** GP7 F2: nach `blocked-redirect` bis zum Schließen Endzustand: keine Hauptnavigation, keine Übernahme einer Landung. */
+  let loginStopped = false;
   let sessionRoot: string | undefined;
   let idleStart: number | null = null;
   let busy = false;
@@ -315,7 +327,10 @@ export function attachExploration(window: BrowserWindow): void {
     }
   }
 
-  const { transport, isRead } = createReadTransport(browser, window, (url) => recordBlocked(url, "GET", "other"));
+  const { transport, isRead } = createReadTransport(browser, window, (diagnosis) => {
+    rememberHost(diagnosis.hostClass, false);
+    rememberBlocked({ ...diagnosis, count: 1 });
+  });
 
   browser.webRequest.onBeforeRequest((details: {
     url: string;
@@ -325,7 +340,8 @@ export function attachExploration(window: BrowserWindow): void {
   }, decide: (result: { cancel: boolean }) => void) => {
     const read = isRead(details);
     const loginRequest = loginContentsId !== undefined && details.webContentsId === loginContentsId;
-    const login = loginRequest && canLoadLoginRequest(details.url, details.method, details.resourceType);
+    const stoppedMain = loginStopped && details.resourceType === "mainFrame";
+    const login = loginRequest && !stoppedMain && canLoadLoginRequest(details.url, details.method, details.resourceType);
     if (read || login) {
       recordHost(details.url, true);
     } else {
@@ -400,6 +416,7 @@ export function attachExploration(window: BrowserWindow): void {
       });
       const contents = view.webContents;
       loginContentsId = contents.id;
+      loginStopped = false;
       login.contentView.addChildView(view);
       function resize(): void {
         const [width, height] = login.getContentSize();
@@ -415,6 +432,7 @@ export function attachExploration(window: BrowserWindow): void {
       const warn = (kind: "blocked-redirect" | "idle-timeout") => {
         if (halt === "blocked-redirect" || halt === kind || login.isDestroyed()) return;
         halt = kind;
+        loginStopped ||= kind === "blocked-redirect";
         login.setTitle(marked(`${texts.exploration.loginTitle} · ${texts.exploration.loginHalted}`));
         void dialog.showMessageBox(login, {
           type: "warning", title: texts.exploration.loginHalted,
@@ -438,7 +456,7 @@ export function attachExploration(window: BrowserWindow): void {
 
       const guard = (event: GuardEvent) => {
         const mainFrame = event.isMainFrame === true;
-        if (!canNavigateLogin(event.url, mainFrame)) {
+        if (!canNavigateLogin(event.url, mainFrame) || (mainFrame && loginStopped)) {
           // Methode ist bei Navigationsereignissen nicht bekannt → `other`.
           recordBlocked(event.url, "other", mainFrame ? "mainFrame" : "subFrame");
           event.preventDefault();
@@ -463,7 +481,7 @@ export function attachExploration(window: BrowserWindow): void {
           login.setTitle(marked(`${texts.exploration.loginTitle} · 🔒 ${host}`));
         }
         // OR-ERK1 §2: auch die Landung mit reiner OIDC-Query schließt; der Rundgang startet mit der sauberen Wurzel.
-        root = status === 200 ? loginLandingRoot(url) : undefined;
+        root = status === 200 && !loginStopped ? loginLandingRoot(url) : undefined;
         if (root) {
           login.close();
         }
@@ -472,7 +490,8 @@ export function attachExploration(window: BrowserWindow): void {
         loginContentsId = undefined;
         onMainStep = undefined;
         clearTimeout(idleTimer);
-        loginOutcome = root ? "session" : halt ?? "closed-by-user";
+        loginOutcome = loginStopped ? "blocked-redirect" : root ? "session" : halt ?? "closed-by-user";
+        if (loginStopped) root = undefined;
         if (!contents.isDestroyed()) {
           contents.close();
         }
