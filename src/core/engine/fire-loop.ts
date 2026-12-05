@@ -1,4 +1,5 @@
 import { safeLogger } from "./safe-logger.js";
+import { describeError } from "./describe-error.js";
 import type { ClockWarning } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
 import type { Classification } from "../lpis/classify.js";
@@ -131,7 +132,7 @@ export async function runFireLoop(
       after = await gate.submit({ snapshotId: snapshot.snapshotId, lv: verdict.lv, action: verdict.action }, job.target.epoch, deadline);
     } catch (error) {
       // GP2: Eine Ausnahme nach dem Start des Submits kann nach einem ausgelösten Klick kommen: zählen, unklar enden.
-      logger?.log("fire.submit-exception", { lv: verdict.lv, error: error instanceof Error ? error.message : String(error) });
+      logger?.log("fire.submit-exception", { lv: verdict.lv, error: describeError(error) });
       after = { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } };
     }
     if (!after.ok && after.error.code === "invalid-state" && after.error.details === "session-brake") {

@@ -1,4 +1,5 @@
 import { safeLogger } from "./safe-logger.js";
+import { describeError } from "./describe-error.js";
 import { engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
 import type { Clock, Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../ports.js";
@@ -434,7 +435,7 @@ export class RequestGate {
         } catch {
           // Vertragsfehler schon gebucht; der Ausgang bleibt unklar.
         }
-        this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: error instanceof Error ? error.message : String(error) });
+        this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: describeError(error) });
         return unknownClick;
       }
       // OR-N3 §1.6 (F5): Eine abgelehnte Zulassung (z. B. Frist verstrichen) ist ein sicherer Abbruch vor dem Klick.
@@ -450,7 +451,7 @@ export class RequestGate {
         this.recordSelfNavigations();
         settled = await this.settleBusy(result, busyUntil, false);
       } catch (error) {
-        this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: error instanceof Error ? error.message : String(error) });
+        this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: describeError(error) });
         return unknownClick;
       }
       if (result.ok && !settled.ok) {
@@ -487,7 +488,7 @@ export class RequestGate {
       result = await this.page.scan();
     } catch (error) {
       // Lesen genau während einer Selbst-Navigation des Browsers (meta refresh): kein Abbruch, später erneut lesen.
-      this.logger?.log("gate.observe-failed", { error: error instanceof Error ? error.message : String(error) });
+      this.logger?.log("gate.observe-failed", { error: describeError(error) });
       return { ok: false, error: { code: "io", details: "observe-failed" } };
     }
     if (recreate && this.crashed(result)) {

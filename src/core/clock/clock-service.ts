@@ -1,4 +1,5 @@
 import { clockConfig } from "../config.js";
+import { describeError } from "../engine/describe-error.js";
 import type { Clock, EngineEventSink, HttpDateSample, Logger, NtpSample, TimeTransport } from "../ports.js";
 import {
   clockNeedsAlarm, combineClockSamples, driftExceeded, fireAt, httpDateBounds, visibleClockWarnings, type ClockSync, type ClockWarning,
@@ -157,7 +158,7 @@ export class ClockService {
         alarm: clockNeedsAlarm(measured),
       });
     } catch (error) {
-      this.logger?.log("clock.sink-failed", { error: error instanceof Error ? error.message : String(error) });
+      this.logger?.log("clock.sink-failed", { error: describeError(error) });
     }
   }
 
