@@ -80,7 +80,12 @@ function isLpisLoginPath(url: URL, oidcReturn = false): boolean {
   return oidcReturn && !isKdcsPath(url) && oidcReturnKind(url) !== undefined;
 }
 
-const isKdcsPath = (url: URL) => url.pathname.startsWith("/kdcs/");
+/**
+ * LB-ERK3-N2 F1: eine Schreibweise der Pfadklasse `/kdcs/` für Freigabe, Basiszweig und Diagnose – groß-/klein-
+ * schreibungsunabhängig wie das Session-Muster. Jede Schreibweise läuft damit durch die eine Rückleitungsregel.
+ */
+const kdcsPrefix = /^\/kdcs\//i;
+const isKdcsPath = (url: URL) => kdcsPrefix.test(url.pathname);
 
 /**
  * LB-ERK3-N1 F4: Die URL-Auflösung entfernt Punkt-Segmente (auch kodiert `%2e`) und macht `\` zu `/`, bevor die Regel
@@ -88,6 +93,8 @@ const isKdcsPath = (url: URL) => url.pathname.startsWith("/kdcs/");
  * Chromium liefert) prüft die Regel normal.
  */
 function hasRawDotSegment(value: string): boolean {
+  // LB-ERK3-N2 (GP20 F4-Rest): Tabulator und Zeilenumbruch entfernt der URL-Parser still → vorher sperren.
+  if (/[\t\n\r]/.test(value)) return true;
   const path = value.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#\\]*/i, "").split(/[?#]/, 1)[0] ?? "";
   return path.includes("\\") || path.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment));
 }
@@ -110,7 +117,7 @@ function isLpisLoginTarget(url: URL): boolean {
  * `session`/`session-no-slash`; drei → `one-extra`; mehr → `deeper`; sonst `bad-chars`. `undefined` außerhalb `/kdcs/`.
  */
 export function kdcsShape(pathname: string): KdcsShape | undefined {
-  if (!pathname.startsWith("/kdcs/")) return undefined;
+  if (!kdcsPrefix.test(pathname)) return undefined;
   const rest = pathname.slice("/kdcs/".length);
   const slash = rest.endsWith("/");
   const segments = (slash ? rest.slice(0, -1) : rest).split("/");
@@ -212,7 +219,8 @@ export function loginLandingRoot(value: string): string | undefined {
   // Ob diese Wurzel für den Rundgang taugt, entscheidet weiter `getSessionRoot` (streng); sonst `session-root-failed`.
   if (isLpisReturnPath(value) === undefined || loginReturnQuery(url.search) !== "oidc-only") return undefined;
   const [instance, session] = url.pathname.slice("/kdcs/".length).split("/");
-  return `${url.origin}/kdcs/${instance}/${session}/`;
+  // Präfix in der Schreibweise der Adresse (LB-ERK3-N2 F1); die Wurzel prüft danach `getSessionRoot`.
+  return `${url.origin}${url.pathname.slice(0, "/kdcs/".length)}${instance}/${session}/`;
 }
 
 /** Pfadklasse auf dem LPIS-Ursprung für die Diagnose gesperrter Anfragen (LB-46); nie der Pfad selbst. */
@@ -221,7 +229,7 @@ export function lpisPathClass(value: string): "lpis" | "lpispd" | "session" | "k
   if (pathname === "/lpis") return "lpis";
   if (pathname === "/lpispd") return "lpispd";
   if (sessionPath.test(pathname)) return "session";
-  if (pathname.startsWith("/kdcs/")) return "kdcs-other";
+  if (kdcsPrefix.test(pathname)) return "kdcs-other";
   if (pathname === "/favicon.ico") return "favicon";
   return "other";
 }

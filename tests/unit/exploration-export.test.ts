@@ -19,15 +19,19 @@ import { emptyExport, schemaWords, type ExplorationExportV3 } from "../../src/sh
 
 type ExportHandler = (event: unknown, command: ExplorationCommand) => Promise<ExplorationState>;
 type RequestHandler = (
-  details: { url: string; method: string; resourceType: string; webContentsId?: number },
+  details: { id?: number; url: string; method: string; resourceType: string; webContentsId?: number },
   decide: (result: { cancel: boolean }) => void,
 ) => void;
+
+/** LB-ERK3-N2 F3: `onBeforeRedirect` der Session (Request-ID bleibt über die Weiterleitung gleich). */
+type RedirectHandler = (details: { id: number; url: string; redirectURL: string; resourceType: string; webContentsId?: number }) => void;
 
 const electron = {
   getPath: vi.fn<() => string>(),
   showSaveDialog: vi.fn<() => Promise<{ canceled: boolean; filePath: string }>>(),
   handle: vi.fn<(channel: string, handler: ExportHandler) => void>(),
   onBeforeRequest: vi.fn<(handler: RequestHandler) => void>(),
+  onBeforeRedirect: vi.fn<(handler: RedirectHandler) => void>(),
   request: vi.fn<(options: { url: string }) => EventEmitter>(),
   openLogin: vi.fn<(contents: EventEmitter) => void>(),
   showMessageBox: vi.fn<(window: unknown, options: { message: string; title: string }) => Promise<unknown>>(async () => ({ response: 0 })),
@@ -76,7 +80,7 @@ const electronModule = {
       setPermissionCheckHandler() {},
       setPermissionRequestHandler() {},
       on() {},
-      webRequest: { onBeforeRequest: electron.onBeforeRequest },
+      webRequest: { onBeforeRequest: electron.onBeforeRequest, onBeforeRedirect: electron.onBeforeRedirect },
     }),
   },
 };
@@ -522,8 +526,9 @@ function fakeTimers() {
   return { timers, advance, pending };
 }
 
-type Send = (url: string, method: string, resourceType: string, webContentsId?: number) => boolean;
-type Navigate = (url: string, isMainFrame?: boolean) => boolean;
+type Send = (url: string, method: string, resourceType: string, webContentsId?: number, id?: number) => boolean;
+/** Hauptrahmen: 302 der laufenden Anfrage (`from`, Standard: letzte Hauptrahmen-Anfrage) → onBeforeRedirect + will-redirect. */
+type Navigate = (url: string, isMainFrame?: boolean, from?: { id: number; url: string }) => boolean;
 interface ChainControl {
   readonly send: Send;
   readonly navigate: Navigate;
@@ -550,13 +555,24 @@ async function loginChain(finish: (control: ChainControl) => void, timers?: Time
   const prevented: string[] = [];
   electron.openLogin.mockImplementation((contents) => {
     const filter = electron.onBeforeRequest.mock.lastCall![0];
-    const send: Send = (url, method, resourceType, webContentsId = 21) => {
+    // LB-ERK3-N2 F3: Request-IDs wie in Chromium – eine Weiterleitung behält die ID der Anfrage, die weitergeleitet wurde.
+    let nextId = 100;
+    let lastMain: { id: number; url: string } | undefined;
+    let pending: { id: number; url: string } | undefined;
+    const send: Send = (url, method, resourceType, webContentsId = 21, explicitId) => {
+      const id = explicitId ?? (pending?.url === url ? pending.id : nextId++);
+      if (pending?.url === url) pending = undefined;
       let allowed = false;
-      filter({ url, method, resourceType, webContentsId }, ({ cancel }) => { allowed = !cancel; });
+      filter({ id, url, method, resourceType, webContentsId }, ({ cancel }) => { allowed = !cancel; });
       decisions.push([`${method} ${resourceType} ${url}`, allowed]);
+      if (resourceType === "mainFrame" && webContentsId === 21) lastMain = { id, url };
       return allowed;
     };
-    const navigate: Navigate = (url, isMainFrame = true) => {
+    const navigate: Navigate = (url, isMainFrame = true, from = lastMain) => {
+      if (isMainFrame && from) {
+        electron.onBeforeRedirect.mock.lastCall?.[0]({ id: from.id, url: from.url, redirectURL: url, resourceType: "mainFrame", webContentsId: 21 });
+        pending = { id: from.id, url };
+      }
       let stopped = false;
       contents.emit("will-redirect", { url, isMainFrame, preventDefault: () => { stopped = true; prevented.push(url); } });
       return !stopped;
@@ -1261,12 +1277,16 @@ describe("LB-ERK3-N1 (GP19 F1–F4, D-211)", () => {
     const keycloak = "https://bach-id.wu.ac.at/realms/PRIVATE-REALM/protocol/openid-connect/auth?client_id=lpis";
     const outcomes: boolean[] = [];
     const { exported } = await loginChain(({ send, navigate, close, start }) => {
+      // LB-ERK3-N2: jede Navigation hat ihre eigene Anfrage (start + send); die Rückleitung ist deren 302.
       outcomes.push(navigate(back) && send(back, "GET", "mainFrame"));
       start(keycloak);
+      send(keycloak, "GET", "mainFrame");
       outcomes.push(navigate(back) && send(back, "GET", "mainFrame"));
       start(keycloak);
+      send(keycloak, "GET", "mainFrame");
       outcomes.push(navigate(back));
       start("https://lpis.wu.ac.at/lpis");
+      send("https://lpis.wu.ac.at/lpis", "GET", "mainFrame");
       outcomes.push(navigate(back));
       close();
     });
@@ -1303,6 +1323,7 @@ describe("LB-ERK3-N1 (GP19 F1–F4, D-211)", () => {
     let outcomes: boolean[] = [];
     const { exported } = await loginChain(({ send, navigate, close, start }) => {
       start("https://short.wu.ac.at/lpis");
+      send("https://short.wu.ac.at/lpis", "GET", "mainFrame");
       outcomes = [navigate(back), send(back, "GET", "mainFrame")];
       close();
     });
@@ -1342,5 +1363,110 @@ describe("LB-ERK3-N1 (GP19 F1–F4, D-211)", () => {
       close();
     });
     expect(allowed).toBe(false);
+  });
+});
+
+describe("LB-ERK3-N2 (GP20 F1, F3, F4-Rest)", () => {
+  const keycloak = "https://bach-id.wu.ac.at/realms/PRIVATE-REALM/protocol/openid-connect/auth?client_id=lpis";
+
+  test.each([
+    ["/KDCS/", `https://lpis.wu.ac.at/KDCS/PRIVATE-INSTANCE/PRIVATE-SESSION/?${oidcQuery}`],
+    ["/Kdcs/", `https://lpis.wu.ac.at/Kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/?${oidcQuery}`],
+  ] as const)("F1: %s mit OIDC-Query braucht Herkunft, zählt und wird beim dritten Mal gesperrt", async (_name, back) => {
+    const outcomes: boolean[] = [];
+    const { exported } = await loginChain(({ send, navigate, close, start }) => {
+      start(keycloak);
+      send(keycloak, "GET", "mainFrame");
+      outcomes.push(navigate(back) && send(back, "GET", "mainFrame"));
+      start(keycloak);
+      send(keycloak, "GET", "mainFrame");
+      outcomes.push(navigate(back) && send(back, "GET", "mainFrame"));
+      start(keycloak);
+      send(keycloak, "GET", "mainFrame");
+      outcomes.push(navigate(back));
+      close();
+    });
+    expect(outcomes).toEqual([true, true, false]);
+    expect(exported.login.returns).toEqual({ count: 2, shapes: ["session", "session"] });
+  });
+
+  test("F1: /KDCS/ mit OIDC-Query ohne bach-id-Weiterleitung (nur Netzfilter) → gesperrt", async () => {
+    const back = `https://lpis.wu.ac.at/KDCS/PRIVATE-INSTANCE/PRIVATE-SESSION/?${oidcQuery}`;
+    let allowed = true;
+    const { exported } = await loginChain(({ send, close }) => {
+      allowed = send(back, "GET", "mainFrame");
+      close();
+    });
+    expect(allowed).toBe(false);
+    expect(exported.login.returns.count).toBe(0);
+  });
+
+  test("F1: Großschreibung mit Verbotsmuster → gesperrt wie klein, Diagnose kdcs-other/forbidden-token", async () => {
+    const back = `https://lpis.wu.ac.at/KDCS/PRIVATE-INSTANCE/PRIVATE-SESSION/WLDEL?${oidcQuery}`;
+    let outcomes: boolean[] = [];
+    const { exported } = await loginChain(({ send, navigate, close }) => {
+      outcomes = [navigate(back), send(back, "GET", "mainFrame")];
+      close();
+    });
+    expect(outcomes).toEqual([false, false]);
+    const kdcs = exported.blocked.filter((entry) => entry.lpisPath === "kdcs-other");
+    expect(kdcs.length).toBeGreaterThan(0);
+    expect(new Set(kdcs.map((entry) => entry.kdcsShape))).toEqual(new Set(["forbidden-token"]));
+  });
+
+  test("F3: jüngere wu-auth-Navigation bestätigt nicht die Weiterleitung einer älteren, anderen Anfrage", async () => {
+    const back = `${root}start?${oidcQuery}`;
+    const older = { id: 7001, url: "https://lpis.wu.ac.at/lpis" };
+    let outcomes: boolean[] = [];
+    const { exported } = await loginChain(({ send, navigate, close, start }) => {
+      start(older.url);
+      send(older.url, "GET", "mainFrame", 21, older.id);
+      // jüngere Navigation zu bach-id beginnt, bevor die ältere weiterleitet
+      start(keycloak);
+      send(keycloak, "GET", "mainFrame", 21, 7002);
+      outcomes = [navigate(back, true, older), send(back, "GET", "mainFrame", 21, older.id)];
+      close();
+    });
+    expect(outcomes).toEqual([false, false]);
+    expect(exported.login.returns.count).toBe(0);
+  });
+
+  // Ein gesperrter Hauptschritt hält den Login an (blocked-redirect); deshalb je Fall ein eigener Login.
+  test.each([
+    ["andere Request-ID, gleiches Ziel", 7199, ""],
+    ["gleiche Request-ID, anderes Ziel", 7101, "weiter"],
+  ] as const)("F3: belegte Weiterleitung, %s → gesperrt", async (_name, id, path) => {
+    const back = `${root}start?${oidcQuery}`;
+    const auth = { id: 7101, url: keycloak };
+    let outcomes: boolean[] = [];
+    await loginChain(({ send, navigate, close, start }) => {
+      start(keycloak);
+      send(keycloak, "GET", "mainFrame", 21, auth.id);
+      outcomes = [navigate(back, true, auth), send(path ? `${root}${path}?${oidcQuery}` : back, "GET", "mainFrame", 21, id)];
+      close();
+    });
+    expect(outcomes).toEqual([true, false]);
+  });
+
+  test("F3: belegte Weiterleitung wird einmal verbraucht", async () => {
+    const back = `${root}start?${oidcQuery}`;
+    const auth = { id: 7101, url: keycloak };
+    let outcomes: boolean[] = [];
+    const { exported } = await loginChain(({ send, navigate, close, start }) => {
+      start(keycloak);
+      send(keycloak, "GET", "mainFrame", 21, auth.id);
+      outcomes = [navigate(back, true, auth), send(back, "GET", "mainFrame", 21, auth.id), send(back, "GET", "mainFrame", 21, auth.id)];
+      close();
+    });
+    expect(outcomes).toEqual([true, true, false]);
+    expect(exported.login.returns.count).toBe(1);
+  });
+
+  test.each([
+    ["Tabulator", `https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/st\tart?${oidcQuery}`],
+    ["Zeilenumbruch", `https://lpis.wu.ac.at/kdcs/PRIVATE-INSTANCE/PRIVATE-SESSION/\nstart?${oidcQuery}`],
+  ] as const)("F4-Rest: %s in der Rohform → gesperrt, obwohl der Parser ihn entfernt", (_name, raw) => {
+    expect(isLpisReturnPath(new URL(raw).href)).toBeDefined();
+    expect(isLpisReturnPath(raw)).toBeUndefined();
   });
 });

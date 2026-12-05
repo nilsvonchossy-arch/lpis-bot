@@ -281,15 +281,19 @@ export function attachExploration(window: BrowserWindow): void {
   let previousMain: BlockedContext["after"] = "none";
   let loginReturns: { count: number; shapes: ReturnShapeClass[] } = { count: 0, shapes: [] };
   /**
-   * LB-ERK3-N1 F3 (D-211): Herkunft nur aus einer bestätigten Hauptnavigation des Login-Fensters. `navChain` ist die
-   * Hostklasse der letzten Adresse der laufenden Hauptnavigation (Start über `did-start-navigation`, jede zugelassene
-   * Weiterleitung über `will-redirect`); eine neue Hauptnavigation ersetzt sie und erbt nichts. `armedReturn` ist die
-   * eine Rückleitung, die der Guard als Weiterleitung von bach-id bestätigt hat; der Netzfilter verbraucht sie einmal.
+   * Diagnose `after` des Guards (LB-ERK3-N1): Hostklasse der letzten Adresse der laufenden Hauptnavigation (Start über
+   * `did-start-navigation`, jede zugelassene Weiterleitung über `will-redirect`). Keine Freigabewirkung (LB-ERK3-N2 F3).
    */
   let navChain: BlockedContext["after"] | undefined;
-  let armedReturn: string | undefined;
-  /** Bedingungen 6 und 7: Weiterleitung direkt aus einem bach-id-Schritt derselben Hauptnavigation, höchstens zweimal. */
-  const returnAllowed = (redirect: boolean) => redirect && navChain === "wu-auth" && loginReturns.count < limits.loginReturns;
+  /**
+   * LB-ERK3-N2 F3: Herkunft an die Request-Identität gebunden. Chromium behält `details.id` über Weiterleitungen;
+   * `onBeforeRedirect` belegt Ursprung (bach-id) und Ziel derselben Anfrage. Je Request-ID genau ein bestätigtes Ziel,
+   * vom Netzfilter einmal verbraucht. `navChain` dient nur noch der Diagnose (`after`).
+   */
+  const armedReturns = new Map<number, string>();
+  const armedTarget = (url: string) => [...armedReturns.values()].includes(url);
+  /** Bedingungen 6 und 7: belegte Weiterleitung aus einem bach-id-Schritt auf genau dieses Ziel, höchstens zweimal. */
+  const returnAllowed = (redirect: boolean, url: string) => redirect && armedTarget(url) && loginReturns.count < limits.loginReturns;
   // Nur während ein Login-Fenster offen ist: meldet gesperrte bzw. erlaubte Hauptschritte an das Fenster (L5).
   let onMainStep: ((allowed: boolean) => void) | undefined;
 
@@ -355,7 +359,21 @@ export function attachExploration(window: BrowserWindow): void {
     rememberBlocked({ ...diagnosis, count: 1 });
   });
 
+  // LB-ERK3-N2 F3: belegte Hauptrahmen-Weiterleitung im Login-Fenster – Ursprung bach-id, Ziel nach §2 Bedingungen 1–4.
+  browser.webRequest.onBeforeRedirect((details: {
+    id: number; url: string; redirectURL: string; resourceType: string; webContentsId?: number;
+  }) => {
+    if (loginContentsId === undefined || details.webContentsId !== loginContentsId || details.resourceType !== "mainFrame") return;
+    const origin = URL.parse(details.url)?.hostname;
+    if (origin && hostClass(origin) === "wu-auth" && isLpisReturnPath(details.redirectURL) !== undefined) {
+      armedReturns.set(details.id, details.redirectURL);
+    } else {
+      armedReturns.delete(details.id);
+    }
+  });
+
   browser.webRequest.onBeforeRequest((details: {
+    id?: number;
     url: string;
     method: string;
     webContentsId?: number;
@@ -368,10 +386,12 @@ export function attachExploration(window: BrowserWindow): void {
     const base = loginRequest && !stoppedMain && canLoadLoginRequest(details.url, details.method, details.resourceType);
     // OR-ERK3 §2 Bedingungen 5–8: Rückleitung auf /kdcs/ nur im Hauptrahmen des Login-Fensters, als GET, direkt nach
     // bach-id, höchstens zweimal; gezählt wird nur, was erst durch diese Regel zugelassen wird.
-    // LB-ERK3-N1 F3: nur die vom Guard bestätigte Weiterleitung, genau diese Adresse, genau einmal.
-    const viaReturn = !base && loginRequest && !stoppedMain && armedReturn === details.url &&
+    // LB-ERK3-N2 F3: nur dieselbe Anfrage (Request-ID), deren Weiterleitung von bach-id genau auf diese Adresse belegt
+    // ist, genau einmal.
+    const armed = details.id !== undefined ? armedReturns.get(details.id) : undefined;
+    const viaReturn = !base && loginRequest && !stoppedMain && armed === details.url &&
       loginReturns.count < limits.loginReturns && canLoadLoginRequest(details.url, details.method, details.resourceType, true);
-    if (loginRequest && mainFrame) armedReturn = undefined;
+    if (loginRequest && mainFrame && details.id !== undefined) armedReturns.delete(details.id);
     const login = base || viaReturn;
     if (viaReturn) {
       const shape = isLpisReturnPath(details.url);
@@ -448,7 +468,7 @@ export function attachExploration(window: BrowserWindow): void {
     return new Promise((resolve) => {
       previousMain = "none";
       navChain = undefined;
-      armedReturn = undefined;
+      armedReturns.clear();
       loginReturns = { count: 0, shapes: [] };
       landedViaReturn = false;
       const login = new BrowserWindow({
@@ -511,7 +531,7 @@ export function attachExploration(window: BrowserWindow): void {
         // `will-frame-navigate` beginnt eine Navigation (keine Herkunft), `will-redirect` setzt die laufende fort.
         const source = redirect && mainFrame ? navChain ?? previousMain : previousMain;
         const base = canNavigateLogin(event.url, mainFrame);
-        const viaReturn = !base && canNavigateLogin(event.url, mainFrame, returnAllowed(redirect && mainFrame));
+        const viaReturn = !base && canNavigateLogin(event.url, mainFrame, returnAllowed(redirect && mainFrame, event.url));
         if ((!base && !viaReturn) || (mainFrame && loginStopped)) {
           // OR-ERK3 §3 (E13): Die Methode ist bei Navigationsereignissen nicht bekannt → `unknown`, Quelle `guard`.
           recordBlocked(event.url, "unknown", mainFrame ? "mainFrame" : "subFrame", { source: "guard", after: source });
@@ -524,7 +544,6 @@ export function attachExploration(window: BrowserWindow): void {
           return;
         }
         if (mainFrame && redirect) {
-          armedReturn = viaReturn ? event.url : undefined;
           const hostname = URL.parse(event.url)?.hostname;
           navChain = hostname ? hostClass(hostname) : "none";
         }
@@ -543,7 +562,6 @@ export function attachExploration(window: BrowserWindow): void {
         const mainFrame = typeof event?.isMainFrame === "boolean" ? event.isMainFrame : legacyMain === true;
         const sameDocument = typeof event?.isSameDocument === "boolean" ? event.isSameDocument : legacyInPlace === true;
         if (!mainFrame || sameDocument || !url) return;
-        armedReturn = undefined;
         const hostname = URL.parse(url)?.hostname;
         navChain = hostname ? hostClass(hostname) : "none";
       });
