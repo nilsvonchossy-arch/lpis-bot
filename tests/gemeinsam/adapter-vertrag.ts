@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { chromium, expect, test, type Browser, type BrowserContext, type Page } from "../e2e/riegel.js";
+import { expect, test, type Browser, type BrowserContext, type Page } from "../e2e/riegel.js";
 import type { NavigationAdmission, PageAdapter } from "../../src/core/ports.js";
 import { JumpClock } from "./jump-clock.js";
 import { boundGate, course } from "./gate.js";
@@ -75,7 +75,8 @@ function counting() {
   return { log, admit };
 }
 
-export function adapterVertrag(name: string, factory: AdapterFactory): void {
+/** `launch` kommt aus der Spec (`chromium` aus `./riegel.js`, Statikprüfung in netzriegel.spec.ts). */
+export function adapterVertrag(name: string, factory: AdapterFactory, launch: () => Promise<Browser>): void {
   test.describe(`PageAdapter-Vertrag: ${name}`, () => {
     test.describe.configure({ mode: "serial", timeout: 180_000 });
     let browser: Browser;
@@ -84,7 +85,7 @@ export function adapterVertrag(name: string, factory: AdapterFactory): void {
     let server: Server;
 
     test.beforeAll(async () => {
-      browser = await chromium.launch();
+      browser = await launch();
       server = await startServer();
     });
     test.afterAll(async () => {
