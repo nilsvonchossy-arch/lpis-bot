@@ -187,15 +187,18 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
   });
 
   test("T-b: zweiter Login verlangt interaktive Anmeldung → session.interactive-required bei T−5 min, nicht in FINAL_SYNC", async () => {
+    // Nils meldet sich nach dem Alarm im sichtbaren Fenster an (30 s später). LB-34-AUDIT-N3 (OR-SESSION §3.4): Der
+    // Auftrag wartet dabei nicht mehr (die bestehende Session gilt weiter), die Anmeldung kommt deshalb als Wecker der
+    // virtuellen Uhr ab der Antwort des Ports statt im Leerlauf.
     const env = setup({
       start: T - 920, opensFor: () => T,
-      login: (index, now) => (index === 1 ? loggedIn(T - 1640, 1) : { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } }),
+      login: (index, now) => {
+        if (index === 1) return loggedIn(T - 1640, 1);
+        void env.clock.sleepUntil(now + 30).then(() => env.session.userLoggedIn(base(9), env.clock.time));
+        return { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } };
+      },
     });
-    // Nils meldet sich nach dem Alarm im sichtbaren Fenster an (30 s später).
-    const report = await drive(env.clock, env.run(specA, T), () => {
-      env.clock.advance(30);
-      env.session.userLoggedIn(base(9), env.clock.time);
-    });
+    const report = await drive(env.clock, env.run(specA, T));
     const alarms = env.codeTimes("session.interactive-required");
     expect(alarms).toHaveLength(1);
     expect(alarms[0]).toBeCloseTo(T - 300, 0);
@@ -368,7 +371,13 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
     expect(env.loginDeadlines[1]!).toBeLessThan(T + 120);
     // Das neue Ergebnis (Pfad s2) wird nie angenommen, kein Load darauf.
     expect(env.loads.some((load) => load.url.includes("/s2/"))).toBe(false);
-    expect(b.state.phase).not.toBe("REGISTERED");
+    // LB-34-AUDIT-N3 (OR-SESSION §3.3/§3.4, Regel-6-Meldung): A's Fensterbeginn bricht B's Lease ab; der Login ist
+    // transaktional, B behält die bestehende Session (vorher: B ohne Session, nicht REGISTERED).
+    const aborted = env.events.filter((entry) => entry.event === "session.scheduled-renewal-aborted");
+    expect(aborted.map((entry) => entry.data?.cause)).toEqual(["protection-entered"]);
+    expect(aborted[0]!.at).toBeCloseTo(boundary, 0);
+    expect(env.events.filter((entry) => entry.event === "session.transition" && entry.data?.event === "expired")).toEqual([]);
+    expect(b.state.phase).toBe("REGISTERED");
   });
 
   test("T-c5 (GP39 R2): Früh-Erneuerung scheitert (Transport), B's Wiederholung fiele in A's FINAL_SYNC → verschoben, kein Login durch B; A meldet sich selbst an", async () => {
@@ -387,14 +396,16 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
       env.run(specB, opensB, { sessionTtl: 400, finalSyncBefore: 104 }),
     ]));
     const deferred = env.events.filter((entry) => entry.event === "session.scheduled-renewal-deferred");
-    expect(deferred.map((entry) => entry.data?.kind)).toEqual(["retry"]);
+    // LB-34-AUDIT-N3 (OR-SESSION §3.4, Regel-6-Meldung): Die gescheiterte Früh-Erneuerung lässt die Session bestehen;
+    // B's Session ist in FINAL_SYNC alt (Altersrückfall `final-sync` statt Wiederholung `retry` nach LOGGED_OUT).
+    expect(deferred.map((entry) => entry.data?.kind)).toEqual(["final-sync"]);
     expect(deferred[0]!.at).toBeCloseTo(T - 44, 0);
     expect(env.logins[1]).toBeCloseTo(T - 240, 0);
-    // Der dritte Login kommt aus A's eigenem FINAL_SYNC-Load (Session gewechselt, gesehen nach A's Messung), nicht von B.
-    const aChanged = env.eventTimes("job.session-changed").find((at) => at > T - 45)!;
-    expect(env.logins).toHaveLength(3);
-    expect(env.logins[2]).toBeCloseTo(aChanged, 3);
-    expect(env.logins[2]! - deferred[0]!.at).toBeGreaterThan(1);
-    expect(b.state.phase).not.toBe("REGISTERED");
+    // Kein Login durch B im Schutzfenster von A, keine Entwertung: A behält seine Session und muss sich nicht selbst
+    // anmelden (vorher: dritter Login aus A's FINAL_SYNC nach dem Sessionverlust, B nicht REGISTERED).
+    expect(env.logins).toHaveLength(2);
+    expect(env.events.filter((entry) => entry.event === "session.transition" && entry.data?.event === "expired")).toEqual([]);
+    expect(env.eventTimes("job.session-changed").filter((at) => at > T - 45)).toEqual([]);
+    expect(b.state.phase).toBe("REGISTERED");
   });
 });

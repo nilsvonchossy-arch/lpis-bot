@@ -137,7 +137,7 @@ export class EngineHost {
     const after = <T>(result: Promise<T>): Promise<T> => result.finally(() => setImmediate(() => this.syncSession()));
     const port: SessionPort = {
       check: () => after(Promise.resolve().then(() => deps.sessionPort.check())),
-      silentLogin: (notAfter, clock) => after(Promise.resolve().then(() => deps.sessionPort.silentLogin(notAfter, clock))),
+      silentLogin: (notAfter, clock, signal) => after(Promise.resolve().then(() => deps.sessionPort.silentLogin(notAfter, clock, signal))),
     };
     this.session = new SessionManager(port, sink, this.logger);
   }

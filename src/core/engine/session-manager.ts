@@ -13,10 +13,50 @@ interface LoginWaiter {
 }
 
 /**
- * SessionManager (04 §3.1, §9): führt den Session-Automaten aus. Er ist der einzige Ort, der einen Login auslöst
- * (Effekt `silent-login`, höchstens einer zur Zeit). Aufträge fordern eine Session mit `ensure` an; Anforderungen
- * während eines Logins werden zusammengefasst. Braucht der Login Passwort oder 2FA, meldet er laut (L5) und wartet,
- * bis der Nutzer sich im sichtbaren Fenster angemeldet hat (`userLoggedIn`). Nie logout, nie Zugangsdaten (L2/L4).
+ * LB-34-AUDIT-N3 (OR-SESSION §3.1): Grund eines Login-Starts, geschlossen. `logout-observed` nur mit Beleg der Epoche,
+ * deren Abmeldung eine gelesene Seite zeigte; `initial` nur ohne bisherige Session; alles andere ist `planned`.
+ */
+export type LoginReason = "initial" | "user-visible" | "logout-observed" | "planned";
+export interface LogoutEvidence {
+  /** Epoche, zu der die gelesene Logout- bzw. Login-Seite gehört (Kurs-URL der Epoche, N2). */
+  readonly epoch: number;
+  readonly evidence: "logout-document" | "login-document";
+}
+/** Was ein Aufrufer von `ensure` als Grund vorlegt. Ohne Angabe (URL-Neuauflösung) gilt `planned`. */
+export type LoginRequest =
+  | { readonly reason: "initial" }
+  | { readonly reason: "user-visible" }
+  | { readonly reason: "logout-observed"; readonly evidence: LogoutEvidence };
+/** OR-SESSION §3.4: warum keine Session da ist (nur außerhalb von LOGGED_IN). */
+export type LoggedOutCause = "logout-observed" | "never-logged-in" | "user-logout";
+
+/** Lease eines planmäßigen Logins (OR-SESSION §3.2): harte Höchstdauer, zugleich AbortSignal bis in den Host. */
+interface Lease {
+  readonly owner: string;
+  readonly start: number;
+  readonly end: number;
+  readonly controller: AbortController;
+  /** Ergebnis für Beitretende derselben Öffnung (Früh-Erneuerung). */
+  readonly done: Promise<RenewalOutcome>;
+  aborted: string | null;
+}
+
+/** Ergebnis einer planmäßigen Erneuerung bei bestehender Session (transaktional, §3.4). */
+type RenewalOutcome =
+  | { readonly kind: "renewed"; readonly baseUrl: string }
+  | { readonly kind: "kept"; readonly error: PortError }
+  | { readonly kind: "deferred" };
+
+/**
+ * SessionManager (04 §3.1, §9): führt den Session-Automaten aus und ist der einzige Ort, der den Login-Port aufruft
+ * (`login`, höchstens ein Login zur Zeit). Aufträge fordern eine Session mit `ensure` an; Anforderungen während eines
+ * Logins werden zusammengefasst. Braucht der Login Passwort oder 2FA, meldet er laut (L5) und wartet, bis der Nutzer
+ * sich im sichtbaren Fenster angemeldet hat (`userLoggedIn`). Nie logout, nie Zugangsdaten (L2/L4).
+ *
+ * LB-34-AUDIT-N3 (OR-SESSION, D-260, D-098 Punkt 3 präzisiert): Jeder Login braucht einen Grund (§3.1). Ein
+ * planmäßiger Login nimmt eine Lease und startet nur, wenn sie kein fremdes Schutzfenster berührt (§3.2); jeder
+ * Fensterbeginn (`enterProtection`) bricht eine fremde Lease sofort ab (§3.3). Ein planmäßiger Login ist transaktional:
+ * Er übernimmt eine neue Epoche oder lässt die bestehende Session unverändert (§3.4).
  */
 export class SessionManager {
   private state: SessionState = initialSessionState;
@@ -24,11 +64,17 @@ export class SessionManager {
   private epochCount = 0;
   private readonly renewalBarriers = new Map<symbol, { readonly at: number; readonly owner: string | undefined }>();
   private readonly renewedOpenings = new Map<number, number>();
-  private renewingEpoch: number | null = null;
-  private renewalStart: { readonly deadline: Deadline; readonly previous: string | null; readonly owner: string } | null = null;
+  /** §3.4: Grund für „keine Session“ und die Epoche des Belegs (nur bei `logout-observed`). */
+  private outCause: { readonly cause: LoggedOutCause; readonly epoch: number | null } = { cause: "never-logged-in", epoch: null };
+  /** Laufende Lease (höchstens eine) und ob der Login im Automaten (ohne bestehende Session) läuft. */
+  private lease: Lease | null = null;
+  private machineLease: Lease | null = null;
+  /** Grund des nächsten Login-Starts im Automaten (für Protokoll und Invariante c). */
+  private pendingReason: { readonly reason: LoginReason; readonly evidenceEpoch: number | null } | null = null;
+  /** Planmäßige Erneuerung verlangte die sichtbare Anmeldung; bis dahin gilt die bestehende Session weiter. */
+  private awaitingUser = false;
   /** D-098 Punkt 5: letzte bestätigte Aktivität der aktuellen Epoche (Engine-Uhr); gilt nur angemeldet. */
   private activityAt: number | null = null;
-
 
   /** Nie werfend (LB-40b-N3, N6): ein Logger-Fehler unterbricht keinen Login und keine Wartenden. */
   private readonly logger: Logger | undefined;
@@ -43,6 +89,16 @@ export class SessionManager {
 
   get current(): SessionState {
     return this.state;
+  }
+
+  /** Eine planmäßige Erneuerung verlangte die sichtbare Anmeldung; die bestehende Session gilt bis dahin weiter. */
+  get awaitingUserLogin(): boolean {
+    return this.awaitingUser && this.state.phase === "LOGGED_IN";
+  }
+
+  /** §3.4: Grund, warum keine Session da ist (`null` angemeldet). */
+  get loggedOutCause(): LoggedOutCause | null {
+    return this.state.phase === "LOGGED_IN" ? null : this.outCause.cause;
   }
 
   /**
@@ -83,58 +139,174 @@ export class SessionManager {
     return this.activityAt === null ? this.state.since : Math.max(this.activityAt, this.state.since);
   }
 
-  /** Schützt die Session ab dem geplanten FINAL_SYNC bzw. während einer Sofortanmeldung. */
+  /**
+   * Kündigt das Schutzfenster eines Auftrags ab `at` an (geplanter FINAL_SYNC-Beginn, LB-51: im Voraus bekannt). Eine
+   * Lease prüft beim Start alle angekündigten fremden Fenster (§3.2). Reicht eine laufende fremde Lease über `at`
+   * hinaus, wird sie sofort abgebrochen: dieselbe Wirkung wie der Fensterbeginn, nur früher.
+   */
   protectRenewalFrom(at: number, owner?: string): () => void {
     const token = Symbol();
     this.renewalBarriers.set(token, { at, owner });
+    const lease = this.lease;
+    if (lease !== null && lease.aborted === null && (owner === undefined || owner !== lease.owner) && at < lease.end) {
+      this.abortLease(lease, "protection-announced", owner);
+    }
     return () => { this.renewalBarriers.delete(token); };
   }
 
   /**
-   * LB-34-AUDIT-N2 (GP39 R1, D-098 Punkt 3): verbindliche Frist eines planmäßigen Logins = `deadline`, gekürzt auf die
-   * früheste Schutzgrenze **anderer** Aufträge (Beginn ihres FINAL_SYNC bzw. Sofortanmeldung), auch wenn sie erst in der
-   * Zukunft liegt. Die eigene Sperre zählt nicht; eine Sperre ohne Besitzer gilt immer als fremd.
+   * OR-SESSION §3.3: Ein Auftrag betritt sein Schutzfenster (Beginn FINAL_SYNC bzw. Sofortauftrag in FIRING). Synchron
+   * und in einem Schritt: Fenster eintragen und eine laufende fremde planmäßige Lease abbrechen. Der Auftrag wartet nicht
+   * auf den Login; die bestehende Session bleibt in Kraft.
    */
-  private foreignLimit(owner: string, deadline: Deadline): Deadline {
-    const foreign = [...this.renewalBarriers.values()].filter((barrier) => barrier.owner === undefined || barrier.owner !== owner);
-    return foreign.length === 0 ? deadline : earlier(deadline, deadlineAt(Math.min(...foreign.map(({ at }) => at)), "session-renewal"));
+  enterProtection(jobId: string, at: number): () => void {
+    const token = Symbol();
+    this.renewalBarriers.set(token, { at, owner: jobId });
+    const lease = this.lease;
+    if (lease !== null && lease.aborted === null && lease.owner !== jobId) {
+      this.abortLease(lease, "protection-entered", jobId);
+    }
+    return () => { this.renewalBarriers.delete(token); };
   }
 
-  /** Reicht das Restbudget bis zur Frist für einen neuen planmäßigen Login? Sonst verschieben (Log). */
-  private enoughBudget(jobId: string, kind: string, limit: Deadline, now: number): boolean {
-    if (limit.at - now >= engineConfig.scheduledRenewalMinBudget) return true;
-    this.logger?.log("session.scheduled-renewal-deferred", { job: jobId, kind, deadline: limit.at, budget: limit.at - now });
-    return false;
-  }
-
-  /**
-   * Einziger Eingang für **planmäßige** Logins nach dem Start (LB-34-AUDIT-N2): FINAL_SYNC-Rückfall (`final-sync`) und
-   * Wiederholung nach gescheiterter Früh-Erneuerung (`retry`); die Früh-Erneuerung (`renewEarly`) nutzt dieselbe Frist.
-   * Start, Port-Budget und Ergebnisannahme enden an der frühesten fremden Schutzgrenze; reicht das Budget nicht, wird
-   * nichts entwertet und nichts gestartet (`deferred`). Ausgenommen: die Erholung nach nachgewiesenem Sessionverlust
-   * (`reportExpired` aus einer gelesenen Logout-Seite + `ensure`, AC-11).
-   */
-  async renewScheduled(input: {
-    jobId: string; kind: "final-sync" | "retry"; deadline: Deadline; clock: Pick<Clock, "now">;
-  }): Promise<Result<string> | "deferred"> {
-    const { jobId, kind, deadline, clock } = input;
-    const limit = this.foreignLimit(jobId, deadlineAt(deadline.at, "session-renewal"));
-    if (!this.enoughBudget(jobId, kind, limit, clock.now())) return "deferred";
-    const previous = this.state.phase === "LOGGED_IN" ? this.state.baseUrl : null;
-    const renewal = { deadline: limit, previous, owner: jobId };
-    this.renewalStart = renewal;
-    if (previous !== null) this.reportExpired(this.epoch);
-    this.logger?.log("session.scheduled-renewal", { job: jobId, kind, deadline: limit.at });
+  private abortLease(lease: Lease, cause: string, by: string | undefined): void {
+    lease.aborted = cause;
+    this.logger?.log("session.scheduled-renewal-aborted", { job: lease.owner, by: by ?? null, cause });
     try {
-      return await this.ensure(jobId, limit, clock);
-    } finally {
-      if (this.renewalStart === renewal) this.renewalStart = null;
+      lease.controller.abort(cause);
+    } catch (error) {
+      this.logger?.log("session.lease-abort-failed", { error: describeError(error) });
     }
   }
 
+  /** Früheste angekündigte bzw. aktive Schutzgrenze **anderer** Aufträge (eine Sperre ohne Besitzer gilt als fremd). */
+  private foreignBoundary(owner: string): number {
+    const foreign = [...this.renewalBarriers.values()].filter((barrier) => barrier.owner === undefined || barrier.owner !== owner);
+    return foreign.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...foreign.map(({ at }) => at));
+  }
+
   /**
-   * D-235: Pro Öffnung höchstens ein vorgezogener Erneuerungsversuch. Gleichzeitige Aufträge treten über ensure mit
-   * eigener Frist bei. `null` heißt: noch ausreichend gültig, geschützt oder bereits erfolgreich erneuert.
+   * §3.2: Lease [now, now + loginMaxDuration] nur, wenn sie ganz frei ist: kein fremdes Fenster aktiv und keines beginnt
+   * vor ihrem Ende; auch die eigene Frist `deadline` muss sie fassen. Sonst `null` (verschieben, nichts entwerten, Log).
+   */
+  private takeLease(jobId: string, kind: string, deadline: Deadline, now: number): Lease | null {
+    if (this.lease !== null) return null;
+    const end = now + engineConfig.loginMaxDuration;
+    const boundary = Math.min(deadline.at, this.foreignBoundary(jobId));
+    if (!(boundary >= end)) {
+      this.logger?.log("session.scheduled-renewal-deferred", { job: jobId, kind, deadline: boundary, budget: boundary - now });
+      return null;
+    }
+    const controller = new AbortController();
+    let settle!: (outcome: RenewalOutcome) => void;
+    const done = new Promise<RenewalOutcome>((resolve) => { settle = resolve; });
+    const lease: Lease & { settle: (outcome: RenewalOutcome) => void } = { owner: jobId, start: now, end, controller, done, aborted: null, settle };
+    this.lease = lease;
+    return lease;
+  }
+
+  private releaseLease(lease: Lease, outcome: RenewalOutcome): void {
+    if (this.lease === lease) this.lease = null;
+    if (this.machineLease === lease) this.machineLease = null;
+    (lease as Lease & { settle: (outcome: RenewalOutcome) => void }).settle(outcome);
+  }
+
+  /** Gilt die Lease noch (nicht abgebrochen, nicht abgelaufen, noch die laufende)? Nur synchron mit der Übernahme prüfen. */
+  private leaseValid(lease: Lease, now: number): boolean {
+    return lease.aborted === null && now <= lease.end && (this.lease === lease || this.machineLease === lease);
+  }
+
+  /**
+   * Einziger Aufruf des Login-Ports (OR-SESSION §3.1, S7). Ein synchroner Wurf läuft wie eine abgelehnte Promise
+   * (F7, OR-N3 §1.7) und wird zu einem Fehlerergebnis.
+   */
+  private login(reason: LoginReason, notAfter: Deadline, clock: Pick<Clock, "now">, lease: Lease | null, evidenceEpoch: number | null): Promise<Result<SessionStatus>> {
+    this.logger?.log("session.login-start", {
+      reason, deadline: notAfter.at, lease: lease === null ? null : lease.end, ...(evidenceEpoch === null ? {} : { evidenceEpoch }),
+    });
+    return Promise.resolve()
+      .then((): Promise<Result<SessionStatus>> => lease !== null && lease.aborted !== null
+        // Eine Schutzgrenze zwischen Zulassung und Port-Start bricht vor dem Start ab (kein Fenster, keine Anfrage, L3).
+        ? Promise.resolve({ ok: false, error: { code: "timeout", details: `renewal-${lease.aborted}` } })
+        : this.port.silentLogin(notAfter, clock, ...(lease === null ? [] as const : [lease.controller.signal] as const)))
+      .catch((error: unknown): Result<never> => ({ ok: false, error: { code: "io", details: describeError(error) } }));
+  }
+
+  /**
+   * Planmäßige Erneuerung bei bestehender Session (§3.2–3.4): transaktional. Port-Frist = kleinere aus `deadline` und
+   * Lease-Ende. Die Übernahme der neuen Epoche geschieht im selben synchronen Abschnitt wie die Prüfung der Lease, ohne
+   * `await` dazwischen. Fehlschlag oder Abbruch lassen Zustand, Epoche und Pfad unverändert (Vermerk und Log).
+   */
+  private async renewWithLease(lease: Lease, deadline: Deadline, clock: Pick<Clock, "now">): Promise<RenewalOutcome> {
+    const previous = this.state.baseUrl;
+    const notAfter = earlier(deadline, deadlineAt(lease.end, "session-renewal"));
+    let outcome: RenewalOutcome;
+    {
+      const result = await this.login("planned", notAfter, clock, lease, null);
+      // --- synchroner Abschnitt: Prüfung der Lease und Übernahme ohne await dazwischen (S2) ---
+      const now = clock.now();
+      if (!this.leaseValid(lease, now) || expired(notAfter, now)) {
+        this.logger?.log("session.scheduled-renewal-discarded", { job: lease.owner, aborted: lease.aborted, over: now - lease.end, ok: result.ok });
+        outcome = { kind: "kept", error: { code: "timeout", details: lease.aborted === null ? "early-renewal-deadline" : `renewal-${lease.aborted}` } };
+      } else if (result.ok && result.value.kind === "LOGGED_IN" && this.state.phase === "LOGGED_IN" && result.value.baseUrl !== previous) {
+        this.apply({ type: "checked", loggedIn: { baseUrl: result.value.baseUrl, since: result.value.since } });
+        outcome = { kind: "renewed", baseUrl: result.value.baseUrl };
+      } else if (result.ok && result.value.kind === "INTERACTIVE_REQUIRED" && this.state.phase === "LOGGED_IN") {
+        // L5 (D-098 T-b): laut und das echte Login-Fenster zeigen; bis zur Anmeldung gilt die bestehende Session weiter.
+        this.awaitingUser = true;
+        this.report("alarm", "session.show-login-window");
+        this.report("alarm", "session.interactive-required");
+        outcome = { kind: "kept", error: { code: "unavailable", details: "INTERACTIVE_REQUIRED" } };
+      } else {
+        outcome = {
+          kind: "kept",
+          error: result.ok ? { code: "unavailable", details: result.value.kind === "LOGGED_IN" ? "session-not-renewed" : result.value.kind } : result.error,
+        };
+      }
+    }
+    if (outcome.kind === "kept") {
+      this.logger?.log("session.renewal-kept", { job: lease.owner, renewal: lease.aborted === null ? "failed" : "aborted", code: outcome.error.code, details: outcome.error.details ?? "" });
+    }
+    this.releaseLease(lease, outcome);
+    return outcome;
+  }
+
+  /** Beitritt zu einer laufenden Lease (gleiche Öffnung): eigenes Ergebnis nur bis zur eigenen Frist. */
+  private async joinLease(lease: Lease, jobId: string, deadline: Deadline, clock: Pick<Clock, "now">): Promise<Result<string>> {
+    const outcome = await lease.done;
+    if (expired(deadline, clock.now())) {
+      this.logger?.log("session.result-after-deadline", { job: jobId, ok: outcome.kind === "renewed", reason: deadline.reason, over: clock.now() - deadline.at });
+      return { ok: false, error: { code: "timeout", details: `too-late:${deadline.reason}` } };
+    }
+    return outcome.kind === "renewed" ? { ok: true, value: outcome.baseUrl }
+      : outcome.kind === "kept" ? { ok: false, error: outcome.error } : { ok: false, error: { code: "unavailable", details: "renewal-deferred" } };
+  }
+
+  /**
+   * Einziger Eingang für **planmäßige** Logins nach dem Start (LB-34-AUDIT-N2/N3): FINAL_SYNC-Rückfall (`final-sync`) und
+   * Wiederholung (`retry`). Mit bestehender Session transaktional über eine Lease (§3.2–3.4); ohne Session als
+   * planmäßiger Login im Automaten (ebenfalls mit Lease). Ergebnis: neue Session (`ok`), `deferred` (nichts gestartet,
+   * nichts entwertet), `kept` (gestartet, aber nicht übernommen; bestehende Session gilt weiter) oder ein Fehler.
+   */
+  async renewScheduled(input: {
+    jobId: string; kind: "final-sync" | "retry"; deadline: Deadline; clock: Pick<Clock, "now">;
+  }): Promise<Result<string> | "deferred" | "kept"> {
+    const { jobId, kind, deadline, clock } = input;
+    if (this.state.phase !== "LOGGED_IN") {
+      const result = await this.ensure(jobId, deadline, clock);
+      return !result.ok && result.error.details === "login-deferred" ? "deferred" : result;
+    }
+    const lease = this.takeLease(jobId, kind, deadlineAt(deadline.at, "session-renewal"), clock.now());
+    if (lease === null) return "deferred";
+    this.logger?.log("session.scheduled-renewal", { job: jobId, kind, deadline: Math.min(deadline.at, lease.end) });
+    const outcome = await this.renewWithLease(lease, deadline, clock);
+    return outcome.kind === "renewed" ? { ok: true, value: outcome.baseUrl } : "kept";
+  }
+
+  /**
+   * D-235: Pro Öffnung höchstens ein vorgezogener Erneuerungsversuch. Ein zweiter Auftrag derselben Öffnung tritt der
+   * laufenden Lease mit eigener Frist bei. `null` heißt: noch ausreichend gültig, geschützt, verschoben oder bereits
+   * erneuert. Ein Fehlschlag (`ok: false`) lässt die bestehende Session unverändert (§3.4).
    */
   async renewEarly(input: {
     jobId: string; opening: number; neededUntil: number; ttl: number; margin: number;
@@ -142,39 +314,50 @@ export class SessionManager {
   }): Promise<Result<string> | null> {
     const { jobId, opening, neededUntil, ttl, margin, deadline, clock } = input;
     const now = clock.now();
-    const limit = this.foreignLimit(jobId, deadlineAt(deadline.at, "session-renewal"));
+    const limit = earlier(deadlineAt(deadline.at, "session-renewal"), deadlineAt(this.foreignBoundary(jobId), "session-renewal"));
     const expiry = this.absoluteExpiry(ttl);
-    if (expiry !== null && neededUntil < expiry - margin) return null;
+    if (expiry === null || this.state.baseUrl === null) return null;
+    if (neededUntil < expiry - margin) return null;
     if (expired(limit, now)) {
       this.logger?.log("session.early-renewal-deferred", { job: jobId, deadline: limit.at });
       return null;
     }
-
     for (const [key, until] of this.renewedOpenings) {
       if (now > until) this.renewedOpenings.delete(key);
     }
-    if (this.renewingEpoch === this.epoch && expiry === null) {
-      if (this.state.phase === "LOGGED_OUT") {
-        return { ok: false, error: { code: "unavailable", details: "early-renewal-failed" } };
-      }
-      this.renewedOpenings.set(opening, neededUntil);
-      return this.ensure(jobId, limit, clock);
-    }
-    const previous = this.state.baseUrl;
-    if (expiry === null || previous === null || this.renewedOpenings.has(opening)) return null;
-    // GP39 R1: neuer Epochenwechsel nur mit genug Budget bis zur fremden Schutzgrenze.
-    if (!this.enoughBudget(jobId, "early", limit, now)) return null;
-
+    const running = this.lease;
+    if (running !== null && this.renewedOpenings.has(opening)) return this.joinLease(running, jobId, deadline, clock);
+    if (running !== null || this.renewedOpenings.has(opening)) return null;
+    const lease = this.takeLease(jobId, "early", deadlineAt(deadline.at, "session-renewal"), now);
+    if (lease === null) return null;
     this.renewedOpenings.set(opening, neededUntil);
-    const renewal = { deadline: limit, previous, owner: jobId };
-    this.renewalStart = renewal;
-    this.reportExpired(this.epoch);
-    this.renewingEpoch = this.epoch;
-    this.logger?.log("session.early-renewal", { job: jobId, deadline: limit.at });
-    try {
-      return await this.ensure(jobId, limit, clock);
-    } finally {
-      if (this.renewalStart === renewal) this.renewalStart = null;
+    this.logger?.log("session.early-renewal", { job: jobId, deadline: Math.min(deadline.at, lease.end) });
+    const outcome = await this.renewWithLease(lease, deadline, clock);
+    if (outcome.kind === "renewed") return { ok: true, value: outcome.baseUrl };
+    return { ok: false, error: outcome.kind === "kept" ? outcome.error : { code: "unavailable", details: "renewal-deferred" } };
+  }
+
+  /**
+   * §3.1/§3.4: Grund eines Login-Starts ohne bestehende Session. Ein vorgelegter Beleg zählt nur für die Epoche, deren
+   * Abmeldung im Zustand steht. `initial` ergibt sich aus dem Zustand (noch nie angemeldet): Dann nutzt kein Auftrag eine
+   * Session, die ein Login entwerten könnte. Alles andere (auch ohne Angabe, z. B. URL-Neuauflösung) ist `planned`.
+   */
+  private reasonFor(request: LoginRequest | undefined): LoginReason {
+    if (request?.reason === "user-visible") return "user-visible";
+    if (this.outCause.cause === "never-logged-in") return "initial";
+    if (request?.reason === "logout-observed" && this.outCause.cause === "logout-observed" && this.outCause.epoch === request.evidence.epoch) {
+      return "logout-observed";
+    }
+    return "planned";
+  }
+
+  /**
+   * Nimmt einen Logout-Beleg an: nur für die aktuelle Epoche einer bestehenden Session (N2, §3.1). Danach steht der Grund
+   * `logout-observed` mit dieser Epoche im Zustand. Ein Beleg einer älteren Epoche entwertet nichts.
+   */
+  private acceptEvidence(evidence: LogoutEvidence): void {
+    if (this.state.phase === "LOGGED_IN" && evidence.epoch === this.epochCount) {
+      this.reportExpired(evidence.epoch);
     }
   }
 
@@ -187,14 +370,30 @@ export class SessionManager {
    * (c) beim Annehmen gegen `clock.now()`: ein Login, der erst nach `notAfter` fertig wird, gilt als Session, liefert
    *     diesem Auftrag aber keinen Pfad mehr (kein weiterer Load dieses Auftrags).
    */
-  ensure(jobId: string, notAfter: Deadline, clock: Pick<Clock, "now">): Promise<Result<string>> {
+  ensure(jobId: string, notAfter: Deadline, clock: Pick<Clock, "now">, request?: LoginRequest): Promise<Result<string>> {
     const tooLate = (): Result<string> => ({ ok: false, error: { code: "timeout", details: `too-late:${notAfter.reason}` } });
     if (expired(notAfter, clock.now())) {
       this.logger?.log("session.entry-refused", { job: jobId, deadline: notAfter.at, reason: notAfter.reason, over: clock.now() - notAfter.at });
       return Promise.resolve(tooLate());
     }
+    if (request?.reason === "logout-observed") {
+      this.acceptEvidence(request.evidence);
+    }
     if (this.state.phase === "LOGGED_IN" && this.state.baseUrl !== null) {
       return Promise.resolve({ ok: true, value: this.state.baseUrl });
+    }
+    // §3.4: Läuft schon ein Login (oder wartet der Nutzer), tritt der Auftrag bei. Sonst braucht der Start einen Grund;
+    // ohne gültigen Grund ist er planmäßig und braucht eine freie Lease (§3.2), sonst wird nichts gestartet.
+    if (this.state.phase !== "LOGGING_IN" && this.state.phase !== "INTERACTIVE_REQUIRED") {
+      const reason = this.reasonFor(request);
+      if (reason === "planned") {
+        const lease = this.takeLease(jobId, "login", notAfter, clock.now());
+        if (lease === null) {
+          return Promise.resolve({ ok: false, error: { code: "unavailable", details: "login-deferred" } });
+        }
+        this.machineLease = lease;
+      }
+      this.pendingReason = { reason, evidenceEpoch: reason === "logout-observed" ? this.outCause.epoch : null };
     }
     return new Promise((resolve) => {
       let wake: ReturnType<typeof setTimeout> | null = null;
@@ -253,12 +452,27 @@ export class SessionManager {
       return;
     }
     if (this.state.phase === "LOGGED_IN") {
+      // §3.4: Grund im Zustand, mit der Epoche des Belegs. Eine laufende planmäßige Lease endet: Die Erholung (AC-11)
+      // braucht den einen Login-Platz, und eine Erneuerung der verlorenen Session wird nie übernommen.
+      this.outCause = { cause: "logout-observed", epoch: this.epochCount };
+      if (this.lease !== null && this.lease.aborted === null) this.abortLease(this.lease, "logout-observed", undefined);
       this.apply({ type: "expired" });
     }
   }
 
-  /** Der Nutzer hat sich im sichtbaren Login-Fenster angemeldet (die App sieht kein Passwort, L4). */
+  /**
+   * Der Nutzer hat sich im sichtbaren Login-Fenster angemeldet (die App sieht kein Passwort, L4; Grund `user-visible`).
+   * Verlangte eine planmäßige Erneuerung die sichtbare Anmeldung, galt die bestehende Session bis hierher weiter; die
+   * neue Session löst sie ab (neue Epoche).
+   */
   userLoggedIn(baseUrl: string, since: number): void {
+    if (this.awaitingUser && this.state.phase === "LOGGED_IN") {
+      this.awaitingUser = false;
+      this.logger?.log("session.user-renewal", { changed: baseUrl !== this.state.baseUrl });
+      this.apply({ type: "checked", loggedIn: { baseUrl, since } });
+      this.report("info", "session.hide-login-window");
+      return;
+    }
     this.apply({ type: "userLoggedIn", baseUrl, since });
   }
 
@@ -275,6 +489,14 @@ export class SessionManager {
       this.epochCount += 1;
       this.activityAt = null;
     }
+    if (isIn) {
+      this.awaitingUser = false;
+    } else if (wasIn && event.type === "clearData") {
+      this.outCause = { cause: "user-logout", epoch: null };
+    } else if (wasIn && this.outCause.cause !== "logout-observed") {
+      // Verlassen von LOGGED_IN ohne `reportExpired` (Prüfung zeigt ausgeloggt): ebenfalls ein Beleg dieser Epoche.
+      this.outCause = { cause: "logout-observed", epoch: this.epochCount - 1 };
+    }
     this.state = result.state;
     this.logger?.log("session.transition", { phase: this.state.phase, event: event.type });
     for (const effect of result.effects) {
@@ -290,6 +512,7 @@ export class SessionManager {
         void this.silentLogin().catch((error: unknown) => {
           const details = describeError(error);
           this.logger?.log("session.login-exception", { error: details });
+          if (this.machineLease !== null) this.releaseLease(this.machineLease, { kind: "kept", error: { code: "io", details } });
           // F7 (OR-N3 §1.7): nie in LOGGING_IN hängen bleiben; ein Folgeauftrag bekommt einen neuen Login.
           if (this.state.phase === "LOGGING_IN") {
             this.apply({ type: "loginResult", result: { kind: "FAILED" } });
@@ -321,53 +544,56 @@ export class SessionManager {
   }
 
   private async silentLogin(): Promise<void> {
-    // F7 (OR-N3 §1.7): auch ein synchroner Wurf läuft wie eine abgelehnte Promise über `loginResult: FAILED`.
-    let renewal = this.renewalStart;
-    const outcome = await Promise.resolve().then(() => {
-      // F1: Die Teilnehmer können seit ensure abgelaufen sein. Nur ein noch gültiger Auftrag darf den Port starten.
-      renewal = this.renewalStart;
-      this.renewalStart = null;
-      if (this.state.phase !== "LOGGING_IN") {
-        return null;
-      }
-      const participants = [...this.waiters.values()].flat()
-        .sort((left, right) => right.notAfter.at - left.notAfter.at);
-      const active = participants.find(({ notAfter, clock }) => !expired(notAfter, clock.now()));
-      if (active) {
-        const owner = renewal?.owner ?? "";
-        const limit = renewal === null ? active.notAfter : this.foreignLimit(owner, deadlineAt(Math.min(renewal.deadline.at, active.notAfter.at), "session-renewal"));
-        if (!expired(limit, active.clock.now())) {
-          const pending = this.port.silentLogin(limit, active.clock);
-          if (renewal === null) return pending;
-          // Ergebnisannahme auch gegen Schutzgrenzen, die erst während des Logins gesetzt wurden.
-          return pending.then((result): Result<SessionStatus> => expired(this.foreignLimit(owner, limit), active.clock.now())
-            ? { ok: false, error: { code: "timeout", details: "early-renewal-deadline" } }
-            : result);
-        }
-      }
+    await Promise.resolve();
+    const why = this.pendingReason;
+    this.pendingReason = null;
+    const lease = this.machineLease;
+    // F1: Die Teilnehmer können seit ensure abgelaufen sein. Nur ein noch gültiger Auftrag darf den Port starten. Ein
+    // planmäßiger Login startet nur mit noch gültiger Lease (§3.2); ein Start ohne Grund ist ausgeschlossen (§3.1).
+    if (this.state.phase !== "LOGGING_IN") {
+      if (lease !== null) this.releaseLease(lease, { kind: "deferred" });
+      return;
+    }
+    const participants = [...this.waiters.values()].flat().sort((left, right) => right.notAfter.at - left.notAfter.at);
+    const active = participants.find(({ notAfter, clock }) => !expired(notAfter, clock.now()));
+    const allowed = why !== null && (why.reason !== "planned" || (lease !== null && active !== undefined && this.leaseValid(lease, active.clock.now())));
+    const limit = active === undefined ? null
+      : lease === null ? active.notAfter : earlier(active.notAfter, deadlineAt(lease.end, "session-renewal"));
+    if (!allowed || active === undefined || limit === null || expired(limit, active.clock.now())) {
+      if (why === null) this.logger?.log("session.login-without-reason", {});
       this.waiters.clear();
       this.apply({ type: "loginSkipped" });
       for (const waiter of participants) {
-        waiter.accept({ ok: false, error: { code: "timeout", details: "login-start-deadline" } });
+        waiter.accept({ ok: false, error: { code: "timeout", details: lease?.aborted ? `renewal-${lease.aborted}` : "login-start-deadline" } });
       }
-      return null;
-    }).catch((error: unknown): Result<never> => ({ ok: false, error: { code: "io", details: describeError(error) } }));
-    if (outcome === null) {
+      if (lease !== null) this.releaseLease(lease, { kind: "deferred" });
       return;
     }
-    if (outcome.ok && outcome.value.kind === "LOGGED_IN" && outcome.value.baseUrl !== renewal?.previous) {
+    const outcome = await this.login(why.reason, limit, active.clock, lease, why.evidenceEpoch);
+    // --- synchroner Abschnitt: Lease prüfen und Ergebnis übernehmen ohne await dazwischen (§3.3, S2) ---
+    const discarded = lease !== null && !this.leaseValid(lease, active.clock.now());
+    if (lease !== null) {
+      if (discarded) this.logger?.log("session.scheduled-renewal-discarded", { job: lease.owner, aborted: lease.aborted, ok: outcome.ok });
+      this.releaseLease(lease, discarded || !outcome.ok || outcome.value.kind !== "LOGGED_IN"
+        ? { kind: "kept", error: { code: "timeout", details: "login-not-accepted" } }
+        : { kind: "renewed", baseUrl: outcome.value.baseUrl });
+    }
+    if (this.state.phase !== "LOGGING_IN") {
+      return;
+    }
+    if (!discarded && outcome.ok && outcome.value.kind === "LOGGED_IN") {
       this.apply({ type: "loginResult", result: { kind: "LOGGED_IN", baseUrl: outcome.value.baseUrl, since: outcome.value.since } });
       return;
     }
-    if (outcome.ok && outcome.value.kind === "INTERACTIVE_REQUIRED") {
+    if (!discarded && outcome.ok && outcome.value.kind === "INTERACTIVE_REQUIRED") {
       this.apply({ type: "loginResult", result: { kind: "INTERACTIVE_REQUIRED" } });
       return;
     }
     const waiting = [...this.state.waiting];
     this.apply({ type: "loginResult", result: { kind: "FAILED" } });
-    const error: PortError = outcome.ok
-      ? { code: "unavailable", details: outcome.value.kind === "LOGGED_IN" ? "session-not-renewed" : outcome.value.kind }
-      : outcome.error;
+    const error: PortError = discarded
+      ? { code: "timeout", details: lease?.aborted ? `renewal-${lease.aborted}` : "early-renewal-deadline" }
+      : outcome.ok ? { code: "unavailable", details: outcome.value.kind } : outcome.error;
     for (const job of waiting) {
       this.settle(job, { ok: false, error });
     }

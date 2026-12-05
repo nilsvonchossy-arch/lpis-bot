@@ -16,7 +16,7 @@ import { describeError } from "./describe-error.js";
 import {
   initialJobState, isTerminal, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
 } from "./job-machine.js";
-import type { SessionManager } from "./session-manager.js";
+import type { LoginRequest, SessionManager } from "./session-manager.js";
 
 /** Ein Auftrag (04 §1): Planpunkt, Wunschgruppen in Reihenfolge, Wartelistenregel, Öffnung (LPIS-Zeit, optional). */
 export interface JobSpec {
@@ -398,10 +398,13 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
    * Session-Pfad holen bzw. erneuern und die Kurs-URL neu auflösen (04 §9). N2: Pfad und Epoche werden als ein Stand
    * gelesen (nach dem Warten auf `ensure`), damit die URL nie einer neueren Epoche zugeschrieben wird.
    */
-  const resolve = async (): Promise<boolean> => {
+  const resolve = async (request?: LoginRequest): Promise<boolean> => {
     stopGuard();
     // OR-GP18 §2.3 (F3): einziger Session-Einstieg des Auftrags, mit der spätesten Feuerfrist der Bindung als Pflicht.
-    const base = await untilStopped(() => session.ensure(spec.id, notAfter(), deps.clock));
+    // LB-34-AUDIT-N3 (OR-SESSION §3.1/§3.4): Ein Login startet nur mit Grund (`initial`, Logout-Beleg der Epoche der
+    // gelesenen Seite); ohne Grund (URL-Neuauflösung) übernimmt `ensure` nur eine Session bzw. tritt einem Login bei,
+    // sonst planmäßig mit freier Lease.
+    const base = await untilStopped(() => session.ensure(spec.id, notAfter(), deps.clock, request));
     if (!base.ok && base.error.code === "timeout" && base.error.details?.startsWith("too-late") === true) {
       tooLateForLogin(base.error.details);
     }
@@ -411,6 +414,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     }
     return base.ok;
   };
+  /** Logout-Beleg der Epoche, zu der die gelesene (ausgeloggte) Seite gehört (N2, OR-SESSION §3.1). */
+  const logoutSeen = (): LoginRequest => ({ reason: "logout-observed", evidence: { epoch: target.epoch, evidence: "logout-document" } });
   /** Session wurde erneuert oder verlassen (OR-N3 §1.5): laut und weiter, neue URL (die alte wird nie geladen). */
   const rebaseUrl = async (): Promise<boolean> => {
     logger?.log("job.session-changed", { from: target.epoch, to: session.epoch });
@@ -486,8 +491,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     if (!first.ok || first.value.kind !== "LOGGED_OUT") {
       return first;
     }
-    session.reportExpired(target.epoch);
-    return (await resolve()) ? loadGate(target, "prep", prepDeadline()) : first;
+    return (await resolve(logoutSeen())) ? loadGate(target, "prep", prepDeadline()) : first;
   };
   /**
    * Session-Erholung aus einer aktiven Phase (AC-11): NEEDS_ATTENTION mit Alarm, Re-Login über den SessionManager
@@ -498,9 +502,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     if (!step({ type: "problem", reason })) {
       return false;
     }
-    // N2: Die ausgeloggte Seite gehört zur Epoche der URL; ist die Session schon erneuert, bleibt sie gültig.
-    session.reportExpired(target.epoch);
-    if (!(await resolve())) {
+    // N2: Die ausgeloggte Seite gehört zur Epoche der URL; ist die Session schon erneuert, bleibt sie gültig (ein Beleg
+    // einer älteren Epoche entwertet nichts und startet keinen Login, OR-SESSION §3.1).
+    if (!(await resolve(logoutSeen()))) {
       return false;
     }
     return step({ type: "resume" });
@@ -706,7 +710,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   /** Ablauf des Auftrags; eine unerwartete Ausnahme setzt nur diesen Auftrag auf NEEDS_ATTENTION (AC-29). */
   const body = async (): Promise<void> => {
     // 1. Session, Seite, Validierung (READY verlangt keine Kollision im Planpunkt, L6).
-    if (!(await resolve())) {
+    if (!(await resolve({ reason: "initial" }))) {
       notify("alarm", "job.session-unavailable");
       return;
     }
@@ -788,7 +792,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       notify("info", "job.clock-measure-truncated");
     };
     if (openNow || lateOpen) {
-      releaseRenewalBarrier = session.protectRenewalFrom(clock.now(), spec.id);
+      // OR-SESSION §3.3: Sofortauftrag betritt sein Schutzfenster (bricht eine fremde planmäßige Lease sofort ab).
+      releaseRenewalBarrier = session.enterProtection(spec.id, clock.now());
       // „Jetzt anmelden“ (AC-26) bzw. bekannte Öffnung schon offen (in Z): PREFLIGHT → FIRING sofort.
       if (!step({ type: "fireNow", opensAt: snapshot?.opensAt ?? null, buttonActive: true, conflicts })) {
         return;
@@ -897,6 +902,14 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (!step({ type: "finalSyncDue" })) {
         return;
       }
+      // OR-SESSION §3.3: Beginn des Schutzfensters (FINAL_SYNC bis Ende FIRING); synchron, bricht eine fremde
+      // planmäßige Lease ab. Die Ankündigung ab HOLDING bleibt bis zum Ende des Auftrags bestehen.
+      const releaseAnnounced = releaseRenewalBarrier;
+      const releaseEntered = session.enterProtection(spec.id, clock.now());
+      releaseRenewalBarrier = () => {
+        releaseAnnounced?.();
+        releaseEntered();
+      };
       // GP17 I1b, OR-GP18 §2.3: Die Messfrist rechnet ab dem geplanten Beginn von FINAL_SYNC (nicht ab dem Aufwachen),
       // also auch vor einer möglichen Session-Erneuerung; nie später als Z.start − tabReplaceReserve.
       const plannedFinalSync = Math.max(finalSyncAt(), holdingSince);
@@ -921,7 +934,15 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // Schutzgrenze für Start, Dauer und Ergebnisannahme. Verschoben → bestehende Session weiter (D-098 Punkt 3);
       // ohne Session laut anhalten (kein Login im Schutzfenster eines anderen Auftrags).
       const due = current.phase === "LOGGED_IN" && (loginOld || activityOld);
-      const retry = !due && earlyRenewalFailed && current.phase !== "LOGGED_IN";
+      // OR-SESSION §3.4: Eine gescheiterte Früh-Erneuerung lässt die Session bestehen; die Wiederholung (sie reicht sonst
+      // nicht bis zum Ende des Feuerfensters, LB-TTL1) ist ebenfalls planmäßig und läuft über denselben Eingang.
+      // Nur solange die Session noch nicht bis zum Ende des Feuerfensters reicht (z. B. nicht inzwischen durch einen
+      // anderen Auftrag oder die sichtbare Anmeldung erneuert, D-098 T-b).
+      const expiry = session.absoluteExpiry(ttl);
+      const neededUntil = engineAt(opensAt + engineConfig.giveUpAfter + engineConfig.openingUncertainty);
+      // Wartet die Session schon auf die sichtbare Anmeldung, bringt ein weiterer stiller Login nichts (L3).
+      const retry = !due && earlyRenewalFailed && !session.awaitingUserLogin &&
+        !(expiry !== null && neededUntil < expiry - engineConfig.sessionRenewMargin);
       if (due || retry) {
         const ages = { age: clock.now() - (current.since ?? clock.now()), activityAge: clock.now() - (activity ?? clock.now()), ttl, mode: ttlMode };
         logger?.log(due ? "job.session-renew" : "job.session-renew-retry", ages);
@@ -931,8 +952,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         }
         stopGuard();
         const renewed = await untilStopped(() => session.renewScheduled({ jobId: spec.id, kind: due ? "final-sync" : "retry", deadline: notAfter(), clock: deps.clock }));
-        if (renewed === "deferred") {
-          logger?.log("job.session-renew-deferred", { job: spec.id, ...ages });
+        if (renewed === "deferred" || renewed === "kept") {
+          // OR-SESSION §3.4: verschoben oder nicht übernommen (gescheitert, abgebrochen) → bestehende Session weiter.
+          logger?.log(renewed === "deferred" ? "job.session-renew-deferred" : "job.session-renew-kept", { job: spec.id, ...ages });
           if (session.current.phase !== "LOGGED_IN") {
             step({ type: "problem", reason: "login" });
             return;

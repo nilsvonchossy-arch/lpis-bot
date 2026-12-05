@@ -57,9 +57,10 @@ async function runOnce(random: () => number) {
   const entries: { at: number; notAfter: number; loginsBefore: number }[] = [];
   const accepted: { at: number; notAfter: number }[] = [];
   const ensure = session.ensure.bind(session);
-  session.ensure = async (jobId: string, notAfter: Deadline, clock) => {
+  // LB-34-AUDIT-N3: den Grund (4. Argument, OR-SESSION §3.1) unverändert durchreichen.
+  session.ensure = async (jobId: string, notAfter: Deadline, clock, request) => {
     entries.push({ at: h.clock.time, notAfter: notAfter.at, loginsBefore: loginStarts.length });
-    const result = await ensure(jobId, notAfter, clock);
+    const result = await ensure(jobId, notAfter, clock, request);
     if (result.ok) accepted.push({ at: h.clock.time, notAfter: notAfter.at });
     return result;
   };

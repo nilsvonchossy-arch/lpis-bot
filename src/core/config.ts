@@ -111,11 +111,11 @@ export const engineConfig = {
   earlyRenewLead: 300,
   sessionRenewMargin: 60,
   /**
-   * LB-34-AUDIT-N2 (GP39 R1): Mindest-Restbudget bis zur frühesten fremden Schutzgrenze, damit ein planmäßiger Login
-   * überhaupt startet (sonst verschieben). Gleich der Höchstdauer des stillen Logins (hiddenTimeoutMs 30 s), damit ein
-   * gestarteter Login regulär vor der Grenze endet.
+   * LB-34-AUDIT-N3 (OR-SESSION §3.2, D-260): harte Höchstdauer eines stillen Logins in Sekunden (eine Stelle, P-004).
+   * Ein planmäßiger Login nimmt die Lease [Start, Start + loginMaxDuration] und startet nur, wenn sie ganz frei ist; der
+   * Host (`appSession.hiddenTimeoutMs`) leitet seine Fensterfrist daraus ab. Ersetzt `scheduledRenewalMinBudget` (N2).
    */
-  scheduledRenewalMinBudget: 30,
+  loginMaxDuration: 30,
   /** Höchstzahl gleichzeitiger Aufträge in einer Session (04 §12, AC-10). */
   maxParallelJobs: 10,
   maxJobsPerOpening: 5,

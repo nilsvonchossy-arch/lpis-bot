@@ -295,9 +295,11 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
 
   let hiddenBusy = false;
 
-  function navigateHidden(mode: Mode, renewal?: { deadline: Deadline; clock: Pick<Clock, "now"> }): Promise<Result<SessionStatus>> {
+  function navigateHidden(mode: Mode, renewal?: { deadline: Deadline; clock: Pick<Clock, "now"> }, signal?: AbortSignal): Promise<Result<SessionStatus>> {
     const pastRenewal = () => renewal !== undefined && renewal.clock.now() >= renewal.deadline.at;
     const timeout = () => err("timeout", "early-renewal-deadline");
+    // LB-34-AUDIT-N3 (OR-SESSION §3.2): eine schon abgebrochene Lease öffnet kein Fenster und sendet nichts (L3).
+    if (signal?.aborted === true) return Promise.resolve(err("timeout", "login-aborted"));
     if (hiddenBusy) return Promise.resolve(err("busy", "session-busy"));
     hiddenBusy = true;
     return new Promise<Result<SessionStatus>>((resolve) => {
@@ -311,9 +313,13 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       let steps = 0;
       let done = false;
       let settle: ReturnType<typeof setTimeout> | undefined;
+      // OR-SESSION §3.2: Abbruch der Lease schließt das Fenster sofort; `finish` räumt den Listener in jedem Fall
+      // (Muster `finally` aus cdp-operation), spätere Ereignisse treffen auf `done` und ändern nichts mehr.
+      const onAbort = () => finish(err("timeout", "login-aborted"), "aborted");
       const finish = (result: Result<SessionStatus>, reason: string) => {
         if (done) return;
         done = true;
+        signal?.removeEventListener("abort", onAbort);
         clearTimeout(settle);
         clearTimeout(total);
         loginSteps.delete(id);
@@ -330,6 +336,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       // GP23 G2: auch ein vorzeitig geschlossenes verstecktes Fenster räumt sofort auf (Zähler, Bestätigungen, Sperren,
       // `hiddenBusy`); `finish` ist idempotent, das reguläre Zerstören nach `finish` ändert nichts mehr.
       window.on("closed", () => finish(err("unavailable", "window-closed"), "window-closed"));
+      signal?.addEventListener("abort", onAbort, { once: true });
       loginSteps.set(id, (allowed, url) => {
         clearTimeout(settle);
         if (done) return "stop";
@@ -508,9 +515,9 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       check: () => navigateHidden("check"),
       // LB-INT10 (OR-GP18 §2, Port `silentLogin(notAfter, clock)`): unmittelbar vor dem tatsächlichen Login-Start gegen
       // die übergebene monotone Engine-Uhr prüfen; ab `notAfter` öffnet kein Fenster und es gibt keine Anfrage.
-      silentLogin: (notAfter, clock) => clock.now() >= notAfter.at
+      silentLogin: (notAfter, clock, signal) => clock.now() >= notAfter.at
         ? Promise.resolve(err("timeout", `too-late:${notAfter.reason}`))
-        : navigateHidden("silent", notAfter.reason === "session-renewal" ? { deadline: notAfter, clock } : undefined),
+        : navigateHidden("silent", notAfter.reason === "session-renewal" ? { deadline: notAfter, clock } : undefined, signal),
     },
     permitSubmit,
     revokeSubmit,

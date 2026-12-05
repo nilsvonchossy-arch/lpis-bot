@@ -577,7 +577,11 @@ export function readOnlyUrl(root: string, reference: string, page: ExplorationPa
 export const appSession = {
   partition: "persist:wu",
   maxSteps: 12,
-  /** Gesamtfrist für `check`/`silentLogin` im versteckten Fenster. */
+  /**
+   * Gesamtfrist für `check`/`silentLogin` im versteckten Fenster = Höchstdauer der Login-Lease (`engineConfig.
+   * loginMaxDuration`, OR-SESSION §3.2). Riegel D-191 R1 verbietet den Import der Engine-Konfiguration hier; die
+   * Gleichheit prüft `session-zulassung.test.ts` (S7).
+   */
   hiddenTimeoutMs: 30_000,
   /** Ruhe nach dem Laden ohne neuen Hauptschritt: die Seite wartet auf eine Eingabe (z. B. Microsoft-Login). */
   hiddenSettleMs: 3_000,
