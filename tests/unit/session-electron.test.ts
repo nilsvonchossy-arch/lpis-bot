@@ -901,3 +901,141 @@ describe("LB-ERK3-INT-N1 (GP23 G1/G2)", () => {
     await expect(next).resolves.toMatchObject({ ok: false, error: { details: "window-closed" } });
   });
 });
+
+describe("LB-ERK4-INT: LPIS-Weiterleitung nach der Rückleitung (OR-ERK4 §1) in der App-Session", () => {
+  const bach = "https://bach-id.wu.ac.at/realms/wu/broker/wu/endpoint";
+  const oidc = `code=${marker}&state=${marker}&session_state=${marker}`;
+  const back = `${root.slice(0, -1)}?${oidc}`;
+  const other = root.replace(/\/[^/]+\/$/, "/OTHER/");
+  async function hidden() {
+    const session = await setup();
+    const pending = session.port.silentLogin();
+    const contents = lastWindow().webContents;
+    step(contents, `${lpis}/lpis`);
+    step(contents, bach);
+    return { session, pending, contents };
+  }
+  async function visible() {
+    const session = await setup();
+    const pending = session.openLogin();
+    const window = lastWindow();
+    const contents = window.views[0]!.webContents;
+    step(contents, bach);
+    return { session, pending, window, contents };
+  }
+  const blocked = { ok: false, error: { code: "unavailable", details: "blocked-redirect" } };
+  const surfaces = (window?: FakeWindow) => JSON.stringify([logs, window?.titles ?? [], electron.showMessageBox.mock.calls]);
+
+  test("G1: Rückleitung (302) und Server-Weiterleitung derselben Anfrage auf /kdcs/S1/S2/start?x=1 → LOGGED_IN, Wurzel /kdcs/S1/S2/", async () => {
+    const { pending, contents } = await hidden();
+    expect(redirect(contents, back, 302)).toEqual([true, true]);
+    expect(redirect(contents, `${root}start?x=1`)).toEqual([true, true]);
+    const result = await pending;
+    expect(result).toMatchObject({ ok: true, value: { kind: "LOGGED_IN", baseUrl: root } });
+    expect(surfaces()).not.toContain(marker);
+  });
+
+  test("G1 sichtbar: Form mit Schrägstrich, 200-Landung → LOGGED_IN, Fenster schließt", async () => {
+    const { pending, window, contents } = await visible();
+    expect(redirect(contents, back, 302)).toEqual([true, true]);
+    expect(redirect(contents, `${root}start/`)).toEqual([true, true]);
+    await expect(pending).resolves.toMatchObject({ kind: "LOGGED_IN", baseUrl: root });
+    expect(surfaces(window)).not.toContain(marker);
+  });
+
+  test("G1c: Weiterleitung auf das strenge Session-Muster → bisherige Landung", async () => {
+    const { pending, contents } = await hidden();
+    redirect(contents, back, 302);
+    expect(redirect(contents, `${root}start`, 302)).toEqual([true, true]);
+    expect(redirect(contents, root)).toEqual([true, true]);
+    await expect(pending).resolves.toMatchObject({ ok: true, value: { kind: "LOGGED_IN", baseUrl: root } });
+  });
+
+  test.each([
+    ["G2 andere Session", `${other}start`],
+    ["G3 WLDEL in X", `${root}WLDEL`],
+    ["G3 Verbot in der Query", `${root}start?aktion=abmelden`],
+    ["G3 Verbot prozentkodiert", `${root}start?aktion=%61bmelden`],
+    ["G4 zwei Segmente mehr", `${root}start/more`],
+    ["G5 OIDC-Schlüssel", `${root}start?code=${marker}`],
+    ["G5 Fehlerschlüssel", `${root}start?error=login_required`],
+    ["Rohform kodiertes Punkt-Segment", `${root}%2e%2e`],
+  ] as const)("%s → gesperrt, laut blocked-redirect, keine Marker", async (_name, target) => {
+    const { pending, contents } = await hidden();
+    expect(redirect(contents, back, 302)).toEqual([true, true]);
+    expect(redirect(contents, target)[0]).toBe(false);
+    await expect(pending).resolves.toEqual(blocked);
+    expect(surfaces()).not.toContain(marker);
+  });
+
+  test("G6: dasselbe Ziel als neue Navigation der Seite (neue Request-ID) → gesperrt", async () => {
+    const { pending, contents } = await hidden();
+    redirect(contents, back, 302);
+    let stopped = false;
+    contents.emit("will-frame-navigate", { url: `${root}start?x=1`, isMainFrame: true, preventDefault: () => { stopped = true; } });
+    expect(stopped).toBe(true);
+    await expect(pending).resolves.toEqual(blocked);
+  });
+
+  test("G6b: Weiterleitung einer anderen Anfrage (nicht der gezählten Rückleitung) → Guard und Filter sperren", async () => {
+    const { pending, contents } = await hidden();
+    redirect(contents, back, 302);
+    expect(redirect(contents, `${root}start?x=1`, 200, { id: 99_999, url: back })[0]).toBe(false);
+    await expect(pending).resolves.toEqual(blocked);
+  });
+
+  test("G6c: Filter ohne Beleg (nur Guard-Ereignis fehlt) → gesperrt", async () => {
+    const { contents } = await hidden();
+    redirect(contents, back, 302);
+    const from = lastMain.get(contents.id)!;
+    expect(request({ id: from.id, url: `${root}start?x=1`, method: "GET", resourceType: "mainFrame", webContentsId: contents.id })).toBe(false);
+  });
+
+  test("G7: zweite Weiterleitung im selben Login-Fenster → gesperrt", async () => {
+    const { pending, contents } = await hidden();
+    redirect(contents, back, 302);
+    expect(redirect(contents, `${root}start`, 302)).toEqual([true, true]);
+    step(contents, bach);
+    expect(redirect(contents, `${root}?${oidc}`, 302)).toEqual([true, true]);
+    expect(redirect(contents, `${root}again?y=2`)[0]).toBe(false);
+    await expect(pending).resolves.toEqual(blocked);
+  });
+
+  test("G8: 307 mit POST → Guard lässt durch, Netzfilter sperrt (Klasse lpis, POST)", async () => {
+    const { session, contents } = await hidden();
+    redirect(contents, back, 302);
+    const from = lastMain.get(contents.id)!;
+    const target = `${root}start?x=1`;
+    electron.redirectHandlers.at(-1)!({ id: from.id, url: from.url, redirectURL: target, resourceType: "mainFrame", webContentsId: contents.id });
+    let stopped = false;
+    contents.emit("will-redirect", { url: target, isMainFrame: true, preventDefault: () => { stopped = true; } });
+    expect(stopped).toBe(false);
+    expect(request({ id: from.id, url: target, method: "POST", resourceType: "mainFrame", webContentsId: contents.id })).toBe(false);
+    expect(session.blocked()).toContainEqual(expect.objectContaining({ target: "lpis", method: "POST" }));
+  });
+
+  test("G8b: Unterrahmen des Login-Fensters erhält die Freigabe nicht", async () => {
+    const { contents } = await hidden();
+    redirect(contents, back, 302);
+    const from = lastMain.get(contents.id)!;
+    const target = `${root}start?x=1`;
+    electron.redirectHandlers.at(-1)!({ id: from.id, url: from.url, redirectURL: target, resourceType: "subFrame", webContentsId: contents.id });
+    expect(request({ id: from.id, url: target, method: "GET", resourceType: "subFrame", webContentsId: contents.id })).toBe(false);
+  });
+
+  test("G10: Marker in X, Query-Schlüssel und -Wert → weder in Protokoll, Titel noch Dialog (zugelassen und gesperrt)", async () => {
+    const first = await visible();
+    redirect(first.contents, back, 302);
+    expect(redirect(first.contents, `${root}PRIVATEX?PRIVATEKEY=PRIVATEVALUE`)).toEqual([true, true]);
+    await expect(first.pending).resolves.toMatchObject({ kind: "LOGGED_IN", baseUrl: root });
+    const second = await visible();
+    redirect(second.contents, back, 302);
+    expect(redirect(second.contents, `${other}PRIVATEX?PRIVATEKEY=PRIVATEVALUE`)[0]).toBe(false);
+    second.window.close();
+    await expect(second.pending).resolves.toMatchObject({ kind: "blocked-redirect" });
+    for (const text of [surfaces(first.window), surfaces(second.window)]) {
+      expect(text).not.toMatch(/PRIVATE|kdcs|A1B2C3/);
+      expect(text).not.toContain(marker);
+    }
+  });
+});
