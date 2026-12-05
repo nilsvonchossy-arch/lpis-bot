@@ -267,13 +267,14 @@ describe("LB-51 Z3 (F2): opens:-Auftrag, Seite schon offen ohne Countdown", () =
     expect(env.codes("job-a")).toContain("job.missed");
   });
 
-  test("Auftrag beginnt erst hinter Z → kein Load, laut angehalten", async () => {
+  test("Auftrag beginnt erst hinter Z → kein Load, laut angehalten (NEEDS_ATTENTION, job.started-too-late)", async () => {
     const env = environment();
     env.clock.time = opensAt + 30;
     const report = await runJob(specOf("job-a", "9001"), deps(env, openPage(env, "9001", 0.5)));
     expect(env.server).toHaveLength(0);
     expect(report.phases).not.toContain("FIRING");
-    expect(env.codes("job-a")).toContain("job.missed");
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "started-too-late", from: "DRAFT" } });
+    expect(env.codes("job-a")).toContain("job.started-too-late");
   });
 });
 
@@ -464,7 +465,10 @@ describe("LB-51 Z9 (F6) + N2 (GP10, D-113): Netzfehler in der Vorbereitung", () 
     const report = await runJob(specOf("job-a", "9001"), {
       clock: env.clock, page, session: env.session, clockService: cachedClock(env), sink: env.sink, logger: env.logger,
     });
-    const network = env.notices.flatMap((notice) => (notice.kind === "notify" && notice.code === "job.attention.network" ? [notice.level] : []));
+    // LB-40c-A 1a: Warnung `job.network-warning` (info), Alarm `job.network-alarm`; `job.attention.network` ist nie dabei.
+    const network = env.notices.flatMap((notice) => (notice.kind === "notify" && notice.code.startsWith("job.network-") ? [`${notice.level}:${notice.code}`] : []))
+      .map((entry) => ({ "info:job.network-warning": "info", "alarm:job.network-alarm": "alarm" })[entry] ?? entry);
+    expect(env.codes("job-a")).not.toContain("job.attention.network");
     const errors = env.events.filter(({ event }) => event === "job.network-error").map(({ fields }) => fields.at);
     return { env, report, network, errors, loads: () => loads };
   }
@@ -504,14 +508,14 @@ describe("LB-51 Z9 (F6) + N2 (GP10, D-113): Netzfehler in der Vorbereitung", () 
     ["Keepalive", "keepalive"],
     ["FINAL_SYNC", "final-sync"],
     ["erster Fire-Load", "fire"],
-  ] as const)("N3 (GP11 R1): ungeklärter GET-Start im %s → laut anhalten (Alarm, exception/unclear-start), keine weitere Navigation", async (_name, index) => {
+  ] as const)("N3 (GP11 R1): ungeklärter GET-Start im %s → laut anhalten (Alarm, unclear-start), keine weitere Navigation", async (_name, index) => {
     const probe = await runWith(new Set());
     const prep = probe.env.events.filter(({ event, fields }) => event === "gate.navigate" && fields.purpose === "prep").length;
     const at = index === "keepalive" ? 3 : index === "final-sync" ? prep : prep + 1;
     const { env, report, errors } = await runWith(new Set(), undefined, new Set([at]));
     expect(errors).toEqual([]);
-    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "exception", details: "unclear-start" } });
-    expect(env.notices).toContainEqual(expect.objectContaining({ kind: "notify", level: "alarm", code: "job.attention.exception" }));
+    expect(report.state).toMatchObject({ phase: "NEEDS_ATTENTION", attention: { reason: "unclear-start" } });
+    expect(env.notices).toContainEqual(expect.objectContaining({ kind: "notify", level: "alarm", code: "job.unclear-start" }));
     expect(env.server.filter((entry) => entry.kind === "load")).toHaveLength(at);
     expect(env.server.filter((entry) => entry.kind === "click")).toHaveLength(0);
   });

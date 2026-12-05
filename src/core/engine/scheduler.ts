@@ -6,7 +6,9 @@ import { FireGates } from "./fire-gate.js";
 import { OpeningRegister, openingUncertaintyProblems } from "./opening-binding.js";
 import { runJob, type JobClock, type JobRunnerDeps, type JobRunReport, type JobSpec, type JobTimeline } from "./job-runner.js";
 import { safeLogger } from "./safe-logger.js";
-import { SessionBrake } from "./session-brake.js";
+import { openingKey, SessionBrake, type OpeningKey } from "./session-brake.js";
+import { describeError } from "./describe-error.js";
+import type { ClickMode } from "../lpis/click-signatures.js";
 import type { SessionManager } from "./session-manager.js";
 
 export interface SchedulerDeps {
@@ -18,6 +20,8 @@ export interface SchedulerDeps {
   readonly sink?: EngineEventSink;
   readonly logger?: Logger;
   readonly timeline?: JobTimeline;
+  /** Klickmodus der Tabs für die Signaturwarnung beim Scharfschalten (Standard `live`, LB-40c-A A4). */
+  readonly clickMode?: ClickMode;
 }
 
 /**
@@ -53,6 +57,8 @@ export function sharedClock(inner: JobClock): JobClock {
 export class Scheduler {
   private readonly jobs: { spec: JobSpec; phase: JobPhase }[] = [];
   private readonly stopped = new Set<string>();
+  /** E-031 (D-172): vergebene Plätze je Öffnung (beim Anlegen mit `opensAt`, sonst beim Scharfschalten). */
+  private readonly openingSlots = new Map<OpeningKey, Set<string>>();
 
   constructor(private readonly deps: SchedulerDeps) {}
 
@@ -71,8 +77,32 @@ export class Scheduler {
     if (this.jobs.some((job) => job.spec.id === spec.id)) {
       return { ok: false, error: { code: "invalid-state", details: "duplicate-job" } };
     }
+    // E-031: Mit bekannter Öffnung wird der Platz schon beim Anlegen vergeben; der 6. Auftrag wird laut abgelehnt.
+    if (spec.opensAt != null && !this.claim(openingKey(spec.opensAt, spec.id), spec.id)) {
+      safeLogger(this.deps.logger)?.log("scheduler.opening-full", { job: spec.id, limit: engineConfig.maxJobsPerOpening });
+      try {
+        this.deps.sink?.report({ kind: "notify", source: "job", jobId: spec.id, level: "alarm", code: "job.opening-full" });
+      } catch {
+        // Der Empfänger darf das Anlegen nicht stören; die Ablehnung steht im Ergebnis.
+      }
+      return { ok: false, error: { code: "invalid-state", details: "opening-full" } };
+    }
     this.jobs.push({ spec, phase: initialJobState.phase });
     return { ok: true, value: undefined };
+  }
+
+  /**
+   * Platz in einer Öffnung (E-031): höchstens `maxJobsPerOpening` Aufträge je OpeningKey, verschiedene Öffnungen bis
+   * `maxParallelJobs`. Derselbe Auftrag belegt nur einen Platz. `now:`-Schlüssel sind je Auftrag eigen.
+   */
+  private claim(key: OpeningKey, jobId: string): boolean {
+    const slots = this.openingSlots.get(key) ?? new Set<string>();
+    if (!slots.has(jobId) && slots.size >= engineConfig.maxJobsPerOpening) {
+      return false;
+    }
+    slots.add(jobId);
+    this.openingSlots.set(key, slots);
+    return true;
   }
 
   /** Andere Aufträge, die den Planpunkt von `spec` belegen (L6). */
@@ -111,7 +141,7 @@ export class Scheduler {
       ...(logger ? { logger } : {}),
     });
     // D-128/LB-51: ein Zählfenster und ein unveränderlicher Anker je Öffnung für alle Aufträge dieser Session.
-    const openings = new OpeningRegister(this.deps.clock, logger);
+    const openings = new OpeningRegister(this.deps.clock, logger, this.deps.sink);
     const each = new Map<string, Promise<JobRunReport>>();
     logger?.log("scheduler.fire-order", {
       order: this.jobs.map(({ spec }) => spec.id).join(","),
@@ -140,11 +170,13 @@ export class Scheduler {
           },
           recreatePage: () => this.deps.createPage(spec.id),
           brake,
+          claimOpening: (key) => this.claim(key, spec.id),
+          ...(this.deps.clickMode ? { clickMode: this.deps.clickMode } : {}),
         };
         return runJob(spec, deps);
       }).catch((error: unknown): JobRunReport => {
         // Letztes Netz: runJob fängt eigene Ausnahmen; hier nur, was davor scheitert (z. B. createPage).
-        logger?.log("scheduler.job-failed", { job: spec.id, error: error instanceof Error ? error.message : String(error) });
+        logger?.log("scheduler.job-failed", { job: spec.id, error: describeError(error) });
         try {
           this.deps.sink?.report({ kind: "notify", source: "job", jobId: spec.id, level: "alarm", code: "job.attention.exception" });
         } catch {
