@@ -1,11 +1,12 @@
 import { join, relative, resolve, sep } from "node:path";
 import { describe, expect, test } from "vitest";
-import { exportedNames, filesUnder, relativeImports, resolveSpecifier } from "../gemeinsam/import-graph.js";
+import { exportedNames, relativeImports, resolveSpecifier } from "../gemeinsam/import-graph.js";
+import { riegelProblems, walk as walkRiegel } from "../gemeinsam/riegel-regeln.js";
 
 /**
- * Sperrtest (LB-INT1, D-069): Vom Electron-Einstieg (`src/main/**`) aus darf kein Modul der Anmelde-Engine erreichbar
- * sein – weder JobRunner, Feuer-Schleife, RequestGate, Session-Bremse, Playwright-Adapter noch ein Klickskript.
- * Riegel bis K1 abgenommen ist (E-013/LB-28, D-069).
+ * Sperrtest (LB-INT1, D-069 → D-191): Der Riegel D-069 („`src/main/**` erreicht kein Engine-Modul“) ist mit
+ * UI-3-ANSCHLUSS kontrolliert gefallen (D-191 a–c, D-244). Es gelten R1–R4 aus `tests/gemeinsam/riegel-regeln.ts`.
+ * Der Walker unten (`walk`) bleibt für die alten Gegenproben (fire-loop über zwei Ebenen, Exportname, Electron-Adapter).
  *
  * Der Walker (nur `fs`/`path`; das vorhandene `typescript` 7 hat keine JS-API) verfolgt rekursiv alle relativen Importe (`import … from`, `import(…)`, `require(…)`, `export … from`,
  * auch `import type`, bewusst streng) und löst `.js`/`.cjs`/`.mjs`, fehlende Endungen und `index` auf `.ts`/`.cts`/
@@ -13,6 +14,7 @@ import { exportedNames, filesUnder, relativeImports, resolveSpecifier } from "..
  * `tests/fixtures/engine-sperre/` und belegt, dass er verbotene Module wirklich findet.
  */
 const repo = resolve(new URL("../../", import.meta.url).pathname);
+const riegel = (name: string) => join(repo, "tests/fixtures/riegel", name);
 
 const forbiddenPaths = [
   "src/core/engine/job-runner",
@@ -68,16 +70,60 @@ function walk(root: string, entries: readonly string[]) {
   return { reached: [...parent.keys()].map(rel).sort(), violations, unresolved };
 }
 
-describe("Sperrtest: Engine aus dem Electron-Einstieg nicht erreichbar (D-069)", () => {
-  test("src/main/** erreicht kein Engine-Modul und kein Klickskript", () => {
-    const entries = [join(repo, "src/main/exploration-electron.cts"), ...filesUnder(join(repo, "src/main"))];
-    const result = walk(repo, [...new Set(entries)]);
+describe("Riegel D-191 (Nachfolger D-069): Engine nur über main.cts → src/host", () => {
+  /**
+   * Bis UI-3-ANSCHLUSS galt D-069: `src/main/**` erreicht kein Engine-Modul. D-191 (c) ersetzt das ausdrücklich durch
+   * R1–R4 (`tests/gemeinsam/riegel-regeln.ts`): Der Einstieg lädt den Host, Erkundungspfad/Preload/Oberfläche nie
+   * (Erwartung bewusst geändert, Regel 6, D-191/D-244).
+   */
+  test("Repo: R1 (Erkundung, Preload, Oberfläche ohne Host/Engine), R1b (Engine nur über src/host), R1c (kein Testcode in der App), R2 (nur main.cts importiert src/host)", () => {
+    const result = riegelProblems(repo);
     expect(result.unresolved).toEqual([]);
-    // Plausibilität: der Walker ist tatsächlich über src/main hinaus gelaufen (Erkundung in src/core/lpis).
-    expect(result.reached).toContain("src/core/lpis/exploration-projection.ts");
     expect(result.violations).toEqual([]);
   });
 
+  test("Plausibilität: der Walker läuft über src/main hinaus (Erkundung in src/core/lpis)", () => {
+    const exploration = walkRiegel(repo, [join(repo, "src/main/exploration-electron.cts")]);
+    expect(exploration.reached).toContain("src/core/lpis/exploration-projection.ts");
+  });
+
+  test("Gegenprobe R4: sauberer Anschluss-Baum → keine Verstöße; Host erreicht scheduler", () => {
+    const result = riegelProblems(riegel("ok"));
+    expect(result.violations).toEqual([]);
+    expect(result.reachedFromMain).toContain("src/core/engine/scheduler.ts");
+  });
+
+  test("Gegenprobe R4 · R1: Erkundungspfad erreicht fire-gate über zwei Ebenen → gefunden, mit Kette", () => {
+    // Jede Datei in src/main ist Einstieg (helper.ts auch); main.cts erreicht es über die Erkundung zusätzlich am Host vorbei.
+    expect(riegelProblems(riegel("r1")).violations.map(({ rule, module, reason, chain }) => ({ rule, module, reason, chain }))).toEqual([
+      { rule: "R1", module: "src/core/engine/fire-gate.ts", reason: "Pfad src/core/engine/fire-gate", chain: ["src/main/helper.ts", "src/core/engine/fire-gate.ts"] },
+      {
+        rule: "R1b", module: "src/core/engine/fire-gate.ts", reason: "Pfad src/core/engine/fire-gate",
+        chain: ["src/main/main.cts", "src/main/exploration-electron.cts", "src/main/helper.ts", "src/core/engine/fire-gate.ts"],
+      },
+    ]);
+  });
+
+  test("Gegenprobe R4 · R1b: main.cts erreicht scheduler am Host vorbei → gefunden", () => {
+    expect(riegelProblems(riegel("r1b")).violations.map(({ rule, module }) => ({ rule, module }))).toEqual([
+      { rule: "R1b", module: "src/core/engine/scheduler.ts" },
+    ]);
+  });
+
+  test("Gegenprobe R4 · R1c: Host zieht den Playwright-Adapter in die App → gefunden", () => {
+    expect(riegelProblems(riegel("r1c")).violations.map(({ rule, module }) => ({ rule, module }))).toEqual([
+      { rule: "R1c", module: "src/adapters/playwright-page-adapter.ts" },
+    ]);
+  });
+
+  test("Gegenprobe R4 · R2: zweite Datei importiert src/host (auch nur als Typ) → gefunden", () => {
+    expect(riegelProblems(riegel("r2")).violations).toEqual([
+      { rule: "R2", module: "src/shared/bridge.ts", reason: "importiert src/host/engine-host.ts", chain: ["src/shared/bridge.ts", "src/host/engine-host.ts"] },
+    ]);
+  });
+});
+
+describe("Walker-Gegenproben (LB-INT1, UI-3-H1)", () => {
   test("Gegenprobe: synthetischer Baum erreicht fire-loop über zwei Ebenen → gefunden", () => {
     const root = join(repo, "tests/fixtures/engine-sperre");
     const result = walk(root, [join(root, "src/main/entry.ts")]);
