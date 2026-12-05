@@ -1,33 +1,46 @@
 import { describe, expect, test } from "vitest";
-import { RequestGate } from "../../src/core/engine/request-gate.js";
+import { OpeningRegister } from "../../src/core/engine/opening-binding.js";
 import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
 import type { PageAdapter } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
+import { boundGate, course } from "../gemeinsam/gate.js";
 
 /** D-049 a: Grenze = Aufträge × 15, höchstens 150 (feste Sollwerte, L3.3). */
 const perJob = 15;
 const sessionMax = 150;
 const opening = openingKey(1000, "job-1");
+const window = { start: 997, end: 1013 };
+const none = () => [];
 
-describe("SessionBrake (D-049 a)", () => {
+describe("SessionBrake (D-049 a, LB-51: Summe der Historien in Z)", () => {
   test("Grenze = aktive Aufträge × 15, höchstens 150; je Öffnung getrennt", () => {
     const brake = new SessionBrake();
-    for (let job = 1; job <= 12; job++) brake.register(`job-${job}`, Symbol(), openingKey(1000, `job-${job}`));
+    for (let job = 1; job <= 12; job++) brake.register(`job-${job}`, Symbol(), openingKey(1000, `job-${job}`), none);
     expect(brake.limit(opening)).toBe(sessionMax);
-    brake.register("other", Symbol(), openingKey(1600, "other"));
+    brake.register("other", Symbol(), openingKey(1600, "other"), none);
     expect(brake.limit(openingKey(1600, "other"))).toBe(perJob);
   });
 
-  test("bis zur Grenze zugelassen, dann ausgelöst; danach nichts mehr", () => {
+  test("zählt die Starts aller Gates im Fenster; bis zur Grenze zugelassen, dann ausgelöst, danach nichts mehr", () => {
     const brake = new SessionBrake();
-    brake.register("job-1", Symbol(), opening);
-    const admitted = Array.from({ length: 20 }, () => brake.admit(opening)).filter(Boolean).length;
+    const starts: number[] = [];
+    brake.register("job-1", Symbol(), opening, () => starts);
+    let admitted = 0;
+    for (let n = 0; n < 20; n++) {
+      if (brake.admit(opening, window)) {
+        admitted += 1;
+        starts.push(1000 + n * 0.1);
+      }
+    }
     expect(admitted).toBe(perJob);
     expect(brake.isTripped(opening)).toBe(true);
-    expect(brake.admit(opening)).toBe(false);
-    expect(brake.count(opening)).toBe(perJob);
+    expect(brake.admit(opening, window)).toBe(false);
+    expect(brake.count(opening, window)).toBe(perJob);
+    // Starts außerhalb des Fensters zählen nicht.
+    starts.push(990, 1013);
+    expect(brake.count(opening, window)).toBe(perJob);
   });
 
   test("B12: der Schlüssel kommt aus opensAt; ohne opensAt einer je Auftrag", () => {
@@ -48,15 +61,18 @@ describe("B12: gemeinsame Öffnung über alle Tabs trotz Staffel über der Rundu
       scan: async () => ({ ok: true, value: open }),
       clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
     };
-    const first = new RequestGate(page, clock, undefined, undefined, { brake, jobId: "job-1" });
-    const second = new RequestGate(page, clock, undefined, undefined, { brake, jobId: "job-2" });
-    first.openWindow(1000.499, openingKey(1000, "job-1"));
-    second.openWindow(1000.508, openingKey(1000, "job-2"));
+    const register = new OpeningRegister(clock);
+    const first = boundGate(page, clock, { fireAt: 1000.499, key: openingKey(1000, "job-1"), register, brake: { brake, jobId: "job-1" } }).gate;
+    const second = boundGate(page, clock, { fireAt: 1000.508, key: openingKey(1000, "job-2"), register, brake: { brake, jobId: "job-2" } }).gate;
+    // Beide Gates melden sich bei der ersten Zulassung an; ein dritter Tab hat die 30 Starts schon verbraucht.
+    expect((await first.load(course(), "fire")).ok).toBe(true);
+    expect((await second.load(course(), "fire")).ok).toBe(true);
     expect(brake.limit(opening)).toBe(2 * perJob);
-    for (let n = 0; n < 2 * perJob; n++) expect(brake.admit(opening)).toBe(true);
+    brake.register("job-1", Symbol("dritter Tab"), opening, () => Array.from({ length: 2 * perJob - 2 }, () => 1000.55));
     clock.time = 1000.6;
-    expect(await first.load("u")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
-    expect(await second.load("u")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(await first.load(course(), "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(await second.load(course(), "fire")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(brake.count(opening, register.window(opening) ?? window)).toBe(2 * perJob);
   });
 });
 
@@ -76,19 +92,21 @@ describe("Doppelte Schleife: zwei Gates desselben Auftrags (Fehlerfall)", () => 
       clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
     };
     const events: string[] = [];
-    const gates = [1, 2].map(() => new RequestGate(page, clock, { log: (event) => events.push(event) }, undefined, { brake, jobId: "job-1" }));
-    for (const gate of gates) gate.openWindow(1000, opening);
+    const register = new OpeningRegister(clock);
+    const gates = [1, 2].map(() => boundGate(page, clock, {
+      fireAt: 1000, key: opening, register, logger: { log: (event) => events.push(event) }, brake: { brake, jobId: "job-1" },
+    }).gate);
     const refusals: string[] = [];
     for (let round = 0; round < 40; round++) {
       for (const gate of gates) {
-        const result = await gate.load("u");
+        const result = await gate.load(course(), "fire");
         if (!result.ok && result.error.code === "invalid-state") refusals.push(result.error.details ?? "");
       }
     }
-    expect(calls.filter((time) => time < 1010)).toHaveLength(perJob);
+    expect(calls.filter((time) => time < 1013)).toHaveLength(perJob);
     expect(brake.isTripped(opening)).toBe(true);
     const tripIndex = calls.length;
-    expect((await gates[0]?.load("u"))?.ok).toBe(false);
+    expect((await gates[0]?.load(course(), "fire"))?.ok).toBe(false);
     expect(calls).toHaveLength(tripIndex);
     expect(refusals.every((reason) => reason === "session-brake")).toBe(true);
     expect(events).toContain("gate.session-brake");

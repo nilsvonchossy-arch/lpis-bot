@@ -3,12 +3,13 @@ import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
 import type { PageSnapshot } from "../lpis/model.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
-import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
+import type { Clock, EngineEventSink, Logger, PageAdapter, PortError, Result } from "../ports.js";
 import { evaluateDocument } from "./evaluate-document.js";
-import { OpeningAnchors, type FireGateHandle, type FireRelease, type OpeningAnchor } from "./fire-gate.js";
+import type { FireGateHandle, FireRelease } from "./fire-gate.js";
 import { runFireLoop, type FireReport } from "./fire-loop.js";
-import { RequestGate } from "./request-gate.js";
-import { openingKey, type OpeningKey, type SessionBrake } from "./session-brake.js";
+import { OpeningBinding, OpeningRegister, type OpeningAnchor } from "./opening-binding.js";
+import { isUnclearStart, RequestGate, type CourseTarget } from "./request-gate.js";
+import { openingKey, type SessionBrake } from "./session-brake.js";
 import {
   initialJobState, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
 } from "./job-machine.js";
@@ -34,7 +35,10 @@ export interface JobTimeline {
 }
 
 /** Was der JobRunner von der Uhr braucht; der Scheduler reicht eine geteilte Messung für alle Aufträge durch. */
-export type JobClock = Pick<ClockService, "measure" | "current" | "fireAt" | "waitPrecisely">;
+export type JobClock = Pick<ClockService, "measure" | "current" | "fireAt" | "waitPrecisely"> & {
+  /** Letzte Messung ohne neue (LB-51: erste Schätzung der Öffnung auf der Engine-Uhr); fehlt sie, gilt Offset 0. */
+  readonly latest?: MeasuredSync | null;
+};
 
 export interface JobRunnerDeps {
   readonly clock: Clock;
@@ -54,10 +58,10 @@ export interface JobRunnerDeps {
   /** Gemeinsamer Wartepunkt je Öffnung (D-109, AC-10), vom Scheduler; ohne ihn wartet der Auftrag allein präzise. */
   readonly fireGate?: FireGateHandle;
   /**
-   * Unveränderliche Öffnungsanker je OpeningKey (D-128), vom Scheduler für alle Aufträge der Session geteilt; ohne ihn
-   * ein eigenes Register für diesen Auftrag.
+   * Register der Öffnungen (Zählfenster Z und Anker A je OpeningKey, LB-51), vom Scheduler für alle Aufträge der Session
+   * geteilt; ohne ihn ein eigenes Register für diesen Auftrag.
    */
-  readonly anchors?: OpeningAnchors;
+  readonly openings?: OpeningRegister;
   /** Stopp durch den Nutzer (Scheduler.stop); direkt nach der Freigabe geprüft, dann kein Request (A3). */
   readonly stopRequested?: () => boolean;
   /** Wird bei jedem Zustandswechsel gerufen (Scheduler: Belegung der Planpunkte für L6). */
@@ -98,6 +102,7 @@ export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string |
     case "CLICK_REFUSED":
       return { outcome: "UNCLEAR", lv: result.lv, alert: last?.snapshot.alert ?? null };
     case "SESSION_BRAKE":
+    case "UNCLEAR_START":
       // Wird vom JobRunner vorher als NEEDS_ATTENTION behandelt; hier nur als letzter Ausweg laut.
       return { outcome: "UNCLEAR", lv: null, alert: null };
     case "LOGGED_OUT":
@@ -119,7 +124,6 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   let state = initialJobState;
   const phases: JobPhase[] = [];
   let fire: FireReport | null = null;
-  let url = "";
 
   const notify = (level: "info" | "result" | "alarm", code: string) => {
     try {
@@ -150,78 +154,95 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   };
   const done = (): JobRunReport => ({ state, phases, fire });
 
+  /**
+   * LB-51 (OR-N3 §1.1): Eine Bindung je Runner, vor jedem Load. Mit `opensAt` steht der Schlüssel `opens:<opensAt>` samt
+   * Zählfenster Z jetzt fest (Schätzung: LPIS-Zeit, bis die erste Uhrmessung sie umrechnet). Ohne `opensAt` legt die
+   * erste Seite den Schlüssel einmal fest (`opens:` aus dem Seitenwert oder `now:` für „Jetzt anmelden“); ein Wechsel
+   * ist ausgeschlossen.
+   */
+  const openings = deps.openings ?? new OpeningRegister(clock, logger);
+  const explicit = spec.opensAt ?? null;
+  // Erste Schätzung E auf der Engine-Uhr: LPIS-Zeit − letzter bekannter Offset (ohne Messung 0; eine spätere Messung
+  // außerhalb von Z erweitert Z laut).
+  const estimateOf = (lpis: number) => lpis - (clockService.latest?.offset ?? 0);
+  const binding = new OpeningBinding(openings, explicit === null ? null : openingKey(explicit, spec.id),
+    explicit === null ? undefined : estimateOf(explicit));
+
   // Tab-Absturz beim Laden (AC-29): neuen Tab erzeugen und über das Gate fortsetzen. Ein möglicher Klick beim
   // Absturz zählt und beendet den Lauf unklar (B10). Jede Navigation dieses
   // Auftrags läuft über ein einziges RequestGate (L3.1/L3.2); den PageAdapter selbst ruft der JobRunner nie auf.
-  const gate = new RequestGate(deps.page, clock, logger, () => {
-    if (!deps.recreatePage) {
-      return null;
-    }
-    if (!step({ type: "tabCrashed" })) {
-      notify("info", "job.tab-recreated");
-    }
-    return deps.recreatePage();
-  }, deps.brake ? { brake: deps.brake, jobId: spec.id } : undefined);
+  const gate = new RequestGate(deps.page, clock, binding, {
+    ...(logger ? { logger } : {}),
+    onCrash: () => {
+      if (!deps.recreatePage) {
+        return null;
+      }
+      if (!step({ type: "tabCrashed" })) {
+        notify("info", "job.tab-recreated");
+      }
+      return deps.recreatePage();
+    },
+    ...(deps.brake ? { brake: { brake: deps.brake, jobId: spec.id } } : {}),
+    session,
+  });
 
-  /** Generation der Session, zu der `url` gehört (D-128 Punkt 5). */
-  let urlGeneration = -1;
+  /** Kurs-URL mit der Epoche, zu der sie aufgelöst wurde (OR-N3 §1.5); vor der ersten Auflösung ungültig. */
+  let target: CourseTarget = { url: "", epoch: -1 };
   /**
-   * Session-Pfad holen bzw. erneuern und die Kurs-URL neu auflösen (04 §9). N2: Pfad und Generation werden als ein
-   * Stand gelesen (nach dem Warten auf `ensure`), damit die URL nie einer neueren Generation zugeschrieben wird.
+   * Session-Pfad holen bzw. erneuern und die Kurs-URL neu auflösen (04 §9). N2: Pfad und Epoche werden als ein Stand
+   * gelesen (nach dem Warten auf `ensure`), damit die URL nie einer neueren Epoche zugeschrieben wird.
    */
   const resolve = async (): Promise<boolean> => {
     const base = await session.ensure(spec.id);
     if (base.ok) {
       const now = session.snapshot();
-      url = courseUrl(now.baseUrl ?? base.value, spec.sppId);
-      urlGeneration = now.baseUrl === null ? -1 : now.generation;
+      target = { url: courseUrl(now.baseUrl ?? base.value, spec.sppId), epoch: now.epoch };
     }
     return base.ok;
   };
-  const anchors = deps.anchors ?? new OpeningAnchors(logger);
-  /**
-   * Geschätzter Öffnungszeitpunkt auf der Engine-Uhr, solange noch kein Anker feststeht: zuerst die LPIS-Zeit des
-   * Auftrags (Offset noch unbekannt, wenige Sekunden), nach der ersten Uhrmessung umgerechnet.
-   */
-  let estimatedStart = Number.POSITIVE_INFINITY;
-  let bound = false;
-  /**
-   * N1 (LB-40b-N3): Bindet das Gate an die Öffnung, sobald sie bekannt ist (aus `spec.opensAt` schon vor dem ersten
-   * Load, sonst nach der ersten Seite). Danach geht jede Navigation dieses Auftrags, auch Initial-Load und
-   * Login-Rücksprünge, mit diesem OpeningKey durch die Zulassung; Anker und Generation liest das Gate am Navigationspunkt.
-   * Unbekannte Öffnung (Erkundung): ungebunden, ohne Fenster und Bremse, bis die Öffnung bekannt ist.
-   */
-  const bindOpening = (key: OpeningKey, estimate: number): void => {
-    estimatedStart = estimate;
-    if (bound) {
-      return;
-    }
-    bound = true;
-    gate.bind({
-      key,
-      anchor: () => anchors.get(key),
-      prepUntil: () => estimatedStart,
-      fireUntil: () => estimatedStart + engineConfig.giveUpAfter,
-      current: () => urlGeneration >= 0 && session.generation === urlGeneration,
-    });
-  };
-  /** Session wurde erneuert (N2): laut und weiter, neue URL (die alte wird nie geladen). */
+  /** Session wurde erneuert oder verlassen (OR-N3 §1.5): laut und weiter, neue URL (die alte wird nie geladen). */
   const rebaseUrl = async (): Promise<boolean> => {
-    logger?.log("job.session-changed", { from: urlGeneration, to: session.generation });
+    logger?.log("job.session-changed", { from: target.epoch, to: session.epoch });
     notify("info", "job.session-changed");
     return resolve();
   };
-  const changed = (loaded: Result<PageSnapshot>): boolean =>
-    !loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-changed";
+  const isError = (loaded: Result<PageSnapshot>, code: string, details: string): boolean =>
+    !loaded.ok && loaded.error.code === code && loaded.error.details === details;
+  const changed = (loaded: Result<PageSnapshot>): boolean => isError(loaded, "invalid-state", "session-changed");
   /**
-   * Vorbereitungs-Load (Preflight, Keepalive, FINAL_SYNC; D-128 Punkt 4): startet nur vor dem Anker (bzw. vor der
-   * geschätzten Öffnung); beides liest das Gate erst am Navigationspunkt. Zu spät: kein Load, Info-Log, der erste
-   * Fire-Load ersetzt ihn („suppressed“, still und weiter). Session erneuert: neue URL, ein weiterer Versuch.
+   * GP11 R1: Der Adapter hat ohne Zulassung möglicherweise navigiert (Port-Vertragsbruch). Kein Netzfehler im Sinn von
+   * D-113: laut anhalten (Alarm über NEEDS_ATTENTION `exception`), kein weiteres Keepalive oder Feuern.
+   */
+  const unclearStart = (loaded: Result<PageSnapshot>): boolean => {
+    if (!isUnclearStart(loaded)) {
+      return false;
+    }
+    logger?.log("job.unclear-start", { phase: state.phase });
+    step({ type: "problem", reason: "exception", details: "unclear-start" });
+    return true;
+  };
+  /**
+   * Reiner Netzfehler (D-113): Laden scheiterte am Netz bzw. Tab, nicht am Inhalt oder an einer Zulassungsregel.
+   * Inhaltsbefunde (Layout, LV fehlt, Öffnung geändert), Session-Wechsel und Bremse sind keine Netzfehler.
+   */
+  const isNetworkError = (loaded: Result<PageSnapshot>): loaded is { ok: false; error: PortError } =>
+    !loaded.ok && (loaded.error.code === "io" || loaded.error.code === "timeout" || loaded.error.code === "unavailable" ||
+      loaded.error.code === "crashed");
+  /** Laut, aber kein Stopp (D-113): erste Störung Warnung, ab der zweiten in Folge Alarm; der Auftrag bleibt scharf. */
+  const networkWarning = (at: "keepalive" | "final-sync", loaded: { ok: false; error: PortError }, count: number) => {
+    logger?.log("job.network-error", { at, code: loaded.error.code, details: loaded.error.details ?? "", count });
+    notify(count >= 2 ? "alarm" : "info", "job.attention.network");
+  };
+  /**
+   * Vorbereitungs-Load (Preflight, Keepalive, FINAL_SYNC; OR-N3 §1.4): startet nur vor Z.start, was das Gate erst am
+   * Navigationspunkt prüft. Nur diese Ablehnung (`timeout/late-start`) heißt „unterdrückt“ (still und weiter, der erste
+   * Fire-Load ersetzt ihn); ein Timeout des Adapters nach der Zulassung ist ein Netzfehler (F6). Session gewechselt:
+   * neue URL, ein weiterer Versuch.
    */
   const prepLoad = async (): Promise<Result<PageSnapshot> | "suppressed"> => {
     for (let attempt = 0; ; attempt++) {
-      const loaded = await gate.load(url, Number.POSITIVE_INFINITY, "prep");
-      if (!loaded.ok && loaded.error.code === "timeout") {
+      const loaded = await gate.load(target, "prep");
+      if (isError(loaded, "timeout", "late-start")) {
         logger?.log("job.prep-suppressed", { phase: state.phase });
         return "suppressed";
       }
@@ -231,17 +252,17 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       return loaded;
     }
   };
-  /** Laden mit einmaliger Session-Erholung, falls die Seite ausgeloggt ist (vor ARMED, ohne Zustandswechsel). */
+  /** Erster Load mit einmaliger Session-Erholung, falls die Seite ausgeloggt ist (vor ARMED, ohne Zustandswechsel). */
   const loadFresh = async (): Promise<Result<PageSnapshot>> => {
-    let first = await gate.load(url);
+    let first = await gate.load(target, "prep");
     if (changed(first) && (await rebaseUrl())) {
-      first = await gate.load(url);
+      first = await gate.load(target, "prep");
     }
     if (!first.ok || first.value.kind !== "LOGGED_OUT") {
       return first;
     }
-    session.reportExpired(urlGeneration);
-    return (await resolve()) ? gate.load(url) : first;
+    session.reportExpired(target.epoch);
+    return (await resolve()) ? gate.load(target, "prep") : first;
   };
   /**
    * Session-Erholung aus einer aktiven Phase (AC-11): NEEDS_ATTENTION mit Alarm, Re-Login über den SessionManager
@@ -251,8 +272,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     if (!step({ type: "problem", reason })) {
       return false;
     }
-    // N2: Die ausgeloggte Seite gehört zur Generation der URL; ist die Session schon erneuert, bleibt sie gültig.
-    session.reportExpired(urlGeneration);
+    // N2: Die ausgeloggte Seite gehört zur Epoche der URL; ist die Session schon erneuert, bleibt sie gültig.
+    session.reportExpired(target.epoch);
     if (!(await resolve())) {
       return false;
     }
@@ -307,7 +328,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       if (expired()) {
         return "done";
       }
-      const loaded = await gate.load(url, deadline);
+      const loaded = await gate.load(target, "fire", deadline);
       if (!loaded.ok && loaded.error.code === "timeout" && expired()) {
         return "done";
       }
@@ -320,6 +341,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           return "failed";
         }
         continue;
+      }
+      if (unclearStart(loaded)) {
+        return "failed";
       }
       if (!loaded.ok) {
         step({ type: "problem", reason: "network", details: loaded.error.code });
@@ -375,6 +399,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       step({ type: "problem", reason: "load-brake" });
       return null;
     }
+    if (unclearStart(loaded)) {
+      return null;
+    }
     if (!loaded.ok) {
       step({ type: "problem", reason: "network", details: loaded.error.code });
       return null;
@@ -415,27 +442,38 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
 
   /** Ablauf des Auftrags; eine unerwartete Ausnahme setzt nur diesen Auftrag auf NEEDS_ATTENTION (AC-29). */
   const body = async (): Promise<void> => {
-    // N1: Öffnung aus dem Auftrag bekannt → Bindung vor dem ersten Load (auch Login-Rücksprünge laufen darüber).
-    if (spec.opensAt !== undefined && spec.opensAt !== null) {
-      bindOpening(openingKey(spec.opensAt, spec.id), spec.opensAt);
-    }
     // 1. Session, Seite, Validierung (READY verlangt keine Kollision im Planpunkt, L6).
     if (!(await resolve())) {
       notify("alarm", "job.session-unavailable");
       return;
     }
     const scanned = await loadFresh();
+    if (isUnclearStart(scanned)) {
+      // GP11 R1: vor READY gibt es keinen aktiven Zustand; laut anhalten ohne weitere Navigation.
+      logger?.log("job.unclear-start", { phase: state.phase });
+      notify("alarm", "job.attention.exception");
+      return;
+    }
+    if (explicit !== null && isError(scanned, "timeout", "late-start")) {
+      // OR-N3 §1.4: Der erste Load einer bekannten Öffnung startet nie in Z. Hat der Auftrag erst in Z oder danach
+      // begonnen, hält er laut an (kein Load); „Jetzt anmelden“ legt der Nutzer als neuen Auftrag an (AC-26).
+      logger?.log("job.opening-passed", { at: "initial-load" });
+      notify("alarm", "job.missed");
+      return;
+    }
     const snapshot = scanned.ok && scanned.value.kind === "GROUPS" ? scanned.value : null;
-    // „Jetzt anmelden“ nur, wenn die einzige Auswertung ein Klickziel findet (K1.2): offen, erlaubte aktive Bedienung.
-    const openNow = snapshot !== null && snapshot.opensAt === null &&
+    // Offen ohne „ab …“ mit Klickziel nach der einzigen Auswertung (K1.2).
+    const pageOpen = snapshot !== null && snapshot.opensAt === null &&
       evaluateDocument(snapshot, spec, new Map(), "initial").kind === "target";
-    if (snapshot?.openingRejected && (spec.opensAt ?? null) === null) {
+    // „Jetzt anmelden“ (AC-26) nur ohne bekannte Öffnung; mit `opensAt` gibt es keinen Wechsel auf `now:` (F2).
+    const openNow = explicit === null && pageOpen;
+    if (snapshot?.openingRejected && explicit === null) {
       // D-047/L5: Ein nicht minutengenauer „ab …“-Wert wird nie gerundet, sondern laut gemeldet.
       logger?.log("job.opening-rejected", { text: snapshot.openingRejected });
       notify("alarm", "job.opening-rejected");
       return;
     }
-    const opensAt: Opening | null = spec.opensAt ?? snapshot?.opensAt ?? null;
+    const opensAt: Opening | null = explicit ?? snapshot?.opensAt ?? null;
     const conflicts = deps.conflicts?.() ?? [];
     if (!step({
       type: "validate",
@@ -446,18 +484,33 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     })) {
       return;
     }
+    // Bindung einmal festlegen (ohne `opensAt` aus der ersten Seite); mit `opensAt` ist sie schon gesetzt. „Jetzt
+    // anmelden“ bindet direkt vor dem ersten Fire-Load (Z um den Anker „jetzt“).
+    if (!openNow && opensAt !== null) {
+      binding.settle(openingKey(opensAt, spec.id), estimateOf(opensAt));
+    }
+    // OR-N3 §1.1: `opens:`-Auftrag, die Seite ist schon offen. In Z: feuern unter demselben Schlüssel (der Anker steht ab
+    // Z.start fest). Hinter Z: laut anhalten, kein Load mehr. Vor Z: regulär scharf, gefeuert wird am Anker.
+    const window = binding.window();
+    const passed = explicit !== null && pageOpen && window !== null && clock.now() >= window.end;
+    const lateOpen = explicit !== null && pageOpen && window !== null && !passed && clock.now() >= window.start;
 
     let sync: MeasuredSync;
     let fireAt: number;
-    // B12: Die Öffnung für die Session-Bremse kommt aus opensAt des Auftrags, nicht aus dem gestaffelten fireAt.
-    const opening = openingKey(openNow ? null : opensAt, spec.id);
-    if (!openNow && opensAt !== null) {
-      bindOpening(opening, opensAt);
-    }
+    // B12: Die Öffnung für die Session-Bremse kommt aus der Bindung (opensAt des Auftrags), nie aus dem gestaffelten fireAt.
     let anchor: OpeningAnchor;
-    if (openNow) {
-      // „Jetzt anmelden“ (AC-26): offen ohne „ab …“-Zeitstempel, Button aktiv → PREFLIGHT → FIRING sofort.
-      if (!step({ type: "fireNow", opensAt: snapshot.opensAt, buttonActive: true, conflicts })) {
+    if (passed) {
+      if (step({ type: "arm", conflicts })) {
+        // Laut und anhalten (OR-N3 §1.8): NEEDS_ATTENTION mit Alarm; der Hinweis auf „Jetzt anmelden“ folgt als Info.
+        logger?.log("job.opening-passed", { at: "page-open" });
+        step({ type: "problem", reason: "opening-changed", details: "opening-passed" });
+        notify("info", "job.missed");
+      }
+      return;
+    }
+    if (openNow || lateOpen) {
+      // „Jetzt anmelden“ (AC-26) bzw. bekannte Öffnung schon offen (in Z): PREFLIGHT → FIRING sofort.
+      if (!step({ type: "fireNow", opensAt: snapshot?.opensAt ?? null, buttonActive: true, conflicts })) {
         return;
       }
       sync = await clockService.current();
@@ -465,9 +518,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         return;
       }
       fireAt = clock.now();
-      anchor = anchors.fix(opening, fireAt + (deps.fireOffset ?? 0));
-      bindOpening(opening, anchor.start);
-      gate.setWindow(anchor);
+      if (openNow) {
+        binding.settle(openingKey(null, spec.id), fireAt + (deps.fireOffset ?? 0));
+      }
+      anchor = binding.fixOpen(openNow ? fireAt + (deps.fireOffset ?? 0) : fireAt) ?? binding.fix(fireAt);
     } else {
       if (opensAt === null || !step({ type: "arm", conflicts })) {
         return;
@@ -475,7 +529,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // 2. Zeitplan auf der Engine-Uhr (P-009): LPIS-Zeit − Offset.
       sync = await clockService.measure();
       const engineAt = (lpis: number) => lpis - sync.offset;
-      bindOpening(opening, engineAt(opensAt));
+      // Bessere Schätzung der Öffnung: Z wird nur erweitert, nie verkleinert (OR-N3 §1.2).
+      binding.refine(engineAt(opensAt));
       await clock.sleepUntil(engineAt(opensAt - timeline.preflightBefore));
       if (!step({ type: "preflightDue" }) || !(await preflight(opensAt))) {
         return;
@@ -486,9 +541,22 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // 3. HOLDING: Keepalive-Reload; dabei Login, Tabelle, Wunsch-LV, Öffnungszeit und Netz prüfen (04 §9, N-2).
       const finalSyncAt = () => engineAt(opensAt - timeline.finalSyncBefore);
       // N5: Das Raster folgt dem tatsächlichen letzten Start (auch nach Erholung, verspätetem Keepalive oder Ersatz-Load).
-      for (let next = gate.lastStartedAt + timeline.keepaliveEvery; next < finalSyncAt(); next = gate.lastStartedAt + timeline.keepaliveEvery) {
+      // D-113 (GP10 F6): Ein reiner Netzfehler stoppt nicht. Erster Fehler Warnung, ab dem zweiten in Folge Alarm; der
+      // nächste Versuch kommt mit dem regulären Takt (ab dem letzten Versuch, auch wenn er nicht gebucht wurde, L3).
+      let networkFailures = 0;
+      let lastAttempt = Number.NEGATIVE_INFINITY;
+      const nextKeepalive = () => Math.max(gate.lastStartedAt, lastAttempt) + timeline.keepaliveEvery;
+      for (let next = nextKeepalive(); next < finalSyncAt(); next = nextKeepalive()) {
         await clock.sleepUntil(next);
-        const kept = checkPage(await prepLoad(), opensAt);
+        lastAttempt = clock.now();
+        const loaded = await prepLoad();
+        if (loaded !== "suppressed" && isNetworkError(loaded)) {
+          networkFailures += 1;
+          networkWarning("keepalive", loaded, networkFailures);
+          continue;
+        }
+        networkFailures = 0;
+        const kept = checkPage(loaded, opensAt);
         if (kept === null) {
           return;
         }
@@ -512,21 +580,26 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const ttl = timeline.sessionTtl ?? engineConfig.sessionTtl;
       if (current.phase === "LOGGED_IN" && current.since !== null && clock.now() - current.since > ttl - engineConfig.sessionRenewMargin) {
         logger?.log("job.session-renew", { age: clock.now() - current.since, ttl });
-        session.reportExpired(urlGeneration);
+        session.reportExpired(target.epoch);
         if (!(await resolve())) {
           step({ type: "problem", reason: "login" });
           return;
         }
       }
       sync = await clockService.measure();
-      // D-128: Der Anker der Öffnung steht ab hier fest (der erste Auftrag legt ihn fest, alle weiteren übernehmen ihn,
-      // auch mit abweichender Uhrschätzung); sein festes Fenster gilt sofort im Gate.
-      fireAt = clockService.fireAt(opensAt, sync, url);
-      anchor = anchors.fix(opening, fireAt + (deps.fireOffset ?? 0));
-      gate.setWindow(anchor);
+      // D-128/OR-N3 §1.2: Der Anker der Öffnung steht ab hier fest (der erste Auftrag legt ihn fest, alle weiteren
+      // übernehmen ihn, auch mit abweichender Uhrschätzung); ab Z.start ist er ohnehin fest. Das Gate liest ihn selbst.
+      fireAt = clockService.fireAt(opensAt, sync, target.url);
+      anchor = binding.fix(fireAt + (deps.fireOffset ?? 0));
       // Letzter Reload mit derselben Prüfung wie Preflight und Keepalive (N-2), nur vor dem Anker (sonst ersetzt ihn der
       // erste Fire-Load).
-      const last = checkPage(await prepLoad(), opensAt);
+      const finalLoad = await prepLoad();
+      // D-113: Netzfehler im FINAL_SYNC-Reload → Warnung, weiter in die Feuer-Schleife (der erste Fire-Load ersetzt ihn).
+      const finalNetwork = finalLoad !== "suppressed" && isNetworkError(finalLoad);
+      if (finalNetwork) {
+        networkWarning("final-sync", finalLoad, 1);
+      }
+      const last = finalNetwork ? "suppressed" : checkPage(finalLoad, opensAt);
       if (last === null) {
         return;
       }
@@ -542,7 +615,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
 
     // 5. FIRING. Ein unveränderlicher Anker je Öffnung (D-128): Gate-Fenster, Bremse, `nextLoadAt`, Feuer-Schleife und
     // Erholung benutzen dieselben Werte; die individuelle Wartezeit (`release.deadline`) bestimmt nur das Warten.
-    if (deps.fireGate && !openNow && opensAt !== null) {
+    if (deps.fireGate && !openNow && !lateOpen && opensAt !== null) {
       let release: FireRelease;
       try {
         release = await deps.fireGate.join(opensAt, anchor.start);
@@ -582,10 +655,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     let lostBeforeFire = session.current.phase !== "LOGGED_IN";
     if (lostBeforeFire) {
       logger?.log("fire.session-lost-before-release", { phase: session.current.phase });
-    } else if (session.generation !== urlGeneration) {
+    } else if (!session.isCurrent(target.epoch)) {
       // D-128 Punkt 5 (T6): Die Session wurde während des Wartens erneuert (anderer Auftrag, Nutzer). Die alte Kurs-URL
       // wird nie geladen: laut (Warnung), URL neu auflösen, Mini-Vorprüfung, dann weiter feuern.
-      logger?.log("fire.session-changed", { from: urlGeneration, to: session.generation });
+      logger?.log("fire.session-changed", { from: target.epoch, to: session.epoch });
       if (!(await rebaseUrl())) {
         step({ type: "problem", reason: "login" });
         return;
@@ -601,7 +674,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         const previous: FireReport | null = fire;
         const report: FireReport = await runFireLoop(
           {
-            url, groups: spec.groups, fireAt: anchor.start, opening, waitlist: spec.waitlist, clockWarnings: sync.warnings,
+            target, groups: spec.groups, fireAt: anchor.start, waitlist: spec.waitlist, clockWarnings: sync.warnings,
             clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
           },
           gate, clock, () => Promise.resolve(), logger,
@@ -612,7 +685,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
           break;
         }
       }
-      const renewed = !lostBeforeFire && session.current.phase === "LOGGED_IN" && session.generation !== urlGeneration;
+      const renewed = !lostBeforeFire && session.current.phase === "LOGGED_IN" && !session.isCurrent(target.epoch);
       lostBeforeFire = false;
       if (renewed) {
         // N2: Die Seite (bzw. die abgelehnte Navigation) gehörte zur alten Generation; die neue Session bleibt gültig.
@@ -630,6 +703,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       }
     }
     if (fire === null) {
+      return;
+    }
+    if (fire.result.kind === "UNCLEAR_START") {
+      unclearStart({ ok: false, error: { code: "invalid-state", details: "unclear-start" } });
       return;
     }
     if (fire.result.kind === "SESSION_BRAKE") {

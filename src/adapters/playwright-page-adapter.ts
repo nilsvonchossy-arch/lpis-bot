@@ -1,12 +1,34 @@
 import { randomUUID } from "node:crypto";
-import type { Dialog, Page } from "@playwright/test";
+import type { CDPSession, Dialog, Page } from "@playwright/test";
 import { engineConfig } from "../core/config.js";
 import { checkClick } from "../core/lpis/click-guard.js";
 import type { ClickMode } from "../core/lpis/click-signatures.js";
 import { courseClickScript, courseScanScript, snapshotFromScan, type ClickOutcome, type CourseScan } from "../core/lpis/course-page.js";
 import type { ClickTarget, PageSnapshot } from "../core/lpis/model.js";
 import { leftSession, sessionBaseOf } from "../core/lpis/session-path.js";
+import { unclearStart } from "../core/engine/request-gate.js";
 import type { Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../core/ports.js";
+
+/** Antwort von `Page.navigate` (Chrome DevTools Protocol): Fehler stehen in `errorText`, nicht in einer Ausnahme. */
+interface NavigateResponse {
+  readonly frameId: string;
+  readonly loaderId?: string;
+  readonly errorText?: string;
+  readonly isDownload?: boolean;
+}
+
+/** Ergebnis eines abgelaufenen Zeitbudgets. */
+const TIMED_OUT: unique symbol = Symbol("timed-out");
+
+/** Ein Zeitbudget für mehrere Wartestellen (GP13 F1): `within` endet spätestens mit dem Budget. */
+function budget(ms: number): { within<T>(promise: Promise<T>): Promise<T | typeof TIMED_OUT>; clear(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<typeof TIMED_OUT>((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), ms); });
+  return {
+    within: (promise) => Promise.race([promise, expired]),
+    clear: () => clearTimeout(timer),
+  };
+}
 
 /** Playwright-Meldungen, wenn ein evaluate das Dokument wegen einer Navigation verliert. */
 const NAVIGATION_IN_PROGRESS = /Execution context was destroyed|Cannot find context with specified id/;
@@ -30,6 +52,16 @@ export class PlaywrightPageAdapter implements PageAdapter {
   private navigations = 0;
   private ownNavigations = 0;
   private reportedSelf = 0;
+  /**
+   * LB-40d (D-130, AC-10): vorbereitete CDP-Session des Tabs für `Page.navigate`. `undefined`: noch nicht versucht;
+   * `null`: nicht verfügbar (dann `page.goto`, gleiche Navigation über die Playwright-Schicht).
+   */
+  private cdp: CDPSession | null | undefined;
+  /** Die Session wurde geschlossen (Tab weg, `detach`): vor der nächsten Zulassung verwerfen und neu anlegen (GP13 F3). */
+  private cdpClosed = false;
+  /** GP13 F2: `DOMContentLoaded` je Dokument (`frameId/loaderId`) aus `Page.lifecycleEvent` der eigenen Session. */
+  private readonly loadedDocuments = new Set<string>();
+  private readonly documentWaiters = new Map<string, () => void>();
 
   constructor(private readonly page: Page, private readonly logger?: Logger, private readonly mode: ClickMode = "live") {
     page.on("crash", () => { this.didCrash = true; });
@@ -46,7 +78,19 @@ export class PlaywrightPageAdapter implements PageAdapter {
 
   loadAndScan(url: string, admit: NavigationAdmission): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
-      // D-128: Zulassung (Frist, Bremse, Budget) und Buchung unmittelbar vor goto, nach jeder Wartezeit davor.
+      const timeout = engineConfig.navTimeout * 1000;
+      if (this.cdpClosed) {
+        // GP13 F3: nachweislich vor dem Versand geschlossen → verwerfen, vor der Zulassung neu anlegen (nichts gebucht).
+        this.logger?.log("adapter.cdp-closed", {});
+        this.dropSession();
+      }
+      if (this.cdp === undefined) {
+        // Einmal je Tab beim ersten Load (lange vor FINAL_SYNC und Feuern), nie zwischen Zulassung und Navigation.
+        await this.prepareNavigation(timeout);
+      }
+      const cdp = this.cdp ?? null;
+      // D-128, OR-N3 §4.2: Zulassung (Frist, Bremse, Budget, Epoche) und Buchung unmittelbar vor der Navigation; von
+      // hier bis zum Absenden kein await.
       const admitted = admit();
       if (!admitted.ok) {
         return { ok: false, error: admitted.error };
@@ -54,9 +98,127 @@ export class PlaywrightPageAdapter implements PageAdapter {
       admitted.value.start();
       this.base = sessionBaseOf(url);
       this.ownNavigations += 1;
-      await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: engineConfig.navTimeout * 1000 });
-      return this.read();
+      if (cdp === null) {
+        await this.page.goto(url, { waitUntil: "domcontentloaded", timeout });
+        return this.read();
+      }
+      // L1: echte Top-Level-Navigation des Browsers (GET mit Cookies, Kopfzeilen, Routen); Playwright schickt bei goto
+      // denselben Befehl, hier ohne die Schichten davor (Spike LB-40d-M).
+      const sent = cdp.send("Page.navigate", { url }) as Promise<NavigateResponse>;
+      // Der Lade-Warter wird nach dem Absenden angemeldet (nächster Mikrotask): Ereignisse des Browsers kommen erst
+      // über I/O, also danach; der synchrone Teil bis zum Absenden bleibt so kurz wie möglich (AC-10).
+      await null;
+      // GP13 F1: Antwort und Laden unter einer gemeinsamen Zeitgrenze (navTimeout, D-052); `send` selbst hat keine.
+      const limit = budget(timeout);
+      try {
+        const loaded = this.page.waitForEvent("domcontentloaded", { timeout });
+        void loaded.catch(() => undefined);
+        let response: NavigateResponse | typeof TIMED_OUT;
+        try {
+          response = await limit.within(sent);
+        } catch (error) {
+          if (this.didCrash) {
+            throw error; // bekannter Absturz: crashed, Ersatz-Tab über das Gate (AC-29)
+          }
+          return this.unclear("send-rejected", error);
+        }
+        if (response === TIMED_OUT) {
+          // Abgeschickt, aber ohne Antwort: möglicherweise gestartet, Browserzustand ungeklärt → laut anhalten (LB-51).
+          void sent.catch(() => undefined);
+          return this.unclear("no-response", null);
+        }
+        if (response.errorText || response.isDownload) {
+          // L5: Page.navigate meldet Netzfehler nur in der Antwort; gestartet war die Navigation (gebucht), also io.
+          return { ok: false, error: { code: "io", details: `Page.navigate: ${response.errorText || "download"}` } };
+        }
+        if (!response.loaderId) {
+          // Same-Document-Navigation: kein neues Dokument, kein Request; für eine Kurs-URL nie erwartet, also laut.
+          return { ok: false, error: { code: "io", details: "Page.navigate: same-document" } };
+        }
+        // GP13 F2: geladen ist erst das Dokument dieser Navigation (frameId/loaderId); dazu Playwrights eigenes
+        // Ladeereignis, damit `read()` auf dem Dokument läuft, das Playwright schon kennt.
+        const ready = await limit.within(Promise.all([this.documentLoaded(response.frameId, response.loaderId), loaded]));
+        if (ready === TIMED_OUT) {
+          // Navigation bestätigt, Dokument nicht rechtzeitig geladen: Zeitüberschreitung wie bei goto (gebucht).
+          return { ok: false, error: { code: "timeout", details: "Page.navigate: domcontentloaded" } };
+        }
+        return this.read();
+      } finally {
+        limit.clear();
+      }
     });
+  }
+
+  /**
+   * GP13 F1/F3: Nach dem Absenden ist offen, ob der Browser navigiert. Der Start bleibt gebucht, das Gate erhält den
+   * eigenen Fehler `unclear-start` (der Runner hält laut an), die Session wird verworfen.
+   */
+  private unclear(reason: "send-rejected" | "no-response", error: unknown): Result<PageSnapshot> {
+    this.logger?.log("adapter.navigate-unclear", { reason, error: error instanceof Error ? error.message : error === null ? "" : String(error) });
+    this.dropSession();
+    return { ok: false, error: unclearStart };
+  }
+
+  private dropSession(): void {
+    const session = this.cdp;
+    this.cdp = undefined;
+    this.cdpClosed = false;
+    this.loadedDocuments.clear();
+    this.documentWaiters.clear();
+    if (session) {
+      void session.detach().catch(() => undefined);
+    }
+  }
+
+  /** Wartet auf `DOMContentLoaded` genau dieses Dokuments (auch wenn es schon vor dem Aufruf gemeldet wurde). */
+  private documentLoaded(frameId: string, loaderId: string): Promise<void> {
+    const key = `${frameId}/${loaderId}`;
+    if (this.loadedDocuments.delete(key)) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => this.documentWaiters.set(key, resolve));
+  }
+
+  /**
+   * Legt die CDP-Session des Tabs an, mit Lebenszyklus-Ereignissen; ohne CDP (z. B. anderer Browser) oder nach Ablauf
+   * der Zeitgrenze bleibt es bei page.goto, laut protokolliert.
+   */
+  private async prepareNavigation(timeout: number): Promise<void> {
+    const limit = budget(timeout);
+    try {
+      const session = await limit.within(this.page.context().newCDPSession(this.page));
+      if (session === TIMED_OUT) {
+        throw new Error("newCDPSession: Zeitgrenze");
+      }
+      session.on("Page.lifecycleEvent", (event) => {
+        if (this.cdp !== session || event.name !== "DOMContentLoaded") {
+          return;
+        }
+        const key = `${event.frameId}/${event.loaderId}`;
+        const waiter = this.documentWaiters.get(key);
+        if (waiter) {
+          this.documentWaiters.delete(key);
+          waiter();
+        } else if (this.loadedDocuments.add(key).size > 64) {
+          this.loadedDocuments.delete(this.loadedDocuments.values().next().value ?? key);
+        }
+      });
+      session.on("close", () => {
+        if (this.cdp === session) {
+          this.cdpClosed = true;
+        }
+      });
+      this.cdp = session;
+      const enabled = await limit.within(Promise.all([session.send("Page.enable"), session.send("Page.setLifecycleEventsEnabled", { enabled: true })]));
+      if (enabled === TIMED_OUT) {
+        throw new Error("Page.enable: Zeitgrenze");
+      }
+    } catch (error) {
+      this.cdp = null;
+      this.logger?.log("adapter.cdp-unavailable", { error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      limit.clear();
+    }
   }
 
   scan(): Promise<Result<PageSnapshot>> {

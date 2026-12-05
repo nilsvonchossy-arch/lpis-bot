@@ -1,9 +1,9 @@
 import { expect, test } from "vitest";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { courseUrl, runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
-import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
+import { boundGate, course } from "../gemeinsam/gate.js";
 
 const spec: JobSpec = {
   id: "job-1", sppId: "900001", groups: ["9001", "9002"], waitlist: "firstChoice",
@@ -55,14 +55,13 @@ test.each([
   const url = courseUrl(session.value, spec.sppId);
   const opensAt = h.fake.opensAtMs / 1000;
   await h.clock.sleepUntil(opensAt);
-  const gate = new RequestGate(h.page, h.clock);
-  gate.openWindow(opensAt);
+  const gate = boundGate(h.page, h.clock, { fireAt: opensAt }).gate;
 
-  const first = await gate.load(url);
+  const first = await gate.load(course(url), "fire");
   if (!first.ok || first.value.kind !== "GROUPS") throw new Error("Kursseite fehlt");
   expect(first.value.rowsByLv["9001"]?.free).toBe(0);
   expect(first.value.rowsByLv["9002"]?.free).toBe(0);
-  const firstClick = await gate.submit({ snapshotId: first.value.snapshotId, lv: "9001", action: "waitlist" });
+  const firstClick = await gate.submit({ snapshotId: first.value.snapshotId, lv: "9001", action: "waitlist" }, 0);
   expect(firstClick).toMatchObject({ ok: true, value: { rowsByLv: {
     "9001": { button: { action: "leave-waitlist" } },
     "9002": { button: { action: "waitlist" } },
@@ -70,11 +69,11 @@ test.each([
   expect(posts(h)).toHaveLength(1);
 
   await h.clock.sleepUntil(opensAt + 1);
-  const next = await gate.load(url);
+  const next = await gate.load(course(url), "fire");
   if (!next.ok || next.value.kind !== "GROUPS") throw new Error("Frische Kursseite fehlt");
   expect(next.value.rowsByLv["9001"]?.free).toBe(seatOpens ? 1 : 0);
   expect(next.value.rowsByLv["9002"]?.free).toBe(0);
-  const secondClick = await gate.submit({ snapshotId: next.value.snapshotId, lv: "9002", action: "waitlist" });
+  const secondClick = await gate.submit({ snapshotId: next.value.snapshotId, lv: "9002", action: "waitlist" }, 0);
   if (seatOpens) {
     expect(secondClick).toEqual({ ok: false, error: { code: "invalid-state", details: "no-button" } });
     expect(posts(h)).toHaveLength(1);

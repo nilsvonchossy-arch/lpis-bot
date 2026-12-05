@@ -4,8 +4,8 @@ import type { ButtonAction, ClickTarget, GroupRow, PageSnapshot } from "../../sr
 import type { PageAdapter, Result } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { rowControl } from "../gemeinsam/row-control.js";
-import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
+import { boundGate, course } from "../gemeinsam/gate.js";
 
 function groups(id: number, rows: Record<string, [ButtonAction | null, boolean, number | null]>): PageSnapshot {
   const rowsByLv: Record<string, GroupRow> = {};
@@ -56,7 +56,7 @@ const acMinPause = 0.15;
 const acTriesPerGroup = 3;
 const acGiveUpAfter = 120;
 
-const job = { url: "https://fake/DLVO", groups: ["9001", "9002"], fireAt: 1100, waitlist: "firstChoice" as const };
+const job = { target: course("https://fake/DLVO"), groups: ["9001", "9002"], fireAt: 1100, waitlist: "firstChoice" as const };
 const open = (id: number) => groups(id, { "9001": ["register", true, 5], "9002": ["register", true, 5] });
 
 describe("Feuer-Schleife", () => {
@@ -64,7 +64,7 @@ describe("Feuer-Schleife", () => {
     const clock = new JumpClock(1000);
     const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
       (target) => ({ ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) }));
-    const report = await runFireLoop(job, new RequestGate(page, clock), clock);
+    const report = await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     expect(report.result).toMatchObject({ kind: "REGISTERED", lv: "9001" });
     expect(log.loadTimes[0]).toBeGreaterThanOrEqual(job.fireAt);
     expect(log.clicks).toEqual([{ snapshotId: 1, lv: "9001", action: "register" }]);
@@ -78,7 +78,7 @@ describe("Feuer-Schleife", () => {
       const { page, log } = adapter(clock, () => ({ ok: true, value: groups(1, { "9002": [action, true, 0] }) }), () => {
         throw new Error("kein Klick erwartet");
       });
-      expect((await runFireLoop(job, new RequestGate(page, clock), clock)).result).toMatchObject({ kind, lv: "9002", classification: { kind: kind === "REGISTERED" ? "ALREADY_REGISTERED" : "WAITLISTED" } });
+      expect((await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock)).result).toMatchObject({ kind, lv: "9002", classification: { kind: kind === "REGISTERED" ? "ALREADY_REGISTERED" : "WAITLISTED" } });
       expect(log.clicks).toEqual([]);
     }
   });
@@ -88,7 +88,7 @@ describe("Feuer-Schleife", () => {
     const full = () => groups(1, { "9001": ["waitlist", true, 0], "9002": ["register", true, 0] });
     const { page, log } = adapter(clock, () => ({ ok: true, value: full() }),
       () => ({ ok: true, value: groups(2, { "9001": ["leave-waitlist", true, 0] }) }));
-    expect((await runFireLoop(job, new RequestGate(page, clock), clock)).result).toMatchObject({ kind: "WAITLISTED", lv: "9001" });
+    expect((await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock)).result).toMatchObject({ kind: "WAITLISTED", lv: "9001" });
     expect(log.clicks[0]?.action).toBe("waitlist");
   });
 
@@ -96,7 +96,7 @@ describe("Feuer-Schleife", () => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = adapter(clock, (i) => ({ ok: true, value: groups(i + 1, { "9001": ["register", false, 5] }) }),
       () => ({ ok: false, error: { code: "invalid-state" } }));
-    const report = await runFireLoop(job, new RequestGate(page, clock), clock);
+    const report = await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     expect(report.result).toEqual({ kind: "NEVER_OPENED" });
     expect(log.maxActive).toBe(1);
     const gaps = log.loadTimes.slice(1).map((time, i) => time - (log.loadTimes[i] ?? 0));
@@ -111,7 +111,7 @@ describe("Feuer-Schleife", () => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = adapter(clock, (i) => ({ ok: true, value: groups(i + 1, { "9001": ["register", false, 5] }) }),
       () => ({ ok: false, error: { code: "io" } }), { loadTime });
-    const report = await runFireLoop(job, new RequestGate(page, clock), clock);
+    const report = await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     expect(report.result).toEqual({ kind: "NEVER_OPENED" });
     expect(log.loadTimes.filter((time) => time < job.fireAt + 10).length).toBeLessThanOrEqual(acLoadLimit);
     const gaps = log.loadTimes.slice(1).map((time, i) => [time - (log.loadTimes[i] ?? 0), (log.loadTimes[i] ?? 0) - job.fireAt] as const);
@@ -142,7 +142,7 @@ describe("Feuer-Schleife", () => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
       () => ({ ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }), { loadTime });
-    const report = await runFireLoop(job, new RequestGate(page, clock), clock);
+    const report = await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     expect(report.result).toEqual({ kind: "GAVE_UP" });
     expect(report.clicks).toBe(0);
     // L3.1: Absenden zählt ins selbe Fensterbudget; Laden + Absenden zusammen ≤ 15 in den ersten 10 s (AC-08).
@@ -162,7 +162,7 @@ describe("Feuer-Schleife", () => {
     const { page, log } = adapter(clock,
       (i) => ({ ok: true, value: i % 2 === 0 ? open(i + 1) : groups(i + 1, { "9001": ["register", false, 5], "9002": ["register", false, 5] }) }),
       () => ({ ok: false, error: { code: "invalid-state", details: "stale-snapshot" } }));
-    const report = await runFireLoop(job, new RequestGate(page, clock), clock);
+    const report = await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     // Jeder zweite Scan zeigt alles gesperrt: nach GIVE_UP_IF_LOCKED (30 s) endet der Lauf mit NEVER_OPENED.
     expect(report.result).toEqual({ kind: "NEVER_OPENED" });
     expect(clock.time).toBeGreaterThan(job.fireAt + 30);
@@ -189,7 +189,7 @@ describe("Feuer-Schleife", () => {
       // Aktiv, aber voll (Regel none: kein Ziel); ein Platz wird erst nach der Frist frei.
       (i) => ({ ok: true, value: groups(i + 1, { "9001": ["register", true, clock.time > deadline ? 5 : 0] }) }),
       () => ({ ok: false, error: { code: "io" } }), { loadTime: 2.5 });
-    const report = await runFireLoop({ ...job, groups: ["9001"], waitlist: "none" }, new RequestGate(page, clock), clock);
+    const report = await runFireLoop({ ...job, groups: ["9001"], waitlist: "none" }, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     expect(report.result).toEqual({ kind: "GAVE_UP" });
     expect(log.clicks).toEqual([]);
     expect(Math.max(...log.loadTimes)).toBeLessThan(deadline);
@@ -199,12 +199,12 @@ describe("Feuer-Schleife", () => {
     const clock = new JumpClock(1000);
     const { page } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
       (target) => ({ ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) }));
-    const report = await runFireLoop({ ...job, clockWarnings: ["web-outliers", "web-clamped"] }, new RequestGate(page, clock), clock);
+    const report = await runFireLoop({ ...job, clockWarnings: ["web-outliers", "web-clamped"] }, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     expect(report.clockWarnings).toEqual(["web-outliers", "web-clamped"]);
     const other = new JumpClock(1000);
     const second = adapter(other, (i) => ({ ok: true, value: open(i + 1) }),
       (target) => ({ ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) }));
-    expect((await runFireLoop(job, new RequestGate(second.page, other), other)).clockWarnings).toEqual([]);
+    expect((await runFireLoop(job, boundGate(second.page, other, { fireAt: job.fireAt }).gate, other)).clockWarnings).toEqual([]);
   });
 
   test("B4/S12: Warteseite 20 s wird auf dem geladenen Dokument abgewartet, kein Zusatz-Reload", async () => {
@@ -214,7 +214,7 @@ describe("Feuer-Schleife", () => {
     const { page, log } = adapter(clock, (i) => (i === 0 ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: table(i + 1) }),
       (target) => ({ ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) }),
       { scans: () => (clock.time < busyUntil ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: table(1) }) });
-    const report = await runFireLoop({ ...job, groups: ["9001"] }, new RequestGate(page, clock), clock);
+    const report = await runFireLoop({ ...job, groups: ["9001"] }, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     expect(log.loadTimes.filter((time) => time < busyUntil)).toHaveLength(1);
     expect(report).toMatchObject({ result: { kind: "REGISTERED", lv: "9001" }, loads: 1, clicks: 1 });
     expect(log.clicks).toEqual([{ snapshotId: 1, lv: "9001", action: "register" }]);
@@ -225,7 +225,7 @@ describe("Feuer-Schleife", () => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = adapter(clock, (i) => (i === 0 ? { ok: true, value: { kind: "BUSY" } } : { ok: true, value: { kind: "NO_TABLE" } }),
       () => ({ ok: false, error: { code: "io" } }), { scans: () => ({ ok: true, value: { kind: "BUSY" } }) });
-    const report = await runFireLoop(job, new RequestGate(page, clock), clock);
+    const report = await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     expect(report.result).toEqual({ kind: "LAYOUT" });
     expect(log.loadTimes).toHaveLength(2);
     expect((log.loadTimes[1] ?? 0) - job.fireAt).toBeGreaterThanOrEqual(90);
@@ -235,7 +235,7 @@ describe("Feuer-Schleife", () => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = adapter(clock, (i) => ({ ok: true, value: groups(i + 1, { "9001": ["register", true, 5] }) }),
       (target) => ({ ok: true, value: groups(500, { [target.lv]: ["register", true, 5] }) }));
-    const report = await runFireLoop({ ...job, groups: ["9001"] }, new RequestGate(page, clock), clock);
+    const report = await runFireLoop({ ...job, groups: ["9001"] }, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     expect(log.clicks).toHaveLength(acTriesPerGroup);
     expect(report.result).toEqual({ kind: "GAVE_UP" });
     expect(clock.time).toBeGreaterThanOrEqual(job.fireAt + acGiveUpAfter);
@@ -251,7 +251,7 @@ describe("Feuer-Schleife", () => {
       const clock = new JumpClock(1000, 0);
       const logged: string[] = [];
       const { page } = adapter(clock, (i) => sequence[Math.min(i, sequence.length - 1)] as Result<PageSnapshot>, () => ({ ok: false, error: { code: "io" } }));
-      const report = await runFireLoop(job, new RequestGate(page, clock), clock, undefined, { log: (event) => logged.push(event) });
+      const report = await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock, undefined, { log: (event) => logged.push(event) });
       expect(report.result.kind).toBe(kind);
       expect(logged.at(-1)).toBe("fire.finished");
     }
@@ -262,7 +262,7 @@ describe("Feuer-Schleife", () => {
     const events: { event: string; data: unknown }[] = [];
     const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
       () => ({ ok: false, error: { code: "invalid-state", details: "forbidden-action" } }));
-    const report = await runFireLoop(job, new RequestGate(page, clock), clock, undefined, { log: (event, data) => events.push({ event, data }) });
+    const report = await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock, undefined, { log: (event, data) => events.push({ event, data }) });
     expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "forbidden-action" });
     expect(report).toMatchObject({ loads: 1, clicks: 0 });
     expect(log.clicks).toHaveLength(1);
@@ -279,7 +279,7 @@ describe("Feuer-Schleife", () => {
         ? { ok: false, error: { code: "invalid-state", details } }
         : { ok: true, value: groups(99, { [target.lv]: ["unregister", true, 4] }) };
     });
-    const report = await runFireLoop({ ...job, groups: ["9001"] }, new RequestGate(page, clock), clock);
+    const report = await runFireLoop({ ...job, groups: ["9001"] }, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     expect(report.result).toMatchObject({ kind: "REGISTERED", lv: "9001" });
     expect(report).toMatchObject({ loads: 2, clicks: 1 });
     expect(log.clicks.map(({ snapshotId }) => snapshotId)).toEqual([1, 2]);
@@ -291,7 +291,7 @@ describe("Feuer-Schleife", () => {
     const clock = new JumpClock(1000, 0);
     const { page, log } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }),
       () => ({ ok: false, error: { code: "invalid-state", details: "button-changed" } }));
-    const gate = new RequestGate(page, clock);
+    const gate = boundGate(page, clock, { fireAt: job.fireAt }).gate;
     const report = await runFireLoop(job, gate, clock);
     // Knotentausch: der Klick wird vor dem Auslösen abgelehnt (keine Navigation, D-128); Navigationen = Loads.
     const inOpeningWindow = log.loadTimes.filter((at) => at < job.fireAt + 10);
@@ -308,7 +308,7 @@ describe("Feuer-Schleife", () => {
       rowsByLv: { "9001": { lv: "9001", free: 24, button: { ...rowControl("unregister"), verdict: "ambiguous", label: "anmelden" } } },
     };
     const { page, log } = adapter(clock, () => ({ ok: true, value: ambiguous }), () => ({ ok: false, error: { code: "io" } }));
-    const report = await runFireLoop({ ...job, groups: ["9001"] }, new RequestGate(page, clock), clock);
+    const report = await runFireLoop({ ...job, groups: ["9001"] }, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock);
     expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "ambiguous-button" });
     expect(log.clicks).toEqual([]);
     expect(report.loads).toBe(1);
@@ -317,14 +317,14 @@ describe("Feuer-Schleife", () => {
   test("verweigerter Klick ohne Detail meldet invalid-state", async () => {
     const clock = new JumpClock(1000);
     const { page } = adapter(clock, (i) => ({ ok: true, value: open(i + 1) }), () => ({ ok: false, error: { code: "invalid-state" } }));
-    expect((await runFireLoop(job, new RequestGate(page, clock), clock)).result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "invalid-state" });
+    expect((await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock)).result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "invalid-state" });
   });
 
   test("eigene Wartefunktion für das präzise Warten wird genutzt", async () => {
     const clock = new JumpClock(1000);
     const waits: number[] = [];
     const { page } = adapter(clock, () => ({ ok: true, value: { kind: "LOGGED_OUT" } }), () => ({ ok: false, error: { code: "io" } }));
-    await runFireLoop(job, new RequestGate(page, clock), clock, async (deadline) => {
+    await runFireLoop(job, boundGate(page, clock, { fireAt: job.fireAt }).gate, clock, async (deadline) => {
       waits.push(deadline);
       await clock.sleepUntil(deadline);
     });

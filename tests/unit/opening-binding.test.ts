@@ -1,0 +1,60 @@
+import { describe, expect, test } from "vitest";
+import { OpeningBinding, OpeningRegister, countWindowAround } from "../../src/core/engine/opening-binding.js";
+import { openingKey } from "../../src/core/engine/session-brake.js";
+import { exactInstant } from "../../src/core/lpis/opening.js";
+import { JumpClock } from "../gemeinsam/jump-clock.js";
+
+/** LB-51 (OR-N3 §1.1–1.2): Register und Bindung, Fehlerwege laut. */
+const key = openingKey(exactInstant(1020), "job-1");
+
+describe("OpeningRegister", () => {
+  test("Z = [E − 3, E + 13); ungültige Schätzung oder ungültiger Anker → Ausnahme", () => {
+    expect(countWindowAround(1000)).toEqual({ start: 997, end: 1013 });
+    const register = new OpeningRegister(new JumpClock(900, 0));
+    expect(() => register.open(key, Number.NaN)).toThrow(RangeError);
+    register.open(key, 1000);
+    expect(() => register.fix(key, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+  });
+
+  test("unbekannter Schlüssel: refine ohne Wirkung, window/anchor/fixOpen leer, fix legt Z um den Anker an", () => {
+    const register = new OpeningRegister(new JumpClock(900, 0));
+    register.refine(key, 1000);
+    expect(register.window(key)).toBeNull();
+    expect(register.anchor(key)).toBeNull();
+    expect(register.fixOpen(key, 1000)).toBeNull();
+    expect(register.fix(key, 1000).start).toBe(1000);
+    expect(register.window(key)).toEqual({ start: 997, end: 1013 });
+  });
+
+  test("fixOpen: Anker = max(Schätzung, jetzt), auf Z beschränkt; ein fester Anker bleibt", () => {
+    const register = new OpeningRegister(new JumpClock(990, 0));
+    register.open(key, 1000);
+    const anchor = register.fixOpen(key, 1004);
+    expect(anchor?.start).toBe(1004);
+    expect(register.fixOpen(key, 1006)).toBe(anchor);
+    const other = openingKey(exactInstant(1080), "job-2");
+    register.open(other, 1060);
+    expect(register.fixOpen(other, 1050)?.start).toBe(1060);
+  });
+});
+
+describe("OpeningBinding", () => {
+  test("ohne Schlüssel: kein Fenster, kein Anker; Anker festlegen ohne Bindung ist ein Programmfehler", () => {
+    const binding = new OpeningBinding(new OpeningRegister(new JumpClock(900, 0)));
+    expect(binding.key).toBeNull();
+    expect(binding.window()).toBeNull();
+    expect(binding.anchor()).toBeNull();
+    expect(binding.fixOpen(1000)).toBeNull();
+    binding.refine(1000);
+    expect(() => binding.fix(1000)).toThrow(/ohne Bindung/);
+  });
+
+  test("ein Schlüssel, nie ein Wechsel: derselbe Schlüssel erneut ist ohne Wirkung, ein anderer wirft", () => {
+    const binding = new OpeningBinding(new OpeningRegister(new JumpClock(900, 0)), key, 1000);
+    binding.settle(key, 1001);
+    expect(binding.key).toBe(key);
+    expect(binding.window()).toEqual({ start: 997, end: 1013 });
+    expect(() => binding.settle(openingKey(null, "job-1"), 1000)).toThrow(/Bindung verletzt/);
+    expect(binding.key).toBe(key);
+  });
+});

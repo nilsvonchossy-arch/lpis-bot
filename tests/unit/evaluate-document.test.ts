@@ -2,7 +2,6 @@ import { describe, expect, test } from "vitest";
 import { courseMarkup } from "../../fakelpis/pages.js";
 import { evaluateDocument, type DocumentContext } from "../../src/core/engine/evaluate-document.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
-import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { courseReader, snapshotFromScan } from "../../src/core/lpis/course-page.js";
 import type { ButtonAction, GroupRow, PageSnapshot, RowControl } from "../../src/core/lpis/model.js";
 import type { PageAdapter, Result } from "../../src/core/ports.js";
@@ -12,6 +11,7 @@ import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { ambiguousMatrix, forbiddenMatrix, type MatrixElement } from "../gemeinsam/klick-matrix.js";
 import { rowControl } from "../gemeinsam/row-control.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
+import { boundGate, course } from "../gemeinsam/gate.js";
 
 /** Alle vier Kontexte (Skizze §2, D-061 f). */
 const contexts: readonly DocumentContext[] = ["initial", "click-response", "after-busy", "recovering"];
@@ -160,9 +160,9 @@ describe("Matrix: Verbot und Mehrdeutigkeit × Element × Kontext (L2: 0 Klickzi
 });
 
 describe("Feuer-Schleife nutzt die Auswertung auch für Klickantwort und Seite nach BUSY (K1.2)", () => {
-  const fireJob = { url: "https://lpis.test/DLVO?SPP=1", groups: ["9001"], fireAt: 1000, waitlist: "firstChoice" } as const;
+  const fireJob = { target: course("https://lpis.test/DLVO?SPP=1"), groups: ["9001"], fireAt: 1000, waitlist: "firstChoice" } as const;
   const gateOf = (clock: JumpClock, load: () => Result<PageSnapshot>, click: () => Result<PageSnapshot>, scan?: () => Result<PageSnapshot>) =>
-    new RequestGate(page(load, click, scan), clock);
+    boundGate(page(load, click, scan), clock, { fireAt: 1000 }).gate;
   function page(load: () => Result<PageSnapshot>, click: () => Result<PageSnapshot>, scan?: () => Result<PageSnapshot>): PageAdapter {
     return {
       loadAndScan: (_url, admit) => viaAdmission(admit, load),

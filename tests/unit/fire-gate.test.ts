@@ -299,6 +299,41 @@ describe("FireGate: gemeinsamer Wartepunkt je Öffnung (D-109, AC-10)", () => {
     }
   });
 
+  test("H3 (PR-23): Uhr wirft beim verspäteten Beitritt → kein Geister-Teilnehmer, keine unbeobachtete Ablehnung beim Scheitern der Freigabe", async () => {
+    class ThrowingClock implements Clock {
+      time = 1094;
+      throwing = false;
+      now(): number {
+        if (this.throwing) throw new Error("Uhr kaputt");
+        this.time += 0.00001;
+        return this.time;
+      }
+      async sleepUntil(deadline: number): Promise<void> {
+        this.time = Math.max(this.time, deadline);
+      }
+    }
+    const clock = new ThrowingClock();
+    let fail: (error: Error) => void = () => undefined;
+    const waitPrecisely = () => new Promise<number>((_resolve, reject) => { fail = reject; });
+    const gates = new FireGates({ clock, waitPrecisely });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const timely = gates.join(0, exactInstant(1100), 1099.98).catch((error: Error) => error);
+      for (let n = 0; n < 5; n++) await new Promise((resolve) => setImmediate(resolve));
+      clock.throwing = true;
+      await expect(gates.join(1, exactInstant(1100), 1099.98)).rejects.toThrow("Uhr kaputt");
+      clock.throwing = false;
+      fail(new Error("Präzisionswarten gescheitert"));
+      expect(await timely).toBeInstanceOf(Error);
+      for (let n = 0; n < 5; n++) await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   test("ungültige Frist wird abgelehnt", async () => {
     const gates = new FireGates({ clock: new SimLoop(), waitPrecisely: async () => 0 });
     await expect(gates.join(0, exactInstant(1100), Number.NaN)).rejects.toThrow(RangeError);

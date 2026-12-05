@@ -2,7 +2,6 @@ import { describe, expect, test } from "vitest";
 import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { runFireLoop, type FireReport } from "../../src/core/engine/fire-loop.js";
-import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { courseUrl, outcomeOf, runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ButtonAction, ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
@@ -13,6 +12,7 @@ import { rowControl } from "../gemeinsam/row-control.js";
 import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
 import type { Classification } from "../../src/core/lpis/classify.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
+import { boundGate, course } from "../gemeinsam/gate.js";
 
 const site = "https://lpis.fake.test";
 const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
@@ -155,8 +155,8 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     ["opening-changed", "Öffnung verschoben", { ok: true, value: groups(0, "register", false, opensAt + 60) }],
     ["layout", "Tabelle weg", { ok: true, value: { kind: "NO_TABLE" } }],
     ["lv-missing", "Wunsch-LV fehlt", { ok: true, value: { ...groups(0, null, false, opensAt), rowsByLv: {} } }],
-    ["network", "Netzfehler", { ok: false, error: { code: "io" } }],
   ] as const;
+  // D-113 (LB-51-N2, GP10 F6): ein reiner Netzfehler in HOLDING/FINAL_SYNC stoppt nicht mehr (N-2 präzisiert: laut).
   test.each([
     ...holdingFailures.map(([reason, name, page]) => ["HOLDING", reason, name, page] as const),
     ...holdingFailures.map(([reason, name, page]) => ["FINAL_SYNC", reason, name, page] as const),
@@ -182,6 +182,24 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     expect(env.urls).toHaveLength((failedAt ?? 0) + 1);
     expect(clicks).toBe(0);
     expect(report.fire).toBeNull();
+  });
+
+  test.each(["HOLDING", "FINAL_SYNC"] as const)("D-113: %s-Reload mit Netzfehler (dauerhaft) → laut (Warnung, dann Alarm), kein NEEDS_ATTENTION, weiter in FIRING", async (phase) => {
+    const env = setup({
+      load: (index, _url, now) => {
+        const failing = phase === "HOLDING" ? index >= 2 && now < opensAt - 45 : now >= opensAt - 45 && now < opensAt - 1;
+        return failing ? { ok: false, error: { code: "io" } } : { ok: true, value: groups(index + 1, "register", now >= opensAt, opensAt) };
+      },
+      click: () => ({ ok: true, value: groups(99, "unregister", true, opensAt) }),
+    });
+    const report = await run(env);
+    expect(report.phases).not.toContain("NEEDS_ATTENTION");
+    expect(report.phases).toContain("FIRING");
+    expect(env.codes()).toContain("job.attention.network");
+    if (phase === "HOLDING") {
+      // Zweiter Fehler in Folge → Alarm (der Takt ist in bindung-zaehlfenster Z9 geprüft).
+      expect(env.notices.filter((notice) => notice.kind === "notify" && notice.code === "job.attention.network").map((notice) => notice.kind === "notify" ? notice.level : "")).toContain("alarm");
+    }
   });
 
   test("Preflight bleibt trotz Erholung ausgeloggt → NEEDS_ATTENTION login", async () => {
@@ -611,10 +629,10 @@ describe("LB-42b-N1: werfender Logger (R4) und echter interaktiver Login nach Fr
   test("R4: gate.submit wirft und der Logger wirft → Feuer-Schleife zählt den Klick, CLICK_REFUSED unknown", async () => {
     const env = setup({ load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }) });
     const clock = env.clock;
-    const gate = new RequestGate(env.page, clock);
+    const gate = boundGate(env.page, clock, { fireAt: clock.now() }).gate;
     gate.submit = async () => { throw new Error("Abwarten gescheitert"); };
     const clicked: string[] = [];
-    const report = await runFireLoop({ url: "u", groups: ["9001"], fireAt: clock.now(), waitlist: "firstChoice", onClick: (lv) => void clicked.push(lv) }, gate, clock, undefined, throwing);
+    const report = await runFireLoop({ target: course("u"), groups: ["9001"], fireAt: clock.now(), waitlist: "firstChoice", onClick: (lv) => void clicked.push(lv) }, gate, clock, undefined, throwing);
     expect(report.result).toEqual({ kind: "CLICK_REFUSED", lv: "9001", reason: "click-outcome-unknown" });
     expect(report.clicks).toBe(1);
     expect(clicked).toEqual(["9001"]);

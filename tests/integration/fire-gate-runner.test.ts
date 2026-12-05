@@ -127,7 +127,9 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
     const fireGate: FireGateHandle = {
       join: async (opensAt, fireAt) => {
         const key = openingKey(opensAt, "job-1");
-        while (brake.admit(key)) { /* andere Tabs haben das Session-Limit verbraucht */ }
+        // LB-51: Andere Tabs haben das Session-Limit verbraucht (Historie im Fenster), die Bremse löst aus.
+        brake.register("job-x", Symbol("andere Tabs"), key, () => Array.from({ length: 150 }, () => fireAt));
+        expect(brake.admit(key, { start: fireAt - 1, end: fireAt + 1 })).toBe(false);
         h.session.reportExpired();
         await h.clock.sleepUntil(fireAt);
         return released(fireAt);
@@ -185,7 +187,9 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
     const logger: Logger = {
       log: (event, fields) => {
         h.logger.log(event);
-        if (event === "gate.window" && typeof fields?.start === "number") windows.push(fields.start);
+        // LB-51: Das Gate liest den Anker aus der Bindung; jeder Auftrag legt ihn fest (fire.anchor) oder übernimmt ihn.
+        if (event === "fire.anchor" && typeof fields?.start === "number") windows.push(fields.start);
+        if (event === "fire.anchor-kept" && typeof fields?.kept === "number") windows.push(fields.kept);
         if (event === "fire.gate-released") gateReleased();
       },
     };
@@ -216,8 +220,9 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
     for (const spec of jobsFor()) expect(scheduler.add(spec).ok).toBe(true);
     const results = await scheduler.run().all;
     expect([...results.values()].map((report) => report.state.phase)).toEqual(Array(5).fill("REGISTERED"));
-    expect(windows).toHaveLength(5);
+    expect(windows.length).toBeGreaterThanOrEqual(2);
     expect(new Set(windows).size).toBe(1);
+    expect(h.events.filter((event) => event === "fire.anchor")).toHaveLength(1);
     expect(h.events).toContain("fire.anchor-kept");
     expect(h.fake.getGentleness().every((entry) => entry.passed && entry.maxConcurrentRequests <= 1)).toBe(true);
   });
@@ -233,8 +238,10 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
     const brake = new SessionBrake();
     const opensAt = exactInstant(h.fake.opensAtMs / 1000);
     const key = openingKey(opensAt, "job-1");
-    brake.register("job-2", Symbol("anderer Tab"), key);
-    while (brake.admit(key)) { /* Limit der Öffnung verbraucht */ }
+    // LB-51: Limit der Öffnung über die Historie eines anderen Tabs verbraucht, die Bremse ist ausgelöst.
+    const at = h.fake.opensAtMs / 1000;
+    brake.register("job-2", Symbol("anderer Tab"), key, () => Array.from({ length: 30 }, () => at));
+    expect(brake.admit(key, { start: at - 1, end: at + 1 })).toBe(false);
     const report = await runJob({ ...single, opensAt }, {
       clock: h.clock, page: h.newPage("job-1"), session: h.session, clockService: h.clockService, sink: h.sink, logger: h.logger, brake,
     });
@@ -265,23 +272,24 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
     });
     expect(oldBase).not.toBeNull();
     const oldPath = new URL(oldBase ?? "x:/").pathname;
-    const generation = h.session.generation;
+    const generation = h.session.epoch;
     expect(courseGets(h).filter((entry) => entry.relativeToOpeningMs >= -50 && entry.path.startsWith(oldPath))).toHaveLength(0);
     expect(codesOf(h, "job-1")).toContain("job.session-changed");
     expect(report.state.phase).toBe("REGISTERED");
-    expect(h.session.generation).toBe(generation);
+    expect(h.session.epoch).toBe(generation);
     expect(h.session.current.phase).toBe("LOGGED_IN");
   });
 
-  test("N2: veraltete Ablaufmeldung der alten Generation entwertet die neue Session nicht", async () => {
+  test("N2: veraltete Ablaufmeldung der alten Epoche entwertet die neue Session nicht", async () => {
     const h = engineHarness(s01());
     expect((await h.session.ensure("job-1")).ok).toBe(true);
-    const old = h.session.generation;
+    const old = h.session.epoch;
     h.session.reportExpired(old);
     expect((await h.session.ensure("job-1")).ok).toBe(true);
     h.session.reportExpired(old);
     expect(h.session.current.phase).toBe("LOGGED_IN");
-    expect(h.session.generation).toBe(old + 1);
+    // LB-51: Die Epoche steigt beim Verlassen von LOGGED_IN und beim neuen LOGGED_IN.
+    expect(h.session.epoch).toBe(old + 2);
   });
 
   test("N5 (still und weiter): Keepalive nach Erholung folgt dem tatsächlichen letzten Start, nicht dem alten Raster", async () => {

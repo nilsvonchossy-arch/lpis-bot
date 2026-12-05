@@ -1,9 +1,9 @@
 import { safeLogger } from "./safe-logger.js";
 import { engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
-import type { Clock, Logger, NavigationAdmission, PageAdapter, Result } from "../ports.js";
-import type { OpeningAnchor } from "./fire-gate.js";
-import { openingKey, type OpeningKey, type SessionBrake } from "./session-brake.js";
+import type { Clock, Logger, NavigationAdmission, PageAdapter, PortError, Result } from "../ports.js";
+import type { OpeningBinding } from "./opening-binding.js";
+import { overlaps, type OpeningKey, type SessionBrake, type StartSpan } from "./session-brake.js";
 
 const burstEnd = engineConfig.retryPauses[0].until;
 const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
@@ -45,10 +45,66 @@ const TRANSIENT_DURING_BUSY = new Set(["observe-failed", "navigation-in-progress
 export interface GateStats {
   readonly loads: number;
   readonly submits: number;
-  /** Navigationen im Öffnungsfenster (Laden + Absenden), gegen `openingLoadBudget`. */
+  /** Eigene Starts im Zählfenster Z (Laden + Absenden, aus der Historie), gegen `openingLoadBudget`. */
   readonly inWindow: number;
   /** Navigationen, die der Browser selbst ausgelöst hat (meta refresh, Seiten-JS): aufgezeichnet, nie blockiert (D-061 e). */
   readonly selfNavigations: number;
+}
+
+/** Kurs-URL mit der Session-Epoche, zu der sie aufgelöst wurde (OR-N3 §1.5). */
+export interface CourseTarget {
+  readonly url: string;
+  readonly epoch: number;
+}
+
+/** Sicht des Gates auf die Session (SessionManager): Gilt die Epoche noch, und ist die Session angemeldet? */
+export interface SessionView {
+  isCurrent(epoch: number): boolean;
+}
+
+/**
+ * Zweck einer Navigation (OR-N3 §1.4): `prep` (erster Load, Login-Rücksprung, Preflight, Keepalive, FINAL_SYNC,
+ * Ersatz-Load) startet nur vor Z.start; `fire` (Feuer- und Recovery-Loads, Klick) nur mit festem Anker und bis zur
+ * Feuerfrist. Es gibt keinen Standardzweck.
+ */
+export type NavigationPurpose = "prep" | "fire";
+
+export interface GateOptions {
+  readonly logger?: Logger;
+  readonly onCrash?: () => PageAdapter | null;
+  /** Session-Fehlerbremse über alle Tabs (D-049 a); ohne sie gilt nur das Budget dieses Gates. */
+  readonly brake?: { readonly brake: SessionBrake; readonly jobId: string };
+  /** Session-Epoche (OR-N3 §1.5); jede Zulassung prüft sie. */
+  readonly session: SessionView;
+}
+
+/** Ausgang einer Zulassung (OR-N3 §1.6). */
+type AdmissionState =
+  | { readonly state: "not-asked" }
+  | { readonly state: "refused"; readonly error: PortError }
+  | { readonly state: "admitted"; readonly at: number };
+
+/** Ein Start in der Historie (Zulassungszeitpunkt); reserviert, bis der Adapter ihn bucht oder sicher freigibt. */
+interface Start {
+  /** Zulassungszeitpunkt; bei ungeklärtem Start der früheste mögliche Start (Aufruf des Adapters). */
+  readonly at: number;
+  readonly kind: "load" | "submit";
+  /** GP11 R1: spätester möglicher Start eines ungeklärten Starts (Antwort/Ausnahme); er zählt, wo [at, latest] ein Fenster schneidet. */
+  readonly latest?: number;
+}
+
+const sameError = (left: PortError, right: PortError) => left.code === right.code && left.details === right.details;
+
+/** Port-Vertragsbruch mit möglicherweise unkontrolliertem Start (GP11 R1): eigener Fehler, der Runner hält laut an. */
+export const unclearStart: PortError = { code: "invalid-state", details: "unclear-start" };
+
+/** Hat das Gate einen ungeklärten Start gemeldet (`unclearStart`)? */
+export function isUnclearStart(result: Result<unknown>): boolean {
+  return !result.ok && result.error.code === unclearStart.code && result.error.details === unclearStart.details;
+}
+
+function spanOf(start: Start): StartSpan {
+  return start.latest === undefined ? start.at : { from: start.at, to: start.latest };
 }
 
 /**
@@ -56,56 +112,41 @@ export interface GateStats {
  * hier, mit einem gemeinsamen L3-Budget und nie zwei Aufrufen zugleich. Feuer-Schleife und JobRunner sehen den
  * `PageAdapter` nicht; ein Statik-Test belegt, dass seine Methoden nur hier aufgerufen werden.
  *
- * Absenden zählt ins Budget (L3.1), wird aber nicht durch den Grundtakt verzögert (der Klick folgt dem Laden desselben
- * Versuchs sofort); der Burst und das gesamte Fenster begrenzen auch den Submit. Liefert Laden oder Absenden eine
- * Warteseite, liest das Gate dasselbe Dokument erneut, ohne neu zu laden (L3.2, B4). Ein abgestürzter Tab wird über
- * `onCrash` neu erzeugt (AC-29).
+ * LB-51 (OR-N3): Das Gate ist ab dem Konstruktor an genau eine Öffnung gebunden (`OpeningBinding`, Pflicht). Gezählt
+ * wird aus der Starthistorie: Bei jeder Zulassung zählen alle eigenen Starts in Z (Budget, AC-08), die Starts in
+ * [A, A + 2 s) (Burst) und über die Bremse die Starts aller Gates der Öffnung in Z (D-049 a). Liefert Laden oder
+ * Absenden eine Warteseite, liest das Gate dasselbe Dokument erneut, ohne neu zu laden (L3.2, B4). Ein abgestürzter Tab
+ * wird über `onCrash` neu erzeugt (AC-29).
  */
-/**
- * Bindung eines Gates an die Öffnung seines Auftrags (LB-40b-N3, N1/N2): sobald die Öffnung bekannt ist, geht jede
- * Navigation mit diesem OpeningKey durch die Zulassung; Anker und Session-Generation werden erst am Navigationspunkt
- * gelesen. Ohne Bindung (Erkundung, unbekannte Öffnung) gibt es kein Öffnungsfenster und keine Bremse.
- */
-export interface GateBinding {
-  readonly key: OpeningKey;
-  /** Aktueller Anker der Öffnung (Register), am Navigationspunkt gelesen. */
-  readonly anchor: () => Pick<OpeningAnchor, "key" | "start" | "fireDeadline"> | undefined;
-  /** Spätester Start einer Vorbereitung, solange noch kein Anker feststeht (geschätzte Öffnung). */
-  readonly prepUntil: () => number;
-  /** Spätester Start jeder anderen Navigation, solange noch kein Anker feststeht (geschätzte Feuerfrist). */
-  readonly fireUntil: () => number;
-  /** Gehört die geladene bzw. zu ladende Kurs-URL noch zur aktuellen Session-Generation? */
-  readonly current: () => boolean;
-}
-
-/** Zweck einer Navigation: Vorbereitung endet am Anker (D-128 Punkt 4), alles andere an der Feuerfrist. */
-export type NavigationPurpose = "prep" | "page";
-
 export class RequestGate {
-  private fireAt: number | null = null;
-  private opening: OpeningKey | null = null;
   private lastStarted = Number.NEGATIVE_INFINITY;
   private active = false;
-  private counts = { loads: 0, submits: 0, inWindow: 0, selfNavigations: 0 };
+  private counts = { loads: 0, submits: 0, selfNavigations: 0 };
+  private readonly history: Start[] = [];
   private busySettled = false;
-  private binding: GateBinding | null = null;
+  private registered: OpeningKey | null = null;
   private readonly identity = Symbol("gate");
   /** Nie werfend (R4): Protokollierung unterbricht keinen Unknown-Pfad. */
   private readonly logger: Logger | undefined;
+  private page: PageAdapter;
 
   constructor(
-    private page: PageAdapter,
+    page: PageAdapter,
     private readonly clock: Clock,
-    logger?: Logger,
-    private readonly onCrash?: () => PageAdapter | null,
-    /** Session-Fehlerbremse über alle Tabs (D-049 a); ohne sie gilt nur das Budget dieses Gates. */
-    private readonly brake?: { readonly brake: SessionBrake; readonly jobId: string },
+    private readonly binding: OpeningBinding,
+    private readonly options: GateOptions,
   ) {
-    this.logger = safeLogger(logger);
+    this.page = page;
+    this.logger = safeLogger(options.logger);
   }
 
   get stats(): GateStats {
-    return { ...this.counts };
+    return { ...this.counts, inWindow: this.startsIn(this.binding.window()) };
+  }
+
+  /** Zulassungszeitpunkte aller Starts (reserviert oder gebucht), für Bremse und Tests. */
+  get starts(): readonly number[] {
+    return this.history.map(({ at }) => at);
   }
 
   /** Start der letzten Navigation (Engine-Uhr). */
@@ -118,81 +159,58 @@ export class RequestGate {
     return this.busySettled;
   }
 
-  /**
-   * Öffnungsfenster aus dem unveränderlichen Anker der Öffnung (D-128): ab `anchor.start` gelten Burst, festes
-   * 10-s-Budget [start, start + 10 s), Backoff nach AC-08 und die Session-Bremse des OpeningKey, unabhängig davon, ob
-   * schon eine Feuer-Schleife läuft. Einmal gesetzt, ändert sich das Fenster nicht mehr (auch nicht nach Erholung).
-   */
-  setWindow(anchor: Pick<OpeningAnchor, "key" | "start">): void {
-    if (this.fireAt !== null) {
-      if (this.fireAt !== anchor.start) {
-        this.logger?.log("gate.window-fixed", { kept: this.fireAt, ignored: anchor.start });
-      }
-      return;
-    }
-    this.fireAt = anchor.start;
-    if (this.brake) {
-      this.opening = anchor.key;
-      this.brake.brake.register(this.brake.jobId, this.identity, this.opening);
-    }
-    this.logger?.log("gate.window", { start: anchor.start });
-  }
-
-  /** Bindet das Gate an die Öffnung des Auftrags (N1); ab hier gilt die Bremse dieses OpeningKey. */
-  bind(binding: GateBinding): void {
-    this.binding = binding;
-    if (this.brake && (this.opening === null || this.fireAt === null)) {
-      this.opening = binding.key;
-      this.brake.brake.register(this.brake.jobId, this.identity, binding.key);
-    }
-  }
-
-  /** Feuer-Schleife ohne vorher gesetzten Anker (direkte Aufrufe, Tests): wie `setWindow`, sonst ohne Wirkung. */
-  openWindow(fireAt: number, opening?: OpeningKey): void {
-    this.setWindow({ start: fireAt, key: opening ?? openingKey(null, this.brake?.jobId ?? "") });
-  }
-
-  /** Frühester Start der nächsten Navigation. */
+  /** Frühester Start der nächsten Navigation: Grundtakt ab dem letzten Start; ab dem Anker Takt und Budget nach AC-08. */
   nextAt(): number {
     const now = this.clock.now();
-    return this.fireAt === null
-      ? Math.max(now, this.lastStarted + engineConfig.minRetryPause)
-      : Math.max(now, nextLoadAt(this.fireAt, this.lastStarted, now, this.counts.inWindow));
+    const anchor = this.binding.anchor();
+    if (!anchor) {
+      return Math.max(now, this.lastStarted + engineConfig.minRetryPause);
+    }
+    const window = this.binding.window();
+    const used = this.startsIn(window);
+    const paced = nextLoadAt(anchor.start, this.lastStarted, now, used);
+    // Budget in Z erschöpft: bis zum Ende von Z keine Navigation mehr (Z umfasst [A, A + 10 s)).
+    const full = window !== null && now < window.end && used >= engineConfig.openingLoadBudget;
+    return Math.max(now, paced, full && window ? window.end : Number.NEGATIVE_INFINITY);
   }
 
   /** Lädt die Seite frisch, frühestens zu `nextAt()`; eine Warteseite wird ohne neues Laden abgewartet. */
-  async load(url: string, busyUntil = Number.POSITIVE_INFINITY, purpose: NavigationPurpose = "page"): Promise<Result<PageSnapshot>> {
+  async load(target: CourseTarget, purpose: NavigationPurpose, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
-      let result = await this.loadOnce(url, busyUntil, purpose);
+      let result = await this.loadOnce(target, busyUntil, purpose);
       if (this.crashed(result)) {
-        result = await this.loadOnce(url, busyUntil, purpose);
+        result = await this.loadOnce(target, busyUntil, purpose);
       }
       return this.settleBusy(result, busyUntil);
     });
   }
 
-  /** Frist einer Navigation: eigene Frist und, bei Bindung, Anker bzw. Schätzung (am Navigationspunkt gelesen). */
+  /** Späteste Startzeit einer Navigation (am Navigationspunkt gelesen): prep bis Z.start, fire bis zur Feuerfrist. */
   private deadlineOf(deadline: number, purpose: NavigationPurpose): number {
-    const binding = this.binding;
-    if (!binding) {
-      return deadline;
+    if (purpose === "prep") {
+      return Math.min(deadline, this.binding.window()?.start ?? Number.POSITIVE_INFINITY);
     }
-    const anchor = binding.anchor();
-    const bound = purpose === "prep" ? anchor?.start ?? binding.prepUntil() : anchor?.fireDeadline ?? binding.fireUntil();
-    return Math.min(deadline, bound);
+    return Math.min(deadline, this.binding.anchor()?.fireDeadline ?? Number.NEGATIVE_INFINITY);
   }
 
-  private async loadOnce(url: string, deadline: number, purpose: NavigationPurpose): Promise<Result<PageSnapshot>> {
+  private async loadOnce(target: CourseTarget, deadline: number, purpose: NavigationPurpose): Promise<Result<PageSnapshot>> {
     for (;;) {
+      // Nicht über die Frist hinaus warten; ob sie schon verstrichen ist, entscheidet die Zulassung am Navigationspunkt.
       const until = this.deadlineOf(deadline, purpose);
-      await this.clock.sleepUntil(Math.min(this.nextAt(), until));
-      if (this.clock.now() >= this.deadlineOf(deadline, purpose)) {
-        return { ok: false, error: { code: "timeout" } };
-      }
+      await this.clock.sleepUntil(Number.isFinite(until) ? Math.min(this.nextAt(), until) : this.nextAt());
       // D-128: Zulassung und Buchung am Navigationsaufruf im Adapter (nach Tab-Bereitstellung), nie vorher.
-      const admission = this.admission("load", deadline, purpose);
-      const result = await this.page.loadAndScan(url, admission.admit);
-      admission.settle(result);
+      const admission = this.admission("load", target.epoch, deadline, purpose);
+      let result: Result<PageSnapshot>;
+      try {
+        result = await this.page.loadAndScan(target.url, admission.admit);
+      } catch (error) {
+        // F4 (GP10): Auch eine abgelehnte Promise wird nach dem Drei-Zustandsvertrag abgerechnet (möglicherweise
+        // gestartet → gebucht und laut); die Ausnahme bleibt.
+        admission.settle({ ok: false, error: { code: "io", details: "adapter-exception" } }, true);
+        throw error;
+      }
+      result = admission.settle(result);
+      this.recordSelfNavigations();
       if (!result.ok && result.error.code === "invalid-state" && result.error.details === "budget") {
         // Budget erschöpft (still und weiter): nächster getakteter Versuch, nicht ohne Pause.
         await this.clock.sleepUntil(Math.max(this.nextAt(), this.clock.now() + engineConfig.minRetryPause));
@@ -202,109 +220,208 @@ export class RequestGate {
     }
   }
 
+  /** Eigene Starts im Fenster [start, end). */
+  private startsIn(window: { readonly start: number; readonly end: number } | null): number {
+    return window === null ? 0 : this.history.filter((start) => overlaps(spanOf(start), window)).length;
+  }
+
+  /** Meldet die Historie bei der Bremse an, sobald der Schlüssel der Bindung feststeht. */
+  private brakeFor(): { readonly brake: SessionBrake; readonly key: OpeningKey } | null {
+    const key = this.binding.key;
+    const brake = this.options.brake;
+    if (!brake || key === null) {
+      return null;
+    }
+    if (this.registered !== key) {
+      this.registered = key;
+      brake.brake.register(brake.jobId, this.identity, key, () => this.history.map(spanOf));
+    }
+    return { brake: brake.brake, key };
+  }
+
   /**
-   * Zulassung einer Navigation (D-128, LB-40b-N3), atomar am Adapter: Anker lesen (Fenster setzen) → Frist →
-   * Session-Generation → Bremse ausgelöst? → Fensterbudget → Platz reservieren (Gate-Zähler und Bremse, derselbe
-   * Zeitpunkt). `start` bucht den Start mit dem Zeitpunkt der Zulassung. `settle` nach dem Adapter: Ein sicher
-   * abgelehnter Klick gibt die Reservierung frei; ein möglicher Klick bleibt gebucht. Navigiert ein Adapter ohne
-   * Zulassung, ist das ein Vertragsfehler (N4): gebucht und laut (Ausnahme), bei einem Klick ein unklarer Ausgang.
+   * Zulassung einer Navigation (OR-N3 §1.3–1.6), atomar am Adapter: Frist nach Zweck → Session-Epoche → Bremse
+   * ausgelöst? → in Z: eigenes Budget (Burst ab A) und Summe aller Gates in Z (Bremse) → Start in die Historie
+   * (reserviert, Zeitpunkt der Zulassung). `settle` nach dem Adapter, mit drei Zuständen:
+   * - nicht gefragt: Seite oder möglicher Klick → Vertragsfehler (gebucht, Ausnahme); `io`/`timeout` ohne
+   *   `not-started` → möglicherweise gestartet (gebucht, laut); sonst sicherer Abbruch.
+   * - abgelehnt: liefert der Adapter trotzdem eine Seite oder einen möglichen Klick → Vertragsfehler (gebucht, Ausnahme).
+   * - zugelassen: sicher abgelehnter Klick (invalid-state/busy) oder `not-started` gibt die Reservierung frei; sonst gebucht.
    */
-  private admission(kind: "load" | "submit", deadline: number, purpose: NavigationPurpose = "page"): {
+  private admission(kind: "load" | "submit", epoch: number, deadline: number, purpose: NavigationPurpose): {
     readonly admit: NavigationAdmission;
-    readonly settle: (result: Result<PageSnapshot>) => void;
+    readonly settle: (result: Result<PageSnapshot>, thrown?: boolean) => Result<PageSnapshot>;
+    readonly refusal: () => PortError | null;
   } {
-    let asked = false;
-    let admittedAt: number | null = null;
-    let reserved: { readonly brake: SessionBrake | null; readonly key: OpeningKey | null } | null = null;
+    let outcome: AdmissionState = { state: "not-asked" };
+    let entry: Start | null = null;
     let booked = false;
-    const start = () => {
-      if (!booked) {
-        booked = true;
-        this.started(kind, admittedAt ?? this.clock.now());
+    // GP11 R1: frühester möglicher Start einer Navigation ohne gültige Zulassung (die Admission entsteht direkt vor dem Adapter).
+    const invokedAt = this.clock.now();
+    const book = (at: number, latest?: number) => {
+      if (booked) {
+        return;
+      }
+      booked = true;
+      // Auch ein Start ohne `admit` (Vertragsbruch) gehört in die Summe der Bremse: Historie anmelden.
+      this.brakeFor();
+      if (entry === null) {
+        entry = latest === undefined ? { at, kind } : { at, kind, latest };
+        this.history.push(entry);
+      }
+      this.lastStarted = entry.at;
+      this.counts[kind === "load" ? "loads" : "submits"] += 1;
+      // GP10: kein Logger im synchronen Abschnitt zwischen Zulassung und Adapterstart; `announce` nach dem Adapter.
+    };
+    let announced = false;
+    const announce = () => {
+      if (booked && !announced && entry !== null) {
+        announced = true;
+        this.logger?.log("gate.navigate", { kind, purpose, at: entry.at, inWindow: this.startsIn(this.binding.window()) });
       }
     };
     const release = () => {
-      if (reserved && !booked) {
-        this.counts.inWindow = Math.max(0, this.counts.inWindow - 1);
-        if (reserved.brake && reserved.key !== null) {
-          reserved.brake.release(reserved.key);
+      if (entry !== null && !booked) {
+        const index = this.history.indexOf(entry);
+        if (index >= 0) {
+          this.history.splice(index, 1);
         }
-        reserved = null;
+        entry = null;
         this.logger?.log("gate.reservation-released", { kind });
       }
     };
+    const refuse = (error: PortError): Result<never> => {
+      outcome = { state: "refused", error };
+      return { ok: false, error };
+    };
     const admit: NavigationAdmission = () => {
-      asked = true;
-      const anchor = this.binding?.anchor();
-      if (anchor) {
-        this.setWindow(anchor);
+      if (outcome.state !== "not-asked") {
+        // Eine Zulassung gilt für genau einen Navigationsaufruf.
+        return refuse({ code: "invalid-state", details: "admission-reused" });
       }
       const now = this.clock.now();
+      if (purpose === "fire" && !this.binding.anchor()) {
+        this.logger?.log("gate.no-anchor", { kind });
+        return refuse({ code: "invalid-state", details: "no-anchor" });
+      }
       const until = this.deadlineOf(deadline, purpose);
       if (now >= until) {
         this.logger?.log("gate.late-start", { kind, purpose, over: now - until });
-        return { ok: false, error: { code: "timeout", details: "late-start" } };
+        return refuse({ code: "timeout", details: "late-start" });
       }
-      if (this.binding && !this.binding.current()) {
-        this.logger?.log("gate.session-changed", { kind });
-        return { ok: false, error: { code: "invalid-state", details: "session-changed" } };
+      if (!this.options.session.isCurrent(epoch)) {
+        this.logger?.log("gate.session-changed", { kind, epoch });
+        return refuse({ code: "invalid-state", details: "session-changed" });
       }
-      const key = this.opening;
-      const brake = this.brake && key !== null ? this.brake.brake : null;
-      if (brake && key !== null && brake.isTripped(key)) {
-        return this.brakeRefusal(brake, key);
+      const braking = this.brakeFor();
+      if (braking && braking.brake.isTripped(braking.key)) {
+        return refuse(this.brakeRefusal(braking.brake, braking.key, null));
       }
-      const inWindow = this.inOpeningWindow(now);
-      if (inWindow) {
-        const limit = this.fireAt !== null && now - this.fireAt < burstEnd ? burstLimit : engineConfig.openingLoadBudget;
-        if (this.counts.inWindow >= limit) {
-          this.logger?.log("gate.budget-exhausted", { kind, inWindow: this.counts.inWindow });
-          return { ok: false, error: { code: "invalid-state", details: "budget" } };
+      const window = this.binding.window();
+      if (window !== null && now >= window.start && now < window.end) {
+        const anchor = this.binding.anchor();
+        const used = this.startsIn(window);
+        const inBurst = anchor !== null && now >= anchor.start && now - anchor.start < burstEnd;
+        const burst = anchor === null ? 0 : this.startsIn({ start: anchor.start, end: anchor.start + burstEnd });
+        if (used >= engineConfig.openingLoadBudget || (inBurst && burst >= burstLimit)) {
+          this.logger?.log("gate.budget-exhausted", { kind, inWindow: used, burst });
+          return refuse({ code: "invalid-state", details: "budget" });
         }
-        if (brake && key !== null && !brake.admit(key)) {
-          return this.brakeRefusal(brake, key);
+        if (braking && !braking.brake.admit(braking.key, window)) {
+          return refuse(this.brakeRefusal(braking.brake, braking.key, window));
         }
-        this.counts.inWindow += 1;
-        reserved = { brake, key };
       }
-      admittedAt = now;
-      return { ok: true, value: { start } };
+      entry = { at: now, kind };
+      this.history.push(entry);
+      outcome = { state: "admitted", at: now };
+      return { ok: true, value: { start: () => book(now) } };
     };
-    const settle = (result: Result<PageSnapshot>) => {
-      if (!asked && !booked) {
-        // Ohne Zulassung kann der Adapter nur vor jeder Navigation abgebrochen haben (z. B. Tab schon abgestürzt).
-        // Liefert er trotzdem eine Seite (bzw. bei einem Klick keinen sicheren Abbruch), hat er ohne Zulassung navigiert.
-        const safe = !result.ok && (kind === "load" || result.error.code === "invalid-state" || result.error.code === "busy");
-        if (!safe) {
-          start();
-          this.logger?.log("gate.admission-missing", { kind });
-          throw new Error(`Port-Vertrag verletzt: ${kind} ohne Zulassung (D-128)`);
-        }
-        return;
+    const possibleNavigation = (result: Result<PageSnapshot>) =>
+      result.ok || (kind === "submit" && result.error.code !== "invalid-state" && result.error.code !== "busy");
+    /** Ungeklärter Start: gebucht von Aufruf bis jetzt, damit ein in Z begonnener Request in Z zählt. */
+    const bookUnclear = () => book(invokedAt, this.clock.now());
+    const violation = (reason: string) => {
+      bookUnclear();
+      this.logger?.log("gate.admission-missing", { kind, reason });
+      throw new Error(`Port-Vertrag verletzt: ${kind} ${reason} (D-128, OR-N3 §1.6)`);
+    };
+    let settled = false;
+    /** `thrown`: Der Adapter hat mit einer Ausnahme geendet (die Ausnahme reicht der Aufrufer weiter). */
+    /** Rechnet ab und liefert das Ergebnis für den Aufrufer (ein ungeklärter Start wird zu `unclear-start`, GP11 R1). */
+    const settle = (result: Result<PageSnapshot>, thrown = false): Result<PageSnapshot> => {
+      // Genau einmal je Zulassung (auch wenn der Klickpfad nach einer Ausnahme erneut abrechnet).
+      if (settled) {
+        return result;
       }
-      if (!asked || admittedAt === null || booked) {
-        return;
-      }
-      const safeRefusal = !result.ok && (result.error.code === "invalid-state" || result.error.code === "busy");
-      if (kind === "submit" && safeRefusal) {
-        release();
-      } else {
-        start();
+      settled = true;
+      try {
+        return settleOnce(result, thrown);
+      } finally {
+        announce();
       }
     };
-    return { admit, settle };
+    const settleOnce = (result: Result<PageSnapshot>, thrown: boolean): Result<PageSnapshot> => {
+      const possiblyStarted = !result.ok && (result.error.code === "io" || result.error.code === "timeout") &&
+        result.error.details !== "not-started";
+      switch (outcome.state) {
+        case "not-asked": {
+          if (possibleNavigation(result)) {
+            violation("ohne Zulassung");
+          }
+          if (possiblyStarted) {
+            // GP11 R1: Fehler nach einem Request ohne Zulassung = Vertragsbruch mit möglicherweise unkontrolliertem Start.
+            // Gebucht ab dem Aufruf, laut, und als eigener Fehler weitergereicht (kein gewöhnlicher Netzfehler): der
+            // Runner hält an.
+            bookUnclear();
+            this.logger?.log("gate.admission-missing", { kind, reason: "possibly-started", code: result.error.code });
+            return { ok: false, error: unclearStart };
+          }
+          return result;
+        }
+        case "refused": {
+          const refusal = outcome.error;
+          if (!result.ok && sameError(result.error, refusal)) {
+            return result;
+          }
+          // F4 (GP10): Seite, möglicher Klick oder io/timeout nach ignorierter Ablehnung → Vertragsbruch, gebucht, laut.
+          if (possibleNavigation(result) || possiblyStarted) {
+            if (thrown) {
+              bookUnclear();
+              this.logger?.log("gate.admission-missing", { kind, reason: "exception-after-refusal" });
+              return result;
+            }
+            violation("trotz Ablehnung");
+          }
+          return result;
+        }
+        case "admitted": {
+          if (booked) {
+            return result;
+          }
+          const safe = !result.ok && (result.error.details === "not-started" ||
+            (kind === "submit" && (result.error.code === "invalid-state" || result.error.code === "busy")));
+          if (safe) {
+            release();
+          } else {
+            book(outcome.at);
+          }
+          return result;
+        }
+      }
+    };
+    return { admit, settle, refusal: () => (outcome.state === "refused" ? outcome.error : null) };
   }
 
-  private brakeRefusal(brake: SessionBrake, key: OpeningKey): { ok: false; error: { code: "invalid-state"; details: string } } {
-    this.logger?.log("gate.session-brake", { count: brake.count(key), limit: brake.limit(key) });
-    return { ok: false, error: { code: "invalid-state", details: "session-brake" } };
+  private brakeRefusal(brake: SessionBrake, key: OpeningKey, window: { readonly start: number; readonly end: number } | null): PortError {
+    this.logger?.log("gate.session-brake", { count: window ? brake.count(key, window) : -1, limit: brake.limit(key) });
+    return { code: "invalid-state", details: "session-brake" };
   }
 
   /** Echter Klick über den Adapter (dort `checkClick` und frisches Urteil); zählt ins Budget (L3.1). */
-  async submit(target: ClickTarget, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
+  async submit(target: ClickTarget, epoch: number, busyUntil = Number.POSITIVE_INFINITY): Promise<Result<PageSnapshot>> {
     return this.exclusive(async () => {
       // D-128: Zulassung im Adapter direkt vor dem Klick; ein sicher abgelehnter Klick gibt seine Reservierung frei.
-      const admission = this.admission("submit", Number.POSITIVE_INFINITY);
+      const admission = this.admission("submit", epoch, busyUntil, "fire");
       // LB-INT3: B10 (worker-3) und N1 (worker-2) vereinigt. Eine Ausnahme, jeder Lesefehler nach einer BUSY-Antwort
       // und jeder Fehler außer invalid-state/busy (Adapter hat sicher nicht geklickt) gelten als unklarer Klickausgang.
       let result: Result<PageSnapshot>;
@@ -313,18 +430,24 @@ export class RequestGate {
         admission.settle(result);
       } catch (error) {
         try {
-          admission.settle({ ok: false, error: { code: "io" } });
+          admission.settle({ ok: false, error: { code: "io" } }, true);
         } catch {
           // Vertragsfehler schon gebucht; der Ausgang bleibt unklar.
         }
         this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: error instanceof Error ? error.message : String(error) });
         return unknownClick;
       }
+      // OR-N3 §1.6 (F5): Eine abgelehnte Zulassung (z. B. Frist verstrichen) ist ein sicherer Abbruch vor dem Klick.
+      const refusal = admission.refusal();
+      if (refusal && !result.ok && sameError(result.error, refusal)) {
+        return result;
+      }
       // GP2 (LB-42): Das gesamte Abwarten nach einem möglichen Klick steht unter der Unknown-Regel. Es liest nur noch
       // lokal und erzeugt keinen neuen Tab (ein neuer Tab brächte keine Klarheit und könnte laden); auch eine Ausnahme
       // aus diesem Pfad ergibt einen unklaren Klickausgang statt eines allgemeinen Fehlers.
       let settled: Result<PageSnapshot>;
       try {
+        this.recordSelfNavigations();
         settled = await this.settleBusy(result, busyUntil, false);
       } catch (error) {
         this.logger?.log("gate.click-outcome-unknown", { code: "exception", details: error instanceof Error ? error.message : String(error) });
@@ -392,18 +515,6 @@ export class RequestGate {
     return current;
   }
 
-  /** Bucht einen Start zum Zeitpunkt der Zulassung (`at`); der Fensterplatz ist dann schon reserviert (N3). */
-  private started(kind: "load" | "submit", at: number): void {
-    this.recordSelfNavigations();
-    this.lastStarted = at;
-    this.counts[kind === "load" ? "loads" : "submits"] += 1;
-    this.logger?.log("gate.navigate", { kind, inWindow: this.counts.inWindow });
-  }
-
-  private inOpeningWindow(at: number): boolean {
-    return this.fireAt !== null && at >= this.fireAt && at < this.fireAt + engineConfig.openingWindow;
-  }
-
   /** Navigationen des Browsers selbst nur zählen und in die Timeline schreiben (D-061 e). */
   private recordSelfNavigations(): void {
     const seen = this.page.takeSelfNavigations?.() ?? 0;
@@ -414,10 +525,10 @@ export class RequestGate {
   }
 
   private crashed(result: Result<PageSnapshot>): boolean {
-    if (result.ok || result.error.code !== "crashed" || !this.onCrash) {
+    if (result.ok || result.error.code !== "crashed" || !this.options.onCrash) {
       return false;
     }
-    const next = this.onCrash();
+    const next = this.options.onCrash();
     if (!next) {
       return false;
     }

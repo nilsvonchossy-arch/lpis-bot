@@ -52,6 +52,13 @@ export const engineConfig = {
   openingWindow: 10,
   /** Vom Budget für die Zeit nach dem Burst (2–10 s) zurückgehaltene Aufrufe (B3, Stufe-1-Wahl). */
   openingLoadReserve: 3,
+  /**
+   * ε des Zählfensters Z = [E − ε, E + ε + openingWindow) (LB-51, OR-N3 §1.2). Invariante (`openingUncertaintyProblems`):
+   * ε ≥ größte Abweichung des Ankers von der Öffnung (2 × Uhrunsicherheit + safetyMargin) + `openingSendLead` + spinLead.
+   */
+  openingUncertainty: 3,
+  /** Größter zulässiger Sendevorlauf eines Fire-Loads vor dem Anker (LB-20, arrivalOffset/RTT-Ausgleich); Teil der Invariante. */
+  openingSendLead: 1,
   /** Warteseite: Abstand der erneuten DOM-Lesung desselben Dokuments, ohne Netzaufruf (B4, S12). */
   busyPoll: 0.25,
   /** Angenommene Lebensdauer einer LPIS-Session (04 §5: 30 min) und Erneuerungsmarge bei FINAL_SYNC (D-048). */

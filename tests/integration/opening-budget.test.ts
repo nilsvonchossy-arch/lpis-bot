@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { loadScenario, type MatrixScenario } from "../../fakelpis/scenario.js";
+import { engineConfig } from "../../src/core/config.js";
 import { runJob, type JobClock, type JobSpec } from "../../src/core/engine/job-runner.js";
 import type { Logger, PageAdapter } from "../../src/core/ports.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
@@ -64,10 +65,14 @@ function setup(id: string, delay: number) {
   const run = () => runJob(spec, {
     clock: h.clock, page, session: h.session, clockService, sink: h.sink, logger, recreatePage: () => h.newPage("job-1"),
   });
-  const serverInWindow = () => h.fake.getRequests().filter((entry) =>
-    entry.path.includes("DLVO") && entry.jobId === "job-1" && entry.relativeToOpeningMs >= 0 && entry.relativeToOpeningMs < 10_000).length;
+  const serverIn = (fromMs: number, toMs: number) => h.fake.getRequests().filter((entry) =>
+    entry.path.includes("DLVO") && entry.jobId === "job-1" && entry.relativeToOpeningMs >= fromMs && entry.relativeToOpeningMs < toMs).length;
+  const serverInWindow = () => serverIn(0, 10_000);
+  // LB-51: Das Gate zählt im Zählfenster Z = [E − ε, E + ε + 10 s) (Fake-Uhr = Engine-Uhr, E = Öffnung).
+  const epsilonMs = engineConfig.openingUncertainty * 1000;
+  const serverInCountWindow = () => serverIn(-epsilonMs, 10_000 + epsilonMs);
   return {
-    h, run, serverInWindow, maxInWindow: () => maxInWindow, crashed: () => crashed,
+    h, run, serverInWindow, serverInCountWindow, maxInWindow: () => maxInWindow, crashed: () => crashed,
     navigations: () => navigations, measuredAt: () => measuredAt,
   };
 }
@@ -84,7 +89,8 @@ describe("T2 (D-128): FINAL_SYNC-Uhrmessung kehrt erst nach dem Anker zurück", 
     expect(env.navigations().filter((at) => at >= env.measuredAt()).length).toBeGreaterThanOrEqual(2);
     expect(env.crashed()).toBe(1);
     expect(report.state.phase).toBe("REGISTERED");
-    expect(env.serverInWindow()).toBe(env.maxInWindow());
+    // LB-51: Server-Zähler in Z = Gate-Zähler (Historie in Z); [A, A + 10 s) ⊆ Z, also auch dort ≤ 15.
+    expect(env.serverInCountWindow()).toBe(env.maxInWindow());
     expect(env.serverInWindow()).toBeLessThanOrEqual(acLoadLimit);
   });
 });
