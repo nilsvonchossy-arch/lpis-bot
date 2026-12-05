@@ -319,7 +319,7 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
     expect(env.eventTimes("job.session-changed")).toEqual([]);
   });
 
-  test("T-c3 (GP39 R1): B's Altersrückfall 1 s vor A's FINAL_SYNC (A-Sperre registriert, noch in der Zukunft) → zu wenig Budget, verschoben, kein Login", async () => {
+  test("T-c3 (GP39 R1): B's Altersrückfall ≈ 8 s vor A's FINAL_SYNC (A-Sperre registriert, noch in der Zukunft) → Budget < 30 s, verschoben, kein Login", async () => {
     const opensA = T + 60;
     const env = setup({
       start: T - 920,
@@ -330,10 +330,11 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
         return loggedIn(env.clock.time, index);
       },
     });
-    // A: FINAL_SYNC bei T−44 (Sperre ab HOLDING registriert). B: TTL 400, tritt so spät in HOLDING ein, dass seine
-    // Früh-Erneuerung verfallen ist; Altersrückfall in FINAL_SYNC bei T−45.
+    // A: FINAL_SYNC bei T−34 (Sperre ab HOLDING registriert). B: TTL 400, tritt so spät in HOLDING ein, dass seine
+    // Früh-Erneuerung verfallen ist; Altersrückfall in FINAL_SYNC bei ≈ T−42. Ohne Mindestbudget liefe B's Login
+    // (5 s) noch vor A's Grenze durch und wechselte die Epoche unmittelbar vor A's FINAL_SYNC.
     const [a, b] = await drive(env.clock, Promise.all([
-      env.run(specA, opensA, { finalSyncBefore: 104 }),
+      env.run(specA, opensA, { finalSyncBefore: 94 }),
       env.later(T - 46.5, specB, T, { sessionTtl: 400 }),
     ]));
     expect(a.state.phase).toBe("REGISTERED");
