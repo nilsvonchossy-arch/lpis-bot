@@ -1966,4 +1966,23 @@ describe("LB-ERK6 (D-241, Entscheidung Nils): Lese-GETs innerhalb der bestätigt
       LoginWindow.deferClose = false;
     }
   });
+
+  test("GP27 F3: nach einer gesperrten Navigation im gelandeten Fenster (loginStopped) sofort keine Unterressourcen mehr", async () => {
+    LoginWindow.deferClose = true;
+    let before: boolean | undefined;
+    let after: boolean | undefined;
+    try {
+      await loginChain((control) => {
+        chain(control);
+        control.contents.emit("did-navigate", {}, step3, 200);
+        before = control.send(css, "GET", "stylesheet");
+        expect(control.navigate("https://evil.example/")).toBe(false);
+        after = control.send(css, "GET", "stylesheet");
+        LoginWindow.last!.finishClose();
+      });
+    } finally {
+      LoginWindow.deferClose = false;
+    }
+    expect([before, after]).toEqual([true, false]);
+  });
 });
