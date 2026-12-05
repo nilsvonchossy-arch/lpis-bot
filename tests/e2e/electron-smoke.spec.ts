@@ -1,5 +1,11 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
 import { inspectionScript } from "../../src/core/lpis/exploration-dom.js";
+import { structureScript, type CollectedPage } from "../../src/core/lpis/exploration-structure.js";
+import { emptyExport, parseExport, parseStructure } from "../../src/shared/exploration-schema.js";
 import { lpisEntry } from "../../src/main/exploration-policy.js";
 
 /**
@@ -62,6 +68,80 @@ test("Erkundungsmodus zeigt den Rundgang und verarbeitet nur inertes HTML", asyn
     expect(await blockedIn(application)).toEqual([]);
   } finally {
     await application.close();
+  }
+});
+
+// LB-33 (F5): der neue Exportpfad genau dort, wo er bei Nils läuft – Isolated World 1001 im Electron-Fenster.
+test("Erkundungsexport v3: structureScript im Isolated World ergibt eine gültige Struktur ohne Seiteninhalte", async () => {
+  const application = await launch([".", "--erkundung"]);
+  try {
+    const window = await application.firstWindow();
+    await expect(window.getByRole("heading", { name: "LPIS-Erkundung" })).toBeVisible();
+    const html = `
+      <table class="b3k-data"><tbody><tr>
+        <td class="ver_id"><a href="#LV4711">4711</a><span>Beispiel Person</span></td>
+        <td class="capacity"><div class="capacity_entry">7 / 9</div></td>
+        <td class="action"><form name="WLADD_4711" method="post" action="DLVO?SPP=900001" onsubmit="document.title='invalid'">
+          <input type="hidden" name="seed" value="TEST-SECRET"><input type="submit" value="eintragen"></form>
+          <span class="timestamp">ab 03.12.2026 16:30</span></td>
+      </tr></tbody></table>
+      <script>document.title = 'invalid'</script>`;
+    const collected: CollectedPage = await application.evaluate(({ BrowserWindow }, script) => {
+      return BrowserWindow.getAllWindows()[0].webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: script }]);
+    }, structureScript(html));
+    const structure = parseStructure({ ...collected.structure, page: "course", alerts: [], alertsTruncated: false });
+    expect(structure.ok).toBe(true);
+    if (!structure.ok) return;
+    const report = parseExport({ ...emptyExport, structures: [structure.value] });
+    expect(report.ok).toBe(true);
+    const json = JSON.stringify(report);
+    // H3 (PR-10, D-083 Auflage 2): jeder Marker einzeln, damit ein Treffer ihn benennt.
+    for (const marker of ["TEST-SECRET", "Beispiel Person", "document.title", "invalid", "4711", "900001", "7 / 9", "03.12.2026"]) {
+      expect(json, marker).not.toContain(marker);
+    }
+    expect(structure.value.rows[0]).toMatchObject({
+      forms: [{ prefix: { class: "WLADD" }, seedInput: true }], submits: [{ tag: "input", label: "eintragen" }],
+      capacity: { counterFormat: true }, timestamp: { format: "ab-exact" },
+    });
+    await expect(window).toHaveTitle("Platzhirsch");
+    expect(await blockedIn(application)).toEqual([]);
+  } finally {
+    await application.close();
+  }
+});
+
+// LB-45 (Weg B, E-024): Start aus dem App-Bündel (dist + minimale package.json, ohne node_modules), so wie Nils es mit
+// dem offiziellen Electron-Binary startet. Setzt `npm run build` voraus (im CI-Job vor diesem Test).
+// LB-45c (F4 aus LB-W1-GP5): Das Bündel entsteht in einem neuen Ordner unter os.tmpdir(), also außerhalb des Checkouts.
+// Node sucht Pakete in node_modules aller Elternordner; im Checkout fände ein neuer Paketimport die CI-Abhängigkeiten
+// und der Test bliebe grün, obwohl das Bündel bei Nils scheiterte. Geprüft wird deshalb auch die Elternkette.
+test("Start aus Bündel: electron <app-bundle> --erkundung zeigt die LPIS-Erkundung", async () => {
+  // realpath: macOS liefert os.tmpdir() über den Link /var → /private/var, Windows ggf. als 8.3-Kurzname.
+  const outside = realpathSync.native(mkdtempSync(join(tmpdir(), "platzhirsch-bundle-")));
+  const bundle = join(outside, "app-bundle");
+  try {
+    const checkout = realpathSync.native(process.cwd());
+    const fromCheckout = relative(checkout.toLowerCase(), bundle.toLowerCase());
+    expect(fromCheckout.startsWith("..") || isAbsolute(fromCheckout), `${bundle} liegt im Checkout ${checkout}`).toBe(true);
+    const assembled = spawnSync(process.execPath, ["scripts/app-bundle.mjs", bundle], { encoding: "utf8" });
+    expect(assembled.status, assembled.stderr).toBe(0);
+    for (let dir = bundle; ; dir = dirname(dir)) {
+      expect(existsSync(join(dir, "node_modules")), `node_modules in ${dir}`).toBe(false);
+      if (dirname(dir) === dir) break;
+    }
+    const application = await launch([bundle, "--erkundung"]);
+    try {
+      const window = await application.firstWindow();
+      await expect(window.getByRole("heading", { name: "LPIS-Erkundung" })).toBeVisible();
+      await expect(window).toHaveTitle("Platzhirsch");
+      expect(await application.evaluate(({ app }) => app.getAppPath())).toBe(bundle);
+      expect(await blockedIn(application)).toEqual([]);
+    } finally {
+      await application.close();
+    }
+  } finally {
+    // Nur der eigene, eben angelegte Temp-Ordner dieses Tests.
+    rmSync(outside, { recursive: true, force: true });
   }
 });
 

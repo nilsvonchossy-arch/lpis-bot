@@ -37,9 +37,10 @@ Ein privates Repo kann seine Releases nicht ohne Token ausliefern, und ein Token
 - Installer: **NSIS pro Benutzer** (kein Admin nötig), Startmenü-Eintrag, Deinstallation über Windows-Einstellungen.
 - Auto-Update funktioniert auch unsigniert (electron-updater prüft sha512).
 - Gegen Antivirus-Fehlalarme: SHA-256-Prüfsumme veröffentlichen; keine exotischen Packer.
+- T0-1 bei Nils: Start über Weg B (offizielles Electron + CI-Bündel, D-126, D-152), ohne Smart App Control abzuschalten (`docs/anleitungen/erkundung-ohne-installer.md`). Die Installer-Ziele für Freunde bleiben unverändert.
 
 ### 3.2 macOS (Apple Silicon)
-- Apple-Silicon-Apps müssen mindestens **ad-hoc signiert** sein (electron-builder ohne Zertifikat → ad-hoc). → **In T0-1 prüfen**, dass die App bei einem Freund startet.
+- Apple-Silicon-Apps müssen mindestens **ad-hoc signiert** sein (electron-builder ohne Zertifikat → ad-hoc). → **In T0-1 prüfen**, dass die App bei einem Freund startet (Anleitung `docs/anleitungen/mac-start.md`, D-152).
 - Beim ersten Öffnen blockiert Gatekeeper. Ab macOS 15 reicht Rechtsklick → „Öffnen" nicht mehr: **Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen"** → bestätigen.
 - Falls macOS „App ist beschädigt" meldet: einmalig im Terminal `xattr -dr com.apple.quarantine "/Applications/<App>.app"` (Anleitung mit Bild, Befehl zum Kopieren).
 - **Kein Auto-Update am Mac** (Squirrel.Mac verlangt eine echte Signatur) → App zeigt „Neue Version x.y" mit Download-Knopf; Neuinstallation behält alle Daten (liegen im Benutzerordner).

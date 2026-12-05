@@ -79,6 +79,13 @@ export const texts = {
     description: "Die App liest Studienplan, LV- und Prüfungsseiten. Den Login führst du selbst durch.",
     loginTitle: "Platzhirsch · WU-Login",
     loginFailed: "Platzhirsch · Login-Seite konnte nicht geladen werden",
+    // OR-ERK1 §3 (L5): Hinweise im Login-Fenster, nie mit Adresse.
+    loginHalted: "Login angehalten",
+    loginBlocked: "Die Weiterleitung wurde blockiert. Schließe dieses Fenster und wähle danach „Bericht speichern“. Der Bericht zeigt, wo der Login hing.",
+    loginIdle: "Hier geht es seit einigen Minuten nicht weiter. Musst du nichts mehr eingeben, schließe dieses Fenster und wähle danach „Bericht speichern“.",
+    loginHintOk: "Verstanden",
+    // F5 (LB-45b): Testnetzriegel aktiv (PLATZHIRSCH_TESTNETZ=sperren), im Fenstertitel.
+    testNetworkActive: "TESTNETZ AKTIV – keine Verbindung zu LPIS möglich",
     names: "Sichtbare Namen zur Anonymisierung (optional, ein Name je Zeile)",
     login: "Login öffnen und Rundgang starten",
     restart: "Neustart prüfen",
@@ -101,6 +108,9 @@ export const texts = {
       "not-found": "kein Ansichtslink gefunden",
       blocked: "Ansichtslink gesperrt",
       unavailable: "Seite nicht auswertbar",
+    },
+    notices: {
+      "checkpoint-discarded": "Alter Zwischenstand verworfen und gelöscht. Bitte den Rundgang neu starten.",
     },
     probeResults: {
       direct: "Session aktiv",

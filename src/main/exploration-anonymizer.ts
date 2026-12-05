@@ -1,6 +1,8 @@
 import { classify } from "../core/lpis/classify.js";
 import type { AlertObservation, ProbeObservation, ProbeResult } from "../shared/exploration.js";
-import { isKnownExplorationHost } from "./exploration-policy.js";
+import type { BlockedRequest, HostClass, Vocabulary } from "../shared/exploration-schema.js";
+import { isMicrosoftAssetHost, isMicrosoftLoginHost } from "../shared/navigation-allowlist.js";
+import { isKnownExplorationHost, loginReturnQuery, lpisEntry, lpisPathClass } from "./exploration-policy.js";
 
 const email = /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+(?:@|%40|&#0*64;|&#x0*40;)[\p{L}\p{N}.-]+\.[\p{L}]{2,}/giu;
 const studentId = /(?<![\p{L}\p{N}])h?\d{7,8}(?![\p{L}\p{N}])/giu;
@@ -94,14 +96,70 @@ export function anonymizeLoginUrl(value: string, mask?: HostLabelMask): string |
 }
 
 export function observeProbe(
-  result: ProbeResult, loginAtMs: number, startedAtMs: number, durationMs: number,
+  result: ProbeResult, loginAtMs: number, startedAtMs: number, elapsedMs: number,
   previousPath: string | undefined, currentPath: string | undefined,
 ): ProbeObservation {
   return {
     result,
     minutesSinceLogin: Math.round(Math.max(0, startedAtMs - loginAtMs) / 60) / 1000,
-    durationMs: Math.max(0, Math.round(durationMs)),
+    durationS: Math.max(0, Math.round(elapsedMs / 1000)),
     sessionPathChanged: previousPath !== undefined && currentPath !== undefined && previousPath !== currentPath,
+  };
+}
+
+/**
+ * Hostklasse für den Export v3 (D-093): Der Hostname selbst wird nie gespeichert. Die WU-Einstiegs- und Auth-Hosts
+ * spiegeln exploration-policy.ts (dort nicht exportiert, nur lesend genutzt); jeder andere *.wu.ac.at-Host, auch ein
+ * Diensthost mit LV-Nummer, ist `wu-other`.
+ */
+export function hostClass(hostname: string): HostClass {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (host === new URL(lpisEntry).hostname) return "lpis";
+  if (host === "short.wu.ac.at" || host === "bach.wu.ac.at") return "wu-entry";
+  if (host === "bach-id.wu.ac.at") return "wu-auth";
+  if (host === "wu.ac.at" || host.endsWith(".wu.ac.at")) return "wu-other";
+  if (isMicrosoftLoginHost(host)) return "microsoft-login";
+  if (isMicrosoftAssetHost(host)) return "microsoft-asset";
+  return "other";
+}
+
+/**
+ * OR-ERK1 §4: feste Microsoft-Familie für die Diagnose gesperrter Anfragen der Hostklasse `other` (nur als Klasse im
+ * Export). Einzige Stelle dieser Liste; sie gibt nichts frei.
+ */
+const microsoftFamilySuffixes = [
+  "microsoftonline.com", "microsoft.com", "live.com", "msauth.net", "msftauth.net", "msauthimages.net",
+  "msftauthimages.net", "windows.net", "microsoftazuread-sso.com", "office.com", "msn.com", "azure.com",
+];
+const blockedResources: ReadonlySet<string> = new Set<Vocabulary["blockedResources"][number]>([
+  "mainFrame", "subFrame", "script", "stylesheet", "image", "font", "xhr", "fetch",
+]);
+
+/** Art eines `other`-Hosts: Subdomain eines Microsoft-Login-Hosts, sonst Microsoft-Familie, sonst none. */
+function otherKind(host: string): BlockedRequest["otherKind"] {
+  const labels = host.split(".");
+  for (let index = 1; index < labels.length - 1; index++) {
+    if (isMicrosoftLoginHost(labels.slice(index).join("."))) return "ms-login-subdomain";
+  }
+  return microsoftFamilySuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)) ? "ms-family" : "none";
+}
+
+/**
+ * Diagnose einer gesperrten Anfrage (OR-ERK1 §4): nur Auswahlwerte, nie Host, Pfad, Query oder Werte. `count` ergänzt
+ * der Aufrufer. Unbekannte Ressourcentypen und Methoden werden `other`; eine ungültige Adresse liefert nichts.
+ */
+export function blockedDiagnosis(value: string, method: string, resourceType: string): Omit<BlockedRequest, "count"> | undefined {
+  const url = URL.parse(value);
+  if (!url?.hostname) return undefined;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  const kind = hostClass(host);
+  return {
+    hostClass: kind,
+    resource: blockedResources.has(resourceType) ? resourceType as BlockedRequest["resource"] : "other",
+    method: method === "GET" || method === "POST" ? method : "other",
+    lpisPath: kind === "lpis" ? lpisPathClass(url.href) : "n-a",
+    query: kind === "lpis" ? loginReturnQuery(url.search) : "n-a",
+    otherKind: kind === "other" ? otherKind(host) : "n-a",
   };
 }
 

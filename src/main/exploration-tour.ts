@@ -1,12 +1,20 @@
-import type { Inspection } from "../core/lpis/exploration-dom.js";
-import type { ExplorationPage, ExplorationReport, ProbeResult, Snapshot } from "../shared/exploration.js";
-import { anonymize } from "./exploration-anonymizer.js";
-import { canNavigateLogin, getSessionRoot, lpisEntry, readOnlyUrl } from "./exploration-policy.js";
+import type { CollectedPage, StructureNavigation } from "../core/lpis/exploration-structure.js";
+import type { ExplorationPage, ProbeResult } from "../shared/exploration.js";
+import { limits, parseStructure, type ExplorationExportV3, type PageStructure } from "../shared/exploration-schema.js";
+import { observeAlert } from "./exploration-anonymizer.js";
+import {
+  canNavigateLogin, getSessionRoot, isOidcErrorReturn, isOidcReturn, lpisEntry, loginLandingRoot, readOnlyUrl,
+} from "./exploration-policy.js";
 
 export interface ReadRequest {
   readonly url: string;
   readonly method: "GET";
   readonly redirect: "manual";
+  /**
+   * OR-ERK2 Grenze 7: nur die Probe setzt das, nur für genau eine Keycloak-Rückleitung. Der Transport lässt die URL
+   * dann trotz strenger Lese-Schranke zu, liest aber nur Status und Location, nie den Inhalt (Grenze 6).
+   */
+  readonly oidcReturn?: true;
 }
 
 export interface ReadResponse {
@@ -17,40 +25,85 @@ export interface ReadResponse {
 
 export interface ReadTransport {
   request(request: ReadRequest): Promise<ReadResponse>;
-  inspect(html: string): Promise<Inspection>;
+  /** Struktur-Collector im inerten Template (D-024); das Ergebnis ist ungeprüft. */
+  collect(html: string): Promise<CollectedPage>;
 }
 
 const requestPage = (transport: ReadTransport, url: string) => transport.request({ url, method: "GET", redirect: "manual" });
 
-async function inspectPage(transport: ReadTransport, url: string): Promise<Inspection | undefined> {
+const objectOf = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+
+/** Navigation aus dem Collector (A3): nur für den Rundgang, nie gespeichert; fremde Formen werden verworfen. */
+function navigationOf(value: unknown): StructureNavigation {
+  const navigation = objectOf(value);
+  const links = Array.isArray(navigation.links) ? navigation.links.flatMap((raw: unknown): StructureNavigation["links"][number][] => {
+    const { page, href } = objectOf(raw);
+    return (page === "course" || page === "exam" || page === "number-entry") && typeof href === "string" ? [{ page, href }] : [];
+  }) : [];
+  const alertTexts = Array.isArray(navigation.alertTexts)
+    ? navigation.alertTexts.filter((text: unknown): text is string => typeof text === "string") : [];
+  return { studyPlan: navigation.studyPlan === true, links, alertTexts };
+}
+
+interface InspectedPage {
+  readonly navigation: StructureNavigation;
+  readonly structure: unknown;
+}
+
+async function inspectPage(transport: ReadTransport, url: string): Promise<InspectedPage | undefined> {
   const reply = await requestPage(transport, url);
   if (reply.status === 200 && reply.html !== undefined) {
-    return transport.inspect(reply.html);
+    const collected = objectOf(await transport.collect(reply.html));
+    return { navigation: navigationOf(collected.navigation), structure: collected.structure };
   }
 }
 
-type Tour = Pick<ExplorationReport, "pages" | "snapshots">;
+type Tour = Pick<ExplorationExportV3, "pages" | "structures" | "rejectedStructures">;
 
-export async function runReadOnlyTour(root: string, names: readonly string[], transport: ReadTransport): Promise<Tour> {
-  const snapshots: Snapshot[] = [];
+/**
+ * Prüft die Struktur einer Seite gegen das geschlossene Schema (A2) und ergänzt Seite und Alert-Kategorien.
+ * Alert-Texte gehen nur flüchtig in `observeAlert` (A3).
+ */
+export function checkedStructure(page: ExplorationPage, inspected: InspectedPage): PageStructure | undefined {
+  const categories = inspected.navigation.alertTexts.map((text) => observeAlert(text).category);
+  const parsed = parseStructure({
+    ...objectOf(inspected.structure),
+    page,
+    alerts: categories.slice(0, limits.alerts),
+    alertsTruncated: categories.length > limits.alerts,
+  });
+  return parsed.ok ? parsed.value : undefined;
+}
+
+export async function runReadOnlyTour(root: string, transport: ReadTransport): Promise<Tour> {
+  const structures: PageStructure[] = [];
   const pages: Tour["pages"][number][] = [];
+  let rejectedStructures = 0;
   const url = readOnlyUrl(root, root, "plan");
   if (!url) {
-    return { snapshots, pages: [{ page: "plan", result: "blocked" }] };
+    return { structures, rejectedStructures, pages: [{ page: "plan", result: "blocked" }] };
   }
 
   const plan = await inspectPage(transport, url).catch(() => undefined);
-  if (!plan?.studyPlan || !plan.html) {
-    return { snapshots, pages: [{ page: "plan", result: "unavailable" }] };
+  if (!plan?.navigation.studyPlan) {
+    return { structures, rejectedStructures, pages: [{ page: "plan", result: "unavailable" }] };
   }
-  function capture(page: ExplorationPage, html: string): void {
-    snapshots.push({ page, html: anonymize(html, names) });
-    pages.push({ page, result: "captured" });
+  function capture(page: ExplorationPage, inspected: InspectedPage): void {
+    const structure = structures.length < limits.structures ? checkedStructure(page, inspected) : undefined;
+    if (structure) {
+      structures.push(structure);
+      pages.push({ page, result: "captured" });
+    } else {
+      // Laut statt still (L5): Die Seite erscheint als nicht auswertbar und wird gezählt.
+      rejectedStructures = Math.min(rejectedStructures + 1, limits.small);
+      pages.push({ page, result: "unavailable" });
+    }
   }
-  capture("plan", plan.html);
+  capture("plan", plan);
 
   for (const page of ["course", "exam", "number-entry"] as const) {
-    const references = plan.links.filter((link) => link.page === page);
+    const references = plan.navigation.links.filter((link) => link.page === page);
     const targets = new Set<string>();
     for (const { href } of references) {
       const target = readOnlyUrl(root, href, page);
@@ -62,8 +115,8 @@ export async function runReadOnlyTour(root: string, names: readonly string[], tr
     const limit = page === "course" ? 3 : 1;
     for (const target of [...targets].slice(0, limit)) {
       const inspection = await inspectPage(transport, target).catch(() => undefined);
-      if (inspection?.html) {
-        capture(page, inspection.html);
+      if (inspection) {
+        capture(page, inspection);
       } else {
         pages.push({ page, result: "unavailable" });
       }
@@ -72,7 +125,7 @@ export async function runReadOnlyTour(root: string, names: readonly string[], tr
       pages.push({ page, result: references.length > targets.size ? "blocked" : "not-found" });
     }
   }
-  return { pages, snapshots };
+  return { pages, structures, rejectedStructures };
 }
 
 interface SessionProbe {
@@ -80,23 +133,58 @@ interface SessionProbe {
   readonly root?: string;
 }
 
+const keycloakHost = "bach-id.wu.ac.at";
+
+async function inspectRoot(transport: ReadTransport, root: string, visitedLogin: boolean): Promise<SessionProbe> {
+  const inspection = await inspectPage(transport, root);
+  return inspection?.navigation.studyPlan ? { result: visitedLogin ? "silent" : "direct", root } : { result: "unavailable" };
+}
+
+/** GP7 F5: Location nicht werfend auflösen (ein `TypeError` trüge den Rohwert in `input`). */
+function locationOf(response: ReadResponse, base: string): string | undefined {
+  return response.status >= 300 && response.status < 400 && response.location
+    ? URL.parse(response.location, base)?.href
+    : undefined;
+}
+
+/**
+ * Folgt nur GET-Weiterleitungen (L1: nur `Location` der Antworten, kein selbst gebauter Request). Höchstens 12 Requests
+ * je Probe, die abschließende Prüfung der Wurzel eingeschlossen (GP7 F4).
+ * OR-ERK2: Eine OIDC-Rückleitung zu LPIS wird nur als direkte 3xx-Location von Keycloak geladen, gekennzeichnet
+ * (`oidcReturn`); von ihr zählen nur Status und Location. Danach gilt nur noch die saubere Session-Wurzel (3xx dorthin
+ * oder 200-Landung auf dem Session-Pfad), sonst `unavailable`; zurück in die Login-Kette geht es nie (GP7 F1). Eine
+ * OIDC-Fehlerantwort wird nie geladen und ergibt `manual-required`. Adressen bleiben nur in dieser Funktion.
+ */
 export async function probeSession(transport: ReadTransport): Promise<SessionProbe> {
   let url = lpisEntry;
+  let from: string | undefined;
   let visitedLogin = false;
+  let budget = 12;
   const visited = new Set<string>();
-  while (visited.size < 12 && !visited.has(url) && canNavigateLogin(url)) {
+  while (budget > 0 && !visited.has(url)) {
     visited.add(url);
-    const root = getSessionRoot(url);
-    if (root) {
-      const inspection = await inspectPage(transport, root);
-      return inspection?.studyPlan ? { result: visitedLogin ? "silent" : "direct", root } : { result: "unavailable" };
+    if (!canNavigateLogin(url)) {
+      // Gezählt hat eine verweigerte Location schon der Transport (nur Auswahlwerte, nie die Adresse).
+      if (from !== keycloakHost) return { result: "unavailable" };
+      if (isOidcErrorReturn(url)) return { result: "manual-required" };
+      if (!isOidcReturn(url)) return { result: "unavailable" };
+      budget--;
+      const back = await transport.request({ url, method: "GET", redirect: "manual", oidcReturn: true });
+      const target = locationOf(back, url);
+      const landing = target !== undefined ? getSessionRoot(target) : back.status === 200 ? loginLandingRoot(url) : undefined;
+      return landing && budget > 0 ? inspectRoot(transport, landing, true) : { result: "unavailable" };
     }
-    visitedLogin ||= /^(?:bach-id\.wu\.ac\.at|login\.(?:microsoftonline\.com|microsoft\.com|live\.com))$/.test(new URL(url).hostname);
+    const root = getSessionRoot(url);
+    if (root) return inspectRoot(transport, root, visitedLogin);
+    from = URL.parse(url)?.hostname;
+    visitedLogin ||= /^(?:bach-id\.wu\.ac\.at|login\.(?:microsoftonline\.com|microsoft\.com|live\.com))$/.test(from ?? "");
+    budget--;
     const response = await requestPage(transport, url);
-    if (response.status < 300 || response.status >= 400 || !response.location) {
+    const target = locationOf(response, url);
+    if (target === undefined) {
       return { result: response.status === 200 && visitedLogin ? "manual-required" : "unavailable" };
     }
-    url = new URL(response.location, url).href;
+    url = target;
   }
   return { result: "unavailable" };
 }
@@ -110,7 +198,7 @@ export async function probeIdleSession(root: string, transport: ReadTransport): 
   if ((response.status >= 300 && response.status < 400) || response.status === 401 || response.status === 403) {
     return "expired";
   }
-  if (response.status === 200 && response.html !== undefined && (await transport.inspect(response.html)).studyPlan) {
+  if (response.status === 200 && response.html !== undefined && navigationOf(objectOf(await transport.collect(response.html)).navigation).studyPlan) {
     return "direct";
   }
   return "unavailable";

@@ -180,8 +180,8 @@ Eine Tabelle `table.b3k-data`, **eine Zeile pro Gruppe/Parallel-LV**:
 - **S-01** Läuft der Microsoft-Login inkl. Number-Matching in einem eingebetteten Chromium (Electron) ohne Warnung? Welche User-Agent-Einstellung ist nötig?
 - **S-02** Bleibt man mit „Angemeldet bleiben" über App-Neustarts eingeloggt? Wie lange? Läuft ein stiller Re-Login nach Ablauf der LPIS-Session ohne Interaktion durch?
 - **S-03** LPIS-Session: Idle- oder absolute Lebensdauer? Wirft ein Re-Login bestehende Tabs raus (neuer Session-Pfad)?
-- **S-04** Studienplan-, LV- und Prüfungsseite als **anonymisierte HTML-Fixtures** sichern (Name/Matrikelnummer ersetzen).
-- **S-05** Exakte Alert-Texte nach: Erfolg, Warteliste, „bereits angemeldet", Fehler, Frist abgelaufen (Erfolg/Warteliste erst beim ersten echten Lauf oder im Beobachter-Modus).
+- **S-04** Strukturen von Studienplan-, LV-, Prüfungs- und Nummerneingabe-Seite als **anonymen Strukturexport** erheben (nur Klassen und Zähler, D-093); daraus synthetische Fixtures mit Rundweg-Nachweis (D-152).
+- **S-05** Exakte Alert-Texte nach: Erfolg, Warteliste, „bereits angemeldet", Fehler, Frist abgelaufen (Erfolg/Warteliste erst beim ersten echten Lauf oder im Beobachter-Modus). Erkundung liefert nur Alert-Klassen; Wortlaute nicht im Repo.
 - **S-06** Gibt es JS-Dialoge beim Anmelden/Eintragen?
 - **S-07** Ist der `anmelden`-Button einer anderen Gruppe klickbar, während man auf einer Warteliste desselben Planpunkts steht?
 - **S-08** Struktur der Nummerneingabe-Seite.
@@ -190,4 +190,4 @@ Eine Tabelle `table.b3k-data`, **eine Zeile pro Gruppe/Parallel-LV**:
 
 **Sicherheitsregel für Spikes:** Lesen ist unkritisch. **Klicks nur bei LVs/Prüfungen, die der Nutzer wirklich will** – Prüfungsanmeldungen haben Abmeldefristen und Sperrfolgen.
 
-**Wer erhebt das?** Die Fat-Man-Rollen laufen in einer Sandbox, deren Netz nur `registry.npmjs.org` und PyPI erlaubt – **LPIS, Microsoft-Login und `timeserver.wu.ac.at` sind für das Team unerreichbar** (gewollt: kein Agent kann versehentlich echte Anmeldungen auslösen). Alle Punkte oben erhebt **Nils auf Windows** mit einem vom Team gebauten **Erkundungs-Build** (Etappe T0-2 in `08_Etappen_und_Abnahme.md`), der Ergebnisse und anonymisierte HTML-Fixtures in eine Datei exportiert. Das Team arbeitet danach ausschließlich mit diesen Fixtures und dem Fake-LPIS.
+**Wer erhebt das?** Die Fat-Man-Rollen laufen in einer Sandbox, deren Netz nur `registry.npmjs.org` und PyPI erlaubt – **LPIS, Microsoft-Login und `timeserver.wu.ac.at` sind für das Team unerreichbar** (gewollt: kein Agent kann versehentlich echte Anmeldungen auslösen). Alle Punkte oben erhebt **Nils auf Windows** mit einem vom Team gebauten **Erkundungs-Build** (Etappe T0-2 in `08_Etappen_und_Abnahme.md`), der einen anonymen Strukturexport (Klassen und Zähler) in eine Datei schreibt. Das Team arbeitet danach ausschließlich mit daraus abgeleiteten synthetischen Fixtures und dem Fake-LPIS.

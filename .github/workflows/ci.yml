@@ -74,3 +74,14 @@ jobs:
           name: Platzhirsch-Rauchtest-${{ matrix.os }}
           path: test-results/**/*.png
           if-no-files-found: error
+      # Weg B (E-024, D-126): App-Bündel für den Start mit dem offiziellen Electron-Binary, nur aus dem Windows-Lauf.
+      # dist/** + minimale package.json + SHA256SUMS.txt; das Skript bricht bei node_modules oder .node-Dateien ab.
+      - name: App-Bündel zusammenstellen
+        if: matrix.os == 'windows-latest'
+        run: node scripts/app-bundle.mjs app-bundle
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'windows-latest'
+        with:
+          name: Platzhirsch-app-bundle
+          path: app-bundle/
+          if-no-files-found: error

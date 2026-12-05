@@ -3,7 +3,6 @@ import { createContext, Script } from "node:vm";
 import { DOMParser } from "@xmldom/xmldom";
 import { describe, expect, test } from "vitest";
 import { beginProjectionExport, createInspector, endProjectionExport, type InspectElement, type InspectNode } from "../../src/core/lpis/exploration-projection.js";
-import { runReadOnlyTour } from "../../src/main/exploration-tour.js";
 
 // Handgeschriebene Knoten mit der minimalen Sicht der Projektion (kein jsdom, D-024).
 function el(localName: string, attributes: Record<string, string> = {}, children: InspectNode[] = []): InspectElement {
@@ -126,7 +125,8 @@ describe("Projektion", () => {
     expect(result.html).not.toMatch(/7 \/ 9|3 \/ 5|>2</);
   });
 
-  test("entfernt Text- und Attributmarker aus 2.200 Plan-, LV-, GP- und unbekannten Tabellen", () => {
+  // N-7 (PR-08a): 2.200 Fälle brauchen einzeln ~2 s, unter Parallellast bis ~12 s. Eigener Timeout statt weniger Fälle (Regel 6).
+  test("entfernt Text- und Attributmarker aus 2.200 Plan-, LV-, GP- und unbekannten Tabellen", { timeout: 60_000 }, () => {
     let seed = 0x2103b055;
     const pick = (limit: number) => {
       seed ^= seed << 13;
@@ -212,21 +212,6 @@ describe("Projektion", () => {
       }
     }
     expect(seen).toEqual(new Set(["plan", "course", "exam", "unknown"]));
-  });
-
-  test("maskiert Antritte und Note im Rundgang auch bei später erkanntem Studienplanformular", async () => {
-    const projection = plan(el("tr", {}, [
-      el("td", {}, [el("a", { id: "S900001" }), text("PI")]),
-      el("td", { title: "1 / 2" }, [el("span", {}, [text("1")]), text(" / "), el("span", {}, [text("2")])]),
-      el("td", { title: "2" }, [text("2")]),
-    ]));
-    const tour = await runReadOnlyTour("https://lpis.wu.ac.at/kdcs/DEMO-INSTANZ/DEMO-SESSION/", [], {
-      async request() { return { status: 200, html: "<!-- synthetischer Studienplan -->" }; },
-      async inspect() { return projection; },
-    });
-    expect(tour.snapshots).toHaveLength(1);
-    expect(tour.snapshots[0].html.match(/<td[ >]/g)).toHaveLength(3);
-    expect(tour.snapshots[0].html).not.toMatch(/1 \/ 2|>2<|title="2"/);
   });
 
   test("erhält die Verschachtelung und ersetzt unbekannte Tag- und Attributnamen stabil", () => {

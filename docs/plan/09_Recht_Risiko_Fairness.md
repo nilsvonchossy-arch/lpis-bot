@@ -36,7 +36,7 @@
 
 - **Architektur = Datenschutz:** Alles läuft lokal. Nils betreibt keinen Server und verarbeitet keine Daten seiner Freunde. Die App spricht nur mit WU/Microsoft (wie ein Browser), Zeitservern und dem Release-Kanal (GitHub sieht dabei IP-Adressen – wie bei jedem Download).
 - **Keine Telemetrie**, keine Analytics, keine Absturzberichte nach außen.
-- **Diagnose-Export** nur auf Knopfdruck, lokal gespeichert, **anonymisiert**; Weitergabe an Nils ist freiwillig. Nils nutzt Exporte nur zur Fehlerbehebung und löscht sie danach; ins Repo gelangen nur geprüft anonymisierte Fixtures.
+- **Diagnose-Export** nur auf Knopfdruck, lokal gespeichert, **anonymisiert**; Weitergabe an Nils ist freiwillig. Nils nutzt Exporte nur zur Fehlerbehebung und löscht sie danach; ins Repo gelangen nur synthetische Fixtures; echte Seiteninhalte nie.
 - **Handy-Push (v1.1):** ntfy mit zufälligem, langem Topic (nicht erratbar), Nachrichten ohne Namen/Matrikelnummer; Hinweis, dass der ntfy-Dienst die Nachricht transportiert. Alternativ eigener Telegram-Bot des Nutzers.
 
 ### Textvorlage „Datenschutz" (in der App)

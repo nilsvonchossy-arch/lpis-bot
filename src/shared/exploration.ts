@@ -6,7 +6,8 @@ export type PageResult = "captured" | "not-found" | "blocked" | "unavailable";
 export interface ProbeObservation {
   readonly result: ProbeResult;
   readonly minutesSinceLogin: number;
-  readonly durationMs: number;
+  /** Ganze Sekunden (K1, D-105). */
+  readonly durationS: number;
   readonly sessionPathChanged: boolean;
 }
 
@@ -48,11 +49,13 @@ export interface ExplorationState {
   readonly canProbeSilent: boolean;
   readonly idleRemainingMs: number | null;
   readonly result?: "error" | "login-closed" | "saved" | "not-ready";
+  /** F6: Ein alter Zwischenstand (v1/v2 oder ungültig) wurde beim Start verworfen und gelöscht. */
+  readonly notice?: "checkpoint-discarded";
 }
 
 export type ExplorationCommand =
   | { readonly action: "state" | "export" | Probe }
-  | { readonly action: "login"; readonly names: readonly string[] };
+  | { readonly action: "login" };
 
 export interface ExplorationBridge {
   run(command: ExplorationCommand): Promise<ExplorationState>;
