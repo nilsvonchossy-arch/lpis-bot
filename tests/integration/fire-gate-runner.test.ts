@@ -5,6 +5,8 @@ import { runJob, type JobClock, type JobSpec } from "../../src/core/engine/job-r
 import { Scheduler } from "../../src/core/engine/scheduler.js";
 import { openingKey, SessionBrake } from "../../src/core/engine/session-brake.js";
 import type { Logger, PageAdapter } from "../../src/core/ports.js";
+import { exactInstant } from "../../src/core/lpis/opening.js";
+import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
 
 /** LB-40b: FireGate im echten Ablauf (Scheduler + JobRunner + Fake-LPIS), PR-12 A3, A4, Prüfliste 7. */
@@ -218,5 +220,135 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
     expect(new Set(windows).size).toBe(1);
     expect(h.events).toContain("fire.anchor-kept");
     expect(h.fake.getGentleness().every((entry) => entry.passed && entry.maxConcurrentRequests <= 1)).toBe(true);
+  });
+});
+
+describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster, Logger (LB-W1-GP6)", () => {
+  const s01 = (): MatrixScenario => ({ ...loadScenario("S01"), latency });
+  const single: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
+  const courseGets = (h: Harness, jobId = "job-1") => h.fake.getRequests().filter((entry) => entry.path.includes("DLVO") && entry.jobId === jobId);
+
+  test("N1 (laut und anhalten): Öffnung aus dem Auftrag bekannt, Bremse schon ausgelöst → schon der erste Load navigiert nicht", async () => {
+    const h = engineHarness(s01());
+    const brake = new SessionBrake();
+    const opensAt = exactInstant(h.fake.opensAtMs / 1000);
+    const key = openingKey(opensAt, "job-1");
+    brake.register("job-2", Symbol("anderer Tab"), key);
+    while (brake.admit(key)) { /* Limit der Öffnung verbraucht */ }
+    const report = await runJob({ ...single, opensAt }, {
+      clock: h.clock, page: h.newPage("job-1"), session: h.session, clockService: h.clockService, sink: h.sink, logger: h.logger, brake,
+    });
+    expect(courseGets(h)).toHaveLength(0);
+    expect(report.phases).not.toContain("FIRING");
+  });
+
+  test("N2 (laut und weiter): Session-Wechsel während der Tab-Bereitstellung des Fire-Loads → alte URL nie geladen, neue Session nicht entwertet", async () => {
+    const h = engineHarness(s01());
+    let oldBase: string | null = null;
+    const report = await runJob(single, {
+      clock: h.clock, session: h.session, clockService: h.clockService, sink: h.sink, logger: h.logger,
+      page: (() => {
+        const real = h.newPage("job-1");
+        return {
+          loadAndScan: async (url, admit) => {
+            if (oldBase === null && h.clock.time * 1000 >= h.fake.opensAtMs - 50) {
+              oldBase = h.session.current.baseUrl;
+              h.session.reportExpired();
+              expect((await h.session.ensure("job-2")).ok).toBe(true);
+            }
+            return real.loadAndScan(url, admit);
+          },
+          scan: () => real.scan(),
+          clickAndWait: (target, admit) => real.clickAndWait(target, admit),
+        } satisfies PageAdapter;
+      })(),
+    });
+    expect(oldBase).not.toBeNull();
+    const oldPath = new URL(oldBase ?? "x:/").pathname;
+    const generation = h.session.generation;
+    expect(courseGets(h).filter((entry) => entry.relativeToOpeningMs >= -50 && entry.path.startsWith(oldPath))).toHaveLength(0);
+    expect(codesOf(h, "job-1")).toContain("job.session-changed");
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(h.session.generation).toBe(generation);
+    expect(h.session.current.phase).toBe("LOGGED_IN");
+  });
+
+  test("N2: veraltete Ablaufmeldung der alten Generation entwertet die neue Session nicht", async () => {
+    const h = engineHarness(s01());
+    expect((await h.session.ensure("job-1")).ok).toBe(true);
+    const old = h.session.generation;
+    h.session.reportExpired(old);
+    expect((await h.session.ensure("job-1")).ok).toBe(true);
+    h.session.reportExpired(old);
+    expect(h.session.current.phase).toBe("LOGGED_IN");
+    expect(h.session.generation).toBe(old + 1);
+  });
+
+  test("N5 (still und weiter): Keepalive nach Erholung folgt dem tatsächlichen letzten Start, nicht dem alten Raster", async () => {
+    const h = engineHarness({ ...s01(), opensInSec: 600 });
+    let loads = 0;
+    const real = h.newPage("job-1");
+    const page: PageAdapter = {
+      loadAndScan: async (url, admit) => {
+        loads += 1;
+        const result = await real.loadAndScan(url, admit);
+        if (loads === 3) {
+          // Erster Keepalive: Seite ausgeloggt, die Erholung dauert 20 s (Re-Login).
+          await h.clock.sleepUntil(h.clock.time + 20);
+          return { ok: true, value: { kind: "LOGGED_OUT" } };
+        }
+        return result;
+      },
+      scan: () => real.scan(),
+      clickAndWait: (target, admit) => real.clickAndWait(target, admit),
+    };
+    const every = 100;
+    const report = await runJob(single, {
+      clock: h.clock, page, session: h.session, clockService: h.clockService, sink: h.sink, logger: h.logger,
+      timeline: { preflightBefore: 400, keepaliveEvery: every, finalSyncBefore: 45 },
+    });
+    expect(report.state.phase).toBe("REGISTERED");
+    const before = courseGets(h).filter((entry) => entry.method === "GET" && entry.relativeToOpeningMs < -45_000).map((entry) => entry.arrivedAtMs / 1000);
+    // Initial, Preflight, Keepalive (ausgeloggt), Erholungs-Preflight, dann Keepalives im Abstand ≥ every ab dem letzten Start.
+    expect(before.length).toBeGreaterThanOrEqual(5);
+    for (let index = 4; index < before.length; index++) {
+      expect(before[index]! - before[index - 1]!).toBeGreaterThanOrEqual(every - 0.5);
+    }
+  });
+
+  test("N6 (T7 über den Scheduler): werfender Logger und scheiterndes Präzisionswarten → alle laut, keine hängende oder unbeobachtete Promise", async () => {
+    const h = engineHarness(s18());
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const clockService: JobClock = {
+        measure: () => h.clockService.measure(),
+        current: () => h.clockService.current(),
+        fireAt: (opensAt, sync, url) => h.clockService.fireAt(opensAt, sync, url),
+        waitPrecisely: async () => { throw new Error("Spin gestört"); },
+      };
+      const scheduler = new Scheduler({
+        clock: h.clock, session: h.session, clockService, sink: h.sink, createPage: (id) => h.newPage(id),
+        logger: { log: () => { throw new Error("Logger kaputt"); } },
+      });
+      for (const spec of jobsFor()) expect(scheduler.add(spec).ok).toBe(true);
+      const results = await scheduler.run().all;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect([...results.values()].map((report) => report.state.phase)).toEqual(Array(5).fill("NEEDS_ATTENTION"));
+      expect(atOpening(h)).toHaveLength(0);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  test("N6: SessionManager mit werfendem Logger → Login und Wartende laufen weiter", async () => {
+    const h = engineHarness(s01());
+    const port = { check: async () => ({ ok: true as const, value: { kind: "UNKNOWN" as const } }),
+      silentLogin: async () => ({ ok: true as const, value: { kind: "LOGGED_IN" as const, baseUrl: "http://127.0.0.1/kdcs/i/s1/", since: h.clock.now() } }) };
+    const session = new SessionManager(port, h.sink, { log: () => { throw new Error("Logger kaputt"); } });
+    const result = await Promise.race([session.ensure("job-1"), new Promise((resolve) => setTimeout(() => resolve("hängt"), 1000))]);
+    expect(result).toEqual({ ok: true, value: "http://127.0.0.1/kdcs/i/s1/" });
   });
 });

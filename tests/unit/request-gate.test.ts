@@ -558,3 +558,122 @@ describe("RequestGate: Zulassung am Navigationsaufruf, festes Fenster aus dem Ö
     expect(gate.stats.inWindow).toBe(inWindow(all, 1000));
   });
 });
+
+describe("LB-40b-N3: Bindung, Generation, Reservierung, Port-Vertrag (LB-W1-GP6 N1–N4)", () => {
+  const key = openingKey(2000, "job-1");
+  type Anchor = { key: typeof key; start: number; fireDeadline: number };
+  function bound(clock: JumpClock, options: { anchor?: () => Anchor | undefined; prepUntil?: number; current?: () => boolean; delay?: () => void } = {}) {
+    const brake = new SessionBrake();
+    const navigations: number[] = [];
+    const page: PageAdapter = {
+      loadAndScan: async (_url, admit) => {
+        options.delay?.(); // verzögerte Tab-Bereitstellung
+        return viaAdmission(admit, () => { navigations.push(clock.time); return { ok: true, value: open(navigations.length) }; });
+      },
+      scan: async () => ({ ok: true, value: open(99) }),
+      clickAndWait: (_target, admit) => viaAdmission(admit, () => ({ ok: false, error: { code: "invalid-state", details: "button-changed" } }), "click"),
+    };
+    const gate = new RequestGate(page, clock, undefined, undefined, { brake, jobId: "job-1" });
+    gate.bind({
+      key, anchor: options.anchor ?? (() => undefined), prepUntil: () => options.prepUntil ?? Number.POSITIVE_INFINITY,
+      fireUntil: () => Number.POSITIVE_INFINITY, current: options.current ?? (() => true),
+    });
+    return { gate, brake, navigations };
+  }
+
+  test("N1: Anker wird während der Tab-Bereitstellung gesetzt → Initial-Load zählt am Navigationspunkt im Fenster (Gate und Bremse)", async () => {
+    const clock = new JumpClock(999, 0);
+    let anchor: Anchor | undefined;
+    const { gate, brake, navigations } = bound(clock, {
+      anchor: () => anchor,
+      delay: () => { anchor = { key, start: 1000, fireDeadline: 1120 }; clock.time = 1000.4; },
+    });
+    expect((await gate.load("u")).ok).toBe(true);
+    expect(navigations).toEqual([1000.4]);
+    expect(gate.stats.inWindow).toBe(1);
+    expect(brake.count(key)).toBe(1);
+  });
+
+  test("N1: früherer Anker eines anderen Auftrags während des Wartens → Vorbereitung startet nicht mehr (late-start), keine Buchung", async () => {
+    const clock = new JumpClock(999, 0);
+    let anchor: Anchor | undefined;
+    const { gate, navigations } = bound(clock, {
+      anchor: () => anchor, prepUntil: 1001,
+      delay: () => { anchor = { key, start: 999.5, fireDeadline: 1119.5 }; clock.time = 999.7; },
+    });
+    expect(await gate.load("u", Number.POSITIVE_INFINITY, "prep")).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
+    expect(navigations).toHaveLength(0);
+    expect(gate.stats).toMatchObject({ loads: 0, inWindow: 0 });
+  });
+
+  test("N1: Bremse der Öffnung schon ausgelöst → auch der erste Load (vor jeder Feuer-Schleife) navigiert nicht", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    const { gate, brake, navigations } = bound(clock, { anchor: () => ({ key, start: 1000, fireDeadline: 1120 }) });
+    brake.register("job-2", Symbol("other"), key);
+    while (brake.admit(key)) { /* andere Tabs verbrauchen das Limit */ }
+    expect(await gate.load("u")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(navigations).toHaveLength(0);
+  });
+
+  test("H2 (PR-20): Bremse ausgelöst, Load nach dem Fensterende → keine Navigation", async () => {
+    const clock = new JumpClock(1015, 0);
+    const { gate, brake, navigations } = bound(clock, { anchor: () => ({ key, start: 1000, fireDeadline: 1120 }) });
+    while (brake.admit(key)) { /* Limit ausschöpfen, Bremse löst aus */ }
+    expect(brake.isTripped(key)).toBe(true);
+    expect(await gate.load("u")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-brake" } });
+    expect(navigations).toHaveLength(0);
+  });
+
+  test("N2: Generation am Navigationspunkt veraltet (Wechsel während der Tab-Bereitstellung) → alte URL wird nicht geladen", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    let current = true;
+    const { gate, navigations } = bound(clock, { anchor: () => ({ key, start: 1000, fireDeadline: 1120 }), current: () => current, delay: () => { current = false; } });
+    expect(await gate.load("u")).toEqual({ ok: false, error: { code: "invalid-state", details: "session-changed" } });
+    expect(navigations).toHaveLength(0);
+    expect(gate.stats).toMatchObject({ loads: 0, inWindow: 0 });
+  });
+
+  test("N3: sicher abgelehnter Klick gibt die Reservierung in Gate und Bremse frei; ein ausgelöster bucht beide zum selben Zeitpunkt", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    const { gate, brake } = bound(clock, { anchor: () => ({ key, start: 1000, fireDeadline: 1120 }) });
+    const loaded = await gate.load("u");
+    if (!loaded.ok || loaded.value.kind !== "GROUPS") throw new Error("keine Seite");
+    expect([gate.stats.inWindow, brake.count(key)]).toEqual([1, 1]);
+    expect(await gate.submit({ snapshotId: loaded.value.snapshotId, lv: "9001", action: "register" }))
+      .toEqual({ ok: false, error: { code: "invalid-state", details: "button-changed" } });
+    expect([gate.stats.inWindow, brake.count(key), gate.stats.submits]).toEqual([1, 1, 0]);
+  });
+
+  test("N3: Reservierung an der Fenstergrenze: Gate und Bremse nutzen denselben Zeitpunkt (Zulassung kurz vor Fensterende)", async () => {
+    const clock = new JumpClock(1009.99, 0);
+    const brake = new SessionBrake();
+    const page: PageAdapter = {
+      // Zwischen Zulassung und start() vergeht Zeit über die Fenstergrenze.
+      loadAndScan: async (_url, admit) => { const a = admit(); if (!a.ok) return { ok: false, error: a.error }; clock.time = 1010.2; a.value.start(); return { ok: true, value: open(1) }; },
+      scan: async () => ({ ok: true, value: open(2) }),
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+    };
+    const gate = new RequestGate(page, clock, undefined, undefined, { brake, jobId: "job-1" });
+    gate.setWindow({ key, start: 1000 });
+    await gate.load("u");
+    expect([gate.stats.inWindow, brake.count(key)]).toEqual([1, 1]);
+    expect(gate.lastStartedAt).toBeLessThan(1010);
+  });
+
+  test("N4: Adapter navigiert ohne Zulassung → Vertragsfehler (laut, Ausnahme), Start gebucht; beim Klick unklarer Ausgang", async () => {
+    const clock = new JumpClock(1000.5, 0);
+    const page: PageAdapter = {
+      loadAndScan: async () => ({ ok: true, value: open(1) }),
+      scan: async () => ({ ok: true, value: open(2) }),
+      clickAndWait: async () => ({ ok: true, value: open(3) }),
+    };
+    const events: string[] = [];
+    const gate = new RequestGate(page, clock, { log: (event) => events.push(event) });
+    gate.setWindow({ key, start: 1000 });
+    await expect(gate.load("u")).rejects.toThrow(/Port-Vertrag/);
+    expect(gate.stats.loads).toBe(1);
+    expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" })).toEqual({ ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } });
+    expect(gate.stats.submits).toBe(1);
+    expect(events.filter((event) => event === "gate.admission-missing")).toHaveLength(2);
+  });
+});

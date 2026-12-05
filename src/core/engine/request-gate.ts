@@ -271,7 +271,7 @@ export class RequestGate {
       return { ok: true, value: { start } };
     };
     const settle = (result: Result<PageSnapshot>) => {
-      if (!asked) {
+      if (!asked && !booked) {
         // Ohne Zulassung kann der Adapter nur vor jeder Navigation abgebrochen haben (z. B. Tab schon abgestürzt).
         // Liefert er trotzdem eine Seite (bzw. bei einem Klick keinen sicheren Abbruch), hat er ohne Zulassung navigiert.
         const safe = !result.ok && (kind === "load" || result.error.code === "invalid-state" || result.error.code === "busy");
@@ -282,7 +282,7 @@ export class RequestGate {
         }
         return;
       }
-      if (admittedAt === null || booked) {
+      if (!asked || admittedAt === null || booked) {
         return;
       }
       const safeRefusal = !result.ok && (result.error.code === "invalid-state" || result.error.code === "busy");
