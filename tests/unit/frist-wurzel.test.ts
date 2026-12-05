@@ -41,7 +41,7 @@ describe("Deadline: Werkzeuge (OR-GP18 §2.1)", () => {
  * `@ts-expect-error`, die doch kompiliert, ist selbst ein Fehler). Die Funktion läuft nie.
  */
 export function typePflichtD1(session: SessionManager, page: PageAdapter, jobClock: JobClock, gate: RequestGate, admit: NavigationAdmission, target: ClickTarget): void {
-  const clock = { now: () => 0 };
+  const clock = { now: () => 0, sleepUntil: async () => undefined };
   const frist = deadlineAt(1, "caller");
   // @ts-expect-error Session-Einstieg ohne Frist
   void session.ensure("job-1");
@@ -52,7 +52,10 @@ export function typePflichtD1(session: SessionManager, page: PageAdapter, jobClo
   void jobClock.measure();
   void jobClock.measure(frist.at);
   // @ts-expect-error Beitritt im Scheduler ohne Frist
-  void sharedClock(jobClock).measure();
+  void sharedClock(jobClock, clock).measure();
+  // @ts-expect-error aktuelle Uhrmessung ohne Frist
+  void jobClock.current();
+  void jobClock.current(frist);
   // @ts-expect-error Adaptervorgang Laden ohne Frist
   void page.loadAndScan("https://lpis.fake.test/", admit);
   // @ts-expect-error Adaptervorgang Lesen ohne Frist
@@ -70,7 +73,7 @@ export function typePflichtD1(session: SessionManager, page: PageAdapter, jobClo
 }
 
 /** Pflichtzahl der Argumente blockierender Aufrufe im Kern (Fristargument eingeschlossen). */
-const REQUIRED: Readonly<Record<string, number>> = { ensure: 3, measure: 1, loadAndScan: 3, scan: 1, clickAndWait: 3, load: 3, submit: 3, observe: 1 };
+const REQUIRED: Readonly<Record<string, number>> = { ensure: 3, measure: 1, current: 1, loadAndScan: 3, scan: 1, clickAndWait: 3, load: 3, submit: 3, observe: 1 };
 
 /** D2: alle Aufrufe `x.<name>(…)` in `src/core/engine/**` mit zu wenigen Argumenten (Walker wie im Sperrtest). */
 export function callsWithoutDeadline(files: readonly { readonly file: string; readonly source: string }[]): string[] {
@@ -106,7 +109,7 @@ describe("D2: kein blockierender Aufruf ohne Fristargument im Kern (statisch)", 
   const root = "src/core/engine";
   const files = readdirSync(root).filter((name) => name.endsWith(".ts")).map((name) => ({ file: join(root, name), source: readFileSync(join(root, name), "utf8") }));
 
-  test("src/core/engine/**: ensure, measure, loadAndScan, scan, clickAndWait, load, submit, observe immer mit Frist", () => {
+  test("src/core/engine/**: ensure, measure, current, loadAndScan, scan, clickAndWait, load, submit, observe immer mit Frist", () => {
     expect(files.length).toBeGreaterThan(10);
     expect(callsWithoutDeadline(files)).toEqual([]);
   });

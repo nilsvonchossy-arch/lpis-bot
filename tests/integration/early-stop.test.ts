@@ -311,7 +311,7 @@ describe("LB-40c-A-N4: Stopp während der Uhrmessung", () => {
         }
         return measuring;
       },
-      current: (signal) => h.clockService.current(signal),
+      current: (deadline, signal) => h.clockService.current(deadline, signal),
       fireAt: (opensAt, sync, fireUrl) => h.clockService.fireAt(opensAt, sync, fireUrl),
       waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
       get latest() { return h.clockService.latest; },
@@ -398,7 +398,7 @@ describe("LB-40c-A-N4 T8: Eigenschaftstest über zufällige Stoppzeitpunkte", ()
       const counted = <T>(promise: Promise<T>) => { measuring += 1; return promise.finally(() => { measuring -= 1; }); };
       const clockService: JobClock = {
         measure: (deadline, signal) => counted(h.clockService.measure(deadline, signal)),
-        current: (signal) => counted(h.clockService.current(signal)),
+        current: (deadline, signal) => counted(h.clockService.current(deadline, signal)),
         fireAt: (opensAt, sync, fireUrl) => h.clockService.fireAt(opensAt, sync, fireUrl),
         waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
         get latest() { return h.clockService.latest; },

@@ -18,7 +18,7 @@ export interface PortError {
 /** Alle Zeitpunkte sind Unix-Sekunden auf der monotonen Engine-Uhr. */
 export interface Clock {
   now(): number;
-  sleepUntil(deadline: number): Promise<void>;
+  sleepUntil(deadline: number, signal?: AbortSignal): Promise<void>;
 }
 
 /**

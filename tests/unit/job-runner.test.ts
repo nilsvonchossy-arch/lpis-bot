@@ -2,11 +2,12 @@ import { describe, expect, test } from "vitest";
 import { engineConfig } from "../../src/core/config.js";
 import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
+import { combineClockSamples } from "../../src/core/clock/clock-math.js";
 import { runFireLoop, type FireReport } from "../../src/core/engine/fire-loop.js";
-import { courseUrl, outcomeOf, runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
+import { courseUrl, outcomeOf, runJob, type JobClock, type JobSpec } from "../../src/core/engine/job-runner.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { ButtonAction, ClickTarget, PageSnapshot } from "../../src/core/lpis/model.js";
-import type { EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, TimeTransport } from "../../src/core/ports.js";
+import type { Deadline, EngineNotice, PageAdapter, Result, SessionPort, SessionStatus, TimeTransport } from "../../src/core/ports.js";
 import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { exactInstant, pageOpening, type PageOpening } from "../../src/core/lpis/opening.js";
 import { rowControl } from "../gemeinsam/row-control.js";
@@ -1194,10 +1195,13 @@ describe("PR-35 G-2/G-3 (LB-40c-A-N4-G): Messfrist ab FINAL_SYNC, Rückfallart i
   test("G-3 (G7): abgeschnittene Messung mit Rückfall auf die letzte Messung → job.clock-measure-truncated meldet fallback „last“", async () => {
     const env = setup({ load: fireOk, click: registered });
     const inner = env.clockService;
+    let attempt = 0;
     const clockService = {
-      measure: async (deadline?: number) => {
+      measure: async () => {
         const measured = await inner.measure();
-        return deadline !== undefined && Number.isFinite(deadline) ? { ...measured, truncated: true as const, fallback: "last" as const } : measured;
+        // G7 betrifft FINAL_SYNC. Die erste Messung im Zustand ARMED ist in diesem Fall vollständig.
+        attempt += 1;
+        return attempt === 2 ? { ...measured, truncated: true as const, fallback: "last" as const } : measured;
       },
       current: () => inner.current(),
       fireAt: (...args: Parameters<typeof inner.fireAt>) => inner.fireAt(...args),
@@ -1488,4 +1492,32 @@ describe("LB-40c-A-N7 (PR-41 M-1, G-1, G-3): Vorbereitungs-Loads enden vor Z", (
     expect(env.codes()).not.toContain("job.network-warning");
     expect(report.state.phase).toBe("REGISTERED");
   });
+});
+
+test("LB-CLK1-N1 F3: Sofortpfad übergibt eine endliche Messfrist und meldet den Rückfall", async () => {
+  const env = setup({
+    load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }),
+    click: () => ({ ok: true, value: groups(99, "unregister", true, null, "Testanmeldung erfolgreich.") }),
+  });
+  const inner = env.clockService;
+  const seen: { deadline: Deadline; at: number }[] = [];
+  const clockService: JobClock = {
+    measure: (seconds, signal) => inner.measure(seconds, signal),
+    async current(deadline) {
+      seen.push({ deadline, at: env.clock.time });
+      return {
+        ...combineClockSamples([], []), measuredAt: env.clock.time, tripOrigin: null,
+        truncated: true, fallback: "no-fallback",
+      };
+    },
+    fireAt: (...args) => inner.fireAt(...args),
+    waitPrecisely: (deadline) => inner.waitPrecisely(deadline),
+  };
+  const report = await run(env, { clockService });
+  expect(seen).toHaveLength(1);
+  expect(seen[0]?.deadline).toMatchObject({ reason: "measure" });
+  expect(seen[0]!.deadline.at - seen[0]!.at).toBeCloseTo(engineConfig.finalSyncMeasureBudgetMs / 1000, 3);
+  expect(env.codes()).toContain("job.clock-measure-truncated");
+  expect(report.fire?.clockWarnings).toContain("local-fallback");
+  expect(report.state).toMatchObject({ phase: "REGISTERED", immediate: true });
 });

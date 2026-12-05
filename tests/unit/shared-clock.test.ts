@@ -4,6 +4,7 @@ import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { FakeClock } from "../gemeinsam/fake-clock.js";
 import { sharedClock } from "../../src/core/engine/scheduler.js";
 import type { JobClock } from "../../src/core/engine/job-runner.js";
+import { deadlineAt } from "../../src/core/ports.js";
 
 /**
  * GP17 I1a (LB-40c-A-N3): Die Frist wird beim wartenden Aufrufer selbst durchgesetzt, auch wenn die geteilte Messung
@@ -13,23 +14,28 @@ function sync(offset: number, measuredAt: number): MeasuredSync {
   return { offset, uncertainty: 0.01, trip: 0.02, source: "web", warnings: [], measuredAt, tripOrigin: "https://lpis.fake.test" } as unknown as MeasuredSync;
 }
 
-function harness() {
+function harness(pendingCurrent = false) {
   const time = { now: 100 };
-  const sleepers: { at: number; wake: () => void }[] = [];
+  const sleepers = new Set<{ at: number; wake: () => void }>();
   const clock = {
     now: () => time.now,
-    sleepUntil: (at: number) => new Promise<void>((resolve) => { sleepers.push({ at, wake: resolve }); }),
+    sleepUntil: (at: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
+      const entry = { at, wake: resolve };
+      sleepers.add(entry);
+      signal?.addEventListener("abort", () => { sleepers.delete(entry); }, { once: true });
+    }),
   };
   const calls: (number | undefined)[] = [];
   const signals: (AbortSignal | undefined)[] = [];
   const pending: ((value: MeasuredSync) => void)[] = [];
+  const measure = (deadline?: number, signal?: AbortSignal) => {
+    calls.push(deadline);
+    signals.push(signal);
+    return new Promise<MeasuredSync>((resolve) => { pending.push(resolve); });
+  };
   const inner: JobClock = {
-    measure: (deadline?: number, signal?: AbortSignal) => {
-      calls.push(deadline);
-      signals.push(signal);
-      return new Promise((resolve) => { pending.push(resolve); });
-    },
-    current: () => Promise.resolve(sync(0, time.now)),
+    measure,
+    current: (deadline, signal) => pendingCurrent ? measure(deadline?.at, signal) : Promise.resolve(sync(0, time.now)),
     fireAt: () => 0,
     waitPrecisely: async () => 0,
   };
@@ -38,9 +44,14 @@ function harness() {
   /** Uhr vorstellen und fällige Schläfer wecken. */
   const advance = (to: number) => {
     time.now = to;
-    for (const sleeper of sleepers.filter((entry) => entry.at <= to)) sleeper.wake();
+    for (const sleeper of sleepers) {
+      if (sleeper.at <= to) {
+        sleepers.delete(sleeper);
+        sleeper.wake();
+      }
+    }
   };
-  return { shared, calls, signals, pending, advance, events };
+  return { shared, calls, signals, pending, time, advance, events, sleepers };
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -80,7 +91,7 @@ describe("sharedClock (GP17 I1a)", () => {
     expect((await b).truncated).toBeUndefined();
   });
 
-  test("laufende Messung mit früherer Frist → Beitretender wartet auf sie (keine eigene Frist nötig)", async () => {
+  test("laufende Messung endet vor beiden Fristen → beide bekommen dasselbe Ergebnis", async () => {
     const h = harness();
     const first = h.shared.measure(110);
     const second = h.shared.measure(112);
@@ -89,18 +100,99 @@ describe("sharedClock (GP17 I1a)", () => {
     expect(h.calls).toEqual([110]);
   });
 
-  test("noch keine abgeschlossene Messung → wartet weiter auf die gemeinsame (nichts zum Rückfallen), laut protokolliert", async () => {
-    const h = harness();
-    void h.shared.measure(Infinity);
+  test("LB-CLK1-N1 F3: Erst-Messung aus dem Sofortpfad hängt, Beitritt endet an eigener Frist", async () => {
+    const h = harness(true);
+    const owner = h.shared.current(deadlineAt(130, "measure"));
     let settled: MeasuredSync | null = null;
     void h.shared.measure(112).then((result) => { settled = result; });
-    h.advance(120);
     await flush();
     expect(settled).toBeNull();
-    expect(h.events.map(([event]) => event)).toContain("clock.shared-no-fallback");
-    h.pending[0]!(sync(4, 121));
+    h.advance(112);
     await flush();
-    expect(settled).toMatchObject({ offset: 4 });
+    expect(settled).toMatchObject({ offset: 0, source: "local", truncated: true, fallback: "no-fallback", measuredAt: 112 });
+    expect(h.events).toContainEqual(["clock.shared-deadline", { deadline: 112, reason: "measure", fallback: "no-fallback" }]);
+    const measured = sync(4, 121);
+    h.advance(121);
+    h.pending[0]!(measured);
+    expect(await owner).toBe(measured);
+    expect(settled).toMatchObject({ offset: 0, fallback: "no-fallback" });
+    expect(h.calls).toEqual([130]);
+  });
+
+  test("LB-CLK1-N1 F3: erste Antwort bei Fristablauf verworfen, auch wenn der Wecker noch nicht gefeuert hat", async () => {
+    const h = harness();
+    const first = h.shared.measure(Infinity);
+    const joined = h.shared.measure(112);
+    h.time.now = 112;
+    const measured = sync(4, 112);
+    h.pending[0]!(measured);
+    expect(await joined).toMatchObject({ offset: 0, truncated: true, fallback: "no-fallback" });
+    expect(await first).toBe(measured);
+    expect(h.sleepers.size).toBe(0);
+  });
+
+  test.each([110, 115])("LB-CLK1-N1 F3: auch gleiche oder spätere Beitrittsfrist %s begrenzt den Beitritt", async (deadline) => {
+    const h = harness();
+    const owner = h.shared.measure(110);
+    let settled: MeasuredSync | null = null;
+    void h.shared.measure(deadline).then((value) => { settled = value; });
+    h.advance(deadline);
+    await flush();
+    expect(settled).toMatchObject({ truncated: true, fallback: "no-fallback" });
+    h.pending[0]!(sync(3, deadline + 1));
+    await owner;
+  });
+
+  test("LB-CLK1-N1 F3: abgelaufene Frist startet keine eigene Messung", async () => {
+    const h = harness();
+    let settled: MeasuredSync | null = null;
+    void h.shared.measure(100).then((value) => { settled = value; });
+    await flush();
+    expect(h.calls).toEqual([]);
+    expect(settled).toMatchObject({ truncated: true, fallback: "no-fallback" });
+  });
+
+  test("LB-CLK1-N1 F3: rechtzeitiger Beitritt ohne frühere Messung beendet seinen Wecker", async () => {
+    const h = harness();
+    const first = h.shared.measure(Infinity);
+    const joined = h.shared.measure(112);
+    expect([...h.sleepers].map(({ at }) => at)).toEqual([112]);
+    h.time.now = 110;
+    h.pending[0]!(sync(2, 110));
+    expect(await joined).toBe(await first);
+    expect(h.sleepers.size).toBe(0);
+  });
+
+  test("LB-CLK1-N1 F3: verspätete Erst-Messung wird kein Rückfallwert für einen späteren Beitritt", async () => {
+    const h = harness();
+    const earlier = h.shared.measure(110);
+    h.advance(111);
+    h.pending[0]!(sync(9, 111));
+    await earlier;
+
+    const owner = h.shared.measure(140);
+    let joined: MeasuredSync | null = null;
+    void h.shared.measure(120).then((value) => { joined = value; });
+    h.advance(120);
+    await flush();
+    expect(joined).toMatchObject({ offset: 0, truncated: true, fallback: "no-fallback" });
+    h.advance(121);
+    h.pending[1]!(sync(2, 121));
+    await owner;
+  });
+
+  test("LB-CLK1-N1 F3: abgelaufener Teilnehmer hält die Messung nach Stopp des letzten Auftrags nicht offen", async () => {
+    const h = harness();
+    const stop = new AbortController();
+    const owner = h.shared.measure(Infinity, stop.signal);
+    void h.shared.measure(112);
+    h.advance(112);
+    await flush();
+    expect(h.signals[0]!.aborted).toBe(false);
+    stop.abort();
+    expect(h.signals[0]!.aborted).toBe(true);
+    h.pending[0]!(sync(4, 113));
+    await owner;
   });
 });
 

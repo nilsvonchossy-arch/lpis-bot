@@ -57,7 +57,7 @@ function exhaustingClock(h: Harness, exhaust: boolean): JobClock {
       }
       return measured;
     },
-    current: (signal) => h.clockService.current(signal),
+    current: (deadline, signal) => h.clockService.current(deadline, signal),
     fireAt: (opensAt, sync, fireUrl) => h.clockService.fireAt(opensAt, sync, fireUrl),
     waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
     get latest() { return h.clockService.latest; },

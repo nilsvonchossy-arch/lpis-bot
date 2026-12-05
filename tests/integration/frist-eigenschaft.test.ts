@@ -70,7 +70,7 @@ async function runOnce(random: () => number) {
       h.clock.time += measureDelay();
       return measured;
     },
-    current: (signal) => h.clockService.current(signal),
+    current: (deadline, signal) => h.clockService.current(deadline, signal),
     fireAt: (at, sync, url) => h.clockService.fireAt(at, sync, url),
     waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
     get latest() { return h.clockService.latest; },

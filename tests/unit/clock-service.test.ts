@@ -459,3 +459,24 @@ describe("LB-CLK1: Frist als Wert im Uhrdienst (D-207)", () => {
     expect(service.latest).toBeNull();
   });
 });
+
+test("LB-CLK1-N1 F3: current reicht die Restzeit durch und verwirft die erste verspätete Antwort", async () => {
+  const clock = new JumpClock(1000, 0);
+  const limits: OperationLimit[] = [];
+  const service = new ClockService(clock, {
+    async measureHttpDate(_probe, limit) {
+      limits.push(limit);
+      const t0 = clock.now();
+      clock.advance(2);
+      return { ok: true, value: { t0, t1: clock.now(), server: 1005 } };
+    },
+    async measureNtp() {
+      return { ok: false, error: { code: "unavailable" } };
+    },
+  }, probe);
+  const result = await service.current(deadlineAt(1001, "fire-deadline"));
+  expect(limits).toEqual([{ budgetMs: 1000, reason: "fire-deadline" }]);
+  expect(result).toMatchObject({ offset: 0, source: "local", truncated: true, fallback: "no-fallback" });
+  expect(result.warnings).toContain("local-fallback");
+  expect(service.latest).toBeNull();
+});

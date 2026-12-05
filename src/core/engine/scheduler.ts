@@ -1,6 +1,6 @@
-import type { MeasuredSync } from "../clock/clock-service.js";
+import { noClockMeasurement, type MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig } from "../config.js";
-import type { Clock, EngineEventSink, Logger, PageAdapter, Result } from "../ports.js";
+import { deadlineAt, expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PageAdapter, type Result } from "../ports.js";
 import { initialJobState, planPointConflicts, transitionJob, type JobPhase } from "./job-machine.js";
 import { FireGates } from "./fire-gate.js";
 import { OpeningRegister, openingUncertaintyProblems } from "./opening-binding.js";
@@ -33,100 +33,102 @@ export interface SchedulerDeps {
  * Geteilte Uhrmessung: Gleichzeitige `measure`-Aufrufe mehrerer Aufträge teilen sich eine Messung (eine
  * Stichprobenserie statt zehn, L3), dadurch haben Aufträge derselben Öffnung dasselbe fireAt.
  *
- * GP17 I1a, OR-GP18 §2.2 (LB-40c-A-N5): Jeder Aufrufer behält seine eigene Frist (Pflichtargument), immer:
- * - Annahme: Ein Beitretender prüft das gemeinsame Ergebnis gegen `clock.now()`, auch wenn die laufende Messung eine
- *   gleiche oder frühere Frist hat (sie kann sie überziehen) oder sein Wecker verspätet feuert. Nach seiner Frist rechnet
- *   er laut (`truncated`, `fallback: "last"`) mit der letzten abgeschlossenen Messung weiter.
- * - Warten: Liegt seine Frist vor der der laufenden Messung, weckt ihn ein eigener Wecker an seiner Frist. Sonst begrenzt
- *   die Frist des Startenden das Warten; die setzt der Uhrdienst durch (Restbudget an den Transport, LB-CLK1).
- * Die laufende Messung bleibt gemeinsam (keine parallelen Stichproben). Ohne abgeschlossene Messung wartet er weiter (es
- * gibt nichts, womit er rechnen könnte) und protokolliert das.
+ * GP22 F3, OR-GP18 §2.2: Jeder Beitretende mit endlicher Frist wartet höchstens bis zu seiner eigenen Frist
+ * und prüft das Ergebnis gegen die Engine-Uhr. Ohne frühere Messung erhält er einen gekennzeichneten
+ * Rückfall auf die PC-Uhr. Die gemeinsame Messung läuft für die anderen Teilnehmer weiter.
  *
  * LB-40c-A-N4 (OR-HOST §3): Jeder Aufrufer kann sein Stopp-Signal mitgeben. Sind alle Aufrufer einer laufenden Messung
  * gestoppt, wird sie abgebrochen (keine weitere Stichprobe); ein Aufrufer ohne Signal hält sie am Leben.
  */
-export function sharedClock(inner: JobClock, clock?: Pick<Clock, "now" | "sleepUntil">, logger?: Logger): JobClock {
+export function sharedClock(inner: JobClock, clock: Pick<Clock, "now" | "sleepUntil">, unsafeLogger?: Logger): JobClock {
+  const logger = safeLogger(unsafeLogger);
   let pending: Promise<MeasuredSync> | null = null;
-  let pendingDeadline = Number.POSITIVE_INFINITY;
   let latest: MeasuredSync | null = null;
-  /** Teilnehmer der laufenden Messung: ihr Stopp-Signal (null = ohne Signal, hält die Messung am Leben). */
-  let participants: (AbortSignal | null)[] = [];
+  let participants = new Set<{ readonly signal: AbortSignal | undefined }>();
   let control: AbortController | null = null;
   const join = (signal: AbortSignal | undefined) => {
-    const entry = signal ?? null;
-    participants.push(entry);
+    const group = participants;
+    const entry = { signal };
+    group.add(entry);
     const current = control;
     const check = () => {
-      if (current === control && current !== null && !current.signal.aborted && participants.every((participant) => participant?.aborted === true)) {
-        logger?.log("clock.shared-stopped", { participants: participants.length });
+      if (current === control && current !== null && !current.signal.aborted &&
+        [...group].every((participant) => participant.signal?.aborted === true)) {
+        logger?.log("clock.shared-stopped", { participants: group.size });
         current.abort();
       }
     };
-    if (entry?.aborted) {
+    if (signal?.aborted) {
       check();
     } else {
-      entry?.addEventListener("abort", check, { once: true });
+      signal?.addEventListener("abort", check, { once: true });
     }
+    return () => {
+      signal?.removeEventListener("abort", check);
+      group.delete(entry);
+      check();
+    };
   };
-  const once = (start: (signal: AbortSignal) => Promise<MeasuredSync>, signal: AbortSignal | undefined, deadline = Number.POSITIVE_INFINITY) => {
-    if (pending === null) {
-      pendingDeadline = deadline;
-      participants = [];
-      const own = new AbortController();
-      control = own;
-      join(signal);
+  const once = (start: (signal: AbortSignal) => Promise<MeasuredSync>, signal: AbortSignal | undefined, deadline: Deadline) => {
+    if (pending !== null) return { shared: pending, leave: join(signal) };
+
+    participants = new Set();
+    const own = new AbortController();
+    control = own;
+    const leave = join(signal);
+    try {
       pending = start(own.signal).then((result) => {
-        if (!own.signal.aborted) {
+        if (!own.signal.aborted && !result.truncated && !expired(deadline, clock.now())) {
           latest = result;
         }
         return result;
       }).finally(() => {
         pending = null;
-        if (control === own) {
-          control = null;
-        }
+        control = null;
       });
-    } else {
-      join(signal);
+      return { shared: pending, leave };
+    } catch (error) {
+      control = null;
+      leave();
+      throw error;
     }
-    return pending;
   };
-  const measure = async (deadline: number, signal?: AbortSignal): Promise<MeasuredSync> => {
-    const own = deadline;
-    const joining = pending !== null;
-    const shared = once((stop) => inner.measure(deadline, stop), signal, own);
-    // Alle Wege nehmen das gemeinsame Ergebnis gleich spät an (`return await`): gleiche Microtask-Tiefe für Startenden und
-    // Beitretende, damit die Aufträge in Platzreihenfolge weiterlaufen (Wartepunkt, D-109).
-    if (!joining || clock === undefined || !Number.isFinite(own)) {
-      return await shared;
-    }
-    const fallback = latest;
-    if (fallback === null) {
-      if (own < pendingDeadline) {
-        logger?.log("clock.shared-no-fallback", { deadline: own });
-      }
-      return await shared;
-    }
-    let ownExpired = false;
-    const result = await (own < pendingDeadline
-      ? Promise.race([
-        shared,
-        clock.sleepUntil(own).then(() => {
-          ownExpired = true;
-          return null;
-        }),
-      ])
-      : shared);
-    // Annahme gegen die Uhr: ein Timer, der verspätet feuert (oder eine springende Uhr), ändert nichts an der Frist.
-    if (result !== null && !ownExpired && clock.now() <= own) {
+  const withDeadline = async (
+    deadline: Deadline, start: (signal: AbortSignal) => Promise<MeasuredSync>, signal?: AbortSignal,
+  ): Promise<MeasuredSync> => {
+    // Den Rückfall vor dem Beitritt festhalten. Das gerade verspätet gelieferte Ergebnis zählt nicht dazu.
+    const fallback = latest ?? inner.latest ?? null;
+    const miss = () => {
+      const recovery = fallback === null ? "no-fallback" : "last";
+      const result: MeasuredSync = fallback === null
+        ? noClockMeasurement(clock.now())
+        : { ...fallback, truncated: true, fallback: "last" };
+      logger?.log("clock.shared-deadline", { deadline: deadline.at, reason: deadline.reason, fallback: recovery });
       return result;
+    };
+    if (expired(deadline, clock.now())) return miss();
+
+    const joining = pending !== null;
+    const { shared, leave } = once(start, signal, deadline);
+    const wake = joining && Number.isFinite(deadline.at) ? new AbortController() : null;
+    try {
+      // Der Uhrdienst begrenzt die eigene Messung und darf an ihrer Grenze rechtzeitige Teilstichproben auswerten.
+      // Beide Pfade nehmen das Ergebnis in derselben Microtask-Tiefe an (Wartepunkt, D-109).
+      const result = await (wake
+        ? Promise.race([shared, clock.sleepUntil(deadline.at, wake.signal).then(() => null)])
+        : Promise.race([shared]));
+      if (result === null) return miss();
+      // Der Startende kann an seiner Frist bereits geprüfte Teilstichproben erhalten. Ein Beitretender
+      // darf nach seiner eigenen Frist auch diese gemeinsame Antwort nicht mehr übernehmen.
+      return (!joining && result.truncated) || !expired(deadline, clock.now()) ? result : miss();
+    } finally {
+      wake?.abort();
+      leave();
     }
-    logger?.log("clock.shared-deadline", { deadline: own, fallback: "last", pending: pendingDeadline });
-    return { ...fallback, truncated: true, fallback: "last" };
   };
   return {
-    measure,
-    current: (signal?: AbortSignal) => once((stop) => inner.current(stop), signal),
+    measure: (seconds, signal) => withDeadline(deadlineAt(seconds, "measure"), (stop) => inner.measure(seconds, stop), signal),
+    current: (deadline, signal) => withDeadline(deadline, (stop) => inner.current(deadline, stop), signal),
     fireAt: (opensAt, sync, fireUrl) => inner.fireAt(opensAt, sync, fireUrl),
     waitPrecisely: (deadline) => inner.waitPrecisely(deadline),
   };

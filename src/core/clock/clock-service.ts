@@ -32,8 +32,21 @@ export interface MeasuredSync extends ClockSync {
    * Stichproben bzw. (ohne HTTP-Stichprobe) mit der letzten gültigen Messung. Fehlt bei vollständiger Messung.
    */
   readonly truncated?: true;
-  /** Bei `truncated`: gerechnet mit den bisherigen Stichproben (`samples`) oder mit der letzten Messung (`last`). */
-  readonly fallback?: "samples" | "last";
+  /** Bei `truncated`: bisherige Stichproben, letzte Messung oder PC-Uhr ohne Messwert. */
+  readonly fallback?: "samples" | "last" | "no-fallback";
+}
+
+/** Die Frist ist abgelaufen, ohne dass für den Auftrag Messwerte vorliegen. */
+export function noClockMeasurement(at: number): MeasuredSync {
+  const local = combineClockSamples([], []);
+  return {
+    ...local,
+    warnings: [...local.warnings, "trip-default"],
+    measuredAt: at,
+    tripOrigin: null,
+    truncated: true,
+    fallback: "no-fallback",
+  };
 }
 
 /**
@@ -59,12 +72,17 @@ export class ClockService {
   }
 
   /** Letzte Messung, wenn sie jünger als `maxSyncAge` ist, sonst eine neue. */
-  async current(signal?: AbortSignal): Promise<MeasuredSync> {
+  current(deadline: Deadline, signal?: AbortSignal): Promise<MeasuredSync>;
+  current(signal?: AbortSignal): Promise<MeasuredSync>;
+  async current(deadlineOrSignal: Deadline | AbortSignal = openMeasurement, signal?: AbortSignal): Promise<MeasuredSync> {
+    const hasDeadline = "at" in deadlineOrSignal;
+    const deadline = hasDeadline ? deadlineOrSignal : openMeasurement;
     const last = this.last;
-    if (last && this.clock.now() - last.measuredAt < clockConfig.maxSyncAge) {
+    const now = this.clock.now();
+    if (last && !expired(deadline, now) && now - last.measuredAt < clockConfig.maxSyncAge) {
       return last;
     }
-    return this.measure(openMeasurement, signal);
+    return this.measure(deadline, hasDeadline ? signal : deadlineOrSignal);
   }
 
   /**
@@ -144,13 +162,14 @@ export class ClockService {
     const finishedAt = this.clock.now();
     truncated ||= expired(deadline, finishedAt);
     const previous = this.last;
+    const fallback = httpSamples.length + ntpSamples.length > 0 ? "samples" : "no-fallback";
     if (signal?.aborted === true) {
       // Niemand wartet mehr: nichts speichern, nichts melden (keine halbe Messung als „letzte gültige“).
       this.logger?.log("clock.measure-stopped", { httpSamples: httpSamples.length, ntpSamples: ntpSamples.length });
       const partial = combineClockSamples(httpSamples, ntpSamples);
       return previous !== null
         ? { ...previous, truncated: true, fallback: "last" }
-        : { ...partial, measuredAt: lastSampleAt ?? finishedAt, tripOrigin: null, truncated: true, fallback: "samples" };
+        : { ...partial, measuredAt: lastSampleAt ?? finishedAt, tripOrigin: null, truncated: true, fallback };
     }
     if (truncated && httpSamples.length === 0 && previous !== null) {
       // Ohne neue HTTP-Stichprobe: mit der letzten gültigen Messung weiter (sie bleibt die gespeicherte Messung).
@@ -167,10 +186,10 @@ export class ClockService {
       warnings: [...sync.warnings, ...extra],
       measuredAt: truncated ? lastSampleAt ?? finishedAt : finishedAt,
       tripOrigin: tripMeasured ? this.probe.origin : null,
-      ...(truncated ? { truncated: true as const, fallback: "samples" as const } : {}),
+      ...(truncated ? { truncated: true as const, fallback } : {}),
     };
     if (truncated) {
-      this.logger?.log("clock.measure-truncated", { httpSamples: httpSamples.length, ntpSamples: ntpSamples.length, fallback: "samples" });
+      this.logger?.log("clock.measure-truncated", { httpSamples: httpSamples.length, ntpSamples: ntpSamples.length, fallback });
     }
     // Ein Rückfall darf `current()` nicht als frischer Abgleich übergeben werden.
     if (!truncated) this.last = measured;
