@@ -165,6 +165,25 @@ describe("OR-SESSION-D (D1–D7): login-document aus der LPIS-Weiterleitung", ()
     expect(loaded).toEqual({ ok: true, value: { kind: "UNEXPECTED_PAGE", pageClass: "session-suspect" } });
   });
 
+  test("LB-34-T1 (PR-57b H1′, Mutation N7): Dokument geladen nach LPIS 302 → bach-id, DOM-Scan wirft (Runtime.evaluate) → login-document aus den Stationen des zugelassenen Loaders", async () => {
+    const scanFails = async (hops: Hop[]) => {
+      const events: { event: string; data?: unknown }[] = [];
+      const tabs = electronFakeTabs((fake) => {
+        fake.autoLoad = false;
+        fake.behave["Page.navigate"] = (_params, cdp) => land(cdp, errorPage, "<p>x</p>", hops, null);
+        fake.behave["Runtime.evaluate"] = () => { throw new Error(`Protocol error (Runtime.evaluate): kaputt ${mark}`); };
+      });
+      const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, { log: (event, data) => events.push({ event, data }) }, "fake");
+      return { loaded: await adapter.loadAndScan(course, fixtureAdmission), events };
+    };
+    const { loaded, events } = await scanFails([{ from: course, status: 302, to: bach }]);
+    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
+    expect(events).toContainEqual({ event: "adapter.evidence-without-document", data: { outcome: "scan-failed" } });
+    // Gegenstück: ohne belegende Stationen bleibt ein gescheiterter Scan ein Fehler (kein Beleg aus dem Nichts).
+    const plain = await scanFails([]);
+    expect(plain.loaded.ok).toBe(false);
+  });
+
   test("D2: LPIS 302 → LPIS 302 → bach-id → login-document", async () => {
     const hop = "http://127.0.0.1/kdcs/i/s/start";
     const { loaded } = await electronLoad((cdp) => land(cdp, errorPage, "<p>x</p>", [{ from: course, status: 302, to: hop }, { from: hop, status: 301, to: bach }], null));

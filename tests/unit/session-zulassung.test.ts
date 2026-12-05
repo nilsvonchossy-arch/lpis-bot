@@ -684,3 +684,95 @@ describe("LB-34-AUDIT-N13 (D-274, GP48 F1): jeder Maschinen-Login nach Beleg nur
     expect(failures).toEqual([]);
   });
 });
+
+describe("LB-34-T1: Testnachtrag laufender Login (PR-57 H1, PR-57d H1/H2)", () => {
+  /**
+   * Port, dessen Login einen Abbruch zwar sieht (gezählt), aber trotzdem bis zum Ende läuft und dann das Ergebnis liefert,
+   * das der Test vorgibt (ein Host, der das AbortSignal zu spät beachtet). So bleibt die abgebrochene Lease „im Auslaufen“.
+   */
+  async function stubbornManager(start = 1000) {
+    let now = start;
+    const clock = { now: () => now, set: (value: number) => { now = value; } };
+    const calls: { signal: AbortSignal | undefined; finish(result: Result<SessionStatus>): void }[] = [];
+    let aborts = 0;
+    const port: SessionPort = {
+      check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+      silentLogin: (_notAfter, _clock, signal) => new Promise((resolve) => {
+        signal?.addEventListener("abort", () => { aborts += 1; }, { once: true });
+        calls.push({ signal, finish: resolve });
+      }),
+    };
+    const events: { event: string; data?: Readonly<Record<string, unknown>> }[] = [];
+    const manager = new SessionManager(port, undefined, { log: (event, data) => void events.push({ event, data }) });
+    const first = manager.ensure("init", far(Infinity), clock, { reason: "initial" });
+    await flush();
+    calls[0]!.finish(ok(1, now));
+    expect(await first).toEqual({ ok: true, value: base(1) });
+    return { manager, clock, calls, aborts: () => aborts, events };
+  }
+  const reasons = (events: readonly { event: string; data?: Readonly<Record<string, unknown>> }[]) =>
+    events.filter((entry) => entry.event === "session.login-start").map((entry) => entry.data?.reason);
+
+  test("PR-57 H1 (M18): B erneuert planmäßig, A liest die Abmeldeseite der aktuellen Epoche → Lease abgebrochen, AC-11-Login startet und gelingt; die Erneuerung wird nie übernommen", async () => {
+    const { manager, clock, control, events } = await loggedInManager();
+    const epoch = manager.epoch;
+    const renewing = manager.renewEarly(early(clock, "job-b", 1100));
+    await flush();
+    expect(control.calls).toHaveLength(2);
+    const recovering = manager.ensure("job-a", far(1200), clock, evidence(epoch));
+    // Die Abmeldung beendet die planmäßige Lease synchron (der eine versteckte Login-Platz wird frei).
+    expect(control.calls[1]!.signal?.aborted).toBe(true);
+    expect(control.closes()).toBe(1);
+    await flush();
+    expect(control.calls).toHaveLength(3);
+    expect(reasons(events)).toEqual(["initial", "planned", "logout-observed"]);
+    control.calls[2]!.finish(ok(3, clock.now()));
+    expect(await recovering).toEqual({ ok: true, value: base(3) });
+    expect(await renewing).toMatchObject({ ok: false });
+    expect(manager.current.baseUrl).toBe(base(3));
+  });
+
+  test("PR-57d H1 (Q4): Login nach Beleg läuft, ein anderer Auftrag betritt sein Fenster, der Host meldet trotzdem LOGGED_IN → verworfen, Epoche unverändert", async () => {
+    const { manager, clock, calls, aborts, events } = await stubbornManager();
+    const recovering = manager.ensure("job-a", far(1200), clock, evidence(manager.epoch));
+    await flush();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.signal).toBeDefined();
+    const epochDuringLogin = manager.epoch;
+    clock.set(1005);
+    manager.enterProtection("job-b", clock.now());
+    expect(aborts()).toBe(1);
+    // Der Host beachtet den Abbruch nicht und liefert eine neue Session: Sie darf im fremden Fenster nie gelten.
+    calls[1]!.finish(ok(2, clock.now()));
+    expect(await recovering).toMatchObject({ ok: false });
+    expect(manager.epoch).toBe(epochDuringLogin);
+    expect(manager.current.baseUrl).not.toBe(base(2));
+    expect(manager.current.phase).not.toBe("LOGGED_IN");
+    expect(events.map((entry) => entry.event)).toContain("session.scheduled-renewal-discarded");
+  });
+
+  test("PR-57d H2 (Q5): abgebrochene planmäßige Lease läuft noch aus, Beleg kommt → Login nach Beleg startet trotzdem (AC-11, D-274), spätes Erneuerungsergebnis wird verworfen", async () => {
+    const { manager, clock, calls, aborts, events } = await stubbornManager();
+    const epoch = manager.epoch;
+    const renewing = manager.renewEarly(early(clock, "job-b", 1100));
+    await flush();
+    expect(calls).toHaveLength(2);
+    // C kündigt ein Fenster an (bricht B's Lease ab) und nimmt es wieder zurück: kein fremdes Fenster mehr, B's Port läuft noch.
+    const release = manager.protectRenewalFrom(clock.now() + 5, "job-c");
+    expect(aborts()).toBe(1);
+    release();
+    await flush();
+    expect(calls).toHaveLength(2);
+    const recovering = manager.ensure("job-a", far(1200), clock, evidence(epoch));
+    await flush();
+    expect(calls).toHaveLength(3);
+    expect(reasons(events)).toEqual(["initial", "planned", "logout-observed"]);
+    expect(events.map((entry) => entry.event)).not.toContain("session.scheduled-renewal-deferred");
+    calls[2]!.finish(ok(3, clock.now()));
+    expect(await recovering).toEqual({ ok: true, value: base(3) });
+    // B's spätes Ergebnis kommt aus der abgebrochenen Lease und ändert nichts.
+    calls[1]!.finish(ok(2, clock.now()));
+    expect(await renewing).toMatchObject({ ok: false });
+    expect(manager.current.baseUrl).toBe(base(3));
+  });
+});
