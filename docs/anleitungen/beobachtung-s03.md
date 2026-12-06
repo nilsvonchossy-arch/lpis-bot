@@ -13,10 +13,13 @@ Kennzeichen: ✅ steht so im Code (Stand 41676d9, Log-Datei und Belegklasse ab L
 ## Wo du die Ereignisse siehst
 
 - **In der App:** **Verlauf → Protokoll dieser Sitzung** zeigt die Meldungen (Info, Ergebnis, Alarm) seit dem Start. ✅ Nach einem Neustart beginnt es neu. Mach also einen Screenshot, bevor du Platzhirsch schließt.
-- **Engine-Ereignisse:** Platzhirsch schreibt jedes Engine-Ereignis als eine JSON-Zeile in eine **Protokolldatei** (`{"at": "…", "event": "…", …}`). ✅ (LB-OBS1)
+- **Engine-Ereignisse:** Platzhirsch schreibt jedes Engine-Ereignis als eine JSON-Zeile in eine **Protokolldatei** (`{"time": "…", "event": "…", …}`). ✅ (LB-OBS1)
   - Ort: **Einstellungen → Protokolldateien → „Log-Ordner öffnen“**. Der Ordner heißt `logs` und liegt im Datenordner der App. Der Knopf findet ihn immer. ⚠️ Den genauen Pfad unter Windows (vermutlich `%APPDATA%\lpis-bot\logs`, weil kein eigener Produktname gesetzt ist) prüfen wir im Trockenlauf.
   - Je Start entsteht eine neue Datei `platzhirsch-<Datum und Uhrzeit>.jsonl`. Die letzten fünf bleiben erhalten, ältere löscht Platzhirsch beim Start. Nimm also die Datei vom Lauf, bevor du Platzhirsch öfter als viermal neu startest.
-  - Die Datei enthält nur Ereignisnamen, Klassen und Zahlen. Adressen, Sitzungs- und Kursnummern werden vor dem Schreiben entfernt (P-003). Wird eine Datei zu groß (5 MB), endet sie mit der Zeile `log.limit-reached`. Das ist im Einzelauftrag nicht zu erwarten, melde es aber.
+  - Die Datei enthält nur Ereignisnamen, Klassen und Zahlen (P-003). Platzhirsch lässt dafür nur Felder aus einer festen Liste durch (LB-OBS1-N1):
+    - Fehlertexte stehen nur als Klasse da (z. B. `net::ERR_ABORTED`, `TimeoutError`). Ein ganzer Meldungstext wird zu `other`.
+    - LV-, Auftrags- und Öffnungsnummern stehen nur als Kurzschlüssel da, z. B. `lv: k3f9a01c2`. Innerhalb einer Datei bedeutet derselbe Schlüssel dieselbe LV. In der nächsten Datei ist er anders. Die echte Nummer lässt sich daraus nicht zurückrechnen.
+    - Unbekannte Felder fallen weg. Dann steht nur ihre Anzahl da (`dropped`). Wird eine Datei zu groß (5 MB), endet sie mit der Zeile `log.limit-reached`. Das ist im Einzelauftrag nicht zu erwarten, melde es aber.
 - Abgeben: die Protokolldatei des Laufs und den Screenshot an den Taskmanager, unverändert. Er zählt die Ereignisse aus.
 
 ## 1 · Wie weist LPIS eine abgelaufene Session ab?

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { appLogger, createLogFile, isLogFileName, openFolder, teeLogger } from "../../src/host/log-file.js";
+import { appLogger, classText, createLogFile, excludedFileFields, fileFieldNames, fileFields, isLogFileName, openFolder, pseudonymizer, teeLogger } from "../../src/host/log-file.js";
 
 /** LB-OBS1 (D-284): Engine-Log als Datei je Start, P-003-bereinigt, höchstens 5 Dateien, Größe begrenzt. */
 const dirs: string[] = [];
@@ -29,8 +29,8 @@ describe("LB-OBS1: Log-Datei", () => {
     await log.close();
     expect(log.file).toBe(join(dir, "logs", "platzhirsch-2026-12-06T00-56-01-002Z.jsonl"));
     expect(lines(log.file!)).toEqual([
-      { at: "2026-12-06T00:56:01.002Z", event: "job.keepalive", phase: "HOLDING", count: 2 },
-      { at: "2026-12-06T00:56:01.002Z", event: "session.logout-observed", evidence: "navigation", late: false },
+      { time: "2026-12-06T00:56:01.002Z", event: "job.keepalive", phase: "HOLDING", count: 2 },
+      { time: "2026-12-06T00:56:01.002Z", event: "session.logout-observed", evidence: "navigation", late: false },
     ]);
   });
 
@@ -116,7 +116,125 @@ describe("LB-OBS1: Log-Datei", () => {
     expect(main).toMatch(/Notification, dialog, shell \}/);
     const source = readFileSync(join(root, "src/host/log-file.ts"), "utf8");
     const imports = [...source.matchAll(/from "([^"]+)"/g)].map(([, name]) => name);
-    expect(imports.sort()).toEqual(["../core/config.js", "../core/engine/safe-logger.js", "../core/ports.js", "node:fs", "node:path"]);
+    expect(imports.sort()).toEqual(["../core/config.js", "../core/engine/safe-logger.js", "../core/ports.js", "node:crypto", "node:fs", "node:path"]);
     expect(read("src/host/app-main.ts")).toMatch(/export \{ appLogger, consoleLogger \} from "\.\/log-file\.js";/);
+  });
+});
+
+describe("LB-OBS1-N1 (GP59 F1–F3): Positivliste an der Dateigrenze", () => {
+  const mark = "LOCKWERT9Z";
+  const write = async (event: string, fields: unknown) => {
+    const dir = fresh();
+    const log = createLogFile({ dir, now: at("2026-12-06T01:10:00.000Z") });
+    (log.logger.log as (event: string, fields: unknown) => void)(event, fields);
+    await log.close();
+    return readFileSync(log.file!, "utf8");
+  };
+
+  test("F1: rohe Felder direkt am Datei-Logger – verschachteltes cause, toJSON, Stack-Objekt, Liste, unbekannter Name → nichts davon", async () => {
+    const withJson = { toJSON: () => `${mark}-tojson` };
+    const error = Object.assign(new Error(`${mark}-message`), { cause: { detail: `${mark}-cause` } });
+    const content = await write("adapter.failed", {
+      cause: { message: `${mark}-cause-object` }, error, details: withJson, stack: `Error: x\n    at ${mark} (C:\\Users\\${mark}\\a.js:1:1)`,
+      steps: [`${mark}-list`], [`${mark}-name`]: 1, phase: "FIRING",
+    });
+    expect(content).not.toContain(mark);
+    expect(JSON.parse(content)).toEqual({ time: "2026-12-06T01:10:00.000Z", event: "adapter.failed", phase: "FIRING", dropped: 6 });
+  });
+
+  test("F1: Ereignisname außerhalb der Form → log.invalid-event; Feld `event` der Quelle überschreibt den Namen nie", async () => {
+    expect(JSON.parse(await write(`x ${mark} https://lpis.wu.ac.at/`, {})).event).toBe("log.invalid-event");
+    expect(JSON.parse(await write("session.event", { event: "logged-out", time: `${mark}` }))).toEqual({
+      time: "2026-12-06T01:10:00.000Z", event: "session.event", eventType: "logged-out", dropped: 1,
+    });
+  });
+
+  test("F2: Freitext in message/error/cause/details/CDP-Beschreibung/Stackzeilen → `other`; Fehlerklassen bleiben", async () => {
+    const content = await write("adapter.navigate-failed", {
+      error: `Protocol error (Page.navigate): Cannot navigate to invalid URL ${mark}`,
+      cause: `state=${mark}-state code=${mark}-code`,
+      detail: `    at CdpTab.navigate (/home/${mark}/src/adapters/cdp-operation.ts:540:11)`,
+      details: `Fehler für ${mark}@student.wu.ac.at in C:\\Users\\${mark}`,
+      reason: "net::ERR_ABORTED", kind: "TimeoutError", outcome: "scan-failed",
+    });
+    expect(content).not.toContain(mark);
+    expect(JSON.parse(content)).toMatchObject({
+      error: "other", cause: "other", detail: "other", details: "other", reason: "net::ERR_ABORTED", kind: "TimeoutError", outcome: "scan-failed",
+    });
+  });
+
+  test("F3: lv, Auftrag, Öffnungsschlüssel und Reihenfolge nur als Kurzschlüssel je Start; Zahlenfolgen in Klassenfeldern → other", async () => {
+    const content = await write("fire.verdict", { lv: "4711", job: "job-4711", key: 1765000000, order: "job-4711,job-0815", text: "4711", phase: "FIRING" });
+    expect(content).not.toContain("4711");
+    expect(content).not.toContain("0815");
+    const line = JSON.parse(content) as Record<string, string>;
+    expect(line.lv).toMatch(/^k[0-9a-f]{8}$/);
+    expect(line.order?.split(",")[0]).toBe(line.job);
+    expect(line.text).toBe("other");
+  });
+
+  test("Kurzschlüssel: gleich innerhalb eines Starts, verschieden zwischen Starts", () => {
+    const a = pseudonymizer();
+    const b = pseudonymizer();
+    expect(a("4711")).toBe(a("4711"));
+    expect(a("4711")).not.toBe(a("4712"));
+    expect(a("4711")).not.toBe(b("4711"));
+  });
+
+  test("classText und fileFields: Klassenwörter und kurze Listen bleiben, alles andere wird other bzw. fällt weg", () => {
+    expect(classText("net::ERR_NAME_NOT_RESOLVED")).toBe("net::ERR_NAME_NOT_RESOLVED");
+    expect(classText("trip-default, ntp-failed")).toBe("trip-default,ntp-failed");
+    expect(classText("eine Meldung")).toBe("other");
+    expect(classText("/kdcs/a/b")).toBe("other");
+    expect(classText("9001")).toBe("other");
+    expect(fileFields({ count: Number.NaN, ok: true, lease: null }, pseudonymizer())).toEqual({ count: null, ok: true, lease: null });
+    expect(fileFields("kein Objekt", pseudonymizer())).toEqual({});
+  });
+
+  test("appLogger: auch der Produktweg schreibt nur über die Grenze (lv nie im Klartext in der Datei)", async () => {
+    const dir = fresh();
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { logger, dir: logDir } = appLogger(dir, at("2026-12-06T01:20:00.000Z"));
+    logger.log("fire.verdict", { lv: "4711", error: `Fehler bei ${mark}` });
+    await settle();
+    const [file] = readdirSync(logDir).filter(isLogFileName);
+    const content = readFileSync(join(logDir, file!), "utf8");
+    expect(content).not.toContain("4711");
+    expect(content).not.toContain(mark);
+  });
+
+  test("statisch: jedes im Code geloggte Feld steht in der Positivliste oder ist ausdrücklich ausgeschlossen", () => {
+    const root = fileURLToPath(new URL("../..", import.meta.url));
+    const files = (readdirSync(join(root, "src"), { recursive: true }) as string[])
+      .filter((file) => /\.(ts|cts|tsx)$/.test(file)).map((file) => join("src", file));
+    const found = new Set<string>();
+    for (const file of files) {
+      const source = readFileSync(join(root, file), "utf8");
+      for (const match of source.matchAll(/\blog\(\s*"[a-z][^"]*"\s*,\s*\{/g)) {
+        let depth = 0;
+        let end = match.index + match[0].length - 1;
+        for (; end < source.length; end++) {
+          if ("{([".includes(source[end]!)) depth++;
+          if ("})]".includes(source[end]!)) depth--;
+          if (depth === 0) break;
+        }
+        let part = "";
+        depth = 0;
+        const parts: string[] = [];
+        for (const char of source.slice(match.index + match[0].length, end)) {
+          if ("{([".includes(char)) depth++;
+          if ("})]".includes(char)) depth--;
+          if (char === "," && depth === 0) { parts.push(part); part = ""; } else part += char;
+        }
+        parts.push(part);
+        for (const entry of parts.map((text) => text.trim()).filter((text) => text !== "" && !text.startsWith("..."))) {
+          const name = /^"?([A-Za-z_$][\w$]*)"?/.exec(entry)?.[1];
+          if (name !== undefined) found.add(name);
+        }
+      }
+    }
+    expect(found.size).toBeGreaterThan(80);
+    const known = new Set([...fileFieldNames, ...excludedFileFields]);
+    expect([...found].filter((name) => !known.has(name)).sort()).toEqual([]);
   });
 });

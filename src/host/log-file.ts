@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { createWriteStream, mkdirSync, readdirSync, unlinkSync, type WriteStream } from "node:fs";
 import { join } from "node:path";
 import { appHostConfig } from "../core/config.js";
@@ -5,9 +6,11 @@ import { safeLogger } from "../core/engine/safe-logger.js";
 import type { Logger } from "../core/ports.js";
 
 /**
- * LB-OBS1 (D-284): Engine-Ereignisse zusätzlich als JSON-Zeilen in einer Datei je Start (`platzhirsch-<UTC>.jsonl`).
- * Nur Node-`fs`, keine Abhängigkeit (Regel 3). Die P-003-Bereinigung macht der gemeinsame `safeLogger` davor (eine
- * Stelle für Konsole und Datei, `appLogger`). Ein Dateifehler macht das Datei-Log still, wirft nie (L5).
+ * LB-OBS1 (D-284): Engine-Ereignisse zusätzlich als JSON-Zeilen in einer Datei je Start (`platzhirsch-<UTC>.jsonl`), Zeilen `{time, event, …}`.
+ * Nur Node-Bordmittel, keine Abhängigkeit (Regel 3). Ein Dateifehler macht das Datei-Log still, wirft nie (L5).
+ *
+ * LB-OBS1-N1 (GP59 F1–F3): An der Dateigrenze gilt eine **Positivliste** (`fileFields`), keine Muster-Entfernung. Der
+ * Logger von `createLogFile` schreibt nur über diese Grenze; einen rohen Schreibweg gibt es nicht.
  */
 export interface LogFile {
   readonly logger: Logger;
@@ -31,7 +34,69 @@ export function isLogFileName(name: string): boolean {
   return name.startsWith(prefix) && name.endsWith(suffix);
 }
 
+/**
+ * GP59 F1–F3: Feldgrenze der Log-Datei. Nur Feldnamen dieser Liste; jeder Wert nur als Zahl, Wahrheitswert, `null`
+ * oder Klassen-Text (`classText`). Objekte, Listen, Fehlerobjekte und `toJSON` fallen weg (F1). Freitext wird zu
+ * `other`, auch in `error`/`cause`/`details` (F2). Kennungen (`lv`, Auftrag, Öffnungsschlüssel) nur als Kurzschlüssel
+ * je Start (`pseudonym`), nie im Klartext (F3). Unbekannte Felder fallen weg und werden nur gezählt (`dropped`).
+ */
+const keyedFields = new Set(["lv", "job", "key", "order", "group", "groups", "sppId", "id"]);
+// Als Text mit Leerzeichen, nicht als Liste von Literalen: Der Import-Sperrtest (R5) hielte das Feld „from“ in
+// Anführungszeichen sonst für ein Importziel.
+const classFields = new Set(`
+  aborted accepted action at attached attempt blocked blocking budget budgetMs burst by cause changed clicked
+  clicks code context count current deadline detail details dt end epoch error estimate estimated event evidence
+  evidenceEpoch expected fallback file fireAt from hooks httpSamples inWindow jobs kept kind late lateness lease
+  limit loads maxBytes method mode n note now ntpSamples offset ok opensAt outcome over page pageClass
+  participants partition phase problems proposed purpose rank reason remaining renewal replacements reported
+  reports requested resourceType result run runs sender severity sinceLast source start started status steps
+  stop target text to total trip ttl type uncertainty warnings wasEnd wasStart
+`.trim().split(/\s+/));
+/** Felder, die der Code loggt, die aber nie in die Datei gehören (vollständige Adresse). */
+export const excludedFileFields: readonly string[] = ["fireUrl"];
+export const fileFieldNames: readonly string[] = [...keyedFields, ...classFields];
+
+/** Ein Klassenwort (`net::ERR_ABORTED`, `logout-document`, `TimeoutError`) beginnt mit einem Buchstaben, ohne Leerzeichen. */
+const classWord = /^[A-Za-z][A-Za-z0-9]*(?:(?:-|_|\.|::?)[A-Za-z0-9]+)*$/;
+const eventName = /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*$/;
+
+/** Klassen-Text: ein Wort oder eine kurze Liste von Wörtern (`,`/`;`); alles andere ist Freitext → `other`. */
+export function classText(value: string): string {
+  const words = value.split(/\s*[,;]\s*/);
+  return value.length <= 200 && words.length <= 16 && words.every((word) => word.length <= 64 && classWord.test(word))
+    ? words.join(",")
+    : "other";
+}
+
+/** Kurzschlüssel je Start: gleiche Kennung → gleicher Schlüssel innerhalb einer Datei, nie umkehrbar oder dateiübergreifend. */
+export function pseudonymizer(secret: Buffer = randomBytes(16)): (value: string) => string {
+  return (value) => `k${createHmac("sha256", secret).update(value).digest("hex").slice(0, 8)}`;
+}
+
+export function fileFields(fields: unknown, pseudonym: (value: string) => string): Record<string, string | number | boolean | null> {
+  const out: Record<string, string | number | boolean | null> = {};
+  if (fields === null || typeof fields !== "object") return out;
+  let dropped = 0;
+  for (const [name, value] of Object.entries(fields as Record<string, unknown>)) {
+    const keyed = keyedFields.has(name);
+    if (!keyed && !classFields.has(name)) {
+      dropped++;
+    } else if (value === null || typeof value === "boolean") {
+      out[name] = value;
+    } else if (typeof value === "number") {
+      out[name] = keyed ? pseudonym(String(value)) : Number.isFinite(value) ? value : null;
+    } else if (typeof value === "string") {
+      out[name] = keyed ? value.split(",").filter((part) => part !== "").map(pseudonym).join(",") : classText(value);
+    } else {
+      dropped++;
+    }
+  }
+  if (dropped > 0) out.dropped = dropped;
+  return out;
+}
+
 export function createLogFile(options: LogFileOptions): LogFile {
+  const pseudonym = pseudonymizer();
   const maxFiles = Math.max(1, options.maxFiles ?? appHostConfig.logMaxFiles);
   const maxBytes = options.maxBytes ?? appHostConfig.logMaxBytes;
   let stream: WriteStream | null = null;
@@ -66,8 +131,12 @@ export function createLogFile(options: LogFileOptions): LogFile {
   const logger: Logger = {
     log: (event, fields) => {
       if (stream === null || full) return;
-      const line = `${JSON.stringify({ at: options.now().toISOString(), event, ...(fields ?? {}) })}\n`;
-      const closing = `${JSON.stringify({ at: options.now().toISOString(), event: "log.limit-reached", maxBytes })}\n`;
+      // GP59 F1: Ereignisname und Felder nur über die Grenze. `time` ist die Schreibzeit; ein Feld `event` der Quelle
+      // heißt in der Datei `eventType`, damit es den Ereignisnamen nie überschreibt.
+      const name = typeof event === "string" && event.length <= 80 && eventName.test(event) ? event : "log.invalid-event";
+      const { event: eventType, ...rest } = fileFields(fields, pseudonym);
+      const line = `${JSON.stringify({ time: options.now().toISOString(), event: name, ...rest, ...(eventType === undefined ? {} : { eventType }) })}\n`;
+      const closing = `${JSON.stringify({ time: options.now().toISOString(), event: "log.limit-reached", maxBytes })}\n`;
       if (written + Buffer.byteLength(line) + Buffer.byteLength(closing) > maxBytes) {
         full = true;
         write(closing);
