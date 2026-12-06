@@ -2,7 +2,7 @@
 
 Zweck: Im ersten echten Lauf wollen wir fünf Dinge sehen, die wir im Übungs-LPIS nicht prüfen können. Du klickst dafür nichts zusätzlich. Du beobachtest nur und gibst danach das Protokoll ab.
 
-Kennzeichen: ✅ steht so im Code (Stand 41676d9) · ⚠️ Annahme, vor S-03 zu prüfen · 🔜 folgt mit einem späteren Stand.
+Kennzeichen: ✅ steht so im Code (Stand 41676d9, Log-Datei und Belegklasse ab LB-OBS1) · ⚠️ Annahme, vor S-03 zu prüfen · 🔜 folgt mit einem späteren Stand.
 
 ## Grundregeln
 
@@ -13,23 +13,29 @@ Kennzeichen: ✅ steht so im Code (Stand 41676d9) · ⚠️ Annahme, vor S-03 zu
 ## Wo du die Ereignisse siehst
 
 - **In der App:** **Verlauf → Protokoll dieser Sitzung** zeigt die Meldungen (Info, Ergebnis, Alarm) seit dem Start. ✅ Nach einem Neustart beginnt es neu. Mach also einen Screenshot, bevor du Platzhirsch schließt.
-- **Engine-Ereignisse:** Platzhirsch schreibt jedes Engine-Ereignis als eine JSON-Zeile auf die Konsole (`{"event": "…", …}`). ✅ Ein eigenes Export-Werkzeug dafür gibt es im Stand 41676d9 noch nicht.
-  - ⚠️ Vorschlag: Platzhirsch aus PowerShell starten und die Ausgabe in eine Datei umleiten, z. B. `& "<Pfad>\Platzhirsch.exe" > platzhirsch-s03.jsonl`. Ob die Umleitung beim installierten Programm wirklich Zeilen liefert, prüfen wir vorher im Trockenlauf. Bleibt die Datei leer, melde das. Dann zählt nur das Protokoll in der App.
-- Abgeben: die Datei bzw. den Screenshot an den Taskmanager, unverändert. Er zählt die Ereignisse aus.
+- **Engine-Ereignisse:** Platzhirsch schreibt jedes Engine-Ereignis als eine JSON-Zeile in eine **Protokolldatei** (`{"at": "…", "event": "…", …}`). ✅ (LB-OBS1)
+  - Ort: **Einstellungen → Protokolldateien → „Log-Ordner öffnen“**. Der Ordner heißt `logs` und liegt im Datenordner der App. Der Knopf findet ihn immer. ⚠️ Den genauen Pfad unter Windows (vermutlich `%APPDATA%\lpis-bot\logs`, weil kein eigener Produktname gesetzt ist) prüfen wir im Trockenlauf.
+  - Je Start entsteht eine neue Datei `platzhirsch-<Datum und Uhrzeit>.jsonl`. Die letzten fünf bleiben erhalten, ältere löscht Platzhirsch beim Start. Nimm also die Datei vom Lauf, bevor du Platzhirsch öfter als viermal neu startest.
+  - Die Datei enthält nur Ereignisnamen, Klassen und Zahlen. Adressen, Sitzungs- und Kursnummern werden vor dem Schreiben entfernt (P-003). Wird eine Datei zu groß (5 MB), endet sie mit der Zeile `log.limit-reached`. Das ist im Einzelauftrag nicht zu erwarten, melde es aber.
+- Abgeben: die Protokolldatei des Laufs und den Screenshot an den Taskmanager, unverändert. Er zählt die Ereignisse aus.
 
 ## 1 · Wie weist LPIS eine abgelaufene Session ab?
 
 Frage: Leitet LPIS die abgelaufene Session per 3xx auf den Login-Host (bach-id) um (D-269, `login-document`)? Oder zeigt es eine Seite mit Status 200 und dem Hinweis „abgelaufen“ (`logout-document`)?
 
 Ereignisse ✅:
-- `adapter.evidence-without-document` mit `outcome: failed | unloaded`: Die Navigation ist nach einer LPIS-3xx-Weiterleitung auf den Login-Host abgebrochen (der Kurs-Tab-Filter sperrt den Login-Host). Das ist der Weg D-269.
-- `session.login-start` mit `reason: logout-observed` und `evidenceEpoch`: Platzhirsch hat einen Beleg erkannt und erholt sich (AC-11).
+- `session.logout-observed` mit `evidence` (LB-OBS1): Platzhirsch hat eine Abmeldung erkannt. Das Feld sagt, woran:
+  - `evidence: navigation`: LPIS hat per 3xx auf den Login-Host weitergeleitet (Weg D-269).
+  - `evidence: login-document`: LPIS hat mit Status 200 ein Anmeldeformular gezeigt.
+  - `evidence: logout-document`: LPIS hat mit Status 200 eine Abmelde- oder „Sitzung abgelaufen“-Seite gezeigt.
+  - `late: true` heißt: Die Abmeldung kam erst nach Ablauf einer Frist an. Sie zählt trotzdem.
+- `session.login-start` mit `reason: logout-observed` und `evidenceEpoch`: Danach erholt sich Platzhirsch (AC-11).
+- `adapter.evidence-without-document` mit `outcome: failed | unloaded`: Begleitzeile zum Weg 3xx. Die Navigation ist abgebrochen, weil der Kurs-Tab-Filter den Login-Host sperrt.
 - `course-tab.login-host-loaded` (auch als Info in der App): Der Kurs-Tab hat den Login-Host doch geladen. Der Filter hätte das sperren müssen.
 
 So liest du es:
-- **Gut, Weg 3xx:** `adapter.evidence-without-document` steht direkt vor `session.login-start` mit `logout-observed`, danach geht der Lauf weiter.
-- **Gut, Weg 200-Seite:** `session.login-start` mit `logout-observed` **ohne** vorheriges `adapter.evidence-without-document`. Dann kam die Abmeldung als 200-Seite (Abmelde-/Ablaufseite oder Anmeldeformular auf LPIS).
-- **Auffällig:** `course-tab.login-host-loaded`, oder die Session läuft ab, ohne dass ein `logout-observed` folgt (siehe Punkt 2).
+- **Gut:** Auf `session.logout-observed` folgt `session.login-start` mit `logout-observed`, danach geht der Lauf weiter. Welche Klasse kommt, ist die Antwort auf die Frage, nicht gut oder schlecht.
+- **Auffällig:** `course-tab.login-host-loaded`. Oder die Session läuft ab, ohne dass ein `session.logout-observed` folgt (siehe Punkt 2). Oder `session.logout-observed` kommt ohne folgendes `session.login-start`.
 
 Was du tust: nur beobachten. Kam eine Abmeldung, notiere die ungefähre Uhrzeit (Minute reicht).
 
@@ -97,10 +103,10 @@ Bitte nach dem Lauf in dieser Form, ohne Werte:
 ```
 S-03 Datum/Uhrzeit (Minute):
 Ergebnis des Auftrags (REGISTERED / WAITLISTED / … ):
-1 Abweisung: 3xx (evidence-without-document) ja/nein · 200-Seite ja/nein · login-host-loaded ja/nein
+1 Abweisung: session.logout-observed evidence = navigation / login-document / logout-document (Anzahl je Klasse) · login-host-loaded ja/nein
 2 navigation.no-loader-id: Anzahl ___ · session-suspect: Anzahl ___
 3 user-login-open: Anzahl ___ (oder „noch nicht eingebaut“)
 4 user-visible und logout-observed überschneiden sich: ja/nein · danach weiterer Beleg ja/nein
 5 early-renewal: Anzahl ___ · job.attention.layout ja/nein
-Datei/Screenshot abgegeben: ja/nein
+Protokolldatei/Screenshot abgegeben: ja/nein
 ```
