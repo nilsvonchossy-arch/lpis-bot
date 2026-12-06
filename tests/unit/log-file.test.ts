@@ -163,6 +163,23 @@ describe("LB-OBS1-N1 (GP59 F1–F3): Positivliste an der Dateigrenze", () => {
     });
   });
 
+  test.each([
+    ["Host+Pfad ohne Schema", `lpis.wu.ac.at/kdcs/bach-s${"LOCKWERT9Z"}/${"LOCKWERT9Z"}-sid/DLVO`],
+    ["Windows-Pfad", `C:\\Users\\${"LOCKWERT9Z"}\\AppData\\Roaming\\lpis-bot`],
+    ["frei stehend code=/state=", `code=${"LOCKWERT9Z"}-code state=${"LOCKWERT9Z"}-state`],
+    ["Bearer-Token", `Bearer ${"LOCKWERT9Z"}.eyJ0b2tlbiI6`],
+  ])("PR-63 P2: offene Freitextform „%s“ in error/details/cause → other, kein Lockwert in der Datei", async (_form, value) => {
+    const content = await write("job.network-error", { error: value, details: value, cause: value, reason: "net::ERR_FAILED" });
+    expect(content).not.toContain(mark);
+    expect(JSON.parse(content)).toMatchObject({ error: "other", details: "other", cause: "other", reason: "net::ERR_FAILED" });
+  });
+
+  test("PR-63 G1: verschachtelte Werte und Schlüssel – Objekt unter erlaubtem Namen, Lockwert als Schlüssel und im verschachtelten Schlüssel → nichts davon", async () => {
+    const content = await write("job.state", { phase: { [mark]: mark }, details: { inner: { deeper: mark } }, [`a.${mark}`]: 1, ok: true });
+    expect(content).not.toContain(mark);
+    expect(JSON.parse(content)).toEqual({ time: "2026-12-06T01:10:00.000Z", event: "job.state", ok: true, dropped: 3 });
+  });
+
   test("F3: lv, Auftrag, Öffnungsschlüssel und Reihenfolge nur als Kurzschlüssel je Start; Zahlenfolgen in Klassenfeldern → other", async () => {
     const content = await write("fire.verdict", { lv: "4711", job: "job-4711", key: 1765000000, order: "job-4711,job-0815", text: "4711", phase: "FIRING" });
     expect(content).not.toContain("4711");

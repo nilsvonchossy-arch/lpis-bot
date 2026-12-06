@@ -34,7 +34,7 @@ Ereignisse ✅:
   - `late: true` heißt: Die Abmeldung kam erst nach Ablauf einer Frist an. Sie zählt trotzdem.
 - `session.login-start` mit `reason: logout-observed` und `evidenceEpoch`: Danach erholt sich Platzhirsch (AC-11).
 - `adapter.evidence-without-document` mit `outcome: failed | unloaded`: Begleitzeile zum Weg 3xx. Die Navigation ist abgebrochen, weil der Kurs-Tab-Filter den Login-Host sperrt.
-- `course-tab.login-host-loaded` (auch als Info in der App): Der Kurs-Tab hat den Login-Host doch geladen. Der Filter hätte das sperren müssen.
+- `course-tab.login-host-loaded` (in der Datei und zusätzlich als Info in der App): Der Kurs-Tab hat den Login-Host doch geladen. Der Filter hätte das sperren müssen.
 
 So liest du es:
 - **Gut:** Auf `session.logout-observed` folgt `session.login-start` mit `logout-observed`, danach geht der Lauf weiter. Welche Klasse kommt, ist die Antwort auf die Frage, nicht gut oder schlecht.
@@ -91,7 +91,7 @@ Ereignisse ✅:
 - `job.keepalive`: steht vor jedem Keepalive-Load (alle 120 s bis zur Vorbereitung).
 - `session.early-renewal`, bzw. verschoben `session.early-renewal-deferred`: frühe Erneuerung vor der Altersgrenze. Der Vorlauf `earlyRenewLead` ist 300 s, das Modell `sessionTtlMode` ist `absolute`.
 - `session.scheduled-renewal` mit `kind: final-sync | retry | suspect`, verschoben `session.scheduled-renewal-deferred`, abgebrochen `session.scheduled-renewal-aborted`. Kein Ersatz: `session.renewal-kept` (die alte Session gilt weiter).
-- Folgezähler D-113: `job.unexpected-page` mit `count`. Beim zweiten Mal in Folge folgt `NEEDS_ATTENTION` mit Alarm `job.attention.layout`.
+- Folgezähler D-113: `job.unexpected-page` mit `count` (Datei). Beim zweiten Mal in Folge folgt `NEEDS_ATTENTION` mit Alarm `job.attention.layout`. Diesen Alarm siehst du **nur in der App** (Verlauf, Screenshot), nicht in der Datei.
 
 So liest du es:
 - **Gut:** Vor der Öffnung höchstens eine `session.early-renewal` und kein Beleg zwischen den Keepalives. Kein `job.attention.layout`.
