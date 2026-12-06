@@ -130,7 +130,7 @@ function StatusBar({ snapshot, actions, draft }: { readonly snapshot: AppSnapsho
         <span className={`pill tone-${loggedIn ? "success" : "attention"}`}>
           <span aria-hidden="true">{loggedIn ? "✓" : "!"}</span> {sessionText}
         </span>
-        {!loggedIn && (
+        {(!loggedIn || session.renewal === "interactive-required") && (
           <button type="button" className="button" onClick={() => actions.run(() => actions.bridge.invoke("session.openLogin", {}))}>
             {t.session.openLogin}
           </button>

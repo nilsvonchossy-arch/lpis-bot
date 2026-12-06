@@ -203,7 +203,10 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
     expect(env.loads.filter((load) => load.at > env.logins[1]!).every((load) => load.url.includes("/s2/"))).toBe(true);
   });
 
-  test("T-b: zweiter Login verlangt interaktive Anmeldung → session.interactive-required bei T−5 min, nicht in FINAL_SYNC", async () => {
+  // LB-HOST1-N7 (OR-HOST-D F1, D-307, Regel 6): Die Erneuerung meldet jetzt die eigene Warnung
+  // `session.renewal-interactive-required` (statt `session.interactive-required` + Login-Fenster); Zeitpunkt, Zahl der
+  // Logins und Fortsetzung unverändert.
+  test("T-b: zweiter Login verlangt interaktive Anmeldung → session.renewal-interactive-required bei T−5 min, nicht in FINAL_SYNC", async () => {
     // Nils meldet sich nach dem Alarm im sichtbaren Fenster an (30 s später). LB-34-AUDIT-N3 (OR-SESSION §3.4): Der
     // Auftrag wartet dabei nicht mehr (die bestehende Session gilt weiter), die Anmeldung kommt deshalb als Wecker der
     // virtuellen Uhr ab der Antwort des Ports statt im Leerlauf.
@@ -216,7 +219,7 @@ describe("LB-34-AUDIT D-098 Pflichttests (OR-PR-08a)", () => {
       },
     });
     const report = await drive(env.clock, env.run(specA, T));
-    const alarms = env.codeTimes("session.interactive-required");
+    const alarms = env.codeTimes("session.renewal-interactive-required");
     expect(alarms).toHaveLength(1);
     expect(alarms[0]).toBeCloseTo(T - 300, 0);
     expect(alarms[0]!).toBeLessThan(T - timeline.finalSyncBefore);
@@ -696,5 +699,42 @@ describe("LB-34-AUDIT-N6 (OR-SESSION-C §4): unerwartete Seite im Ablauf", () =>
     expect(env.codeTimes("job.unexpected-page")).toHaveLength(1);
     expect(env.loads.filter((load) => load.at > hits[1]!)).toEqual([]);
     expect(env.logins).toHaveLength(1);
+  });
+});
+
+describe("OR-HOST-D F1 K1/K2 (D-307, LB-HOST1-N7): Erneuerung verlangt Eingabe → kept, Sperre, danach Beleg", () => {
+  // Login bei T − 1790 s: in FINAL_SYNC (T − 45 s) ist die Session älter als TTL − Marge (D-048), der Rückfall wäre fällig.
+  test("K1: Früh-Erneuerung → INTERACTIVE_REQUIRED → kept, Warnung, Auftrag fährt fort, kein weiterer stiller Login in FINAL_SYNC oder Wiederholung", async () => {
+    const env = setup({ start: T - 920, opensFor: () => T, login: (index) => (index === 1 ? loggedIn(T - 1790, 1) : { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } }) });
+    const report = await drive(env.clock, env.run(specA, T));
+    expect(env.codeTimes("session.renewal-interactive-required")).toHaveLength(1);
+    expect(env.codeTimes("session.renewal-interactive-required")[0]).toBeCloseTo(T - 300, 0);
+    // Genau ein Erneuerungsversuch (T−5 min), danach keiner mehr: nicht im FINAL_SYNC-Rückfall, nicht als Wiederholung.
+    expect(env.logins).toHaveLength(2);
+    expect(env.eventTimes("session.renewal-blocked").length).toBeGreaterThanOrEqual(1);
+    expect(env.eventTimes("session.renewal-blocked").every((at) => at > T - 300)).toBe(true);
+    // Der Auftrag fährt mit der bestehenden Session fort.
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(env.clicks).toHaveLength(1);
+    expect(env.loads.every((load) => load.url.includes("/s1/"))).toBe(true);
+  });
+
+  test("K2: wie K1, danach Beleg für den Ablauf in FIRING → Erholungslogin INTERACTIVE_REQUIRED → sofort laut, NEEDS_ATTENTION login", async () => {
+    const env = setup({
+      start: T - 920, opensFor: () => T,
+      login: (index) => (index === 1 ? loggedIn(T - 1790, 1) : { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } }),
+      pageFor: (_url, now) => (now >= T ? { kind: "LOGGED_OUT", evidence: "login-document" } : undefined),
+    });
+    const report = await drive(env.clock, env.run(specA, T));
+    expect(env.codeTimes("session.renewal-interactive-required")).toHaveLength(1);
+    // Logins: Start, Früh-Erneuerung (kept), Erholung nach Beleg (INTERACTIVE_REQUIRED). Kein FINAL_SYNC-Login.
+    expect(env.logins).toHaveLength(3);
+    expect(env.logins[2]!).toBeGreaterThanOrEqual(T);
+    expect(report.state.phase).toBe("NEEDS_ATTENTION");
+    expect(report.state.attention?.reason).toBe("login");
+    expect(env.codeTimes("job.attention.login")).toHaveLength(1);
+    // Sofort: nach dem Erholungslogin kein weiterer Load und kein weiterer Login.
+    expect(env.loads.filter((load) => load.at > env.logins[2]!)).toEqual([]);
+    expect(env.codeTimes("job.attention.login")[0]! - env.logins[2]!).toBeLessThan(1);
   });
 });

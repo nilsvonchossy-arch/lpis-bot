@@ -24,6 +24,7 @@ const sampleEvents: Readonly<Record<SessionEventType, SessionEvent>> = {
   loginResult: { type: "loginResult", result: { kind: "FAILED" } },
   userLoggedIn: { type: "userLoggedIn", baseUrl: "https://lpis.fake.test/kdcs/i/u/", since: 2 },
   clearData: { type: "clearData", confirmedByUser: true },
+  retryAllowed: { type: "retryAllowed" },
 };
 const eventTypes = Object.keys(sampleEvents) as SessionEventType[];
 

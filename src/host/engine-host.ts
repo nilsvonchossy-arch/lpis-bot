@@ -63,8 +63,11 @@ export interface EngineHostDeps {
   readonly lpisBaseUrl?: string;
   readonly timeline?: JobTimeline;
   readonly newId?: () => string;
-  /** H2: sichtbares Login-Fenster öffnen. */
-  readonly openLogin?: () => Promise<void>;
+  /**
+   * H2: sichtbares Login-Fenster öffnen. LB-HOST1-N7 (OR-HOST-D F2, D-307): `true` = Anmeldung im Fenster erfolgreich
+   * zurückgekehrt. Nur Auslöser für genau einen stillen Versuch der Engine, keine Übernahme der sichtbaren Session.
+   */
+  readonly openLogin?: () => Promise<boolean | void>;
   /** LB-OBS1: Log-Ordner öffnen (`shell.openPath`); `false` = konnte nicht geöffnet werden. */
   readonly openLogFolder?: () => Promise<boolean>;
   /** Studienplan laden (über H1/H2). */
@@ -287,7 +290,10 @@ export class EngineHost {
         return (await this.deps.openLogFolder()) ? { ok: true, value: {} } : fail({ code: "unavailable" });
       case "session.openLogin":
         if (!this.deps.openLogin) return fail({ code: "unavailable" });
-        await this.deps.openLogin();
+        if ((await this.deps.openLogin()) === true) {
+          this.session.appLoginReturned(this.deps.clock);
+          // Der stille Versuch meldet sein Ergebnis über den Port; die Anzeige gleicht `after` danach ab.
+        }
         this.syncSession();
         return { ok: true, value: this.sessionView };
       case "plan.load": {
@@ -817,8 +823,10 @@ export class EngineHost {
 
   private syncSession(): void {
     const phase = this.session.current.phase;
-    if (phase !== this.sessionView.phase) {
-      this.sessionView = { phase, since: this.lpisNow() };
+    const renewal = this.session.renewal;
+    if (phase !== this.sessionView.phase || renewal !== (this.sessionView.renewal ?? null)) {
+      const since = phase !== this.sessionView.phase ? this.lpisNow() : this.sessionView.since;
+      this.sessionView = { phase, since, ...(renewal === null ? {} : { renewal }) };
       this.emit({ type: "session.changed", session: this.sessionView });
     }
   }

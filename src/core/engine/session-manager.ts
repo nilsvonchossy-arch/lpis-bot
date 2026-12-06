@@ -32,9 +32,11 @@ export type LoginRequest =
   | { readonly reason: "initial" }
   | { readonly reason: "user-visible" }
   | { readonly reason: "planned" }
+  /** OR-HOST-D F2 (D-307), Auslöser (a): nur intern aus `appLoginReturned`. */
+  | { readonly reason: "app-login" }
   | { readonly reason: "logout-observed"; readonly evidence: LogoutEvidence };
 /** OR-SESSION §3.4: warum keine Session da ist (nur außerhalb von LOGGED_IN). */
-export type LoggedOutCause = "logout-observed" | "never-logged-in" | "user-logout";
+export type LoggedOutCause = "logout-observed" | "never-logged-in" | "user-logout" | "interactive-required";
 
 /** Lease eines planmäßigen Logins (OR-SESSION §3.2): harte Höchstdauer, zugleich AbortSignal bis in den Host. */
 interface Lease {
@@ -87,7 +89,11 @@ export class SessionManager {
   private machineLease: Lease | null = null;
   /** Grund des nächsten Login-Starts im Automaten (für Protokoll und Invariante c). */
   private pendingReason: { readonly reason: LoginReason; readonly evidenceEpoch: number | null } | null = null;
-  /** Planmäßige Erneuerung verlangte die sichtbare Anmeldung; bis dahin gilt die bestehende Session weiter. */
+  /**
+   * OR-HOST-D F1 (D-307): Zustand `renewal: "interactive-required"`. Eine planmäßige/frühe Erneuerung verlangte die
+   * sichtbare Anmeldung; die bestehende Session gilt weiter, aber keine weitere stille Erneuerung derselben Epoche
+   * (Früh-Erneuerung, FINAL_SYNC-Rückfall, Wiederholung), bis ein Auslöser (F2) oder eine neue Epoche kommt.
+   */
   private awaitingUser = false;
   /**
    * LB-HOST1-N4/N6 (OR-HOST-B/C, D-303/D-306): der laufende stille Login-Vorgang, auf den Aufträge warten, mit seiner
@@ -115,6 +121,18 @@ export class SessionManager {
   /** Eine planmäßige Erneuerung verlangte die sichtbare Anmeldung; die bestehende Session gilt bis dahin weiter. */
   get awaitingUserLogin(): boolean {
     return this.awaitingUser && this.state.phase === "LOGGED_IN";
+  }
+
+  /** OR-HOST-D F1/F2: Grund `renewal: "interactive-required"` bei bestehender Session (sonst `null`). */
+  get renewal(): "interactive-required" | null {
+    return this.awaitingUserLogin ? "interactive-required" : null;
+  }
+
+  /** OR-HOST-D F1: stille Erneuerung gesperrt (laut im Log, kein Port-Aufruf). */
+  private renewalBlocked(jobId: string, kind: string): boolean {
+    if (!this.awaitingUserLogin) return false;
+    this.logger?.log("session.renewal-blocked", { job: jobId, kind, reason: "interactive-required" });
+    return true;
   }
 
   /** §3.4: Grund, warum keine Session da ist (`null` angemeldet). */
@@ -328,10 +346,11 @@ export class SessionManager {
         this.apply({ type: "checked", loggedIn: { baseUrl: result.value.baseUrl, since: result.value.since } });
         outcome = { kind: "renewed", baseUrl: result.value.baseUrl };
       } else if (result.ok && result.value.kind === "INTERACTIVE_REQUIRED" && this.state.phase === "LOGGED_IN") {
-        // L5 (D-098 T-b): laut und das echte Login-Fenster zeigen; bis zur Anmeldung gilt die bestehende Session weiter.
+        // OR-HOST-D F1 (D-307): ausdrückliche Ausnahme zu D-306/I1. Die Erneuerung beweist keinen Sessionverlust: `kept`,
+        // laut und weiter (L5), weitere stille Erneuerungen dieser Epoche gesperrt (L3). Läuft die Session wirklich ab
+        // (Beleg), endet die Erholung nach D-306 sofort laut.
         this.awaitingUser = true;
-        this.report("alarm", "session.show-login-window");
-        this.report("alarm", "session.interactive-required");
+        this.report("alarm", "session.renewal-interactive-required");
         outcome = { kind: "kept", error: { code: "unavailable", details: "INTERACTIVE_REQUIRED" } };
       } else {
         outcome = {
@@ -375,9 +394,10 @@ export class SessionManager {
    * nichts entwertet), `kept` (gestartet, aber nicht übernommen; bestehende Session gilt weiter) oder ein Fehler.
    */
   async renewScheduled(input: {
-    jobId: string; kind: "final-sync" | "retry" | "suspect"; deadline: Deadline; clock: Pick<Clock, "now">;
+    jobId: string; kind: "final-sync" | "retry" | "suspect" | "app-login"; deadline: Deadline; clock: Pick<Clock, "now">;
   }): Promise<Result<string> | "deferred" | "kept"> {
     const { jobId, kind, deadline, clock } = input;
+    if (this.renewalBlocked(jobId, kind)) return "kept";
     if (this.state.phase !== "LOGGED_IN") {
       const result = await this.ensure(jobId, deadline, clock, { reason: "planned" });
       return !result.ok && result.error.details === "login-deferred" ? "deferred" : result;
@@ -400,6 +420,12 @@ export class SessionManager {
   }): Promise<Result<string> | null> {
     const { jobId, opening, neededUntil, ttl, margin, deadline, clock } = input;
     const now = clock.now();
+    if (this.awaitingUserLogin) {
+      // OR-HOST-D F1: nur loggen, wenn tatsächlich ein Versuch fällig wäre (sonst jeder Keepalive-Takt).
+      const expiry = this.absoluteExpiry(ttl);
+      if (expiry !== null && neededUntil >= expiry - margin) this.renewalBlocked(jobId, "early");
+      return null;
+    }
     const limit = earlier(deadlineAt(deadline.at, "session-renewal"), deadlineAt(this.foreignBoundary(jobId), "session-renewal"));
     const expiry = this.absoluteExpiry(ttl);
     if (expiry === null || this.state.baseUrl === null) return null;
@@ -431,6 +457,7 @@ export class SessionManager {
    */
   private reasonFor(request: LoginRequest | undefined): LoginReason | null {
     if (request?.reason === "user-visible") return "user-visible";
+    if (request?.reason === "app-login") return "planned";
     if (this.outCause.cause === "never-logged-in") return "initial";
     if (request?.reason === "logout-observed" && this.outCause.cause === "logout-observed" && this.outCause.epoch === request.evidence.epoch) {
       return "logout-observed";
@@ -485,17 +512,25 @@ export class SessionManager {
     if (request?.reason === "logout-observed") {
       this.acceptEvidence(request.evidence);
     }
+    // OR-HOST-D F2 (D-307), Auslöser (b): Ein neuer Auftrag startet (Einstieg mit `initial`).
+    const trigger = request?.reason === "initial" ? "new-job" : request?.reason === "app-login" ? "app-login" : null;
     if (this.state.phase === "LOGGED_IN" && this.state.baseUrl !== null) {
+      if (trigger !== null && this.awaitingUser) {
+        // Grund `renewal: interactive-required`: der Auslöser erlaubt wieder genau einen stillen Erneuerungsversuch.
+        this.awaitingUser = false;
+        this.logger?.log("session.renewal-unblocked", { job: jobId, by: trigger });
+      }
       return Promise.resolve({ ok: true, value: this.state.baseUrl });
     }
-    if (this.state.phase === "INTERACTIVE_REQUIRED") {
-      // OR-HOST-C (D-306): Es läuft kein Vorgang, auf den gewartet werden könnte (sichtbarer Login ist im Kandidaten nicht
-      // an die Engine angeschlossen, D-296). Sofort laut, kein Warten, kein Request.
+    if (this.state.phase === "INTERACTIVE_REQUIRED" && trigger === null) {
+      // OR-HOST-C (D-306) / OR-HOST-D F2: Ohne Auslöser kein neuer Versuch und kein Warten (es läuft kein Vorgang).
+      // Sofort laut, kein Request. Der Grund bleibt, bis ein Auslöser kommt.
       this.logger?.log("session.wait-interactive", { job: jobId, reason: "entry" });
       return Promise.resolve({ ok: false, error: { code: "unavailable", details: "INTERACTIVE_REQUIRED" } });
     }
-    // §3.4: Läuft schon ein Login (oder wartet der Nutzer), tritt der Auftrag bei. Sonst braucht der Start einen Grund;
-    // ohne gültigen Grund ist er planmäßig und braucht eine freie Lease (§3.2), sonst wird nichts gestartet.
+    // §3.4: Läuft schon ein Login, tritt der Auftrag bei. Sonst braucht der Start einen Grund; ohne gültigen Grund ist
+    // er planmäßig und braucht eine freie Lease (§3.2), sonst wird nichts gestartet. Aus INTERACTIVE_REQUIRED mit
+    // Auslöser genau ein Versuch: erst Zulassung/Lease, dann erst verlässt der Zustand INTERACTIVE_REQUIRED (D-307).
     if (this.state.phase !== "LOGGING_IN") {
       const reason = this.reasonFor(request);
       if (reason === null) {
@@ -514,6 +549,10 @@ export class SessionManager {
           return Promise.resolve({ ok: false, error: { code: "unavailable", details: "login-deferred" } });
         }
         this.machineLease = lease;
+      }
+      if (this.state.phase === "INTERACTIVE_REQUIRED") {
+        this.logger?.log("session.interactive-retry", { job: jobId, by: trigger });
+        this.apply({ type: "retryAllowed" });
       }
       // Protokoll: der vorgelegte Beleg (bzw. der im Zustand), damit Invariante c ihn gegen die aktuelle Abmeldung prüft.
       const presented = request?.reason === "logout-observed" ? request.evidence.epoch : this.outCause.epoch;
@@ -586,6 +625,28 @@ export class SessionManager {
   }
 
   /**
+   * OR-HOST-D F2 (D-307), Auslöser (a): `session.openLogin` kam erfolgreich zurück (frische SSO-Cookies in derselben
+   * Partition). Keine Übernahme der sichtbaren Session (Lücke 1 bleibt Login-Strang), nur genau ein zugelassener stiller
+   * Versuch (Lease, Schutzfenster wie bisher; ein Port, D-289). Läuft schon ein Versuch oder gibt es keinen Grund
+   * `interactive-required`, geschieht nichts (Log).
+   */
+  appLoginReturned(clock: Pick<Clock, "now">): void {
+    const now = clock.now();
+    const deadline = deadlineAt(now + engineConfig.loginMaxDuration + engineConfig.leaseBoundaryMargin, "session-renewal");
+    if (this.state.phase === "INTERACTIVE_REQUIRED") {
+      void this.ensure("app-login", deadline, clock, { reason: "app-login" });
+      return;
+    }
+    if (this.awaitingUserLogin && this.lease === null) {
+      this.awaitingUser = false;
+      this.logger?.log("session.renewal-unblocked", { job: "app-login", by: "app-login" });
+      void this.renewScheduled({ jobId: "app-login", kind: "app-login", deadline, clock });
+      return;
+    }
+    this.logger?.log("session.app-login-ignored", { phase: this.state.phase, kind: this.lease !== null ? "lease-running" : "no-reason" });
+  }
+
+  /**
    * Der Nutzer hat sich im sichtbaren Login-Fenster angemeldet (die App sieht kein Passwort, L4; Grund `user-visible`).
    * Verlangte eine planmäßige Erneuerung die sichtbare Anmeldung, galt die bestehende Session bis hierher weiter; die
    * neue Session löst sie ab (neue Epoche).
@@ -613,12 +674,12 @@ export class SessionManager {
     if (wasIn !== isIn || (isIn && result.state.baseUrl !== this.state.baseUrl)) {
       this.epochCount += 1;
       this.activityAt = null;
-    }
-    if (isIn) {
+      // OR-HOST-D F1: Die Sperre gilt je Epoche; eine neue Session (oder ihr Verlust) hebt sie auf.
       this.awaitingUser = false;
-    } else if (wasIn && event.type === "clearData") {
+    }
+    if (!isIn && wasIn && event.type === "clearData") {
       this.outCause = { cause: "user-logout", epoch: null };
-    } else if (wasIn && this.outCause.cause !== "logout-observed") {
+    } else if (!isIn && wasIn && this.outCause.cause !== "logout-observed") {
       // Verlassen von LOGGED_IN ohne `reportExpired` (Prüfung zeigt ausgeloggt): ebenfalls ein Beleg dieser Epoche.
       this.outCause = { cause: "logout-observed", epoch: this.epochCount - 1 };
     }
@@ -715,6 +776,7 @@ export class SessionManager {
     if (!discarded && outcome.ok && outcome.value.kind === "INTERACTIVE_REQUIRED") {
       // OR-HOST-C (D-306): Im Kandidaten gibt es keinen an die Engine gemeldeten sichtbaren Vorgang (D-296). Session
       // laut in INTERACTIVE_REQUIRED (Alarm), jedes Warten endet sofort mit `interactive-required`, kein weiterer Request.
+      this.outCause = { cause: "interactive-required", epoch: null };
       this.apply({ type: "loginResult", result: { kind: "INTERACTIVE_REQUIRED" } });
       const pending = [...this.waiters.values()].flat();
       this.waiters.clear();

@@ -66,6 +66,8 @@ const notify = {
   "session.login-failed": "Die automatische LPIS-Anmeldung ist fehlgeschlagen. Aufträge, die darauf gewartet haben, sind beendet. Bitte über „Login-Fenster öffnen“ anmelden.",
   "session.interactive-required": "LPIS verlangt eine Anmeldung mit Passwort oder Bestätigung. Bitte über „Login-Fenster öffnen“ anmelden. Aufträge, die darauf warten, laufen danach nicht von selbst weiter.",
   // UI-G3: Die App öffnet das Fenster nicht selbst, nur über den Knopf.
+  // LB-HOST1-N7 (OR-HOST-D F1, D-307): Erneuerung verlangt Eingabe, bestehende Session gilt weiter (Auftrag läuft).
+  "session.renewal-interactive-required": "Die Anmeldung läuft ab und kann nicht automatisch verlängert werden. Bitte jetzt in der App anmelden.",
   "session.show-login-window": "Für die LPIS-Anmeldung ist das Login-Fenster nötig. Es öffnet sich über „Login-Fenster öffnen“.",
   "session.hide-login-window": "Bei LPIS angemeldet.",
   "session.data-cleared": "Die gespeicherten Anmeldedaten wurden gelöscht.",

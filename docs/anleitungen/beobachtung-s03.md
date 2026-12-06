@@ -15,15 +15,22 @@ Kennzeichen: ✅ steht so im Code (Stand 41676d9, Log-Datei und Belegklasse ab L
 Dieser erste Lauf ist ein **Beobachtungslauf**. Er soll vor allem Belege liefern. Er gilt auch dann als gelungen, wenn die Anmeldung zur LV nicht klappt, solange Platzhirsch sicher und laut bleibt.
 
 **Vor dem Lauf: in der App anmelden.**
-1. Starte Platzhirsch. Oben neben dem Anmeldestatus steht der Knopf **„Login-Fenster öffnen“**. Er erscheint nur, solange du nicht angemeldet bist.
+1. Starte Platzhirsch. Oben neben dem Anmeldestatus steht der Knopf **„Login-Fenster öffnen“**. Er erscheint, solange du nicht angemeldet bist, und zusätzlich, solange die Warnung „kann nicht automatisch verlängert werden“ gilt (LB-HOST1-N7).
 2. Melde dich in diesem Fenster wie gewohnt bei der WU an und schließe es danach.
 3. Melde dich **nicht** im Erkundungsfenster und **nicht** im normalen Browser an. Beide speichern ihre Anmeldung getrennt von der App. Die App kann diese Anmeldung nicht nutzen. ✅ (App: Partition `persist:wu`, Erkundung: `persist:wu-erkundung`)
 4. Lege **einen** Auftrag an, für **eine** LV, die du wirklich willst (P-010). Nie eine Prüfung.
 5. Bleib während des Anmeldefensters am Rechner.
 
+**Während des Laufs bei der Warnung „kann nicht automatisch verlängert werden“** ✅ (LB-HOST1-N7, D-307):
+- Text: „Die Anmeldung läuft ab und kann nicht automatisch verlängert werden. Bitte jetzt in der App anmelden.“ (Ereignis `session.renewal-interactive-required`).
+- Das bedeutet: Die geplante Verlängerung der Anmeldung braucht deine Eingabe. Der Auftrag **läuft weiter** mit der bestehenden Anmeldung. Platzhirsch versucht keine weitere stille Verlängerung (im Protokoll `session.renewal-blocked`).
+- Melde dich jetzt über **„Login-Fenster öffnen“** in der App an. Nach erfolgreicher Anmeldung macht Platzhirsch genau einen neuen Versuch ohne Eingabe (`session.renewal-unblocked`, danach `session.login-start`).
+- Notiere die Uhrzeit (Minute).
+
 **Während des Laufs bei einem Alarm zur Anmeldung** (Auftrag „braucht Aufmerksamkeit“, Grund Anmeldung):
-- Das bedeutet: LPIS verlangt eine Anmeldung mit deiner Eingabe. Der Auftrag ist damit **beendet**. Die App übernimmt eine neue Anmeldung in diesem Lauf **nicht** von selbst. ⚠️ Der Alarmtext sagt im Moment noch „Platzhirsch meldet sich neu an und setzt den Auftrag danach fort“. Für diesen Lauf stimmt das nicht.
-- Melde dich trotzdem über **„Login-Fenster öffnen“** in der App neu an, nicht im Browser. So sehen wir, ob die neue Anmeldung danach ankommt.
+- Alarmtext: „Die LPIS-Anmeldung ist abgelaufen. Platzhirsch versucht eine neue Anmeldung ohne Eingabe. Gelingt das nicht oder verlangt LPIS eine Eingabe, endet dieser Auftrag. Dann bitte über „Login-Fenster öffnen“ anmelden und den Auftrag neu starten.“ ✅
+- Das bedeutet: LPIS verlangt eine Anmeldung mit deiner Eingabe. Der Auftrag ist damit **beendet**. Die App übernimmt die Anmeldung aus dem Fenster nicht selbst und setzt den alten Auftrag nicht fort.
+- **Anmelden, dann neuen Auftrag starten** ✅ (LB-HOST1-N7, D-307): Melde dich über **„Login-Fenster öffnen“** in der App an, nicht im Browser. Nach erfolgreicher Anmeldung macht Platzhirsch genau **einen** neuen Versuch ohne Eingabe (`session.interactive-retry`, `by: app-login`). Ebenso macht ein **neu angelegter Auftrag** genau einen Versuch (`by: new-job`). Gelingt er, läuft der neue Auftrag normal. Verlangt LPIS wieder eine Eingabe, endet der neue Auftrag laut, und es folgt kein weiterer Versuch, bis du dich wieder anmeldest oder einen neuen Auftrag startest.
 - Notiere die Uhrzeit (Minute). Das ist ein Beleg für uns, kein Fehler von dir.
 
 **Nach dem Lauf:**

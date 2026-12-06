@@ -91,6 +91,11 @@ export interface SessionView {
   readonly phase: SessionPhase;
   /** Seit wann der Zustand gilt (Unix-Sekunden); `null`, wenn unbekannt. */
   readonly since: number | null;
+  /**
+   * LB-HOST1-N7 (OR-HOST-D, D-307): Die Verlängerung der bestehenden Anmeldung verlangt eine Eingabe; der Auftrag läuft
+   * weiter, die App bietet die Anmeldung an (Auslöser für genau einen stillen Versuch).
+   */
+  readonly renewal?: "interactive-required";
 }
 
 /** Uhrstatus aus der letzten Messung (`EngineNotice` `clock-warnings`) plus Offset für den Countdown. */

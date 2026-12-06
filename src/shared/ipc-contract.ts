@@ -139,7 +139,7 @@ const jobView = shape({
   lastNotice: nullable(shape({ level, code: id })),
   hints: list(oneOf("too-close", "opening-full", "synthetic-signature")),
 }, { revision: count });
-const sessionView = shape({ phase: sessionPhase, since: nullable(duration) });
+const sessionView = shape({ phase: sessionPhase, since: nullable(duration) }, { renewal: oneOf("interactive-required") });
 const clockPayload = shape({
   measuredAt: duration, warnings: list(clockWarning), visible: list(clockWarning), alarm: boolean,
 });

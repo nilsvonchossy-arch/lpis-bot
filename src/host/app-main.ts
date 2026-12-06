@@ -165,9 +165,9 @@ export function startHost(options: HostOptions): StartedHost {
     ...(logger ? { logger } : {}),
     env: options.env,
     lpisBaseUrl: lpisOrigin,
-    openLogin: async () => {
-      await session.openLogin();
-    },
+    // LB-HOST1-N7 (OR-HOST-D F2, D-307): nur „erfolgreich zurück“ melden (Auslöser für einen stillen Versuch der Engine);
+    // die sichtbare Session selbst wird nicht übernommen (Lücke 1 bleibt Login-Strang).
+    openLogin: async () => (await session.openLogin()).kind === "LOGGED_IN",
     // GP24 G2 und D-250 F5: Löschen und „synthetische Signatur“ bestätigt der Hauptprozess (native Dialoge, sicherer
     // Knopf ist Standard), src/main/confirm-dialogs.ts.
     ...mainDialogs(electron.dialog, options.window),

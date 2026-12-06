@@ -37,6 +37,11 @@ export type SessionEvent =
   }
   /** Nutzer hat sich im sichtbaren Login-Fenster angemeldet (L4: die App sieht kein Passwort). */
   | { readonly type: "userLoggedIn"; readonly baseUrl: string; readonly since: number }
+  /**
+   * OR-HOST-D F2 (D-307): INTERACTIVE_REQUIRED ist ein Grund, keine Sperre. Ein Auslöser (App-Anmeldung zurück, neuer
+   * Auftrag) erlaubt genau einen neuen stillen Versuch; der Manager prüft Zulassung/Lease vorher.
+   */
+  | { readonly type: "retryAllowed" }
   /** Ausdrückliche Nutzeraktion „Daten löschen“. */
   | { readonly type: "clearData"; readonly confirmedByUser: true };
 
@@ -61,7 +66,7 @@ export const sessionTransitionTable: Readonly<Record<SessionPhase, Partial<Recor
   LOGGED_IN: { checked: "LOGGED_IN | LOGGED_OUT", expired: "LOGGED_OUT", loginRequested: "LOGGED_IN (sofort bereit)", clearData: "LOGGED_OUT" },
   LOGGED_OUT: { checked: "LOGGED_IN | LOGGED_OUT", loginRequested: "LOGGING_IN", clearData: "LOGGED_OUT" },
   LOGGING_IN: { loginRequested: "LOGGING_IN (zusammengefasst)", loginSkipped: "LOGGED_OUT", loginResult: "LOGGED_IN | INTERACTIVE_REQUIRED | LOGGED_OUT", clearData: "LOGGED_OUT" },
-  INTERACTIVE_REQUIRED: { loginRequested: "INTERACTIVE_REQUIRED (zusammengefasst)", userLoggedIn: "LOGGED_IN", clearData: "LOGGED_OUT" },
+  INTERACTIVE_REQUIRED: { loginRequested: "INTERACTIVE_REQUIRED (zusammengefasst)", userLoggedIn: "LOGGED_IN", retryAllowed: "LOGGED_OUT", clearData: "LOGGED_OUT" },
 };
 
 export const initialSessionState: SessionState = { phase: "UNKNOWN", baseUrl: null, since: null, waiting: [] };
@@ -121,6 +126,8 @@ export function transitionSession(state: SessionState, event: SessionEvent): Ses
       const next = loggedIn(state, event.baseUrl, event.since);
       return ok(next.state, [{ type: "hide-login-window" }, ...next.effects]);
     }
+    case "retryAllowed":
+      return ok(loggedOut, []);
     case "clearData":
       return ok(loggedOut, [{ type: "logout" }, { type: "notify", level: "info", code: "session.data-cleared" }]);
   }
