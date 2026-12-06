@@ -10,6 +10,27 @@ Kennzeichen: ✅ steht so im Code (Stand 41676d9, Log-Datei und Belegklasse ab L
 - Du kopierst **nie** Werte: keine Adressen, keine Kurs- oder Sitzungsnummern, keine Namen. Wir brauchen nur **Ereignisnamen und Klassen** (z. B. `session.login-start`, `reason: logout-observed`). Platzhirsch schreibt ohnehin nur solche Codes ins Protokoll (P-003).
 - Du greifst nicht ein, solange Platzhirsch keinen Alarm zeigt. Bei einem Alarm machst du, was die Meldung sagt.
 
+## Ablauf des Beobachtungslaufs (D-296)
+
+Dieser erste Lauf ist ein **Beobachtungslauf**. Er soll vor allem Belege liefern. Er gilt auch dann als gelungen, wenn die Anmeldung zur LV nicht klappt, solange Platzhirsch sicher und laut bleibt.
+
+**Vor dem Lauf: in der App anmelden.**
+1. Starte Platzhirsch. Oben neben dem Anmeldestatus steht der Knopf **„Login-Fenster öffnen“**. Er erscheint nur, solange du nicht angemeldet bist.
+2. Melde dich in diesem Fenster wie gewohnt bei der WU an und schließe es danach.
+3. Melde dich **nicht** im Erkundungsfenster und **nicht** im normalen Browser an. Beide speichern ihre Anmeldung getrennt von der App. Die App kann diese Anmeldung nicht nutzen. ✅ (App: Partition `persist:wu`, Erkundung: `persist:wu-erkundung`)
+4. Lege **einen** Auftrag an, für **eine** LV, die du wirklich willst (P-010). Nie eine Prüfung.
+5. Bleib während des Anmeldefensters am Rechner.
+
+**Während des Laufs bei einem Alarm zur Anmeldung** (Auftrag „braucht Aufmerksamkeit“, Grund Anmeldung):
+- Das bedeutet: LPIS verlangt eine Anmeldung mit deiner Eingabe. Der Auftrag ist damit **beendet**. Die App übernimmt eine neue Anmeldung in diesem Lauf **nicht** von selbst. ⚠️ Der Alarmtext sagt im Moment noch „Platzhirsch meldet sich neu an und setzt den Auftrag danach fort“. Für diesen Lauf stimmt das nicht.
+- Melde dich trotzdem über **„Login-Fenster öffnen“** in der App neu an, nicht im Browser. So sehen wir, ob die neue Anmeldung danach ankommt.
+- Notiere die Uhrzeit (Minute). Das ist ein Beleg für uns, kein Fehler von dir.
+
+**Nach dem Lauf:**
+1. Mach einen Screenshot von **Verlauf → Protokoll dieser Sitzung**, bevor du Platzhirsch schließt.
+2. Öffne **Einstellungen → Protokolldateien → „Log-Ordner öffnen“** und nimm die Datei dieses Laufs. Diese Datei ist der Bericht des Laufs. Einen eigenen Knopf „Bericht speichern“ gibt es nur im Erkundungsfenster.
+3. Gib beides unverändert an den Taskmanager, dazu die Notiz unten.
+
 ## Wo du die Ereignisse siehst
 
 - **In der App:** **Verlauf → Protokoll dieser Sitzung** zeigt die Meldungen (Info, Ergebnis, Alarm) seit dem Start. ✅ Nach einem Neustart beginnt es neu. Mach also einen Screenshot, bevor du Platzhirsch schließt.
@@ -111,5 +132,6 @@ Ergebnis des Auftrags (REGISTERED / WAITLISTED / … ):
 3 user-login-open: Anzahl ___ (oder „noch nicht eingebaut“)
 4 user-visible und logout-observed überschneiden sich: ja/nein · danach weiterer Beleg ja/nein
 5 early-renewal: Anzahl ___ · job.attention.layout ja/nein
+6 Alarm zur Anmeldung (INTERACTIVE_REQUIRED): ja/nein · Uhrzeit (Minute) ___ · danach über „Login-Fenster öffnen“ angemeldet ja/nein
 Protokolldatei/Screenshot abgegeben: ja/nein
 ```

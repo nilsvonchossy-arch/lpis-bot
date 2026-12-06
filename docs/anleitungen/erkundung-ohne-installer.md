@@ -100,3 +100,7 @@ unset PLATZHIRSCH_TESTNETZ
 ```
 
 Lehnt macOS den Start ab (Gatekeeper), umgehe das nicht, sondern melde es.
+
+## Hinweis für den ersten echten Lauf (D-296)
+
+Die Anmeldung im Erkundungsfenster gilt nur für die Erkundung. Die App kann sie nicht nutzen. Für den Beobachtungslauf meldest du dich in der App über „Login-Fenster öffnen“ an. Den Ablauf beschreibt `beobachtung-s03.md`, Abschnitt „Ablauf des Beobachtungslaufs“.
