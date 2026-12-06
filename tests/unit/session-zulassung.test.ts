@@ -256,7 +256,14 @@ describe("S7: eine Aufrufstelle des Login-Ports, kein Login-Start ohne Grund (st
     expect(call).toBeGreaterThan(login);
     expect(manager.indexOf("\n  }\n", login)).toBeGreaterThan(call);
     // Der Host leitet nur den Port weiter (EngineHost → SessionPort des Hauptprozesses), er ruft ihn nie selbst auf.
-    expect(code(join(root, "host/engine-host.ts"))).toMatch(/silentLogin: \(notAfter, clock, signal\) => after\(Promise\.resolve\(\)\.then\(\(\) => deps\.sessionPort\.silentLogin\(notAfter, clock, signal\)\)\)/);
+    // LB-HOST1-N8 (GP74 F2, D-308, Regel 6): Vor der Weiterleitung darf der Host nur ablehnen (sichtbares Fenster offen),
+    // nie selbst einen Login starten; die Weiterleitung bleibt die einzige Stelle mit unveränderten Argumenten.
+    const host = code(join(root, "host/engine-host.ts"));
+    const wrapper = host.slice(host.indexOf("silentLogin: (notAfter, clock, signal) => after(Promise.resolve().then(() => {"), host.indexOf("})),", host.indexOf("silentLogin: (notAfter, clock, signal) => after(")));
+    expect(wrapper.length).toBeGreaterThan(0);
+    expect(wrapper.match(/\.silentLogin\(/g)).toHaveLength(1);
+    expect(wrapper).toMatch(/return deps\.sessionPort\.silentLogin\(notAfter, clock, signal\);\s*$/);
+    expect(wrapper).toMatch(/if \(this\.visibleLoginOpen\) \{[\s\S]*?return \{ ok: false, error: \{ code: "busy"[\s\S]*?\}\s*return deps\.sessionPort/);
   });
 
   test("Login-Start im Automaten nur in ensure nach der Grundprüfung; der Runner startet nie selbst, rebaseUrl übergibt keinen Grund", () => {

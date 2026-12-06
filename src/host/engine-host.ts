@@ -148,6 +148,11 @@ export class EngineHost {
   private plan: PlanView | null = null;
   private writes: Promise<unknown> = Promise.resolve();
   private active = false;
+  /**
+   * LB-HOST1-N8 (GP74 F2, D-289): Das sichtbare Login-Fenster ist offen. Stilles und sichtbares Fenster schließen sich im
+   * Host gegenseitig aus, vor beiden Fensterstarts (eine Partition `persist:wu`, nie zwei Login-Abläufe zugleich).
+   */
+  private visibleLoginOpen = false;
 
   constructor(private readonly deps: EngineHostDeps) {
     this.logger = safeLogger(deps.logger);
@@ -157,7 +162,14 @@ export class EngineHost {
     const after = <T>(result: Promise<T>): Promise<T> => result.finally(() => setImmediate(() => this.syncSession()));
     const port: SessionPort = {
       check: () => after(Promise.resolve().then(() => deps.sessionPort.check())),
-      silentLogin: (notAfter, clock, signal) => after(Promise.resolve().then(() => deps.sessionPort.silentLogin(notAfter, clock, signal))),
+      silentLogin: (notAfter, clock, signal) => after(Promise.resolve().then(() => {
+        if (this.visibleLoginOpen) {
+          // GP74 F2: kein verstecktes Fenster, solange das sichtbare offen ist (laut über das Login-Ergebnis).
+          this.logger?.log("host.silent-login-refused", { reason: "visible-login-open" });
+          return { ok: false, error: { code: "busy", details: "visible-login-open" } } as const;
+        }
+        return deps.sessionPort.silentLogin(notAfter, clock, signal);
+      })),
     };
     this.session = new SessionManager(port, sink, this.logger);
   }
@@ -290,9 +302,23 @@ export class EngineHost {
         return (await this.deps.openLogFolder()) ? { ok: true, value: {} } : fail({ code: "unavailable" });
       case "session.openLogin":
         if (!this.deps.openLogin) return fail({ code: "unavailable" });
-        if ((await this.deps.openLogin()) === true) {
+        if (this.session.silentAttemptRunning || this.visibleLoginOpen) {
+          // GP74 F2 (D-289): Während eines stillen Versuchs (oder eines schon offenen Fensters) öffnet sich kein
+          // sichtbares Fenster; laut ablehnen.
+          this.logger?.log("host.open-login-refused", { reason: this.visibleLoginOpen ? "visible-login-open" : "silent-attempt" });
+          this.onNotice({ kind: "notify", source: "session", jobId: null, level: "alarm", code: "session.login-busy" });
+          return fail({ code: "unavailable" });
+        }
+        let returned: boolean | void;
+        this.visibleLoginOpen = true;
+        try {
+          returned = await this.deps.openLogin();
+        } finally {
+          this.visibleLoginOpen = false;
+        }
+        if (returned === true) {
+          // Nur Auslöser für genau einen zugelassenen stillen Versuch (D-307); eine Ablehnung meldet der Manager laut.
           this.session.appLoginReturned(this.deps.clock);
-          // Der stille Versuch meldet sein Ergebnis über den Port; die Anzeige gleicht `after` danach ab.
         }
         this.syncSession();
         return { ok: true, value: this.sessionView };

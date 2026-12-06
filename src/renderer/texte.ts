@@ -67,6 +67,9 @@ const notify = {
   "session.interactive-required": "LPIS verlangt eine Anmeldung mit Passwort oder Bestätigung. Bitte über „Login-Fenster öffnen“ anmelden. Aufträge, die darauf warten, laufen danach nicht von selbst weiter.",
   // UI-G3: Die App öffnet das Fenster nicht selbst, nur über den Knopf.
   // LB-HOST1-N7 (OR-HOST-D F1, D-307): Erneuerung verlangt Eingabe, bestehende Session gilt weiter (Auftrag läuft).
+  // LB-HOST1-N8 (GP74 F1/F2, D-308).
+  "session.app-login-deferred": "Die Anmeldung ist angekommen, Platzhirsch kann sie gerade aber nicht übernehmen, weil ein Auftrag sein Anmeldefenster schützt. Bitte nach dieser Öffnung erneut über „Login-Fenster öffnen“ anmelden.",
+  "session.login-busy": "Platzhirsch meldet sich gerade selbst an. Das Login-Fenster öffnet sich erst danach. Bitte kurz warten und dann erneut versuchen.",
   "session.renewal-interactive-required": "Die Anmeldung läuft ab und kann nicht automatisch verlängert werden. Bitte jetzt in der App anmelden.",
   "session.show-login-window": "Für die LPIS-Anmeldung ist das Login-Fenster nötig. Es öffnet sich über „Login-Fenster öffnen“.",
   "session.hide-login-window": "Bei LPIS angemeldet.",

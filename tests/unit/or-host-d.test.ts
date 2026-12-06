@@ -155,7 +155,9 @@ describe("OR-HOST-D F2 K3–K7 (D-307, LB-HOST1-N7)", () => {
     expect(manager).not.toMatch(/cause === "interactive-required"\)\s*return/);
     // Der Host meldet nur die erfolgreiche Rückkehr als Auslöser.
     const host = source("src/host/engine-host.ts");
-    expect(host).toMatch(/\(await this\.deps\.openLogin\(\)\) === true\) \{\s*this\.session\.appLoginReturned\(/);
+    // LB-HOST1-N8: Ergebnis zuerst in `returned`, damit das sichtbare Fenster als offen gilt, bis es zurück ist.
+    expect(host).toMatch(/returned = await this\.deps\.openLogin\(\);/);
+    expect(host).toMatch(/if \(returned === true\) \{[^}]*?this\.session\.appLoginReturned\(/);
     expect(source("src/host/app-main.ts")).toMatch(/\(await session\.openLogin\(\)\)\.kind === "LOGGED_IN"/);
   });
 });
@@ -225,5 +227,155 @@ describe("OR-HOST-D F2 am Host (Auslöser a)", () => {
     await flush();
     expect(h.calls()).toBe(1);
     expect(h.session.current.phase).toBe("INTERACTIVE_REQUIRED");
+  });
+});
+
+describe("LB-HOST1-N8 (GP74 F1–F3, D-308)", () => {
+  /** Uhr, die bei jeder Lesung fortschreitet (Auslöser und Zulassung sehen verschiedene Zeiten). */
+  const movingClock = () => { let time = 1000; return { now: () => (time += 0.25) }; };
+
+  function manager(results: (Result<SessionStatus> | "held")[]) {
+    const calls: ((result: Result<SessionStatus>) => void)[] = [];
+    const notices: string[] = [];
+    let index = 0;
+    const port: SessionPort = {
+      check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+      silentLogin: () => {
+        const next = results[index++] ?? { ok: false, error: { code: "io" } };
+        return next === "held" ? new Promise((resolve) => { calls.push(resolve); }) : (calls.push(() => undefined), Promise.resolve(next));
+      },
+    };
+    const session = new SessionManager(port, { report: (notice) => { if (notice.kind === "notify") notices.push(notice.code); } }, undefined);
+    return { session, notices, calls: () => index, held: calls };
+  }
+
+  test("F1: App-Auslöser aus INTERACTIVE_REQUIRED mit fortschreitender Uhr → zugelassen (Frist aus derselben Lease), genau ein Versuch", async () => {
+    const clock = movingClock();
+    const m = manager([interactive, loggedIn(2)]);
+    expect(await settled(m.session.ensure("job-1", far(), clock, { reason: "initial" }))).toEqual({ ok: false, error: { code: "unavailable", details: "INTERACTIVE_REQUIRED" } });
+    expect(m.session.appLoginReturned(clock)).toBe("started");
+    await flush();
+    expect(m.calls()).toBe(2);
+    expect(m.session.current.baseUrl).toBe(`${site}/kdcs/i/s2/`);
+    expect(m.notices).not.toContain("session.app-login-deferred");
+  });
+
+  test("F1: App-Auslöser im Fall kept mit fortschreitender Uhr → zugelassen; Sperre erst mit der Zulassung gelöst", async () => {
+    const clock = movingClock();
+    const m = manager([loggedIn(1), interactive, loggedIn(3)]);
+    await settled(m.session.ensure("job-1", far(), clock, { reason: "initial" }));
+    expect(await m.session.renewScheduled({ jobId: "job-1", kind: "retry", deadline: far(), clock })).toBe("kept");
+    expect(m.session.renewal).toBe("interactive-required");
+    expect(m.session.appLoginReturned(clock)).toBe("started");
+    await flush();
+    expect(m.calls()).toBe(3);
+    expect(m.session.current.baseUrl).toBe(`${site}/kdcs/i/s3/`);
+    expect(m.session.renewal).toBeNull();
+  });
+
+  test("F1: Zulassung abgelehnt (fremdes Schutzfenster) → laut session.app-login-deferred, kein Port, Sperre bleibt", async () => {
+    const clock = { now: () => 1000 };
+    const m = manager([loggedIn(1), interactive]);
+    await settled(m.session.ensure("job-1", far(), clock, { reason: "initial" }));
+    await m.session.renewScheduled({ jobId: "job-1", kind: "retry", deadline: far(), clock });
+    m.session.enterProtection("job-9", 1010);
+    expect(m.session.appLoginReturned(clock)).toBe("deferred");
+    await flush();
+    expect(m.calls()).toBe(2);
+    expect(m.notices).toContain("session.app-login-deferred");
+    expect(m.session.renewal).toBe("interactive-required");
+    // Die Freigabe ist nicht liegen geblieben: auch ohne Schutzfenster bleibt die Erneuerung gesperrt.
+    expect(await m.session.renewScheduled({ jobId: "job-1", kind: "final-sync", deadline: far(), clock: { now: () => 2000 } })).toBe("kept");
+    expect(m.calls()).toBe(2);
+  });
+
+  test("F3: neuer Auftrag, Früh-Erneuerung mit Netzfehler → Sperre bleibt, kein zweiter stiller Port in FINAL_SYNC", async () => {
+    const clock = { now: () => 1000 };
+    const m = manager([loggedIn(1), interactive, { ok: false, error: { code: "io", details: "net::ERR_FAILED" } }, loggedIn(9)]);
+    await settled(m.session.ensure("job-1", far(), clock, { reason: "initial" }));
+    expect(await m.session.renewScheduled({ jobId: "job-1", kind: "retry", deadline: far(), clock })).toBe("kept");
+    // Neuer Auftrag (Auslöser b) bekommt sofort die bestehende Session und genau eine Zulassung.
+    expect(await settled(m.session.ensure("job-2", far(), clock, { reason: "initial" }))).toEqual({ ok: true, value: `${site}/kdcs/i/s1/` });
+    const early = await m.session.renewEarly({ jobId: "job-2", opening: 2000, neededUntil: 5000, ttl: 100, margin: 10, deadline: far(), clock });
+    expect(early).toEqual({ ok: false, error: { code: "io", details: "net::ERR_FAILED" } });
+    expect(m.calls()).toBe(3);
+    expect(m.session.renewal).toBe("interactive-required");
+    // FINAL_SYNC-Rückfall und Wiederholung: gesperrt, kein vierter Port.
+    expect(await m.session.renewScheduled({ jobId: "job-2", kind: "final-sync", deadline: far(), clock })).toBe("kept");
+    expect(await m.session.renewScheduled({ jobId: "job-2", kind: "retry", deadline: far(), clock })).toBe("kept");
+    expect(m.calls()).toBe(3);
+  });
+
+  async function host(options: { silent: (Result<SessionStatus> | "held")[]; openLogin: () => Promise<boolean | void> }) {
+    const { EngineHost } = await import("../../src/host/engine-host.js");
+    const clock = new FakeClock(1000);
+    const emitted: AppEvent[] = [];
+    const held: ((result: Result<SessionStatus>) => void)[] = [];
+    let silentCalls = 0;
+    let openCalls = 0;
+    const h = new EngineHost({
+      clock,
+      wallNow: () => clock.now(),
+      sessionPort: {
+        check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+        silentLogin: () => {
+          const next = options.silent[silentCalls++] ?? interactive;
+          return next === "held" ? new Promise((resolve) => { held.push(resolve); }) : Promise.resolve(next);
+        },
+      },
+      clockService: { measure: vi.fn(), current: vi.fn(), fireAt: vi.fn(), waitPrecisely: vi.fn(), latest: null } as never,
+      createPage: () => ({}) as never,
+      store: {
+        readJobs: async () => ({ ok: true, value: null }),
+        writeJobs: async () => ({ ok: true, value: undefined }),
+        appendHistory: async () => ({ ok: true, value: undefined }),
+      },
+      emit: (event) => void emitted.push(event),
+      openLogin: () => { openCalls += 1; return options.openLogin(); },
+    });
+    const session = (h as unknown as { session: SessionManager }).session;
+    const codes = () => emitted.flatMap((event) => (event.type === "notify" ? [event.notice.code] : []));
+    return { host: h, session, clock, held, codes, silentCalls: () => silentCalls, openCalls: () => openCalls };
+  }
+
+  test("F2/K6: stiller Versuch läuft (neuer Auftrag aus INTERACTIVE_REQUIRED) → session.openLogin lehnt laut ab, kein sichtbares Fenster", async () => {
+    const h = await host({ silent: [interactive, "held"], openLogin: async () => true });
+    await settled(h.session.ensure("job-1", far(), h.clock, { reason: "initial" }));
+    const second = h.session.ensure("job-2", far(), h.clock, { reason: "initial" });
+    await flush();
+    expect(h.silentCalls()).toBe(2);
+    expect(await h.host.invoke("session.openLogin", {})).toEqual({ ok: false, error: { code: "unavailable" } });
+    expect(await h.host.invoke("session.openLogin", {})).toEqual({ ok: false, error: { code: "unavailable" } });
+    expect(h.openCalls()).toBe(0);
+    expect(h.codes()).toContain("session.login-busy");
+    h.held[0]!(loggedIn(2));
+    expect(await settled(second)).toEqual({ ok: true, value: `${site}/kdcs/i/s2/` });
+    expect(h.silentCalls()).toBe(2);
+  });
+
+  test("F2/K6: sichtbares Fenster offen → kein stiller Start (Port nicht aufgerufen), zweiter Knopfdruck lehnt laut ab; danach genau ein Versuch", async () => {
+    let close!: (value: boolean) => void;
+    const h = await host({ silent: [interactive, loggedIn(2)], openLogin: () => new Promise<boolean>((resolve) => { close = resolve; }) });
+    await settled(h.session.ensure("job-1", far(), h.clock, { reason: "initial" }));
+    const open = h.host.invoke("session.openLogin", {});
+    await flush();
+    expect(h.openCalls()).toBe(1);
+    // Zweiter Knopfdruck über den echten App-Befehl: abgelehnt.
+    expect(await h.host.invoke("session.openLogin", {})).toEqual({ ok: false, error: { code: "unavailable" } });
+    expect(h.openCalls()).toBe(1);
+    // Neuer Auftrag während des offenen Fensters: Zulassung ja, aber der Host startet kein verstecktes Fenster.
+    const job = h.session.ensure("job-2", far(), h.clock, { reason: "initial" });
+    await flush();
+    expect(h.silentCalls()).toBe(1);
+    expect(await settled(job)).not.toBe("offen");
+    // Der Grund bleibt nach dem abgelehnten Start: ein Einstieg ohne Auslöser startet nichts.
+    expect(h.session.loggedOutCause).toBe("interactive-required");
+    expect(await settled(h.session.ensure("job-2", far(), h.clock, { reason: "planned" }))).toEqual({ ok: false, error: { code: "unavailable", details: "INTERACTIVE_REQUIRED" } });
+    close(true);
+    await open;
+    await flush();
+    // Nach der Rückkehr: genau ein stiller Versuch.
+    expect(h.silentCalls()).toBe(2);
+    expect(h.session.current.phase).toBe("LOGGED_IN");
   });
 });

@@ -96,6 +96,12 @@ export class SessionManager {
    */
   private awaitingUser = false;
   /**
+   * LB-HOST1-N8 (GP74 F3, D-308): Freigabe genau einer stillen Port-Zulassung trotz Grund `renewal`. Ein Auslöser setzt
+   * sie; sie wird mit der ersten angenommenen Lease verbraucht. Der Grund selbst endet nur mit erfolgreicher Erneuerung
+   * bzw. Epochenwechsel; jeder andere Ausgang (Netzfehler, kept, Abbruch) lässt die Sperre stehen.
+   */
+  private renewalPass = false;
+  /**
    * LB-HOST1-N4/N6 (OR-HOST-B/C, D-303/D-306): der laufende stille Login-Vorgang, auf den Aufträge warten, mit seiner
    * Frist auf der Engine-Uhr (Start + loginMaxDuration). Einen sichtbaren Vorgang gibt es im Kandidaten nicht (D-296).
    */
@@ -128,9 +134,9 @@ export class SessionManager {
     return this.awaitingUserLogin ? "interactive-required" : null;
   }
 
-  /** OR-HOST-D F1: stille Erneuerung gesperrt (laut im Log, kein Port-Aufruf). */
+  /** OR-HOST-D F1: stille Erneuerung gesperrt (laut im Log, kein Port-Aufruf), außer mit offener Einmal-Freigabe (N8). */
   private renewalBlocked(jobId: string, kind: string): boolean {
-    if (!this.awaitingUserLogin) return false;
+    if (!this.awaitingUserLogin || this.renewalPass) return false;
     this.logger?.log("session.renewal-blocked", { job: jobId, kind, reason: "interactive-required" });
     return true;
   }
@@ -255,6 +261,13 @@ export class SessionManager {
     const lease: Lease & { settle: (outcome: RenewalOutcome) => void } = { owner: jobId, start: now, end, controller, done, aborted: null, settle };
     this.lease = lease;
     return lease;
+  }
+
+  /** LB-HOST1-N8 (GP74 F3): Eine angenommene Lease verbraucht die Einmal-Freigabe (genau eine Port-Zulassung). */
+  private consumePass(jobId: string): void {
+    if (!this.renewalPass) return;
+    this.renewalPass = false;
+    this.logger?.log("session.renewal-pass-used", { job: jobId });
   }
 
   private releaseLease(lease: Lease, outcome: RenewalOutcome): void {
@@ -404,6 +417,7 @@ export class SessionManager {
     }
     const lease = this.takeLease(jobId, kind, deadlineAt(deadline.at, "session-renewal"), clock.now());
     if (lease === null) return "deferred";
+    this.consumePass(jobId);
     this.logger?.log("session.scheduled-renewal", { job: jobId, kind, deadline: Math.min(deadline.at, lease.end) });
     const outcome = await this.renewWithLease(lease, deadline, clock);
     return outcome.kind === "renewed" ? { ok: true, value: outcome.baseUrl } : "kept";
@@ -420,7 +434,7 @@ export class SessionManager {
   }): Promise<Result<string> | null> {
     const { jobId, opening, neededUntil, ttl, margin, deadline, clock } = input;
     const now = clock.now();
-    if (this.awaitingUserLogin) {
+    if (this.awaitingUserLogin && !this.renewalPass) {
       // OR-HOST-D F1: nur loggen, wenn tatsächlich ein Versuch fällig wäre (sonst jeder Keepalive-Takt).
       const expiry = this.absoluteExpiry(ttl);
       if (expiry !== null && neededUntil >= expiry - margin) this.renewalBlocked(jobId, "early");
@@ -442,6 +456,7 @@ export class SessionManager {
     if (running !== null || this.renewedOpenings.has(opening)) return null;
     const lease = this.takeLease(jobId, "early", deadlineAt(deadline.at, "session-renewal"), now);
     if (lease === null) return null;
+    this.consumePass(jobId);
     this.renewedOpenings.set(opening, neededUntil);
     this.logger?.log("session.early-renewal", { job: jobId, deadline: Math.min(deadline.at, lease.end) });
     const outcome = await this.renewWithLease(lease, deadline, clock);
@@ -516,13 +531,14 @@ export class SessionManager {
     const trigger = request?.reason === "initial" ? "new-job" : request?.reason === "app-login" ? "app-login" : null;
     if (this.state.phase === "LOGGED_IN" && this.state.baseUrl !== null) {
       if (trigger !== null && this.awaitingUser) {
-        // Grund `renewal: interactive-required`: der Auslöser erlaubt wieder genau einen stillen Erneuerungsversuch.
-        this.awaitingUser = false;
+        // Grund `renewal: interactive-required`: der Auslöser erlaubt genau eine stille Port-Zulassung (GP74 F3); die
+        // Sperre bleibt, bis eine Erneuerung gelingt oder die Epoche wechselt.
+        this.renewalPass = true;
         this.logger?.log("session.renewal-unblocked", { job: jobId, by: trigger });
       }
       return Promise.resolve({ ok: true, value: this.state.baseUrl });
     }
-    if (this.state.phase === "INTERACTIVE_REQUIRED" && trigger === null) {
+    if (this.interactiveReason && trigger === null) {
       // OR-HOST-C (D-306) / OR-HOST-D F2: Ohne Auslöser kein neuer Versuch und kein Warten (es läuft kein Vorgang).
       // Sofort laut, kein Request. Der Grund bleibt, bis ein Auslöser kommt.
       this.logger?.log("session.wait-interactive", { job: jobId, reason: "entry" });
@@ -630,21 +646,47 @@ export class SessionManager {
    * Versuch (Lease, Schutzfenster wie bisher; ein Port, D-289). Läuft schon ein Versuch oder gibt es keinen Grund
    * `interactive-required`, geschieht nichts (Log).
    */
-  appLoginReturned(clock: Pick<Clock, "now">): void {
-    const now = clock.now();
-    const deadline = deadlineAt(now + engineConfig.loginMaxDuration + engineConfig.leaseBoundaryMargin, "session-renewal");
-    if (this.state.phase === "INTERACTIVE_REQUIRED") {
-      void this.ensure("app-login", deadline, clock, { reason: "app-login" });
-      return;
+  appLoginReturned(clock: Pick<Clock, "now">): "started" | "deferred" | "ignored" {
+    // GP74 F1 (D-308): keine eigene Frist aus einer früheren Uhrlesung. Die Frist ergibt sich allein aus der Lease, die
+    // `takeLease` mit **einer** Uhrlesung zulässt (Start bis Start + loginMaxDuration, Abstand ε zur fremden Grenze).
+    const unbounded = deadlineAt(Number.POSITIVE_INFINITY, "session-renewal");
+    if (this.interactiveReason) {
+      void this.ensure("app-login", unbounded, clock, { reason: "app-login" });
+      if (this.machineLease?.owner === "app-login") return "started";
+    } else if (this.awaitingUserLogin && this.lease === null) {
+      // Freigabe erst mit angenommener Zulassung (renewScheduled verbraucht sie synchron mit der Lease); ohne Lease bleibt
+      // die Sperre, die Freigabe verfällt.
+      this.renewalPass = true;
+      void this.renewScheduled({ jobId: "app-login", kind: "app-login", deadline: unbounded, clock });
+      // `renewScheduled` nimmt die Lease synchron vor seinem ersten await (TypeScript sieht die Änderung nicht).
+      if ((this.lease as Lease | null)?.owner === "app-login") {
+        this.logger?.log("session.renewal-unblocked", { job: "app-login", by: "app-login" });
+        return "started";
+      }
+      this.renewalPass = false;
+    } else {
+      this.logger?.log("session.app-login-ignored", { phase: this.state.phase, kind: this.lease !== null ? "lease-running" : "no-reason" });
+      return "ignored";
     }
-    if (this.awaitingUserLogin && this.lease === null) {
-      this.awaitingUser = false;
-      this.logger?.log("session.renewal-unblocked", { job: "app-login", by: "app-login" });
-      void this.renewScheduled({ jobId: "app-login", kind: "app-login", deadline, clock });
-      return;
-    }
-    this.logger?.log("session.app-login-ignored", { phase: this.state.phase, kind: this.lease !== null ? "lease-running" : "no-reason" });
+    // Zulassung abgelehnt (fremdes Schutzfenster, laufende Lease): laut, Grund bleibt.
+    this.logger?.log("session.app-login-deferred", { phase: this.state.phase });
+    this.report("alarm", "session.app-login-deferred");
+    return "deferred";
   }
+
+  /**
+   * Grund `interactive-required` ohne Session: in INTERACTIVE_REQUIRED oder nach einem anders gescheiterten Versuch aus
+   * diesem Grund (LOGGED_OUT, Netzfehler, abgelehntes Fenster). Der Grund bleibt bis zu einer neuen Session (GP74 F3).
+   */
+  private get interactiveReason(): boolean {
+    return this.state.phase === "INTERACTIVE_REQUIRED" || (this.state.phase === "LOGGED_OUT" && this.outCause.cause === "interactive-required");
+  }
+
+  /** LB-HOST1-N8 (GP74 F2): läuft gerade ein stiller Versuch (Automat oder Lease)? Der Host sperrt dann das sichtbare Fenster. */
+  get silentAttemptRunning(): boolean {
+    return this.state.phase === "LOGGING_IN" || this.lease !== null || this.machineLease !== null;
+  }
+
 
   /**
    * Der Nutzer hat sich im sichtbaren Login-Fenster angemeldet (die App sieht kein Passwort, L4; Grund `user-visible`).
@@ -676,6 +718,7 @@ export class SessionManager {
       this.activityAt = null;
       // OR-HOST-D F1: Die Sperre gilt je Epoche; eine neue Session (oder ihr Verlust) hebt sie auf.
       this.awaitingUser = false;
+      this.renewalPass = false;
     }
     if (!isIn && wasIn && event.type === "clearData") {
       this.outCause = { cause: "user-logout", epoch: null };
