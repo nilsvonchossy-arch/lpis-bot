@@ -615,7 +615,9 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     expect(env.urls.length).toBe(loadsAtClick);
   });
 
-  test("GP5: verzögerter stiller Login dauert über das Fensterende → nach dem Login 0 Kursnavigationen, GAVE_UP mit Alarm", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] GP5: verzögerter stiller Login dauert über das Fensterende → nach dem Login 0 Kursnavigationen, GAVE_UP mit Alarm", async () => {
     let loginDone = -1;
     const env = setup({
       load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
@@ -637,7 +639,9 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     expect(env.urls.some((url) => url.includes("/s2/"))).toBe(false);
   });
 
-  test("H1 (PR-17): zweites LOGGED_OUT in der Erholung, zweiter Re-Login über das Fensterende → 0 Navigationen danach, GAVE_UP mit recovery-deadline", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] H1 (PR-17): zweites LOGGED_OUT in der Erholung, zweiter Re-Login über das Fensterende → 0 Navigationen danach, GAVE_UP mit recovery-deadline", async () => {
     let loginDone = -1;
     const env = setup({
       load: (index, url, now) => ({ ok: true, value: (url.includes("/s1/") && now >= opensAt) || url.includes("/s2/") ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
@@ -658,7 +662,9 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     expect(env.urls.some((url) => url.includes("/s3/"))).toBe(false);
   });
 
-  test("K1 (PR-17): Klick, Antwort LOGGED_OUT, Re-Login 200 s → UNCLEAR mit Alarm statt „kein Platz“, 0 Navigationen nach dem Login", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] K1 (PR-17): Klick, Antwort LOGGED_OUT, Re-Login 200 s → UNCLEAR mit Alarm statt „kein Platz“, 0 Navigationen nach dem Login", async () => {
     let loginDone = -1;
     let clicks = 0;
     const env = setup({
@@ -725,7 +731,9 @@ describe("LB-42b-N1: werfender Logger (R4) und echter interaktiver Login nach Fr
     return { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } };
   };
 
-  test("GP5: echter interaktiver Übergang (INTERACTIVE_REQUIRED, userLoggedIn nach Fristende) → 0 Kursnavigationen danach, GAVE_UP", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] GP5: echter interaktiver Übergang (INTERACTIVE_REQUIRED, userLoggedIn nach Fristende) → 0 Kursnavigationen danach, GAVE_UP", async () => {
     const marks = { done: -1 };
     const env = setup({
       load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
@@ -740,7 +748,9 @@ describe("LB-42b-N1: werfender Logger (R4) und echter interaktiver Login nach Fr
     expect(env.urls.some((url) => url.includes("/u2/"))).toBe(false);
   });
 
-  test("GP5: Recovery-Load erneut ausgeloggt, nächster (interaktiver) Login kehrt erst nach Fristende zurück → 0 Navigationen danach, GAVE_UP", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] GP5: Recovery-Load erneut ausgeloggt, nächster (interaktiver) Login kehrt erst nach Fristende zurück → 0 Navigationen danach, GAVE_UP", async () => {
     const marks = { done: -1 };
     const env = setup({
       load: (index, url, now) => ({ ok: true, value: (url.includes("/s1/") && now >= opensAt) || url.includes("/s2/") ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
@@ -756,7 +766,9 @@ describe("LB-42b-N1: werfender Logger (R4) und echter interaktiver Login nach Fr
 });
 
 describe("LB-40b R2: ein Fristanker für Feuer-Schleife, Erholung und Gate-Fenster", () => {
-  test("Versatz 5 s: Re-Login endet 122,5 s nach der Öffnung → Erholung lädt noch (Frist Anker + 120 s), keine zweite, kürzere Frist", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] Versatz 5 s: Re-Login endet 122,5 s nach der Öffnung → Erholung lädt noch (Frist Anker + 120 s), keine zweite, kürzere Frist", async () => {
     const env = setup({
       load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
       // D-303: Re-Login über 30 s nur sichtbar (vorher still bis Öffnung + 122,5 s).
@@ -1344,7 +1356,9 @@ describe("LB-40c-A-N5 (OR-GP18 §5): Frist als Wert im Runner", () => {
     expect(env.notices.filter((notice) => notice.kind === "job-finished")).toMatchObject([{ outcome: "GAVE_UP" }]);
   });
 
-  test("D4: Login aus der Keepalive-Erholung wird erst nach notAfter fertig → Session gilt, aber kein Load dieses Auftrags mehr", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] D4: Login aus der Keepalive-Erholung wird erst nach notAfter fertig → Session gilt, aber kein Load dieses Auftrags mehr", async () => {
     let loadsAtLogin = -1;
     const env = setup({
       // Keepalive in HOLDING sieht eine ausgeloggte Seite (alte Session s1).
@@ -1510,7 +1524,9 @@ describe("LB-40c-A-N7 (PR-41 M-1, G-1, G-3): Vorbereitungs-Loads enden vor Z", (
     for (const load of seen.prep.slice(1)) expect(load.end).toBeLessThanOrEqual(prepEnd + 1e-9);
   });
 
-  test("(b1) Erholung in HOLDING: Keepalive ausgeloggt, Login bis E − 10 s, Preflight-Load hängt → Ende ≤ Z.start − 2 s, erster Fire-Load pünktlich", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] (b1) Erholung in HOLDING: Keepalive ausgeloggt, Login bis E − 10 s, Preflight-Load hängt → Ende ≤ Z.start − 2 s, erster Fire-Load pünktlich", async () => {
     let env!: ReturnType<typeof setup>;
     env = setup({ load: loggedOutIn(opensAt - 200, opensAt - timeline.finalSyncBefore), click: registered, login: slowRelogin(() => env) });
     const seen = watch(env, (start) => start >= opensAt - 15 && start < zoneStart);
@@ -1826,5 +1842,63 @@ describe("D-272 (D-271 Folgeregel): kein Ausnahme-Login bei fremdem Schutzfenste
     expect(violations).toEqual([]);
     // Der Generator erreicht den Login überhaupt (ohne fremdes Fenster startet die Erholung).
     expect(loginsWithoutWindow).toBeGreaterThan(0);
+  });
+});
+
+describe("OR-HOST-C I1 (D-306, LB-HOST1-N6): INTERACTIVE_REQUIRED des stillen Ports endet sofort laut", () => {
+  test("I1 Erholung: Feuer-Load ausgeloggt, stiller Re-Login meldet INTERACTIVE_REQUIRED → sofort NEEDS_ATTENTION login mit Alarm, danach kein Load, kein Login", async () => {
+    let interactiveAt: { time: number; loads: number } | null = null;
+    let env!: ReturnType<typeof setup>;
+    env = setup({
+      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
+      login: (index) => {
+        if (index < 2) return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: 0 } };
+        // Der letzte Übergang zählt (eine vorherige Früh-Erneuerung behält die alte Session, D-098).
+        interactiveAt = { time: env.clock.time, loads: env.urls.length };
+        return { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } };
+      },
+    });
+    const report = await run(env);
+    expect(interactiveAt).not.toBeNull();
+    expect(report.state.phase).toBe("NEEDS_ATTENTION");
+    expect(report.state.attention?.reason).toBe("login");
+    expect(env.codes()).toContain("job.attention.login");
+    expect(env.codes()).toContain("session.interactive-required");
+    // Sofort: keine Wartezeit bis zu einer sichtbaren Frist, kein weiterer Kurs-Load, genau ein Login nach dem Übergang.
+    expect(env.clock.time - interactiveAt!.time).toBeLessThan(1);
+    expect(env.urls.length).toBe(interactiveAt!.loads);
+  });
+
+  test("I1 Erholung nach Klick: Antwort LOGGED_OUT, Re-Login INTERACTIVE_REQUIRED → NEEDS_ATTENTION login, Klick gezählt, keine weitere Navigation", async () => {
+    let clicks = 0;
+    let loadsAtInteractive = -1;
+    let env!: ReturnType<typeof setup>;
+    env = setup({
+      load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }),
+      click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } }; },
+      login: (index) => {
+        if (index < 2) return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: 0 } };
+        if (loadsAtInteractive < 0) loadsAtInteractive = env.urls.length;
+        return { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } };
+      },
+    });
+    const report = await run(env);
+    expect(clicks).toBe(1);
+    expect(report.state.phase).toBe("NEEDS_ATTENTION");
+    expect(report.state.attention?.reason).toBe("login");
+    expect(report.state.clicksByGroup).toEqual({ "9001": 1 });
+    expect(env.urls.length).toBe(loadsAtInteractive);
+  });
+
+  test("I1 Initial-Login: Port meldet INTERACTIVE_REQUIRED → Auftrag endet sofort laut (job.session-unavailable), kein Load, ein Login", async () => {
+    let logins = 0;
+    const env = setup({ load: () => ({ ok: true, value: groups(1, "register", false, opensAt) }), login: () => { logins += 1; return { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } }; } });
+    const started = env.clock.time;
+    const report = await run(env);
+    expect(report.state.phase).toBe("DRAFT");
+    expect(env.codes()).toContain("job.session-unavailable");
+    expect(env.urls).toHaveLength(0);
+    expect(logins).toBe(1);
+    expect(env.clock.time - started).toBeLessThan(1);
   });
 });

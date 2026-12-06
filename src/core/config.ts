@@ -138,14 +138,10 @@ export const engineConfig = {
   /**
    * LB-HOST1-N4 (OR-HOST-B, D-303): Gnade in Sekunden nach der Frist des Login-Vorgangs, auf den ein Auftrag wartet.
    * `waitDeadline = min(notAfter der Bindung, Vorgangsfrist + loginWaitGrace)`: still loginMaxDuration + 5 s = 35 s,
-   * sichtbar userLoginMaxDuration + 5 s, ohne laufenden Vorgang wie still.
+   * ohne laufenden Vorgang wie still. Sichtbar gibt es im Kandidaten nicht (OR-HOST-C, D-306: INTERACTIVE_REQUIRED
+   * beendet das Warten sofort).
    */
   loginWaitGrace: 5,
-  /**
-   * LB-HOST1-N4 (OR-HOST-B, D-303): Frist eines sichtbaren Logins in Sekunden (Nutzer tippt, bestätigt MFA), gezählt ab
-   * dem Übergang nach INTERACTIVE_REQUIRED. Bestimmt nur, wie lange ein Auftrag darauf wartet.
-   */
-  userLoginMaxDuration: 300,
   /** Höchstzahl gleichzeitiger Aufträge in einer Session (04 §12, AC-10). */
   maxParallelJobs: 10,
   maxJobsPerOpening: 5,

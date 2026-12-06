@@ -42,7 +42,9 @@ describe("SessionManager: einziges Login-Tor (04 §3.1, L2/L4/L5)", () => {
     expect(p.calls()).toBe(2);
   });
 
-  test("interaktiv nötig → Alarm und Login-Fenster; nach Nutzer-Login sind alle Wartenden bedient", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] interaktiv nötig → Alarm und Login-Fenster; nach Nutzer-Login sind alle Wartenden bedient", async () => {
     const notices: EngineNotice[] = [];
     const manager = new SessionManager(port([async () => ({ ok: true, value: { kind: "INTERACTIVE_REQUIRED" } })]), { report: (n) => notices.push(n) });
     const first = manager.ensure("job-1", OPEN, ANY_TIME);

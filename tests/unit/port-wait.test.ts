@@ -36,7 +36,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Manager mit steuerbarem Port; `visible` lässt den Port INTERACTIVE_REQUIRED melden (sichtbarer Login). */
+/** Frist eines sichtbaren Logins im Login-Strang (dort `engineConfig.userLoginMaxDuration`); im Kandidaten entfernt (D-306). */
+const USER_LOGIN_MAX_DURATION = 300;
+
+/** Manager mit steuerbarem Port; `visible` lässt den Port INTERACTIVE_REQUIRED melden. */
 function managerEnv(visible = false) {
   let now = 1000;
   const clock = { now: () => now };
@@ -86,7 +89,9 @@ describe("OR-HOST-B W2′, W2″, W7 (D-303, LB-HOST1-N4)", () => {
     expect(held.finishes).toHaveLength(1);
   });
 
-  test("W2″ (Manager-Modell): sichtbarer Login läuft, Erfolg nach 200 s → angenommen", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] W2″ (Manager-Modell): sichtbarer Login läuft, Erfolg nach 200 s → angenommen", async () => {
     const env = managerEnv(true);
     const first = env.manager.ensure("job-1", deadlineAt(Infinity, "caller"), env.clock, { reason: "initial" });
     await vi.advanceTimersByTimeAsync(0);
@@ -102,11 +107,13 @@ describe("OR-HOST-B W2′, W2″, W7 (D-303, LB-HOST1-N4)", () => {
     expect(await settled(joined)).toEqual({ ok: true, value: `${site}/kdcs/i/u1/` });
   });
 
-  test("W2″ (Manager-Modell): sichtbarer Login, kein Erfolg bis Vorgangsfrist + loginWaitGrace → laut; späterer Erfolg wird nicht angenommen", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] W2″ (Manager-Modell): sichtbarer Login, kein Erfolg bis Vorgangsfrist + loginWaitGrace → laut; späterer Erfolg wird nicht angenommen", async () => {
     const env = managerEnv(true);
     const pending = env.manager.ensure("job-1", deadlineAt(Infinity, "caller"), env.clock, { reason: "initial" });
     await vi.advanceTimersByTimeAsync(0);
-    const end = 1000 + engineConfig.userLoginMaxDuration + engineConfig.loginWaitGrace;
+    const end = 1000 + USER_LOGIN_MAX_DURATION + engineConfig.loginWaitGrace;
     env.set(end - 0.001);
     await vi.advanceTimersByTimeAsync((end - 1000) * 1000);
     expect(await settled(pending)).toBe("offen");
@@ -119,7 +126,9 @@ describe("OR-HOST-B W2′, W2″, W7 (D-303, LB-HOST1-N4)", () => {
     expect(env.manager.current.phase).toBe("LOGGED_IN");
   });
 
-  test("W2″ mit Bindung: Feuerfrist vor der Vorgangsfrist → Wartefrist = Feuerfrist (min)", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] W2″ mit Bindung: Feuerfrist vor der Vorgangsfrist → Wartefrist = Feuerfrist (min)", async () => {
     const env = managerEnv(true);
     const pending = env.manager.ensure("job-1", deadlineAt(1100, "fire-deadline"), env.clock, { reason: "initial" });
     await vi.advanceTimersByTimeAsync(0);
@@ -141,6 +150,7 @@ describe("OR-HOST-B W2′, W2″, W7 (D-303, LB-HOST1-N4)", () => {
     expect(env.finishes).toHaveLength(1);
   });
 
+  // LB-HOST1-N6 (D-306, Regel 6): Es gibt nur noch den stillen Vorgang; userLoginMaxDuration ist entfernt.
   test("W7 (statisch): waitDeadline nur aus Bindung und Vorgangsfrist; keine zweite feste Zahl im Manager oder Host", () => {
     const manager = source("src/core/engine/session-manager.ts").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
     const bodyOf = (name: string) => manager.slice(manager.indexOf(`private ${name}(`), manager.indexOf("\n  }\n", manager.indexOf(`private ${name}(`)));
@@ -154,14 +164,87 @@ describe("OR-HOST-B W2′, W2″, W7 (D-303, LB-HOST1-N4)", () => {
     expect(body.replace(/engineConfig\.\w+/g, "")).not.toMatch(/\b\d+(\.\d+)?\b/);
     // Die Vorgangsfristen stammen nur aus der Konfiguration.
     const process = [...manager.matchAll(/this\.loginProcess = \{[^}]*\}/g)].map((match) => match[0]);
-    expect(process.length).toBeGreaterThanOrEqual(2);
-    for (const entry of process) expect(entry).toMatch(/engineConfig\.(loginMaxDuration|userLoginMaxDuration)/);
+    expect(process.length).toBeGreaterThanOrEqual(1);
+    for (const entry of process) expect(entry).toMatch(/engineConfig\.loginMaxDuration/);
     // Genau eine Stelle berechnet die Wartefrist von ensure; loginWaitGrace nur dort.
     expect(manager.match(/engineConfig\.loginWaitGrace/g)).toHaveLength(1);
     // Host: keine eigene Wartefrist (loginWaitGrace/userLoginMaxDuration gehören nur der Engine).
     const host = source("src/main/session-electron.cts");
     expect(host).not.toMatch(/loginWaitGrace|userLoginMaxDuration/);
     expect(source("src/core/config.ts").match(/loginWaitGrace:/g)).toHaveLength(1);
+  });
+});
+
+describe("OR-HOST-C I1–I3 (D-306, LB-HOST1-N6)", () => {
+  test("I2: stiller Port meldet INTERACTIVE_REQUIRED vor der Frist → sofort genau ein Ausgang interactive-required, laut, kein weiterer Login", async () => {
+    const env = managerEnv(false);
+    const pending = env.manager.ensure("job-1", deadlineAt(Infinity, "caller"), env.clock, { reason: "initial" });
+    await vi.advanceTimersByTimeAsync(0);
+    env.set(1010);
+    env.finishes[0]!({ ok: true, value: { kind: "INTERACTIVE_REQUIRED" } });
+    expect(await settled(pending)).toEqual({ ok: false, error: { code: "unavailable", details: "INTERACTIVE_REQUIRED" } });
+    expect(env.events.filter((event) => event === "session.wait-interactive")).toHaveLength(1);
+    expect(env.manager.current.phase).toBe("INTERACTIVE_REQUIRED");
+    // Über die alte stille Frist hinaus: kein zweiter Ausgang, kein weiterer Login.
+    env.set(1100);
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(env.events).not.toContain("session.wait-deadline");
+    expect(env.finishes).toHaveLength(1);
+    // Ein weiterer Einstieg in INTERACTIVE_REQUIRED wartet nicht und startet keinen Login.
+    expect(await settled(env.manager.ensure("job-2", deadlineAt(Infinity, "caller"), env.clock))).toEqual({ ok: false, error: { code: "unavailable", details: "INTERACTIVE_REQUIRED" } });
+    expect(env.finishes).toHaveLength(1);
+  });
+
+  test("I2 (GP72 F2): Frist schon fällig, Wecker noch nicht gelaufen, dann INTERACTIVE_REQUIRED → genau ein Ausgang deadline (login-wait), nie offen", async () => {
+    const env = managerEnv(false);
+    const pending = env.manager.ensure("job-1", deadlineAt(Infinity, "caller"), env.clock, { reason: "initial" });
+    const joined = env.manager.ensure("job-2", deadlineAt(Infinity, "caller"), env.clock);
+    await vi.advanceTimersByTimeAsync(0);
+    env.set(1000 + engineConfig.loginMaxDuration + engineConfig.loginWaitGrace + 0.001);
+    env.finishes[0]!({ ok: true, value: { kind: "INTERACTIVE_REQUIRED" } });
+    expect(await settled(pending)).toEqual({ ok: false, error: { code: "unavailable", details: "login-wait" } });
+    expect(await settled(joined)).toEqual({ ok: false, error: { code: "unavailable", details: "login-wait" } });
+    await vi.advanceTimersByTimeAsync(400_000);
+    // Je Wartendem genau ein lauter Fristausgang (Ergebnis nach der Frist bzw. Wecker), kein interactive-required.
+    expect(env.events.filter((event) => event === "session.wait-deadline" || event === "session.result-after-deadline")).toHaveLength(2);
+    expect(env.events).not.toContain("session.wait-interactive");
+  });
+
+  test("I2 (PortWait): interactiveRequired und Fristausgang in beiden Reihenfolgen → genau ein Ausgang", async () => {
+    for (const order of ["interactive-first", "deadline-first"] as const) {
+      let now = 0;
+      const outcomes: WaitOutcome<string>[] = [];
+      const wait = new PortWait<string>(finiteDeadline(10, "login-wait"), { now: () => now }, undefined).arm();
+      void wait.promise.then((outcome) => outcomes.push(outcome));
+      if (order === "interactive-first") {
+        wait.interactiveRequired();
+        now = 11;
+        await vi.advanceTimersByTimeAsync(20_000);
+      } else {
+        now = 11;
+        await vi.advanceTimersByTimeAsync(20_000);
+        wait.interactiveRequired();
+      }
+      await Promise.resolve();
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0]!.kind).toBe(order === "interactive-first" ? "interactive-required" : "deadline");
+    }
+  });
+
+  test("I3 (statisch): kein rebind, kein Schreibzugriff auf die Wartefrist nach dem Anlegen", () => {
+    const strip = (text: string) => text.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    const wait = strip(source("src/core/engine/port-wait.ts"));
+    const manager = strip(source("src/core/engine/session-manager.ts"));
+    expect(wait).not.toMatch(/\brebind\b/);
+    expect(manager).not.toMatch(/\brebind\b/);
+    expect(wait).toMatch(/private readonly deadline: FiniteDeadline;/);
+    // Genau eine Zuweisung der Frist: im Konstruktor.
+    expect(wait.match(/this\.deadline\s*=(?!=)/g)).toHaveLength(1);
+    const constructorBody = wait.slice(wait.indexOf("constructor("), wait.indexOf("\n  }\n", wait.indexOf("constructor(")));
+    expect(constructorBody).toMatch(/this\.deadline\s*=/);
+    // Kein sichtbarer Vorgang und keine Frist dafür im Kandidaten.
+    expect(manager).not.toMatch(/userLoginMaxDuration|kind: "visible"/);
+    expect(source("src/core/config.ts")).not.toMatch(/userLoginMaxDuration:/);
   });
 });
 

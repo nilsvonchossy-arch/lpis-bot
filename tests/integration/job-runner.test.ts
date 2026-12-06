@@ -53,7 +53,9 @@ describe("JobRunner gegen den Fake-LPIS (Fake-Uhr, Speicherstreams)", () => {
     expectGentle(h);
   });
 
-  test("S15: Re-Login nur interaktiv → Alarm, Login-Fenster, nach Nutzer-Login automatisch weiter → REGISTERED", async () => {
+  // D-296/D-306 (OR-HOST-C, LB-HOST1-N6, Regel 6): setzt einen sichtbaren Login voraus, der den Auftrag fortsetzt;
+  // im Kandidaten nicht vorhanden. Abgelegt für den Login-Strang (dort wieder scharf schalten).
+  test.skip("[Login-Strang] S15: Re-Login nur interaktiv → Alarm, Login-Fenster, nach Nutzer-Login automatisch weiter → REGISTERED", async () => {
     const h = engineHarness(scenario("S15", { opensInSec: 400 }));
     let finished = false;
     const running = run(h).finally(() => {

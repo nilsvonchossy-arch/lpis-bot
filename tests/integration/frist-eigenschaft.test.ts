@@ -6,8 +6,9 @@ import { Scheduler } from "../../src/core/engine/scheduler.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
 import { sessionBaseOf } from "../../src/core/lpis/session-path.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
-import type { Deadline, NavigationAdmission, OperationLimit, PageAdapter, Result, SessionPort } from "../../src/core/ports.js";
+import { deadlineAt, type Deadline, type NavigationAdmission, type OperationLimit, type PageAdapter, type Result, type SessionPort } from "../../src/core/ports.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
+import { JumpClock } from "../gemeinsam/jump-clock.js";
 
 /**
  * LB-40c-A-N5 (OR-GP18 §5 D8): Eigenschaftstest der zentralen Invariante „Frist als Wert“. Über zufällige Verzögerungen von
@@ -31,27 +32,16 @@ function lcg(seed: number) {
 async function runOnce(random: () => number) {
   const h = engineHarness({ ...loadScenario("S18"), opensInSec: 900, latency } as MatrixScenario);
   const opensAt = h.fake.opensAtMs / 1000;
-  // D-303 (OR-HOST-B, LB-HOST1-N4): Ein stiller Login dauert höchstens loginMaxDuration (Host-Grenze). Längere Logins
-  // (vorher still bis 300 s) sind nur sichtbar möglich: Port meldet INTERACTIVE_REQUIRED, der Nutzer meldet sich bis zu
-  // 300 s später an (userLoggedIn). So bleiben späte Ergebnisse nach notAfter abgedeckt.
+  // D-303/D-306 (OR-HOST-B/C, LB-HOST1-N4/N6): Ein stiller Login dauert höchstens loginMaxDuration (Host-Grenze);
+  // vorher bis 300 s. Einen sichtbaren Login, der den Auftrag fortsetzt, gibt es im Kandidaten nicht (D-296): Verlangt
+  // LPIS eine Eingabe (hier zufällig bei späteren Logins), meldet der Port INTERACTIVE_REQUIRED und der Auftrag endet laut.
   const loginDelay = () => (random() < 0.5 ? 0 : random() * engineConfig.loginMaxDuration);
   const loginStarts: number[] = [];
-  let session!: SessionManager;
   const port: SessionPort = {
     check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
     silentLogin: async () => {
       loginStarts.push(h.clock.time);
-      if (random() < 0.25) {
-        const delay = random() * 300;
-        setTimeout(() => {
-          h.clock.time += delay;
-          void h.navigate("/lpis").then((landed) => {
-            const base = sessionBaseOf(landed.url);
-            if (base) session.userLoggedIn(base, h.clock.now());
-          });
-        }, 0);
-        return { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } };
-      }
+      if (loginStarts.length > 1 && random() < 0.25) return { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } };
       h.clock.time += loginDelay();
       const landed = await h.navigate("/lpis");
       const base = sessionBaseOf(landed.url);
@@ -68,7 +58,7 @@ async function runOnce(random: () => number) {
       if ((event === "opening.window" || event === "opening.window-widened") && typeof fields?.start === "number") zoneStart = fields.start;
     },
   };
-  session = new SessionManager(port, h.sink, logger);
+  const session = new SessionManager(port, h.sink, logger);
   const entries: { at: number; notAfter: number; loginsBefore: number }[] = [];
   const accepted: { at: number; notAfter: number }[] = [];
   const ensure = session.ensure.bind(session);
@@ -158,6 +148,27 @@ describe("D8 (OR-GP18 §5): zentrale Invariante über zufällige Verzögerungen"
       if (!["REGISTERED", "GAVE_UP", "UNCLEAR", "NEEDS_ATTENTION", "WAITLISTED"].includes(run.report.state.phase)) {
         failures.push(`Lauf ${index}: Endphase ${run.report.state.phase}`);
       }
+    }
+    // D-303/D-306 (LB-HOST1-N6, Regel 6): Späte Login-Ergebnisse entstanden im Ablauf oben nur durch Logins über 30 s,
+    // die es im Kandidaten weder still (Host-Grenze) noch sichtbar (D-296) gibt. Damit die Abweisung trotzdem nicht leer
+    // erfüllt ist: dieselbe Invariante am Session-Einstieg mit stillen Logins ≤ loginMaxDuration gegen zufällige Fristen
+    // innerhalb dieser Dauer (500 Proben). Kein Pfad nach notAfter angenommen, Abweisungen laut.
+    for (let probe = 0; probe < 500; probe++) {
+      const clock = new JumpClock(1000, 0);
+      const delay = random() * engineConfig.loginMaxDuration;
+      const probeEvents: string[] = [];
+      const manager = new SessionManager({
+        check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+        silentLogin: async () => {
+          clock.advance(delay);
+          return { ok: true, value: { kind: "LOGGED_IN", baseUrl: "https://lpis.fake.test/kdcs/i/p/", since: clock.now() } };
+        },
+      }, undefined, { log: (event) => void probeEvents.push(event) });
+      const notAfter = 1000 + random() * engineConfig.loginMaxDuration;
+      const result = await manager.ensure("probe", deadlineAt(notAfter, "fire-deadline"), clock, { reason: "initial" });
+      if (result.ok && clock.now() >= notAfter) failures.push(`Probe ${probe}: Pfad angenommen bei ${clock.now()} ≥ notAfter ${notAfter}`);
+      if (!result.ok && !probeEvents.includes("session.result-after-deadline")) failures.push(`Probe ${probe}: Abweisung ohne Log`);
+      refusedSeen += probeEvents.filter((event) => event === "session.result-after-deadline").length;
     }
     expect(failures).toEqual([]);
     // Die Läufe decken die Fälle wirklich ab (sonst wäre die Invariante leer erfüllt).

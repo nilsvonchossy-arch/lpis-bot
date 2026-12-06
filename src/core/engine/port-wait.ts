@@ -10,6 +10,7 @@ import type { Clock, FiniteDeadline, Logger } from "../ports.js";
 export type WaitOutcome<T> =
   | { readonly kind: "ok"; readonly value: T }
   | { readonly kind: "deadline"; readonly cause: "deadline" | "clock-error"; readonly via: "wake" | "accept" }
+  | { readonly kind: "interactive-required" }
   | { readonly kind: "error"; readonly error: unknown };
 
 export class PortWait<T> {
@@ -18,7 +19,8 @@ export class PortWait<T> {
   private settled = false;
   private handle: ReturnType<typeof setTimeout> | null = null;
 
-  private deadline: FiniteDeadline;
+  /** OR-HOST-C (D-306): nach dem Anlegen unveränderlich; es gibt keine Neubindung einer Frist. */
+  private readonly deadline: FiniteDeadline;
 
   constructor(
     waitDeadline: FiniteDeadline,
@@ -35,25 +37,6 @@ export class PortWait<T> {
   /** Die eine Frist dieses Wartens (immer endlich). */
   get waitDeadline(): FiniteDeadline {
     return this.deadline;
-  }
-
-  /**
-   * OR-HOST-B (D-303): Der Vorgang, auf den gewartet wird, wechselt vom stillen zum sichtbaren Login. Die Frist wird an
-   * genau dieser Stelle neu aus Bindung und neuem Vorgang abgeleitet (weiterhin genau eine, endlich) und der Wecker neu
-   * gestellt. Nach dem Ausgang wirkungslos.
-   */
-  rebind(next: FiniteDeadline): void {
-    if (this.settled) return;
-    if (!Number.isFinite(next.at)) throw new RangeError("Wartefrist muss endlich sein");
-    try {
-      this.logger?.log("session.wait-rebound", { ...this.label, from: this.deadline.reason, to: next.reason });
-    } catch {
-      // Ein werfender Logger ändert die Frist nicht.
-    }
-    this.deadline = next;
-    if (this.handle !== null) clearTimeout(this.handle);
-    this.handle = null;
-    this.arm();
   }
 
   get done(): boolean {
@@ -121,6 +104,26 @@ export class PortWait<T> {
     if (now === null) return;
     if (now < this.waitDeadline.at) this.settle({ kind: "ok", value });
     else this.settle({ kind: "deadline", cause: "deadline", via: "accept" });
+  }
+
+  /**
+   * OR-HOST-C (D-306): Der stille Port verlangt eine sichtbare Anmeldung. Im Kandidaten gibt es keinen gemeldeten
+   * sichtbaren Vorgang (D-296): Das Warten endet sofort und laut. Ist die eigene Frist schon erreicht, gewinnt sie (I2).
+   */
+  interactiveRequired(): void {
+    if (this.settled) return;
+    const now = this.readClockOrDeadline("accept");
+    if (now === null) return;
+    if (!(now < this.deadline.at)) {
+      this.settle({ kind: "deadline", cause: "deadline", via: "accept" });
+      return;
+    }
+    try {
+      this.logger?.log("session.wait-interactive", { ...this.label, reason: this.deadline.reason });
+    } catch {
+      // Ein werfender Logger ändert den Ausgang nicht.
+    }
+    this.settle({ kind: "interactive-required" });
   }
 
   /** Abbruch oder Fehler des Ports. */

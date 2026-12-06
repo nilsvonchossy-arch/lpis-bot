@@ -11,8 +11,8 @@ interface LoginWaiter {
   readonly notAfter: Deadline;
   readonly clock: Pick<Clock, "now">;
   accept(result: Result<string>): void;
-  /** OR-HOST-B (D-303): Frist neu aus Bindung und neuem Vorgang (Wechsel still → sichtbar). */
-  rebind?(): void;
+  /** OR-HOST-C (D-306): Der stille Port verlangt eine sichtbare Anmeldung → dieses Warten endet sofort laut. */
+  interactiveRequired?(): void;
 }
 
 /**
@@ -90,10 +90,10 @@ export class SessionManager {
   /** Planmäßige Erneuerung verlangte die sichtbare Anmeldung; bis dahin gilt die bestehende Session weiter. */
   private awaitingUser = false;
   /**
-   * LB-HOST1-N4 (OR-HOST-B, D-303): der laufende Login-Vorgang, auf den Aufträge warten, mit seiner Frist auf der
-   * Engine-Uhr (still: Start + loginMaxDuration; sichtbar: Übergang + userLoginMaxDuration). `null` ohne Vorgang.
+   * LB-HOST1-N4/N6 (OR-HOST-B/C, D-303/D-306): der laufende stille Login-Vorgang, auf den Aufträge warten, mit seiner
+   * Frist auf der Engine-Uhr (Start + loginMaxDuration). Einen sichtbaren Vorgang gibt es im Kandidaten nicht (D-296).
    */
-  private loginProcess: { readonly kind: "silent" | "visible"; readonly end: number; readonly clock: Pick<Clock, "now"> } | null = null;
+  private loginProcess: { readonly end: number; readonly clock: Pick<Clock, "now"> } | null = null;
   /** D-098 Punkt 5: letzte bestätigte Aktivität der aktuellen Epoche (Engine-Uhr); gilt nur angemeldet. */
   private activityAt: number | null = null;
 
@@ -292,6 +292,8 @@ export class SessionManager {
     return wait.promise.then((outcome): Result<SessionStatus> => {
       if (outcome.kind === "ok") return outcome.value;
       if (outcome.kind === "error") return { ok: false, error: { code: "io", details: describeError(outcome.error) } };
+      // Nur `ensure`-Wartende enden mit interactive-required; hier nie erzeugt (Erneuerung prüft INTERACTIVE_REQUIRED selbst).
+      if (outcome.kind === "interactive-required") return { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } };
       if (outcome.via === "wake") this.logger?.log("session.port-unconfirmed", { reason, deadline: notAfter.reason, cause: outcome.cause });
       return { ok: false, error: { code: "timeout", details: outcome.cause === "clock-error" ? "clock-error" : "port-unconfirmed" } };
     });
@@ -356,6 +358,7 @@ export class SessionManager {
     void lease.done.then((outcome) => wait.accept(outcome));
     return wait.promise.then((outcome): Result<string> => {
       if (outcome.kind === "error") return { ok: false, error: { code: "io", details: describeError(outcome.error) } };
+      if (outcome.kind === "interactive-required") return { ok: false, error: { code: "unavailable", details: "INTERACTIVE_REQUIRED" } };
       if (outcome.kind === "deadline") {
         return { ok: false, error: outcome.cause === "clock-error" ? { code: "unavailable", details: "clock-error" } : { code: "timeout", details: `too-late:${wait.waitDeadline.reason}` } };
       }
@@ -485,9 +488,15 @@ export class SessionManager {
     if (this.state.phase === "LOGGED_IN" && this.state.baseUrl !== null) {
       return Promise.resolve({ ok: true, value: this.state.baseUrl });
     }
+    if (this.state.phase === "INTERACTIVE_REQUIRED") {
+      // OR-HOST-C (D-306): Es läuft kein Vorgang, auf den gewartet werden könnte (sichtbarer Login ist im Kandidaten nicht
+      // an die Engine angeschlossen, D-296). Sofort laut, kein Warten, kein Request.
+      this.logger?.log("session.wait-interactive", { job: jobId, reason: "entry" });
+      return Promise.resolve({ ok: false, error: { code: "unavailable", details: "INTERACTIVE_REQUIRED" } });
+    }
     // §3.4: Läuft schon ein Login (oder wartet der Nutzer), tritt der Auftrag bei. Sonst braucht der Start einen Grund;
     // ohne gültigen Grund ist er planmäßig und braucht eine freie Lease (§3.2), sonst wird nichts gestartet.
-    if (this.state.phase !== "LOGGING_IN" && this.state.phase !== "INTERACTIVE_REQUIRED") {
+    if (this.state.phase !== "LOGGING_IN") {
       const reason = this.reasonFor(request);
       if (reason === null) {
         // D-260 (GP41 F2): Die URL-Neuauflösung startet nie einen Login, auch ohne fremde Sperre. Der Auftrag erholt sich
@@ -516,7 +525,7 @@ export class SessionManager {
     // Wecker, Annahme und Fehler enden nur über `settle`; `accept` prüft nur gegen diese Frist (GP70 R2).
     const waitDeadline = this.waitDeadlineFor(notAfter, clock);
     const wait = new PortWait<Result<string>>(waitDeadline, clock, this.logger, { job: jobId });
-    const waiter = { notAfter, clock, accept: (result: Result<string>) => wait.accept(result), rebind: () => wait.rebind(this.waitDeadlineFor(notAfter, clock)) };
+    const waiter = { notAfter, clock, accept: (result: Result<string>) => wait.accept(result), interactiveRequired: () => wait.interactiveRequired() };
     this.waiters.set(jobId, [...(this.waiters.get(jobId) ?? []), waiter]);
     const removeWaiter = () => {
       const pending = (this.waiters.get(jobId) ?? []).filter((entry) => entry !== waiter);
@@ -527,6 +536,7 @@ export class SessionManager {
       if (outcome.kind === "ok") return outcome.value;
       removeWaiter();
       if (outcome.kind === "error") return { ok: false, error: { code: "io", details: describeError(outcome.error) } };
+      if (outcome.kind === "interactive-required") return { ok: false, error: { code: "unavailable", details: "INTERACTIVE_REQUIRED" } };
       if (outcome.cause === "clock-error") return { ok: false, error: { code: "unavailable", details: "clock-error" } };
       return wait.waitDeadline.reason === "login-wait" ? { ok: false, error: { code: "unavailable", details: "login-wait" } } : tooLate();
     });
@@ -536,15 +546,13 @@ export class SessionManager {
   }
 
   /**
-   * OR-HOST-B (D-303): einzige Stelle der Wartefrist. Nur aus der Frist der Bindung und der Frist des Vorgangs; die
-   * Vorgangsfrist entsteht beim Start des stillen Logins (loginMaxDuration) bzw. beim Übergang in den sichtbaren
-   * (userLoginMaxDuration). Ohne laufenden Vorgang beginnt hier ein stiller.
+   * OR-HOST-B (D-303): einzige Stelle der Wartefrist von `ensure`. Nur aus der Frist der Bindung und der Frist des
+   * stillen Vorgangs (Start + loginMaxDuration); ohne laufenden Vorgang beginnt hier einer. Einmal gesetzt (D-306).
    */
   private waitDeadlineFor(notAfter: Deadline, clock: Pick<Clock, "now">): FiniteDeadline {
     const now = clock.now();
-    const running = this.state.phase === "LOGGING_IN" || this.state.phase === "INTERACTIVE_REQUIRED";
-    if (!running || this.loginProcess === null) {
-      this.loginProcess = { kind: "silent", end: now + engineConfig.loginMaxDuration, clock };
+    if (this.state.phase !== "LOGGING_IN" || this.loginProcess === null) {
+      this.loginProcess = { end: now + engineConfig.loginMaxDuration, clock };
     }
     // Die Vorgangsfrist gilt auf der Uhr dessen, der den Vorgang begann; für diesen Wartenden als Restzeit auf seiner Uhr.
     const process = this.loginProcess;
@@ -615,7 +623,7 @@ export class SessionManager {
       this.outCause = { cause: "logout-observed", epoch: this.epochCount - 1 };
     }
     this.state = result.state;
-    if (this.state.phase !== "LOGGING_IN" && this.state.phase !== "INTERACTIVE_REQUIRED") this.loginProcess = null;
+    if (this.state.phase !== "LOGGING_IN") this.loginProcess = null;
     this.logger?.log("session.transition", { phase: this.state.phase, event: event.type });
     for (const effect of result.effects) {
       this.execute(effect);
@@ -705,11 +713,12 @@ export class SessionManager {
       return;
     }
     if (!discarded && outcome.ok && outcome.value.kind === "INTERACTIVE_REQUIRED") {
-      // OR-HOST-B: ab hier läuft der sichtbare Vorgang mit eigener Frist (neue Wartende richten sich danach).
-      this.loginProcess = { kind: "visible", end: active.clock.now() + engineConfig.userLoginMaxDuration, clock: active.clock };
-      // Wer auf den stillen Vorgang wartete, wartet jetzt auf den sichtbaren: Frist neu aus Bindung und Vorgang.
-      for (const waiter of [...this.waiters.values()].flat()) waiter.rebind?.();
+      // OR-HOST-C (D-306): Im Kandidaten gibt es keinen an die Engine gemeldeten sichtbaren Vorgang (D-296). Session
+      // laut in INTERACTIVE_REQUIRED (Alarm), jedes Warten endet sofort mit `interactive-required`, kein weiterer Request.
       this.apply({ type: "loginResult", result: { kind: "INTERACTIVE_REQUIRED" } });
+      const pending = [...this.waiters.values()].flat();
+      this.waiters.clear();
+      for (const waiter of pending) waiter.interactiveRequired?.();
       return;
     }
     const waiting = [...this.state.waiting];
