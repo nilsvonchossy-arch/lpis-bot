@@ -173,3 +173,75 @@ describe("LB-HOST1-N2: Eigenschaft – jeder Weg endet spätestens an seiner (en
     }
   });
 });
+
+describe("LB-HOST1-N5 (GP71 F1, D-304): Lease-Beitritt über PortWait, Lease in jedem Ausgang abgeschlossen", () => {
+  /** Session angemeldet, danach hängt jeder Port-Aufruf (Früh-Erneuerung). Uhr kann werfen. */
+  async function leaseEnv() {
+    let now = 1000;
+    let broken = false;
+    const clock = { now: () => { if (broken) throw new Error("Uhr defekt"); return now; } };
+    const events: string[] = [];
+    const { port, calls } = hangingPort({ now: () => now }, 2);
+    const manager = new SessionManager(port, undefined, { log: (event) => void events.push(event) });
+    const first = manager.ensure("init", deadlineAt(5000, "caller"), clock, { reason: "initial" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await first).toMatchObject({ ok: true });
+    const early = (jobId: string, deadline: number) => manager.renewEarly({ jobId, opening: 7, neededUntil: 1e9, ttl: 1800, margin: 60, deadline: deadlineAt(deadline, "session-renewal"), clock });
+    return { manager, calls, events, early, set: (value: number) => { now = value; }, breakClock: (value: boolean) => { broken = value; } };
+  }
+
+  test("Gegenprobe Codex: Früh-Erneuerung scheitert an der Uhr, Uhr erholt sich, erneuter Beitritt derselben Öffnung → kein Hängen, Lease frei", async () => {
+    const env = await leaseEnv();
+    const owner = env.early("job-a", 1100);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.calls).toHaveLength(2);
+    // Uhr wirft im Wecker und bei der Prüfung nach dem Fristausgang.
+    env.breakClock(true);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(await settled(owner)).toMatchObject({ ok: false });
+    // Uhr erholt sich; derselbe Auftrag bzw. ein anderer derselben Öffnung tritt erneut an.
+    env.breakClock(false);
+    env.set(1050);
+    const again = env.early("job-b", 1100);
+    await vi.advanceTimersByTimeAsync(0);
+    // Lease ist frei: kein Beitritt zu einer stehenden Lease (die Öffnung gilt als schon erneuert → kein neuer Versuch).
+    expect(await settled(again)).toBe(null);
+    expect(env.calls).toHaveLength(2);
+    // Eine neue Öffnung kann wieder eine Lease nehmen (nichts steht).
+    const other = env.manager.renewEarly({ jobId: "job-c", opening: 8, neededUntil: 1e9, ttl: 1800, margin: 60, deadline: deadlineAt(1200, "session-renewal"), clock: { now: () => 1050 } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.calls).toHaveLength(3);
+    void other;
+  });
+
+  test("Beitritt mit kürzerer eigener Frist, Eigentümer hängt → Beitretender endet laut an seiner Frist, nicht erst mit der Lease", async () => {
+    const env = await leaseEnv();
+    const owner = env.early("job-a", 1100);
+    await vi.advanceTimersByTimeAsync(0);
+    env.set(1005);
+    const joined = env.early("job-b", 1010.0004);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await settled(joined)).toBe("offen");
+    env.set(1010.0002);
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(await settled(joined)).toBe("offen");
+    env.set(1010.001);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(await settled(joined)).toEqual({ ok: false, error: { code: "timeout", details: "too-late:session-renewal" } });
+    expect(env.events).toContain("session.wait-deadline");
+    expect(await settled(owner)).toBe("offen");
+    expect(env.calls).toHaveLength(2);
+  });
+
+  test("Beitritt, Uhr wirft beim Wecker des Beitretenden → deadline/clock-error laut, keine unbehandelte Ausnahme", async () => {
+    const env = await leaseEnv();
+    void env.early("job-a", 1100);
+    await vi.advanceTimersByTimeAsync(0);
+    env.set(1005);
+    const joined = env.early("job-b", 1020);
+    await vi.advanceTimersByTimeAsync(0);
+    env.breakClock(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await settled(joined)).toEqual({ ok: false, error: { code: "unavailable", details: "clock-error" } });
+  });
+});

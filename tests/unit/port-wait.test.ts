@@ -143,7 +143,10 @@ describe("OR-HOST-B W2′, W2″, W7 (D-303, LB-HOST1-N4)", () => {
 
   test("W7 (statisch): waitDeadline nur aus Bindung und Vorgangsfrist; keine zweite feste Zahl im Manager oder Host", () => {
     const manager = source("src/core/engine/session-manager.ts").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
-    const body = manager.slice(manager.indexOf("private waitDeadlineFor("), manager.indexOf("\n  }\n", manager.indexOf("private waitDeadlineFor(")));
+    const bodyOf = (name: string) => manager.slice(manager.indexOf(`private ${name}(`), manager.indexOf("\n  }\n", manager.indexOf(`private ${name}(`)));
+    // LB-HOST1-N5: Wartefrist = waitDeadlineFor (Session-Vorgang) bzw. joinLease (Lease-Ende), beide über boundedByProcess.
+    const body = bodyOf("waitDeadlineFor") + bodyOf("boundedByProcess");
+    expect(bodyOf("boundedByProcess")).toMatch(/finiteDeadline\(/);
     // Nur Bindung (notAfter), Vorgang (loginProcess) und die Konfigwerte; keine Zahlenliterale.
     expect(body).toMatch(/notAfter\.at/);
     expect(body).toMatch(/this\.loginProcess/);
@@ -258,14 +261,20 @@ describe("OR-HOST-A W1–W6", () => {
     expect(() => finiteDeadline(Infinity, "caller")).toThrow(RangeError);
     expect(() => finiteDeadline(Number.NaN, "caller")).toThrow(RangeError);
     expect(() => finiteDeadline(undefined as unknown as number, "caller")).toThrow(RangeError);
-    expect(finiteDeadline(1000.5, "login-wait")).toEqual({ at: 1000.5, reason: "login-wait", finite: true });
+    expect(finiteDeadline(1000.5, "login-wait")).toEqual({ at: 1000.5, reason: "login-wait" });
+    // GP71 G2 (LB-HOST1-N5): PortWait prüft beim Anlegen erneut; eine gefälschte Marke mit ∞ wirft.
+    expect(() => new PortWait({ at: Infinity, reason: "caller" } as FiniteDeadline, { now: () => 0 }, undefined)).toThrow(RangeError);
+    // @ts-expect-error Objektliteral ohne Fabrik trägt die Marke nicht (nicht exportiertes Symbol).
+    const forged: FiniteDeadline = { at: 1, reason: "caller" };
+    expect(forged.at).toBe(1);
     expectTypeOf(deadlineAt(1, "caller")).not.toMatchTypeOf<FiniteDeadline>();
     expectTypeOf<ConstructorParameters<typeof PortWait>[0]>().toEqualTypeOf<FiniteDeadline>();
     // Statisch: jede Warte-Stelle im SessionManager legt ein PortWait mit endlicher Frist an; kein eigener Zeitgeber.
     const manager = source("src/core/engine/session-manager.ts");
     const waits = [...manager.matchAll(/new PortWait<[^(]*>\(([^,]+),/g)].map((match) => match[1]!.trim());
     expect(waits.length).toBeGreaterThanOrEqual(2);
-    for (const first of waits) expect(first).toMatch(/^(finiteDeadline\(|waitDeadline$)/);
+    // LB-HOST1-N5: auch `this.boundedByProcess(` (liefert immer finiteDeadline, Lease-Beitritt).
+    for (const first of waits) expect(first).toMatch(/^(finiteDeadline\(|waitDeadline$|this\.boundedByProcess\()/);
     // LB-HOST1-N4: die Wartefrist von `ensure` entsteht in der einen Funktion `waitDeadlineFor` (immer finiteDeadline).
     expect(manager).toMatch(/const waitDeadline = this\.waitDeadlineFor\(/);
     expect(manager).toMatch(/private waitDeadlineFor\([^)]*\): FiniteDeadline/);
@@ -287,6 +296,20 @@ describe("OR-HOST-A W1–W6", () => {
     const manager = source("src/core/engine/session-manager.ts");
     const ensureBody = manager.slice(manager.indexOf("const waitDeadline = "), manager.indexOf("return result;", manager.indexOf("const waitDeadline = ")));
     expect(ensureBody).not.toMatch(/new Promise|resolve\(/);
+    // LB-HOST1-N5 (GP71 F1): kein await auf eine Lease oder den Port außerhalb von PortWait. `lease.done` wird nur in
+    // joinLease an ein PortWait übergeben; das einzige `await this.login(` ist der Hintergrund-Login der Session
+    // (runMachineLogin, Wartende warten je über ihr eigenes PortWait, GP71 G1).
+    const code = manager.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    expect(code).not.toMatch(/await\s+[\w.]*\.done\b/);
+    expect(code).not.toMatch(/await\s+this\.port\./);
+    expect(code).not.toMatch(/await\s+lease\b/);
+    expect([...code.matchAll(/\.done\.then\(/g)]).toHaveLength(1);
+    expect(code).toMatch(/lease\.done\.then\(\(outcome\) => wait\.accept\(outcome\)\)/);
+    const awaitLogin = [...code.matchAll(/await this\.login\(/g)].map((match) => code.lastIndexOf("private async ", match.index));
+    expect(awaitLogin).toHaveLength(1);
+    expect(code.slice(awaitLogin[0], awaitLogin[0]! + 40)).toContain("runMachineLogin");
+    // Port-Ergebnisse der Erneuerung nur über untilPortDeadline (PortWait).
+    expect(code).toMatch(/await this\.untilPortDeadline\(this\.login\(/);
   });
 
   test("W6: Eigenschaft (600 Läufe) – zufällige Uhrfehler, Verzögerungen, Reihenfolgen: Ende spätestens an der Frist (+ ein Tick), genau ein Ausgang, jeder Nicht-ok-Ausgang laut", async () => {

@@ -64,6 +64,16 @@ type RenewalOutcome =
  * Fensterbeginn (`enterProtection`) bricht eine fremde Lease sofort ab (§3.3). Ein planmäßiger Login ist transaktional:
  * Er übernimmt eine neue Epoche oder lässt die bestehende Session unverändert (§3.4).
  */
+/** Uhr lesen; wirft sie, `null` (OR-HOST-A Vorgabe 4: Uhrfehler = Frist erreicht). */
+function readClockSafely(clock: Pick<Clock, "now">): number | null {
+  try {
+    const now = clock.now();
+    return typeof now === "number" && !Number.isNaN(now) ? now : null;
+  } catch {
+    return null;
+  }
+}
+
 export class SessionManager {
   private state: SessionState = initialSessionState;
   private readonly waiters = new Map<string, LoginWaiter[]>();
@@ -297,13 +307,19 @@ export class SessionManager {
   private async renewWithLease(lease: Lease, deadline: Deadline, clock: Pick<Clock, "now">): Promise<RenewalOutcome> {
     const previous = this.state.baseUrl;
     const notAfter = earlier(deadline, deadlineAt(lease.end, "session-renewal"));
-    let outcome: RenewalOutcome;
-    {
+    // LB-HOST1-N5 (GP71 F1, D-304): Die Lease wird in **jedem** Ausgang abgeschlossen (try/finally), auch wenn die Uhr
+    // nach einem Fristausgang wirft; sonst blieben Lease und `lease.done` stehen und ein Beitretender hinge.
+    let outcome: RenewalOutcome = { kind: "kept", error: { code: "timeout", details: "clock-error" } };
+    try {
       // LB-HOST1-N1 (GP68 H1): die Erneuerung wartet höchstens bis zu ihrer Port-Frist, auch bei offenem Host-Fenster.
       const result = await this.untilPortDeadline(this.login("planned", notAfter, clock, lease, null), notAfter, clock, "planned");
       // --- synchroner Abschnitt: Prüfung der Lease und Übernahme ohne await dazwischen (S2) ---
-      const now = clock.now();
-      if (!this.leaseValid(lease, now) || expired(notAfter, now)) {
+      // Uhrfehler = Frist erreicht (OR-HOST-A Vorgabe 4): nichts übernehmen.
+      const now = readClockSafely(clock);
+      if (now === null) {
+        this.logger?.log("session.scheduled-renewal-discarded", { job: lease.owner, aborted: lease.aborted, cause: "clock-error", ok: result.ok });
+        outcome = { kind: "kept", error: { code: "timeout", details: "clock-error" } };
+      } else if (!this.leaseValid(lease, now) || expired(notAfter, now)) {
         this.logger?.log("session.scheduled-renewal-discarded", { job: lease.owner, aborted: lease.aborted, over: now - lease.end, ok: result.ok });
         outcome = { kind: "kept", error: { code: "timeout", details: lease.aborted === null ? "early-renewal-deadline" : `renewal-${lease.aborted}` } };
       } else if (result.ok && result.value.kind === "LOGGED_IN" && this.state.phase === "LOGGED_IN" && result.value.baseUrl !== previous) {
@@ -321,23 +337,32 @@ export class SessionManager {
           error: result.ok ? { code: "unavailable", details: result.value.kind === "LOGGED_IN" ? "session-not-renewed" : result.value.kind } : result.error,
         };
       }
+      if (outcome.kind === "kept") {
+        this.logger?.log("session.renewal-kept", { job: lease.owner, renewal: lease.aborted === null ? "failed" : "aborted", code: outcome.error.code, details: outcome.error.details ?? "" });
+      }
+    } finally {
+      this.releaseLease(lease, outcome);
     }
-    if (outcome.kind === "kept") {
-      this.logger?.log("session.renewal-kept", { job: lease.owner, renewal: lease.aborted === null ? "failed" : "aborted", code: outcome.error.code, details: outcome.error.details ?? "" });
-    }
-    this.releaseLease(lease, outcome);
     return outcome;
   }
 
-  /** Beitritt zu einer laufenden Lease (gleiche Öffnung): eigenes Ergebnis nur bis zur eigenen Frist. */
-  private async joinLease(lease: Lease, jobId: string, deadline: Deadline, clock: Pick<Clock, "now">): Promise<Result<string>> {
-    const outcome = await lease.done;
-    if (expired(deadline, clock.now())) {
-      this.logger?.log("session.result-after-deadline", { job: jobId, ok: outcome.kind === "renewed", reason: deadline.reason, over: clock.now() - deadline.at });
-      return { ok: false, error: { code: "timeout", details: `too-late:${deadline.reason}` } };
-    }
-    return outcome.kind === "renewed" ? { ok: true, value: outcome.baseUrl }
-      : outcome.kind === "kept" ? { ok: false, error: outcome.error } : { ok: false, error: { code: "unavailable", details: "renewal-deferred" } };
+  /**
+   * Beitritt zu einer laufenden Lease (gleiche Öffnung). LB-HOST1-N5 (GP71 F1, D-304): auch dieses Warten ist ein
+   * `PortWait` mit eigener endlicher Frist = min(eigene Frist, Lease-Ende + loginWaitGrace); Uhr nur über
+   * `readClockOrDeadline`. Ein später Abschluss der Lease wird verworfen (laut).
+   */
+  private joinLease(lease: Lease, jobId: string, deadline: Deadline, clock: Pick<Clock, "now">): Promise<Result<string>> {
+    const wait = new PortWait<RenewalOutcome>(this.boundedByProcess(deadline, lease.end), clock, this.logger, { job: jobId, kind: "lease-join" }).arm();
+    void lease.done.then((outcome) => wait.accept(outcome));
+    return wait.promise.then((outcome): Result<string> => {
+      if (outcome.kind === "error") return { ok: false, error: { code: "io", details: describeError(outcome.error) } };
+      if (outcome.kind === "deadline") {
+        return { ok: false, error: outcome.cause === "clock-error" ? { code: "unavailable", details: "clock-error" } : { code: "timeout", details: `too-late:${wait.waitDeadline.reason}` } };
+      }
+      const result = outcome.value;
+      return result.kind === "renewed" ? { ok: true, value: result.baseUrl }
+        : result.kind === "kept" ? { ok: false, error: result.error } : { ok: false, error: { code: "unavailable", details: "renewal-deferred" } };
+    });
   }
 
   /**
@@ -524,8 +549,13 @@ export class SessionManager {
     // Die Vorgangsfrist gilt auf der Uhr dessen, der den Vorgang begann; für diesen Wartenden als Restzeit auf seiner Uhr.
     const process = this.loginProcess;
     const rest = process.clock === clock ? process.end - now : process.end - process.clock.now();
-    const processEnd = now + rest + engineConfig.loginWaitGrace;
-    return notAfter.at <= processEnd ? finiteDeadline(notAfter.at, notAfter.reason) : finiteDeadline(processEnd, "login-wait");
+    return this.boundedByProcess(notAfter, now + rest);
+  }
+
+  /** OR-HOST-B (D-303): min(Frist der Bindung, Vorgangsfrist + loginWaitGrace); einzige Stelle der Gnade. */
+  private boundedByProcess(notAfter: Deadline, processEnd: number): FiniteDeadline {
+    const end = processEnd + engineConfig.loginWaitGrace;
+    return notAfter.at <= end ? finiteDeadline(notAfter.at, notAfter.reason) : finiteDeadline(end, "login-wait");
   }
 
   /**

@@ -47,13 +47,15 @@ export interface Deadline {
  * OR-HOST-A Vorgabe 1 (D-302): Frist eines Wartens auf den Login-Port; immer endlich. Nur über `finiteDeadline` zu
  * erzeugen, das bei `Infinity`, `NaN` oder fehlendem Wert synchron wirft.
  */
-export type FiniteDeadline = Deadline & { readonly finite: true };
+declare const finiteBrand: unique symbol;
+/** GP71 G2: Marke über ein nicht exportiertes Symbol; ein Objektliteral kann sie ohne Fabrik nicht tragen. */
+export type FiniteDeadline = Deadline & { readonly [finiteBrand]: true };
 
 export function finiteDeadline(at: number, reason: DeadlineReason): FiniteDeadline {
   if (typeof at !== "number" || !Number.isFinite(at)) {
     throw new RangeError("Wartefrist muss endlich sein");
   }
-  return { at, reason, finite: true };
+  return { at, reason } as FiniteDeadline;
 }
 
 export function deadlineAt(at: number, reason: DeadlineReason): Deadline {

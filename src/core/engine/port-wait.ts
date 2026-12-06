@@ -26,6 +26,8 @@ export class PortWait<T> {
     private readonly logger: Logger | undefined,
     private readonly label: Readonly<Record<string, string | number | null>> = {},
   ) {
+    // GP71 G2: Die Frist wird beim Anlegen erneut geprüft (die Marke allein ist kein Beweis).
+    if (typeof waitDeadline?.at !== "number" || !Number.isFinite(waitDeadline.at)) throw new RangeError("Wartefrist muss endlich sein");
     this.deadline = waitDeadline;
     this.promise = new Promise((resolve) => { this.resolve = resolve; });
   }
@@ -42,6 +44,7 @@ export class PortWait<T> {
    */
   rebind(next: FiniteDeadline): void {
     if (this.settled) return;
+    if (!Number.isFinite(next.at)) throw new RangeError("Wartefrist muss endlich sein");
     try {
       this.logger?.log("session.wait-rebound", { ...this.label, from: this.deadline.reason, to: next.reason });
     } catch {
