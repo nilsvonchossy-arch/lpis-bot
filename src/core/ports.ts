@@ -35,11 +35,25 @@ export interface Clock {
  * keine Frist bekannt (z. B. Auftrag ohne Öffnung vor der ersten Seite); das ist eine ausdrückliche Angabe.
  */
 /** `click-outcome` (OR-N5, D-215): Warten auf die Antwort eines ausgelösten Klicks, Klickstart + navTimeout. */
-export type DeadlineReason = "fire-deadline" | "final-sync" | "measure" | "caller" | "click-outcome" | "session-renewal";
+/** `login-wait` (OR-HOST-A, D-302): eigene endliche Wartefrist eines Wartenden ohne bekannte Feuerfrist. */
+export type DeadlineReason = "fire-deadline" | "final-sync" | "measure" | "caller" | "click-outcome" | "session-renewal" | "login-wait";
 
 export interface Deadline {
   readonly at: number;
   readonly reason: DeadlineReason;
+}
+
+/**
+ * OR-HOST-A Vorgabe 1 (D-302): Frist eines Wartens auf den Login-Port; immer endlich. Nur über `finiteDeadline` zu
+ * erzeugen, das bei `Infinity`, `NaN` oder fehlendem Wert synchron wirft.
+ */
+export type FiniteDeadline = Deadline & { readonly finite: true };
+
+export function finiteDeadline(at: number, reason: DeadlineReason): FiniteDeadline {
+  if (typeof at !== "number" || !Number.isFinite(at)) {
+    throw new RangeError("Wartefrist muss endlich sein");
+  }
+  return { at, reason, finite: true };
 }
 
 export function deadlineAt(at: number, reason: DeadlineReason): Deadline {

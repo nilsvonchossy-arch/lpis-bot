@@ -1,7 +1,8 @@
 import { engineConfig, maxSessionTtl } from "../config.js";
 import { describeError } from "./describe-error.js";
-import { deadlineAt, earlier, expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PortError, type Result, type SessionPort, type SessionStatus } from "../ports.js";
+import { deadlineAt, earlier, expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PortError, type Result, finiteDeadline, type SessionPort, type SessionStatus } from "../ports.js";
 import { safeLogger } from "./safe-logger.js";
+import { PortWait } from "./port-wait.js";
 import {
   initialSessionState, transitionSession, type SessionEffect, type SessionEvent, type SessionState,
 } from "./session-machine.js";
@@ -61,40 +62,6 @@ type RenewalOutcome =
  * Fensterbeginn (`enterProtection`) bricht eine fremde Lease sofort ab (§3.3). Ein planmäßiger Login ist transaktional:
  * Er übernimmt eine neue Epoche oder lässt die bestehende Session unverändert (§3.4).
  */
-/**
- * LB-HOST1-N2 (GP69 H1a, D-300): Wecker auf der Engine-Uhr für jedes Warten auf den Login-Port. Node kürzt Bruchteile
- * von Millisekunden ab und Echtzeit und Engine-Uhr können auseinanderlaufen: Ein zu früher Rückruf stellt den Wecker
- * neu, bis `clock.now() >= at` sicher gilt. Eine werfende Uhr gilt als „Frist erreicht“ (sicher: nicht weiter warten).
- * Liefert die Abbruchfunktion. Unendliche Fristen bekommen keinen Wecker (Aufrufer sorgen für eine endliche Frist).
- */
-export function armEngineDeadline(clock: Pick<Clock, "now">, at: number, fire: () => void): () => void {
-  let handle: ReturnType<typeof setTimeout> | null = null;
-  let cancelled = false;
-  if (!Number.isFinite(at)) return () => undefined;
-  const check = () => {
-    handle = null;
-    if (cancelled) return;
-    let rest: number;
-    try {
-      rest = (at - clock.now()) * 1000;
-    } catch {
-      rest = 0;
-    }
-    if (!(rest > 0)) {
-      cancelled = true;
-      fire();
-      return;
-    }
-    handle = setTimeout(check, Math.min(Math.max(1, Math.ceil(rest)), 2_147_483_647));
-    (handle as { unref?: () => void }).unref?.();
-  };
-  check();
-  return () => {
-    cancelled = true;
-    if (handle !== null) clearTimeout(handle);
-  };
-}
-
 export class SessionManager {
   private state: SessionState = initialSessionState;
   private readonly waiters = new Map<string, LoginWaiter[]>();
@@ -302,31 +269,17 @@ export class SessionManager {
    * „Frist erreicht“ (sicher: nicht weiter warten, nichts übernehmen).
    */
   private untilPortDeadline(port: Promise<Result<SessionStatus>>, notAfter: Deadline, clock: Pick<Clock, "now">, reason: LoginReason): Promise<Result<SessionStatus>> {
-    if (!Number.isFinite(notAfter.at)) return port;
-    return new Promise((resolve, reject) => {
-      let done = false;
-      const cancel = armEngineDeadline(clock, notAfter.at, () => {
-        if (done) return;
-        done = true;
-        this.logger?.log("session.port-unconfirmed", { reason, deadline: notAfter.reason });
-        resolve({ ok: false, error: { code: "timeout", details: "port-unconfirmed" } });
-      });
-      port.then(
-        (result) => {
-          if (done) return;
-          done = true;
-          cancel();
-          resolve(result);
-        },
-        (error: unknown) => {
-          if (done) return;
-          done = true;
-          cancel();
-          reject(error);
-        },
-      );
+    // OR-HOST-A: ein Warte-Objekt mit endlicher Frist (die Port-Frist der Lease ist immer endlich) und einer Zelle.
+    const wait = new PortWait<Result<SessionStatus>>(finiteDeadline(notAfter.at, notAfter.reason), clock, this.logger, { job: null, kind: reason }).arm();
+    port.then((result) => wait.accept(result), (error: unknown) => wait.fail(error));
+    return wait.promise.then((outcome): Result<SessionStatus> => {
+      if (outcome.kind === "ok") return outcome.value;
+      if (outcome.kind === "error") return { ok: false, error: { code: "io", details: describeError(outcome.error) } };
+      if (outcome.via === "wake") this.logger?.log("session.port-unconfirmed", { reason, deadline: notAfter.reason, cause: outcome.cause });
+      return { ok: false, error: { code: "timeout", details: outcome.cause === "clock-error" ? "clock-error" : "port-unconfirmed" } };
     });
   }
+
 
 
   /**
@@ -525,43 +478,31 @@ export class SessionManager {
       const presented = request?.reason === "logout-observed" ? request.evidence.epoch : this.outCause.epoch;
       this.pendingReason = { reason, evidenceEpoch: reason === "logout-observed" ? presented : null };
     }
-    // LB-HOST1-N2 (GP69 H1b, D-300): Ohne bekannte Feuerfrist (`opensAt: null`, „Jetzt anmelden“) wartet der Auftrag
-    // trotzdem endlich: Start + loginMaxDuration + loginWaitGrace; danach laut `unavailable/login-wait` (Runner:
-    // `job.session-unavailable` bzw. vorhandener Fehlerausgang). Den Fensterplatz hält der Host bis zum Nachweis.
-    const waitUntil = Number.isFinite(notAfter.at) ? notAfter.at : clock.now() + engineConfig.loginMaxDuration + engineConfig.loginWaitGrace;
-    return new Promise((resolve) => {
-      let cancelWake: () => void = () => undefined;
-      let done = false;
-      const accept = (result: Result<string>) => {
-        if (done) {
-          return;
-        }
-        done = true;
-        cancelWake();
-        if (expired(notAfter, clock.now())) {
-          this.logger?.log("session.result-after-deadline", { job: jobId, ok: result.ok, reason: notAfter.reason, over: clock.now() - notAfter.at });
-          resolve(tooLate());
-          return;
-        }
-        resolve(result);
-      };
-      const waiter = { notAfter, clock, accept };
-      this.waiters.set(jobId, [...(this.waiters.get(jobId) ?? []), waiter]);
-      // (b) Wecker an der Frist (LB-HOST1-N2: gemeinsame Hilfe, stellt sich bei zu frühem Rückruf neu; H1a). Maßgeblich
-      // bleibt die Prüfung gegen die Uhr in `accept`.
-      cancelWake = armEngineDeadline(clock, waitUntil, () => {
-        const pending = (this.waiters.get(jobId) ?? []).filter((entry) => entry !== waiter);
-        if (pending.length > 0) {
-          this.waiters.set(jobId, pending);
-        } else {
-          this.waiters.delete(jobId);
-        }
-        const finite = Number.isFinite(notAfter.at);
-        this.logger?.log("session.wait-deadline", { job: jobId, reason: finite ? notAfter.reason : "login-wait" });
-        accept(finite ? tooLate() : { ok: false, error: { code: "unavailable", details: "login-wait" } });
-      });
-      this.apply({ type: "loginRequested", by: jobId });
+    // OR-HOST-A §2 (D-302): „Ein Warten, eine Frist, ein Ausgang.“ Die Wartefrist wird einmal festgelegt und ist immer
+    // endlich: die Frist der Bindung (`notAfter`) bzw. ohne bekannte Feuerfrist („Jetzt anmelden“) die eigene
+    // `login-wait`-Frist (Einstieg + loginMaxDuration + loginWaitGrace, GP69 H1b). Wecker, Annahme und Fehler enden nur
+    // über `settle`; `accept` prüft nur gegen diese Frist (GP70 R2). Den Fensterplatz hält der Host bis zum Nachweis.
+    const waitDeadline = Number.isFinite(notAfter.at)
+      ? finiteDeadline(notAfter.at, notAfter.reason)
+      : finiteDeadline(clock.now() + engineConfig.loginMaxDuration + engineConfig.loginWaitGrace, "login-wait");
+    const wait = new PortWait<Result<string>>(waitDeadline, clock, this.logger, { job: jobId });
+    const waiter = { notAfter, clock, accept: (result: Result<string>) => wait.accept(result) };
+    this.waiters.set(jobId, [...(this.waiters.get(jobId) ?? []), waiter]);
+    const removeWaiter = () => {
+      const pending = (this.waiters.get(jobId) ?? []).filter((entry) => entry !== waiter);
+      if (pending.length > 0) this.waiters.set(jobId, pending);
+      else this.waiters.delete(jobId);
+    };
+    const result = wait.promise.then((outcome): Result<string> => {
+      if (outcome.kind === "ok") return outcome.value;
+      removeWaiter();
+      if (outcome.kind === "error") return { ok: false, error: { code: "io", details: describeError(outcome.error) } };
+      if (outcome.cause === "clock-error") return { ok: false, error: { code: "unavailable", details: "clock-error" } };
+      return waitDeadline.reason === "login-wait" ? { ok: false, error: { code: "unavailable", details: "login-wait" } } : tooLate();
     });
+    wait.arm();
+    if (!wait.done) this.apply({ type: "loginRequested", by: jobId });
+    return result;
   }
 
   /**
