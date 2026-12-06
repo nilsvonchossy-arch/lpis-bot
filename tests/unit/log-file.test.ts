@@ -190,6 +190,21 @@ describe("LB-OBS1-N1 (GP59 F1–F3): Positivliste an der Dateigrenze", () => {
     expect(line.text).toBe("other");
   });
 
+  test("GP60 F3: Auftrags-ID in `by` (session.scheduled-renewal-aborted) und Kennungen in Klassenfeldern → nie im Klartext", async () => {
+    const jobA = "job-3f2a9c41-7b1e-4d2a-9c3e-5a6b7c8d9e0f";
+    const jobB = "job-0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9";
+    const content = await write("session.scheduled-renewal-aborted", {
+      job: jobA, by: jobB, cause: "protection-active",
+      reason: "3f2a9c41-7b1e-4d2a-9c3e-5a6b7c8d9e0f", details: "a4b5c6d7e8f90123", detail: jobB, owner: jobA, runId: "run-77", holder: jobB,
+    });
+    for (const secret of [jobA, jobB, "3f2a9c41", "0b1c2d3e", "a4b5c6d7e8f90123", "run-77"]) expect(content).not.toContain(secret);
+    const line = JSON.parse(content) as Record<string, string>;
+    expect(line.by).toMatch(/^k[0-9a-f]{8}$/);
+    expect(line.holder).toBe(line.by);
+    expect(line.owner).toBe(line.job);
+    expect(line).toMatchObject({ cause: "protection-active", reason: "other", details: "other", detail: "other" });
+  });
+
   test("Kurzschlüssel: gleich innerhalb eines Starts, verschieden zwischen Starts", () => {
     const a = pseudonymizer();
     const b = pseudonymizer();
@@ -204,6 +219,10 @@ describe("LB-OBS1-N1 (GP59 F1–F3): Positivliste an der Dateigrenze", () => {
     expect(classText("eine Meldung")).toBe("other");
     expect(classText("/kdcs/a/b")).toBe("other");
     expect(classText("9001")).toBe("other");
+    expect(classText("job-1")).toBe("other");
+    expect(classText("deadbeefdeadbeef")).toBe("other");
+    expect(classText("ok,3f2a9c41-7b1e-4d2a-9c3e-5a6b7c8d9e0f")).toBe("other");
+    expect(classText("protection-active")).toBe("protection-active");
     expect(fileFields({ count: Number.NaN, ok: true, lease: null }, pseudonymizer())).toEqual({ count: null, ok: true, lease: null });
     expect(fileFields("kein Objekt", pseudonymizer())).toEqual({});
   });

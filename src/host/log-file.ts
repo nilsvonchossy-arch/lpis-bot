@@ -40,11 +40,12 @@ export function isLogFileName(name: string): boolean {
  * `other`, auch in `error`/`cause`/`details` (F2). Kennungen (`lv`, Auftrag, Öffnungsschlüssel) nur als Kurzschlüssel
  * je Start (`pseudonym`), nie im Klartext (F3). Unbekannte Felder fallen weg und werden nur gezählt (`dropped`).
  */
-const keyedFields = new Set(["lv", "job", "key", "order", "group", "groups", "sppId", "id"]);
+// GP60 F3: auch `by` (Auftrag, der eine Lease abbricht) und vorsorglich jede Auftrags-/Laufkennung unter anderem Namen.
+const keyedFields = new Set(["lv", "job", "key", "order", "group", "groups", "sppId", "id", "by", "owner", "jobId", "runId", "holder"]);
 // Als Text mit Leerzeichen, nicht als Liste von Literalen: Der Import-Sperrtest (R5) hielte das Feld „from“ in
 // Anführungszeichen sonst für ein Importziel.
 const classFields = new Set(`
-  aborted accepted action at attached attempt blocked blocking budget budgetMs burst by cause changed clicked
+  aborted accepted action at attached attempt blocked blocking budget budgetMs burst cause changed clicked
   clicks code context count current deadline detail details dt end epoch error estimate estimated event evidence
   evidenceEpoch expected fallback file fireAt from hooks httpSamples inWindow jobs kept kind late lateness lease
   limit loads maxBytes method mode n note now ntpSamples offset ok opensAt outcome over page pageClass
@@ -60,10 +61,17 @@ export const fileFieldNames: readonly string[] = [...keyedFields, ...classFields
 const classWord = /^[A-Za-z][A-Za-z0-9]*(?:(?:-|_|\.|::?)[A-Za-z0-9]+)*$/;
 const eventName = /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*$/;
 
+/**
+ * GP60 F3: Wörter, die wie eine Kennung aussehen (`job-…`, UUID, Hex-Folge ab 16 Zeichen), sind nie eine Klasse – auch
+ * nicht unter einem Klassenfeld.
+ */
+const identifierLike = /^job-|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}/i;
+
 /** Klassen-Text: ein Wort oder eine kurze Liste von Wörtern (`,`/`;`); alles andere ist Freitext → `other`. */
 export function classText(value: string): string {
   const words = value.split(/\s*[,;]\s*/);
-  return value.length <= 200 && words.length <= 16 && words.every((word) => word.length <= 64 && classWord.test(word))
+  return value.length <= 200 && words.length <= 16 &&
+    words.every((word) => word.length <= 64 && classWord.test(word) && !identifierLike.test(word))
     ? words.join(",")
     : "other";
 }
