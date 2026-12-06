@@ -665,6 +665,26 @@ function TestAlarm({ bridge }: { readonly bridge: AppBridge }) {
   );
 }
 
+/** LB-OBS1 (D-284): Ordner mit den Protokolldateien öffnen (S-03); der Host öffnet ihn mit `shell.openPath`. */
+function LogFolder({ bridge }: { readonly bridge: AppBridge }) {
+  const [failed, setFailed] = useState(false);
+  const open = () => {
+    bridge.invoke("app.openLogFolder", {}).then((reply) => setFailed(!reply.ok), () => setFailed(true));
+  };
+  return (
+    <section className="panel" aria-labelledby="log-folder-title">
+      <h2 id="log-folder-title">{t.settings.logFolder.title}</h2>
+      <p>{t.settings.logFolder.text}</p>
+      <div className="editor-actions">
+        <button type="button" className="button" onClick={open}>{t.settings.logFolder.open}</button>
+      </div>
+      <div role="status">
+        {failed && <p className="tone-text-danger"><span aria-hidden="true">! </span>{t.settings.logFolder.failed}</p>}
+      </div>
+    </section>
+  );
+}
+
 /** Strom- und Netzhinweise (AC-14) über allen Screens; Symbol und Text, nie nur Farbe. */
 function PowerNotices({ codes }: { readonly codes: readonly PowerCode[] }) {
   if (codes.length === 0) return null;
@@ -700,6 +720,7 @@ function Settings({ theme, setTheme, dryRun, demo, bridge }: {
         </fieldset>
       </section>
       <TestAlarm bridge={bridge} />
+      <LogFolder bridge={bridge} />
       <DryRun port={dryRun} demo={demo} />
     </>
   );

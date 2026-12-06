@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, net, Notification, powerMonitor, powerSaveBlocker, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, powerMonitor, powerSaveBlocker, session, shell } from "electron";
 import { attachExploration } from "./exploration-electron.cjs";
 import { checkoutMarker, createBoot, startMode, testHooksEntry } from "./start-modus.js";
 import { installTestNetwork, testNetworkVariable } from "./test-netz.js";
@@ -39,13 +39,16 @@ const logLine = (event: string, fields?: Readonly<Record<string, string | number
  */
 async function wire(): Promise<void> {
   if (mode === "host") {
-    const { consoleLogger, startHost } = await import("../host/app-main.js");
+    const { appLogger, startHost } = await import("../host/app-main.js");
+    // LB-OBS1 (D-284): Konsole und Log-Datei unter userData/logs/, hinter einer P-003-Bereinigung.
+    const logging = appLogger(app.getPath("userData"));
     startHost({
-      electron: { BrowserWindow, ipcMain, powerSaveBlocker, powerMonitor, net, session, Notification, dialog },
+      electron: { BrowserWindow, ipcMain, powerSaveBlocker, powerMonitor, net, session, Notification, dialog, shell },
       window: () => mainWindow,
       userData: app.getPath("userData"),
       env: process.env,
-      logger: consoleLogger,
+      logger: logging.logger,
+      logDir: logging.dir,
     });
     logLine("app.wiring", { wiring: "host" });
     return;

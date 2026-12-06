@@ -62,6 +62,12 @@ export const maxSessionTtl = 1800;
  */
 export const appHostConfig = {
   onlinePollMs: 5_000,
+  /**
+   * LB-OBS1 (D-284): Engine-Log als JSON-Zeilen unter `userData/logs/`, eine Datei je Start. Höchstens `logMaxFiles`
+   * Dateien bleiben (die älteste fällt beim Start weg), je Datei höchstens `logMaxBytes`, danach eine Schlusszeile.
+   */
+  logMaxFiles: 5,
+  logMaxBytes: 5_000_000,
 } as const;
 
 /**

@@ -98,6 +98,7 @@ function installFake(options: FakeOptions): void {
       if (type === "app.snapshot") return { ok: true, value: state };
       if (type === "plan.load") return { ok: true, value: options.plan };
       if (type === "alarm.acknowledge" || type === "alarm.test") return { ok: true, value: {} };
+      if (type === "app.openLogFolder") return { ok: false, error: { code: "unavailable" } };
       if (type === "job.delete" && options.deleteReply !== undefined) return options.deleteReply;
       if (type === "job.arm" && options.armReply !== undefined) return options.armReply;
       if (type === "job.create" && payload.draft) {
@@ -245,6 +246,15 @@ test("UI-5b: Testalarm in den Einstellungen ruft alarm.test und sagt, was geprü
   await page.getByRole("button", { name: "Alarm testen" }).click();
   expect(await calls(page)).toContainEqual({ type: "alarm.test", payload: {} });
   await expect(page.getByText(/Testalarm gesendet/)).toBeVisible();
+  await page.context().close();
+});
+
+test("LB-OBS1: „Log-Ordner öffnen“ in den Einstellungen ruft app.openLogFolder; Fehlschlag wird gesagt", async () => {
+  const { page } = await openApp({ snapshot, mode: "ok" });
+  await page.getByRole("button", { name: "Einstellungen" }).click();
+  await page.getByRole("button", { name: "Log-Ordner öffnen" }).click();
+  expect(await calls(page)).toContainEqual({ type: "app.openLogFolder", payload: {} });
+  await expect(page.getByText("Der Log-Ordner ließ sich nicht öffnen.")).toBeVisible();
   await page.context().close();
 });
 

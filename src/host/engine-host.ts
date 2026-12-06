@@ -65,6 +65,8 @@ export interface EngineHostDeps {
   readonly newId?: () => string;
   /** H2: sichtbares Login-Fenster öffnen. */
   readonly openLogin?: () => Promise<void>;
+  /** LB-OBS1: Log-Ordner öffnen (`shell.openPath`); `false` = konnte nicht geöffnet werden. */
+  readonly openLogFolder?: () => Promise<boolean>;
   /** Studienplan laden (über H1/H2). */
   readonly loadPlan?: () => Promise<Result<PlanView>>;
   /** Nur Tests: Scheduler-Fabrik (Standard `new Scheduler`), um den Phasen-Rückruf gegen ein Fake zu prüfen. */
@@ -280,6 +282,9 @@ export class EngineHost {
         return this.disarm(payload.id as string, type === "job.stop");
       case "job.runNow":
         return this.runNow(payload.id as string);
+      case "app.openLogFolder":
+        if (!this.deps.openLogFolder) return fail({ code: "unavailable" });
+        return (await this.deps.openLogFolder()) ? { ok: true, value: {} } : fail({ code: "unavailable" });
       case "session.openLogin":
         if (!this.deps.openLogin) return fail({ code: "unavailable" });
         await this.deps.openLogin();

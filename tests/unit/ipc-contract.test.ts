@@ -26,6 +26,7 @@ const commandCases: { [C in AppCommandType]: readonly [AppCommands[C]["payload"]
   // UI-5b: Bestätigung trägt nur eine Auftrags-ID oder null; der Testalarm nichts.
   "alarm.acknowledge": [{ jobId: "job-1" }, { jobId: "/kdcs/1/2" }],
   "alarm.test": [{}, badEmpty],
+  "app.openLogFolder": [{}, badEmpty],
 };
 
 test("Typprüfung: Guards und App-Bridge stimmen in beide Richtungen überein", () => {

@@ -245,6 +245,9 @@ export class DemoBridge implements AppBridge {
       case "alarm.acknowledge":
         this.emit({ type: "alarm.sound", sound: null });
         return ok<C>({});
+      // LB-OBS1: Im Klickdummy gibt es keinen Log-Ordner.
+      case "app.openLogFolder":
+        return fail<C>({ code: "unavailable" });
     }
     const current = this.jobs.find((entry) => entry.id === input.id);
     if (!current) {

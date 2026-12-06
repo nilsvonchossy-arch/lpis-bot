@@ -378,6 +378,13 @@ export const texts = {
         sent: "Testalarm gesendet. Hast du den Ton gehört und die Benachrichtigung gesehen? Wenn nicht: Ton und Mitteilungen deines Systems für Platzhirsch prüfen.",
         failed: "Der Testalarm ging nicht. Bitte Platzhirsch neu starten und erneut testen.",
       },
+      // ENTWURF, Text durch worker-3 (LB-OBS1, D-284).
+      logFolder: {
+        title: "Protokolldateien",
+        text: "Platzhirsch schreibt bei jedem Start eine Protokolldatei, nur mit Ereignisnamen und Kennzahlen, ohne Adressen oder persönliche Daten. Die letzten fünf Dateien bleiben erhalten.",
+        open: "Log-Ordner öffnen",
+        failed: "Der Log-Ordner ließ sich nicht öffnen.",
+      },
     },
     alarm: {
       title: "Platzhirsch braucht dich",

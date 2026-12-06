@@ -24,7 +24,7 @@ if (process.argv.includes("--platzhirsch-erkundung")) {
 } else {
   const commandTypes: readonly AppCommandType[] = [
     "app.snapshot", "job.create", "job.update", "job.delete", "job.arm", "job.disarm", "job.stop", "job.runNow",
-    "session.openLogin", "plan.load", "alarm.acknowledge", "alarm.test",
+    "session.openLogin", "plan.load", "alarm.acknowledge", "alarm.test", "app.openLogFolder",
   ];
   const platzhirsch: AppBridge = {
     // GP24 G2: Der Hauptprozess fragt vor dem Löschen selbst nach (nativer Dialog).

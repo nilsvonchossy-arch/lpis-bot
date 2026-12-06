@@ -171,13 +171,15 @@ export interface AppCommands {
   "alarm.acknowledge": { readonly payload: { readonly jobId: string | null }; readonly reply: Record<never, never> };
   /** T5 (AC-16 Unterkriterium): Testalarm aus den Einstellungen, einmal Benachrichtigung, Fenster nach vorn und Ton. */
   "alarm.test": { readonly payload: Record<never, never>; readonly reply: Record<never, never> };
+  /** LB-OBS1 (D-284): Ordner mit den Engine-Logs im Dateimanager öffnen (S-03). */
+  "app.openLogFolder": { readonly payload: Record<never, never>; readonly reply: Record<never, never> };
 }
 
 export type AppCommandType = keyof AppCommands;
 
 export const appCommandTypes = [
   "app.snapshot", "job.create", "job.update", "job.delete", "job.arm", "job.disarm", "job.stop", "job.runNow",
-  "session.openLogin", "plan.load", "alarm.acknowledge", "alarm.test",
+  "session.openLogin", "plan.load", "alarm.acknowledge", "alarm.test", "app.openLogFolder",
 ] as const satisfies readonly AppCommandType[];
 
 /** Töne der Alarm-Politik (`src/main/t5/alarm-policy.ts`, UI-5a); der Renderer erzeugt sie selbst (WebAudio). */

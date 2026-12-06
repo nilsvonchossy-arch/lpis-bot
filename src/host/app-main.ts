@@ -31,6 +31,7 @@ import { AlarmDriver, observingEmit, type NotificationLike, type NotificationOpt
 import { resolveClickMode } from "./click-mode.js";
 import { errorKind } from "./details.js";
 import { EngineHost } from "./engine-host.js";
+import { openFolder } from "./log-file.js";
 import { PowerWatch, type PowerSourceLike } from "./power-watch.js";
 
 declare global {
@@ -51,6 +52,8 @@ export interface HostElectron {
   readonly session: { fromPartition(partition: string): ElectronSessionType };
   readonly Notification: (new (options: NotificationOptions) => NotificationLike) & { isSupported(): boolean };
   readonly dialog: DialogLike;
+  /** LB-OBS1: „Log-Ordner öffnen“ (`shell.openPath`, liefert bei Erfolg einen leeren Text). */
+  readonly shell?: { openPath(path: string): Promise<string> };
 }
 
 export interface HostOptions {
@@ -60,6 +63,8 @@ export interface HostOptions {
   readonly userData: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly logger?: Logger;
+  /** LB-OBS1: Ordner der Log-Dateien (`appLogger`); ohne ihn ist „Log-Ordner öffnen“ nicht verfügbar. */
+  readonly logDir?: string;
 }
 
 export interface StartedHost {
@@ -69,9 +74,8 @@ export interface StartedHost {
 }
 
 /** Konsolen-Logger ohne Werte aus LPIS (Felder sind geschlossene Codes, P-003). */
-export const consoleLogger: Logger = {
-  log: (event, fields) => console.log(JSON.stringify({ event, ...(fields ?? {}) })),
-};
+// LB-OBS1: Logger des Produktstarts in log-file.ts (ohne Electron, unit-testbar); main.cts importiert nur von hier (R2).
+export { appLogger, consoleLogger } from "./log-file.js";
 
 /**
  * Tab-Fabrik je Auftrag (H1): verstecktes Fenster in `persist:wu`, `ElectronPageAdapter` mit der Klick-Erlaubnis der
@@ -169,6 +173,7 @@ export function startHost(options: HostOptions): StartedHost {
     ...mainDialogs(electron.dialog, options.window),
     onActiveChange: (active) => power.onActiveChange(active),
     alarms: { acknowledge: (jobId) => alarm?.acknowledge(jobId), test: () => alarm?.test() },
+    ...(electron.shell && options.logDir !== undefined ? { openLogFolder: openFolder(electron.shell, options.logDir) } : {}),
   });
 
   alarm = new AlarmDriver({

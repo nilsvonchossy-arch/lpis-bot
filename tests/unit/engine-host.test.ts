@@ -35,7 +35,7 @@ const draft = (sppId: string, opensAt: number | null = opening) => ({ sppId, gro
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 function setup(stored: readonly StoredJob[] | null = null, start = opening - 3600,
-  mode: { env?: Record<string, string>; lpisBaseUrl?: string; createScheduler?: never; openLogin?: never; loadPlan?: never; alarms?: never; confirmSynthetic?: never } = {},
+  mode: { env?: Record<string, string>; lpisBaseUrl?: string; createScheduler?: never; openLogin?: never; openLogFolder?: never; loadPlan?: never; alarms?: never; confirmSynthetic?: never } = {},
   /**
    * D-250 F5: Im Live-Modus fragt der Hauptprozess vor jedem Scharfschalten nach (nativer Dialog). Tests, deren
    * Gegenstand das nicht ist, bekommen einen Dialog, der bestätigt; die F5-Tests geben ihren eigenen oder keinen.
@@ -517,6 +517,17 @@ describe("Aufwachen aus dem Standby (D-177)", () => {
     await tick();
     await tick();
     expect(runs.map(({ spec }) => spec.id)).toEqual([id]);
+  });
+});
+
+describe("LB-OBS1: Log-Ordner öffnen", () => {
+  test("app.openLogFolder ruft den Host-Weg; Fehlschlag und fehlender Weg → `unavailable`", async () => {
+    let answer = true;
+    const { host } = setup(null, opening - 3600, { openLogFolder: (async () => answer) as never });
+    await expect(host.invoke("app.openLogFolder", {})).resolves.toEqual({ ok: true, value: {} });
+    answer = false;
+    await expect(host.invoke("app.openLogFolder", {})).resolves.toEqual({ ok: false, error: { code: "unavailable" } });
+    await expect(setup().host.invoke("app.openLogFolder", {})).resolves.toEqual({ ok: false, error: { code: "unavailable" } });
   });
 });
 

@@ -116,6 +116,7 @@ const commands = {
   "plan.load": empty,
   "alarm.acknowledge": shape({ jobId: nullable(id) }),
   "alarm.test": empty,
+  "app.openLogFolder": empty,
 } as const satisfies Readonly<Record<AppCommandType, Guard<unknown>>>;
 
 const jobView = shape({
@@ -196,6 +197,7 @@ const replies = {
   "plan.load": planView,
   "alarm.acknowledge": empty,
   "alarm.test": empty,
+  "app.openLogFolder": empty,
 } as const satisfies Readonly<Record<AppCommandType, Guard<unknown>>>;
 
 export type IpcCommand = { [C in AppCommandType]: { readonly type: C; readonly payload: AppCommands[C]["payload"] } }[AppCommandType];
