@@ -135,6 +135,11 @@ export const engineConfig = {
    * startet nur bei `boundary ≥ now + loginMaxDuration + leaseBoundaryMargin`; Gleichheit mit der Grenze reicht nicht.
    */
   leaseBoundaryMargin: 1,
+  /**
+   * LB-HOST1-N2 (GP69 H1b, D-300): Gnade in Sekunden für das Warten auf einen Login ohne bekannte Feuerfrist. Der Wartende
+   * endet spätestens nach loginMaxDuration + loginWaitGrace laut (das Host-Fenster endet nach loginMaxDuration).
+   */
+  loginWaitGrace: 5,
   /** Höchstzahl gleichzeitiger Aufträge in einer Session (04 §12, AC-10). */
   maxParallelJobs: 10,
   maxJobsPerOpening: 5,
