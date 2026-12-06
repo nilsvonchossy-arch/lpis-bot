@@ -9,7 +9,8 @@ const parallelJobs = engineConfig.maxParallelJobs;
 const notify = {
   "job.disarmed": "Der Auftrag ist nicht mehr scharf.",
   "job.session-changed": "Die LPIS-Anmeldung wurde während des Wartens erneuert. Platzhirsch prüft die Kursseite neu und setzt den Auftrag fort.",
-  "job.attention.login": "Die LPIS-Anmeldung ist abgelaufen. Platzhirsch meldet sich neu an und setzt den Auftrag danach fort.",
+  // UI-G3 (PR-65 G-3, D-305): ohne Übernahme des sichtbaren Logins setzt nur die stille Neuanmeldung den Auftrag fort.
+  "job.attention.login": "Die LPIS-Anmeldung ist abgelaufen. Platzhirsch versucht eine neue Anmeldung ohne Eingabe. Verlangt LPIS eine Eingabe, endet dieser Auftrag. Dann bitte über „Login-Fenster öffnen“ anmelden und den Auftrag neu starten.",
   "job.attention.lv-missing": "Eine gewählte Lehrveranstaltung ist auf der Kursseite nicht mehr zu finden. Bitte den Auftrag prüfen.",
   "job.attention.layout": "Die Kursseite sieht anders aus als erwartet. Bitte selbst in LPIS nachsehen.",
   "job.attention.opening-changed": "Die Öffnungszeit in LPIS hat sich geändert. Bitte den Auftrag prüfen.",
@@ -47,7 +48,7 @@ const notify = {
   "job.interrupted-while-firing": "Platzhirsch wurde während der Anmeldung beendet. Bitte in LPIS prüfen, ob die Anmeldung geklappt hat.",
   "job.invalid-transition": "Interner Ablauffehler bei diesem Auftrag. Bitte selbst in LPIS nachsehen.",
   "job.guard-failed": "Der Auftrag kann so nicht starten (Planpunkt, Gruppen, Öffnungszeit oder ein zweiter Auftrag zum selben Planpunkt).",
-  "job.session-unavailable": "Keine LPIS-Anmeldung möglich. Bitte im Login-Fenster anmelden.",
+  "job.session-unavailable": "Keine LPIS-Anmeldung möglich. Dieser Auftrag ist beendet. Bitte über „Login-Fenster öffnen“ anmelden und den Auftrag neu starten.",
   "job.opening-rejected": "Die Öffnungszeit auf der Kursseite hat ein unerwartetes Format. Bitte die Öffnungszeit selbst eintragen.",
   "job.click-refused": "Platzhirsch konnte den Anmeldebutton nicht sicher prüfen. Bitte selbst in LPIS nachsehen.",
   "job.synthetic-signature-live": "Für diese Aktion fehlt eine in LPIS bestätigte Schaltfläche. Der automatische Klick ist gesperrt. Bitte führe die Aktion selbst in LPIS aus.",
@@ -61,10 +62,12 @@ const notify = {
   "job.recovery-deadline": "Das Anmeldefenster ist abgelaufen, während die LPIS-Anmeldung erneuert wurde. Es ist kein Klick erfolgt.",
   "job.click-outcome-unknown": "Nach dem Klick kam keine sichere Antwort (z. B. Absturz, Verbindungsfehler oder Abmeldung). Bitte in LPIS prüfen, ob du angemeldet bist.",
   "session.expired": "Die LPIS-Anmeldung ist abgelaufen.",
-  "session.login-failed": "Die automatische LPIS-Anmeldung ist fehlgeschlagen. Bitte im Login-Fenster anmelden.",
-  "session.interactive-required": "LPIS verlangt eine Anmeldung mit Passwort oder Bestätigung. Bitte jetzt im Login-Fenster anmelden.",
-  "session.show-login-window": "Das Login-Fenster ist geöffnet.",
-  "session.hide-login-window": "Angemeldet. Der Auftrag läuft weiter.",
+  // UI-G3: Aufträge, die auf eine Anmeldung warten, laufen nach einer Anmeldung im Login-Fenster nicht von selbst weiter.
+  "session.login-failed": "Die automatische LPIS-Anmeldung ist fehlgeschlagen. Aufträge, die darauf gewartet haben, sind beendet. Bitte über „Login-Fenster öffnen“ anmelden.",
+  "session.interactive-required": "LPIS verlangt eine Anmeldung mit Passwort oder Bestätigung. Bitte über „Login-Fenster öffnen“ anmelden. Aufträge, die darauf warten, laufen danach nicht von selbst weiter.",
+  // UI-G3: Die App öffnet das Fenster nicht selbst, nur über den Knopf.
+  "session.show-login-window": "Für die LPIS-Anmeldung ist das Login-Fenster nötig. Es öffnet sich über „Login-Fenster öffnen“.",
+  "session.hide-login-window": "Bei LPIS angemeldet.",
   "session.data-cleared": "Die gespeicherten Anmeldedaten wurden gelöscht.",
   "session.invalid-transition": "Interner Ablauffehler bei der LPIS-Anmeldung.",
   // D-197 (OR-POST §2): gesperrtes Absenden in einem Kurs-Tab; in FIRING meldet der Host zusätzlich „Klick verhindert“.
