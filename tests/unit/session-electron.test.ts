@@ -6,7 +6,7 @@ import { Script } from "node:vm";
 import { build } from "vite";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import type { createElectronSession as CreateElectronSession, LoginTexts } from "../../src/main/session-electron.cjs";
-import type { Result } from "../../src/core/ports.js";
+import { deadlineAt, type Result } from "../../src/core/ports.js";
 import type { SubmitPermitter } from "../../src/shared/submit-permit.js";
 import * as exploration from "../../src/main/exploration-policy.js";
 import * as policy from "../../src/main/login-policy.js";
@@ -996,87 +996,95 @@ describe("LB-34-AUDIT-N3 S9 (OR-SESSION §3.2): Abbruch der Lease im versteckten
   });
 });
 
-describe("LB-HOST1 (D-294, PR-62m B-1): Portfrist je Anfrage im stillen Fenster", () => {
-  const auth = "https://bach-id.wu.ac.at/realms/wu/protocol/openid-connect/auth?x=1";
-  const css = "https://bach-id.wu.ac.at/resources/login.css";
+/**
+ * LB-HOST1 (D-294/D-295/D-297): Host-Teil von N14 (5701f43) in der Kandidatenlinie, gleiche Testnamen. Unterschied: Ohne
+ * Login-Strang gibt es kein `PortRunLimit`/`hardEnd` und kein `destroyLogin`; die harte Grenze ist die Port-Frist
+ * (bei einer Lease höchstens deren Ende), eine wiederholte Zerstörung bestätigt das Ereignis `closed`.
+ */
+describe("LB-HOST1 (N14-Host-Teil): Grenzen synchron im Netzfilter, Freigabe nur nach Zerstörung", () => {
+  const settled = async <T>(pending: Promise<T>) => Promise.race([pending, Promise.resolve("offen" as const)]);
 
-  test("Unterressource genau an hardEnd (fire-deadline), Timer noch nicht gefeuert → abgewiesen, Fenster zu, too-late", async () => {
+  test("N14 (GP66 F1): an der harten Grenze sperrt der Netzfilter jede Anfrage des stillen Logins synchron (auch Unterressourcen), ohne auf einen Timer zu warten; das Fenster schließt", async () => {
     const session = await setup();
     const clock = { now: () => clockMs / 1000 };
-    const pending = session.port.silentLogin({ at: 1001, reason: "fire-deadline" }, clock);
+    const start = clock.now();
+    const pending = session.port.silentLogin(deadlineAt(start + 5, "fire-deadline"), clock, new AbortController().signal);
     const window = lastWindow();
     const contents = window.webContents;
     expect(step(contents, `${lpis}/lpis`)).toBe(true);
-    expect(step(contents, auth)).toBe(true);
-    // Kontrolle: kurz vor der Grenze lädt die Unterressource.
-    clockMs = 1_000_999;
-    expect(request({ url: css, method: "GET", resourceType: "stylesheet", webContentsId: contents.id })).toBe(true);
-    clockMs = 1_001_000;
-    expect(request({ url: css, method: "GET", resourceType: "stylesheet", webContentsId: contents.id })).toBe(false);
-    expect(window.isDestroyed()).toBe(true);
-    await expect(pending).resolves.toEqual({ ok: false, error: { code: "timeout", details: "too-late:fire-deadline" } });
-    // Der Timer feuert danach: kein zweites Ergebnis, weitere Anfragen bleiben gesperrt.
-    vi.advanceTimersByTime(policy.appSession.hiddenTimeoutMs);
-    expect(logs.filter((entry) => entry.event === "session.hidden-result").map((entry) => (entry.fields as { reason: string }).reason)).toEqual(["port-deadline"]);
-    expect(request({ url: css, method: "GET", resourceType: "stylesheet", webContentsId: contents.id })).toBe(false);
+    const sub = { url: `${lpis}/favicon.ico`, method: "GET", resourceType: "image", webContentsId: contents.id };
+    expect(request(sub)).toBe(true);
+    // Uhr erreicht die Grenze, kein Timer ist gelaufen (Fake-Timer stehen).
+    clockMs += 5_000;
+    expect(request(sub)).toBe(false);
+    expect(window.destroyed).toBe(true);
+    expect(await pending).toEqual({ ok: false, error: { code: "timeout", details: "hard-end" } });
+    // Späte Anfragen desselben Fensters bleiben gesperrt (auch Hauptrahmen, auch nach den Kurs-Regeln).
+    expect(request({ url: `${root}DLVO?SPP=1`, method: "GET", resourceType: "mainFrame", webContentsId: contents.id })).toBe(false);
   });
 
-  test("Login-Schritt (Hauptrahmen) an der Grenze einer fire-deadline → abgewiesen", async () => {
+  test("N14 (GP66 F1): Port-Frist vom Typ fire-deadline wirkt im Login-Schritt (nicht nur session-renewal); Grenze schon vor dem ersten Laden → kein loadURL", async () => {
     const session = await setup();
     const clock = { now: () => clockMs / 1000 };
-    const pending = session.port.silentLogin({ at: 1001, reason: "fire-deadline" }, clock);
+    const start = clock.now();
+    const pending = session.port.silentLogin(deadlineAt(start + 2, "fire-deadline"), clock, undefined);
     const contents = lastWindow().webContents;
-    clockMs = 1_001_000;
+    clockMs += 2_000;
     expect(step(contents, `${lpis}/lpis`)).toBe(false);
-    await expect(pending).resolves.toMatchObject({ ok: false, error: { details: "too-late:fire-deadline" } });
-  });
-
-  test("erstes loadURL nach der Grenze → nicht geladen", async () => {
-    const session = await setup();
-    // Zulassung des Ports noch vor der Grenze, beim Fensteraufbau ist sie erreicht.
-    const times = [1000.5];
-    const clock = { now: () => times.shift() ?? 1001 };
-    const pending = session.port.silentLogin({ at: 1001, reason: "fire-deadline" }, clock);
+    expect(await pending).toEqual({ ok: false, error: { code: "timeout", details: "hard-end" } });
+    // Uhr, die die Grenze genau zwischen Fensteraufbau und erstem Laden überschreitet.
+    let reads = 0;
+    const late = { now: () => { reads += 1; return reads <= 2 ? clockMs / 1000 : clockMs / 1000 + 60; } };
+    const second = session.port.silentLogin(deadlineAt(clockMs / 1000 + 30, "fire-deadline"), late, undefined);
     const window = lastWindow();
     expect(window.webContents.loaded).toEqual([]);
-    expect(window.isDestroyed()).toBe(true);
-    await expect(pending).resolves.toMatchObject({ ok: false, error: { code: "timeout", details: "too-late:fire-deadline" } });
+    expect(window.destroyed).toBe(true);
+    expect(await second).toEqual({ ok: false, error: { code: "timeout", details: "hard-end" } });
   });
 
-  test("Host-Budget nie länger als die Portfrist (auch fire-deadline)", async () => {
+  test("N14 (GP66 F2): wirft window.destroy(), bleiben Sperre, Kennung und Port offen (kein zweites Fenster, keine Bestätigung); ein späterer erfolgreicher Versuch bestätigt und gibt frei", async () => {
     const session = await setup();
-    const pending = session.port.silentLogin({ at: 1002, reason: "fire-deadline" }, { now: () => clockMs / 1000 });
+    const clock = { now: () => clockMs / 1000 };
+    const controller = new AbortController();
+    const pending = session.port.silentLogin(OPEN, clock, controller.signal);
+    const window = lastWindow();
+    const original = window.destroy.bind(window);
+    let failures = 1;
+    window.destroy = () => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("destroy failed");
+      }
+      original();
+    };
+    controller.abort("protection-entered");
+    expect(window.destroyed).toBe(false);
+    expect(await settled(pending)).toBe("offen");
+    expect(logs.map((entry) => entry.event)).toContain("session.hidden-destroy-failed");
+    // Kein zweites verstecktes Fenster, solange das alte nicht nachweislich zerstört ist.
+    const before = FakeWindow.all.length;
+    expect(await session.port.silentLogin(OPEN, clock)).toEqual({ ok: false, error: { code: "busy", details: "session-busy" } });
+    expect(FakeWindow.all.length).toBe(before);
+    // Das beendete Fenster lädt nichts mehr.
+    expect(request({ url: `${root}DLVO?SPP=1`, method: "GET", resourceType: "mainFrame", webContentsId: window.webContents.id })).toBe(false);
+    expect(request({ url: `${lpis}/favicon.ico`, method: "GET", resourceType: "image", webContentsId: window.webContents.id })).toBe(false);
+    // Ohne Login-Strang (kein destroyLogin) bestätigt das tatsächliche Schließen die Zerstörung.
+    window.close();
+    expect(window.destroyed).toBe(true);
+    expect(await settled(pending)).toEqual({ ok: false, error: { code: "timeout", details: "login-aborted" } });
+    const next = session.port.silentLogin(OPEN, clock);
+    expect(lastWindow()).not.toBe(window);
+    lastWindow().close();
+    await next;
+  });
+
+  test("LB-HOST1: Host-Budget nie länger als die Port-Frist (auch fire-deadline)", async () => {
+    const session = await setup();
+    const pending = session.port.silentLogin(deadlineAt(1002, "fire-deadline"), { now: () => clockMs / 1000 });
     vi.advanceTimersByTime(1_999);
     expect(lastWindow().isDestroyed()).toBe(false);
     clockMs += 2_000;
     vi.advanceTimersByTime(1);
-    await expect(pending).resolves.toMatchObject({ ok: false, error: { code: "timeout", details: "too-late:fire-deadline" } });
-  });
-});
-
-describe("LB-HOST1 F2 (D-295, GP67): Platz erst nach bestätigter Zerstörung frei", () => {
-  test("destroy() wirft beim gesperrten Login-Schritt → Port bleibt belegt, kein zweites Fenster, laut; frei erst mit closed", async () => {
-    const session = await setup();
-    const pending = session.port.silentLogin(OPEN, ANY_TIME);
-    const window = lastWindow();
-    const contents = window.webContents;
-    vi.spyOn(window, "destroy").mockImplementationOnce(() => { throw new Error("destroy failed"); });
-    step(contents, `${lpis}/lpis`);
-    expect(step(contents, "https://evil.example/login")).toBe(false);
-    await expect(pending).resolves.toMatchObject({ ok: false, error: { details: "blocked-redirect" } });
-    expect(window.isDestroyed()).toBe(false);
-    expect(logs.map((entry) => entry.event)).toContain("session.hidden-destroy-failed");
-    // Kein zweiter Port: kein neues Fenster, laut busy.
-    const windows = FakeWindow.all.length;
-    await expect(session.port.silentLogin(OPEN, ANY_TIME)).resolves.toEqual({ ok: false, error: { code: "busy", details: "session-busy" } });
-    expect(FakeWindow.all.length).toBe(windows);
-    // Das unzerstörte Fenster lädt nichts mehr, auch keine Unterressource.
-    expect(request({ url: "https://bach-id.wu.ac.at/resources/login.css", method: "GET", resourceType: "stylesheet", webContentsId: contents.id })).toBe(false);
-    // Erst das tatsächliche Schließen gibt den Platz frei.
-    window.close();
-    const next = session.port.silentLogin(OPEN, ANY_TIME);
-    expect(FakeWindow.all.length).toBe(windows + 1);
-    lastWindow().close();
-    await expect(next).resolves.toMatchObject({ ok: false, error: { details: "window-closed" } });
+    await expect(pending).resolves.toMatchObject({ ok: false, error: { code: "timeout", details: "hard-end" } });
   });
 });
