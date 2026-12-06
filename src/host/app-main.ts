@@ -167,7 +167,11 @@ export function startHost(options: HostOptions): StartedHost {
     lpisBaseUrl: lpisOrigin,
     // LB-HOST1-N7 (OR-HOST-D F2, D-307): nur „erfolgreich zurück“ melden (Auslöser für einen stillen Versuch der Engine);
     // die sichtbare Session selbst wird nicht übernommen (Lücke 1 bleibt Login-Strang).
-    openLogin: async () => (await session.openLogin()).kind === "LOGGED_IN",
+    openLogin: async () => {
+      const result = await session.openLogin();
+      // LB-HOST1-F2V: „verstecktes Fenster noch offen“ meldet der Host laut; sonst nur „erfolgreich zurück“ als Auslöser.
+      return result.kind === "busy" ? "busy" : result.kind === "LOGGED_IN";
+    },
     // GP24 G2 und D-250 F5: Löschen und „synthetische Signatur“ bestätigt der Hauptprozess (native Dialoge, sicherer
     // Knopf ist Standard), src/main/confirm-dialogs.ts.
     ...mainDialogs(electron.dialog, options.window),

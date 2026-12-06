@@ -485,6 +485,13 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
   let interactiveWindow: BrowserWindow | undefined;
 
   function openLogin(): Promise<InteractiveLoginResult> {
+    if (hiddenBusy) {
+      // LB-HOST1-F2V (GP75 F2-Rest, D-311, D-289): Solange das versteckte Fenster tatsächlich besteht (auch nach dem
+      // Lease-Ende, wenn destroy scheiterte und `closed` ausbleibt), öffnet sich kein sichtbares Fenster in derselben
+      // Partition. Laut über den Host (`busy` → Hinweis). Die Sperre hängt am Fenster, nicht am Manager-Zustand.
+      options.logger?.log("session.open-login-refused", { reason: "hidden-login-open" });
+      return Promise.resolve({ kind: "busy" });
+    }
     if (interactive) {
       interactiveWindow?.focus();
       return interactive;

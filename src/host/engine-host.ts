@@ -67,7 +67,7 @@ export interface EngineHostDeps {
    * H2: sichtbares Login-Fenster öffnen. LB-HOST1-N7 (OR-HOST-D F2, D-307): `true` = Anmeldung im Fenster erfolgreich
    * zurückgekehrt. Nur Auslöser für genau einen stillen Versuch der Engine, keine Übernahme der sichtbaren Session.
    */
-  readonly openLogin?: () => Promise<boolean | void>;
+  readonly openLogin?: () => Promise<boolean | "busy" | void>;
   /** LB-OBS1: Log-Ordner öffnen (`shell.openPath`); `false` = konnte nicht geöffnet werden. */
   readonly openLogFolder?: () => Promise<boolean>;
   /** Studienplan laden (über H1/H2). */
@@ -306,15 +306,24 @@ export class EngineHost {
           // GP74 F2 (D-289): Während eines stillen Versuchs (oder eines schon offenen Fensters) öffnet sich kein
           // sichtbares Fenster; laut ablehnen.
           this.logger?.log("host.open-login-refused", { reason: this.visibleLoginOpen ? "visible-login-open" : "silent-attempt" });
-          this.onNotice({ kind: "notify", source: "session", jobId: null, level: "alarm", code: "session.login-busy" });
+          // PR-65h G-13: eigener Text für den Klick bei schon offenem sichtbarem Fenster.
+          const code = this.visibleLoginOpen ? "session.login-window-open" : "session.login-busy";
+          this.onNotice({ kind: "notify", source: "session", jobId: null, level: "alarm", code });
           return fail({ code: "unavailable" });
         }
-        let returned: boolean | void;
+        let returned: boolean | "busy" | void;
         this.visibleLoginOpen = true;
         try {
           returned = await this.deps.openLogin();
         } finally {
           this.visibleLoginOpen = false;
+        }
+        if (returned === "busy") {
+          // LB-HOST1-F2V: Electron hält das versteckte Fenster noch (Port nicht bestätigt beendet) → kein sichtbares Fenster.
+          this.logger?.log("host.open-login-refused", { reason: "hidden-login-open" });
+          this.onNotice({ kind: "notify", source: "session", jobId: null, level: "alarm", code: "session.login-busy" });
+          this.syncSession();
+          return fail({ code: "unavailable" });
         }
         if (returned === true) {
           // Nur Auslöser für genau einen zugelassenen stillen Versuch (D-307); eine Ablehnung meldet der Manager laut.

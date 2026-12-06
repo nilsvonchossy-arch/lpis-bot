@@ -1137,4 +1137,40 @@ describe("LB-HOST1-N1 (GP68 H1, D-299): Port-Frist endet laut, auch wenn das Fen
     expect(logs.map((entry) => entry.event)).toContain("session.hidden-destroy-failed");
     expect(await session.port.silentLogin(OPEN, { now: () => clockMs / 1000 })).toEqual({ ok: false, error: { code: "busy", details: "session-busy" } });
   });
+
+  test("LB-HOST1-F2V (GP75 F2-Rest): Erneuerung über das Lease-Ende offen (destroy wirft, closed fehlt) → session.openLogin sperrt bis zum bestätigten Port-Ende", async () => {
+    const session = await setup();
+    const clock = { now: () => clockMs / 1000 };
+    const manager = new SessionManager(session.port, undefined, { log: (event, fields) => void logs.push({ event, fields }) });
+    const first = manager.ensure("job-b", deadlineAt(2000, "caller"), clock, { reason: "initial" });
+    await vi.advanceTimersByTimeAsync(0);
+    const initial = lastWindow().webContents;
+    step(initial, `${lpis}/lpis`);
+    step(initial, root, 200);
+    expect(await first).toEqual({ ok: true, value: root });
+    const renewing = manager.renewEarly({ jobId: "job-b", opening: 7, neededUntil: 1e9, ttl: 1800, margin: 60, deadline: deadlineAt(1100, "session-renewal"), clock });
+    await vi.advanceTimersByTimeAsync(0);
+    const hidden = lastWindow();
+    hidden.destroy = () => { throw new Error("destroy failed"); };
+    step(hidden.webContents, `${lpis}/lpis`);
+    expect(step(hidden.webContents, "https://evil.example/login")).toBe(false);
+    clockMs = 1_030_000;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await Promise.race([renewing, Promise.resolve("offen" as const)])).toMatchObject({ ok: false, error: { code: "timeout" } });
+    // Manager: Lease frei, kein stiller Versuch mehr (die Host-Sperre aus N8 greift hier nicht).
+    expect(manager.silentAttemptRunning).toBe(false);
+    const windows = FakeWindow.all.length;
+    // Das versteckte Fenster besteht weiter: kein sichtbares Fenster in derselben Partition, laut.
+    expect(await session.openLogin()).toEqual({ kind: "busy" });
+    expect(await session.openLogin()).toEqual({ kind: "busy" });
+    expect(FakeWindow.all.length).toBe(windows);
+    expect(logs).toContainEqual({ event: "session.open-login-refused", fields: { reason: "hidden-login-open" } });
+    expect(hidden.destroyed).toBe(false);
+    // Bestätigtes Ende des versteckten Fensters (`closed`) → der Fensterplatz ist frei, das sichtbare Fenster öffnet sich.
+    hidden.destroyed = true;
+    hidden.emit("closed");
+    await vi.advanceTimersByTimeAsync(0);
+    void session.openLogin();
+    expect(FakeWindow.all.length).toBe(windows + 1);
+  });
 });

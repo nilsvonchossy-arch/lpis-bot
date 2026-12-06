@@ -158,7 +158,8 @@ describe("OR-HOST-D F2 K3–K7 (D-307, LB-HOST1-N7)", () => {
     // LB-HOST1-N8: Ergebnis zuerst in `returned`, damit das sichtbare Fenster als offen gilt, bis es zurück ist.
     expect(host).toMatch(/returned = await this\.deps\.openLogin\(\);/);
     expect(host).toMatch(/if \(returned === true\) \{[^}]*?this\.session\.appLoginReturned\(/);
-    expect(source("src/host/app-main.ts")).toMatch(/\(await session\.openLogin\(\)\)\.kind === "LOGGED_IN"/);
+    // LB-HOST1-F2V: app-main meldet zusätzlich „busy“ (verstecktes Fenster offen), sonst nur LOGGED_IN als Auslöser.
+    expect(source("src/host/app-main.ts")).toMatch(/result\.kind === "busy" \? "busy" : result\.kind === "LOGGED_IN"/);
   });
 });
 
@@ -377,5 +378,75 @@ describe("LB-HOST1-N8 (GP74 F1–F3, D-308)", () => {
     // Nach der Rückkehr: genau ein stiller Versuch.
     expect(h.silentCalls()).toBe(2);
     expect(h.session.current.phase).toBe("LOGGED_IN");
+  });
+});
+
+describe("LB-HOST1-F2V (PR-65h G-12, G-13; GP75 F2-Rest am Host)", () => {
+  function manager(results: Result<SessionStatus>[]) {
+    let index = 0;
+    const port: SessionPort = {
+      check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+      silentLogin: async () => results[index++] ?? { ok: false, error: { code: "io" } },
+    };
+    return { session: new SessionManager(port, undefined, undefined), calls: () => index };
+  }
+
+  test("G-12: App-Auslöser bei kept → Netzfehler (über renewScheduled) → FINAL_SYNC fällig → kein zweiter Port", async () => {
+    const clock = { now: () => 1000 };
+    const m = manager([loggedIn(1), interactive, { ok: false, error: { code: "io", details: "net::ERR_FAILED" } }, loggedIn(9)]);
+    await settled(m.session.ensure("job-1", far(), clock, { reason: "initial" }));
+    expect(await m.session.renewScheduled({ jobId: "job-1", kind: "retry", deadline: far(), clock })).toBe("kept");
+    expect(m.session.appLoginReturned(clock)).toBe("started");
+    await flush();
+    expect(m.calls()).toBe(3);
+    expect(m.session.renewal).toBe("interactive-required");
+    expect(await m.session.renewScheduled({ jobId: "job-1", kind: "final-sync", deadline: far(), clock })).toBe("kept");
+    expect(await m.session.renewEarly({ jobId: "job-1", opening: 2000, neededUntil: 5000, ttl: 100, margin: 10, deadline: far(), clock })).toBeNull();
+    expect(m.calls()).toBe(3);
+  });
+
+  async function host(openLogin: () => Promise<boolean | "busy" | void>) {
+    const { EngineHost } = await import("../../src/host/engine-host.js");
+    const clock = new FakeClock(1000);
+    const emitted: AppEvent[] = [];
+    let silent = 0;
+    const h = new EngineHost({
+      clock,
+      wallNow: () => clock.now(),
+      sessionPort: { check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }), silentLogin: async () => { silent += 1; return interactive; } },
+      clockService: { measure: vi.fn(), current: vi.fn(), fireAt: vi.fn(), waitPrecisely: vi.fn(), latest: null } as never,
+      createPage: () => ({}) as never,
+      store: {
+        readJobs: async () => ({ ok: true, value: null }),
+        writeJobs: async () => ({ ok: true, value: undefined }),
+        appendHistory: async () => ({ ok: true, value: undefined }),
+      },
+      emit: (event) => void emitted.push(event),
+      openLogin,
+    });
+    const session = (h as unknown as { session: SessionManager }).session;
+    await settled(session.ensure("job-1", far(), clock, { reason: "initial" }));
+    const codes = () => emitted.flatMap((event) => (event.type === "notify" ? [event.notice.code] : []));
+    return { host: h, codes, silent: () => silent };
+  }
+
+  test("F2-Rest am Host: Electron meldet busy (verstecktes Fenster offen) → laut session.login-busy, kein Auslöser", async () => {
+    const h = await host(async () => "busy");
+    expect(await h.host.invoke("session.openLogin", {})).toEqual({ ok: false, error: { code: "unavailable" } });
+    await flush();
+    expect(h.codes()).toContain("session.login-busy");
+    expect(h.silent()).toBe(1);
+  });
+
+  test("G-13: zweiter Klick bei schon offenem sichtbarem Fenster → eigener Text session.login-window-open (nicht login-busy)", async () => {
+    let close!: (value: boolean) => void;
+    const h = await host(() => new Promise<boolean>((resolve) => { close = resolve; }));
+    const open = h.host.invoke("session.openLogin", {});
+    await flush();
+    expect(await h.host.invoke("session.openLogin", {})).toEqual({ ok: false, error: { code: "unavailable" } });
+    expect(h.codes()).toContain("session.login-window-open");
+    expect(h.codes()).not.toContain("session.login-busy");
+    close(false);
+    await open;
   });
 });

@@ -70,6 +70,8 @@ const notify = {
   // LB-HOST1-N8 (GP74 F1/F2, D-308).
   "session.app-login-deferred": "Die Anmeldung ist angekommen, Platzhirsch kann sie gerade aber nicht übernehmen, weil ein Auftrag sein Anmeldefenster schützt. Bitte nach dieser Öffnung erneut über „Login-Fenster öffnen“ anmelden.",
   "session.login-busy": "Platzhirsch meldet sich gerade selbst an. Das Login-Fenster öffnet sich erst danach. Bitte kurz warten und dann erneut versuchen.",
+  // PR-65h G-13 (LB-HOST1-F2V): zweiter Klick, während das sichtbare Login-Fenster schon offen ist.
+  "session.login-window-open": "Das Login-Fenster ist schon offen. Bitte dort anmelden und es danach schließen.",
   "session.renewal-interactive-required": "Die Anmeldung läuft ab und kann nicht automatisch verlängert werden. Bitte jetzt in der App anmelden.",
   "session.show-login-window": "Für die LPIS-Anmeldung ist das Login-Fenster nötig. Es öffnet sich über „Login-Fenster öffnen“.",
   "session.hide-login-window": "Bei LPIS angemeldet.",
