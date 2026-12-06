@@ -361,9 +361,15 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       };
       const tryDestroy = (): boolean => {
         if (released) return true;
+        let destroyed = false;
         try {
           if (!window.isDestroyed()) window.destroy();
+          // GP68 G1: auch nach einem Aufruf ohne Wurf nur mit Nachweis freigeben (wie 096da88).
+          destroyed = window.isDestroyed();
         } catch {
+          destroyed = false;
+        }
+        if (!destroyed) {
           log("session.hidden-destroy-failed", { mode });
           return false;
         }

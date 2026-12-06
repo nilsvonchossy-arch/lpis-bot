@@ -7,6 +7,7 @@ import { build } from "vite";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import type { createElectronSession as CreateElectronSession, LoginTexts } from "../../src/main/session-electron.cjs";
 import { deadlineAt, type Result } from "../../src/core/ports.js";
+import { SessionManager } from "../../src/core/engine/session-manager.js";
 import type { SubmitPermitter } from "../../src/shared/submit-permit.js";
 import * as exploration from "../../src/main/exploration-policy.js";
 import * as policy from "../../src/main/login-policy.js";
@@ -1086,5 +1087,54 @@ describe("LB-HOST1 (N14-Host-Teil): Grenzen synchron im Netzfilter, Freigabe nur
     clockMs += 2_000;
     vi.advanceTimersByTime(1);
     await expect(pending).resolves.toMatchObject({ ok: false, error: { code: "timeout", details: "hard-end" } });
+  });
+});
+
+describe("LB-HOST1-N1 (GP68 H1, D-299): Port-Frist endet laut, auch wenn das Fenster unbestätigt bleibt", () => {
+  test("destroy() wirft, closed kommt nie → planmäßige Erneuerung endet an ihrer Frist laut (timeout, Session bleibt), kein zweites Fenster, keine Anfrage", async () => {
+    const session = await setup();
+    const clock = { now: () => clockMs / 1000 };
+    const manager = new SessionManager(session.port, undefined, { log: (event, fields) => void logs.push({ event, fields }) });
+    // Angemeldet (Epoche 1) über den echten Host-Port.
+    const first = manager.ensure("job-b", deadlineAt(2000, "caller"), clock, { reason: "initial" });
+    await vi.advanceTimersByTimeAsync(0);
+    const initial = lastWindow().webContents;
+    step(initial, `${lpis}/lpis`);
+    step(initial, root, 200);
+    expect(await first).toEqual({ ok: true, value: root });
+    // Planmäßige Früh-Erneuerung (Lease bis +30 s); das Fenster lässt sich nicht zerstören, closed bleibt aus.
+    const renewing = manager.renewEarly({ jobId: "job-b", opening: 7, neededUntil: 1e9, ttl: 1800, margin: 60, deadline: deadlineAt(1100, "session-renewal"), clock });
+    await vi.advanceTimersByTimeAsync(0);
+    const window = lastWindow();
+    expect(window.webContents).not.toBe(initial);
+    window.destroy = () => { throw new Error("destroy failed"); };
+    step(window.webContents, `${lpis}/lpis`);
+    expect(step(window.webContents, "https://evil.example/login")).toBe(false);
+    expect(logs.map((entry) => entry.event)).toContain("session.hidden-destroy-failed");
+    const windows = FakeWindow.all.length;
+    // An der Port-Frist (Lease-Ende 1030) endet das Warten laut.
+    clockMs = 1_030_000;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await Promise.race([renewing, Promise.resolve("offen" as const)])).toMatchObject({ ok: false, error: { code: "timeout" } });
+    expect(logs.map((entry) => entry.event)).toContain("session.port-unconfirmed");
+    expect(logs.map((entry) => entry.event)).toContain("session.renewal-kept");
+    expect(manager.snapshot()).toEqual({ baseUrl: root, epoch: manager.epoch });
+    // Der Fensterplatz bleibt gesperrt: kein zweites Fenster, das alte Fenster sendet nichts.
+    expect(await session.port.silentLogin(OPEN, clock)).toEqual({ ok: false, error: { code: "busy", details: "session-busy" } });
+    expect(FakeWindow.all.length).toBe(windows);
+    expect(request({ url: `${lpis}/favicon.ico`, method: "GET", resourceType: "image", webContentsId: window.webContents.id })).toBe(false);
+    expect(window.destroyed).toBe(false);
+  });
+
+  test("GP68 G1: destroy() kehrt ohne Wurf zurück, das Fenster lebt aber weiter → keine Freigabe, laut", async () => {
+    const session = await setup();
+    const controller = new AbortController();
+    const pending = session.port.silentLogin(OPEN, { now: () => clockMs / 1000 }, controller.signal);
+    const window = lastWindow();
+    window.destroy = () => undefined;
+    controller.abort("protection-entered");
+    expect(await Promise.race([pending, Promise.resolve("offen" as const)])).toBe("offen");
+    expect(logs.map((entry) => entry.event)).toContain("session.hidden-destroy-failed");
+    expect(await session.port.silentLogin(OPEN, { now: () => clockMs / 1000 })).toEqual({ ok: false, error: { code: "busy", details: "session-busy" } });
   });
 });

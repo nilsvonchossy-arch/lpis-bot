@@ -259,6 +259,56 @@ export class SessionManager {
   }
 
   /**
+   * LB-HOST1-N1 (GP68 H1, D-299): Eine planmäßige Erneuerung (Lease) endet für den Manager spätestens an ihrer Port-Frist,
+   * auch wenn der Host sein Fenster nicht bestätigt zerstören konnte (dann bleibt die Port-Promise offen). Der Weg über
+   * `ensure` hat schon seinen Wecker je Wartendem (b) und lässt den Login bewusst weiterlaufen (OR-GP18 §2.2). Ab der Frist: laut
+   * `session.port-unconfirmed` und `timeout/port-unconfirmed`; die Aufrufer gehen ihren vorhandenen Fristausgang. Ein
+   * spätes Port-Ergebnis wird verworfen. Den Fensterplatz hält der Host unabhängig davon gesperrt (kein zweites Fenster).
+   * Feuert der Wecker vor der Engine-Frist (Echtzeit gegen Engine-Uhr), wird er nachgestellt; eine werfende Uhr gilt als
+   * „Frist erreicht“ (sicher: nicht weiter warten, nichts übernehmen).
+   */
+  private untilPortDeadline(port: Promise<Result<SessionStatus>>, notAfter: Deadline, clock: Pick<Clock, "now">, reason: LoginReason): Promise<Result<SessionStatus>> {
+    if (!Number.isFinite(notAfter.at)) return port;
+    return new Promise((resolve, reject) => {
+      let wake: ReturnType<typeof setTimeout> | null = null;
+      let done = false;
+      const rest = (): number => {
+        try {
+          return (notAfter.at - clock.now()) * 1000;
+        } catch {
+          return 0;
+        }
+      };
+      const arm = () => {
+        const ms = rest();
+        if (ms <= 0) {
+          done = true;
+          this.logger?.log("session.port-unconfirmed", { reason, deadline: notAfter.reason });
+          resolve({ ok: false, error: { code: "timeout", details: "port-unconfirmed" } });
+          return;
+        }
+        wake = setTimeout(arm, Math.min(Math.max(1, ms), 2_147_483_647));
+        (wake as { unref?: () => void }).unref?.();
+      };
+      port.then(
+        (result) => {
+          if (done) return;
+          done = true;
+          if (wake !== null) clearTimeout(wake);
+          resolve(result);
+        },
+        (error: unknown) => {
+          if (done) return;
+          done = true;
+          if (wake !== null) clearTimeout(wake);
+          reject(error);
+        },
+      );
+      if (!done) arm();
+    });
+  }
+
+  /**
    * Planmäßige Erneuerung bei bestehender Session (§3.2–3.4): transaktional. Port-Frist = kleinere aus `deadline` und
    * Lease-Ende. Die Übernahme der neuen Epoche geschieht im selben synchronen Abschnitt wie die Prüfung der Lease, ohne
    * `await` dazwischen. Fehlschlag oder Abbruch lassen Zustand, Epoche und Pfad unverändert (Vermerk und Log).
@@ -268,7 +318,8 @@ export class SessionManager {
     const notAfter = earlier(deadline, deadlineAt(lease.end, "session-renewal"));
     let outcome: RenewalOutcome;
     {
-      const result = await this.login("planned", notAfter, clock, lease, null);
+      // LB-HOST1-N1 (GP68 H1): die Erneuerung wartet höchstens bis zu ihrer Port-Frist, auch bei offenem Host-Fenster.
+      const result = await this.untilPortDeadline(this.login("planned", notAfter, clock, lease, null), notAfter, clock, "planned");
       // --- synchroner Abschnitt: Prüfung der Lease und Übernahme ohne await dazwischen (S2) ---
       const now = clock.now();
       if (!this.leaseValid(lease, now) || expired(notAfter, now)) {
