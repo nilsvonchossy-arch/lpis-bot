@@ -198,16 +198,18 @@ describe("F3 an der Wurzel: SessionManager.ensure(job, notAfter, clock) (OR-GP18
   test("D4 (c): Login wird erst nach notAfter fertig → Session gilt (für andere), dieser Auftrag bekommt keinen Pfad", async () => {
     const clock = new JumpClock(1000, 0);
     const events: string[] = [];
+    // D-303 (OR-HOST-B): Ein stiller Login dauert höchstens loginMaxDuration (Host-Grenze). Vorher 300 s mit Frist 1120;
+    // jetzt 25 s mit Frist 1020 – dieselbe Aussage (Login endet nach notAfter von job-1, vor der Wartefrist von job-2).
     const port: SessionPort = {
       check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
       silentLogin: async () => {
-        clock.advance(300);
+        clock.advance(25);
         return loggedIn("https://lpis.fake.test/kdcs/i/b/", clock.now());
       },
     };
     const manager = new SessionManager(port, undefined, { log: (event) => void events.push(event) });
     const [late, open] = await Promise.all([
-      manager.ensure("job-1", deadlineAt(1120, "fire-deadline"), clock),
+      manager.ensure("job-1", deadlineAt(1020, "fire-deadline"), clock),
       manager.ensure("job-2", deadlineAt(Infinity, "caller"), clock),
     ]);
     expect(late).toEqual({ ok: false, error: { code: "timeout", details: "too-late:fire-deadline" } });

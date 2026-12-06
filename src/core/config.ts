@@ -136,12 +136,16 @@ export const engineConfig = {
    */
   leaseBoundaryMargin: 1,
   /**
-   * LB-HOST1-N2/N3 (GP69 H1b, OR-HOST-A, D-302): Gnade in Sekunden für das Warten auf einen Login ohne bekannte
-   * Feuerfrist (eigene `login-wait`-Frist = Einstieg + loginMaxDuration + loginWaitGrace, immer endlich).
-   * ⚠ Offen beim Orchestrator: OR-HOST-A nennt 35 s (Gnade 5 s); die angenommenen Tests D4 (c) in `frist-wurzel` und D8
-   * in `frist-eigenschaft` nehmen Logins bis 300 s für einen Wartenden ohne Frist an (Regel 6). Bis zur Entscheidung 300.
+   * LB-HOST1-N4 (OR-HOST-B, D-303): Gnade in Sekunden nach der Frist des Login-Vorgangs, auf den ein Auftrag wartet.
+   * `waitDeadline = min(notAfter der Bindung, Vorgangsfrist + loginWaitGrace)`: still loginMaxDuration + 5 s = 35 s,
+   * sichtbar userLoginMaxDuration + 5 s, ohne laufenden Vorgang wie still.
    */
-  loginWaitGrace: 300,
+  loginWaitGrace: 5,
+  /**
+   * LB-HOST1-N4 (OR-HOST-B, D-303): Frist eines sichtbaren Logins in Sekunden (Nutzer tippt, bestätigt MFA), gezählt ab
+   * dem Übergang nach INTERACTIVE_REQUIRED. Bestimmt nur, wie lange ein Auftrag darauf wartet.
+   */
+  userLoginMaxDuration: 300,
   /** Höchstzahl gleichzeitiger Aufträge in einer Session (04 §12, AC-10). */
   maxParallelJobs: 10,
   maxJobsPerOpening: 5,

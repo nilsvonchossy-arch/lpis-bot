@@ -36,6 +36,132 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** Manager mit steuerbarem Port; `visible` lässt den Port INTERACTIVE_REQUIRED melden (sichtbarer Login). */
+function managerEnv(visible = false) {
+  let now = 1000;
+  const clock = { now: () => now };
+  const events: string[] = [];
+  const finishes: ((result: Result<SessionStatus>) => void)[] = [];
+  const port: SessionPort = {
+    check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
+    silentLogin: () => (visible ? Promise.resolve({ ok: true, value: { kind: "INTERACTIVE_REQUIRED" } }) : new Promise((resolve) => { finishes.push(resolve); })),
+  };
+  const manager = new SessionManager(port, undefined, { log: (event) => void events.push(event) });
+  return { manager, clock, events, finishes, set: (value: number) => { now = value; }, get now() { return now; } };
+}
+
+describe("OR-HOST-B W2′, W2″, W7 (D-303, LB-HOST1-N4)", () => {
+  test("W2′: „Jetzt anmelden“ ohne Termin, stiller Login hängt → laut nach loginMaxDuration + loginWaitGrace (35 s), kein Kurs-Load", async () => {
+    const clock = new JumpClock(1_000_000, 0);
+    const held = heldPort(clock);
+    const notices: EngineNotice[] = [];
+    const loads: string[] = [];
+    const page: PageAdapter = {
+      loadAndScan: async (url) => { loads.push(url); return { ok: false, error: { code: "io" } }; },
+      scan: async () => ({ ok: false, error: { code: "io" } }),
+      clickAndWait: async () => ({ ok: false, error: { code: "io" } }),
+    };
+    const transport: TimeTransport = {
+      measureHttpDate: async (_target, limit) => ({ ok: true, value: { limit, t0: clock.time, t1: clock.time + 0.01, server: Math.floor(clock.time) } }),
+      measureNtp: async () => ({ ok: false, error: { code: "unavailable" } }),
+    };
+    const events: string[] = [];
+    const logger = { log: (event: string) => void events.push(event) };
+    const sink = { report: (notice: EngineNotice) => void notices.push(notice) };
+    const session = new SessionManager(held.port, sink, logger);
+    const clockService = new ClockService(clock, transport, clockProbeFor(`${site}/`), [], logger, sink);
+    const started = clock.time;
+    const report = runJob(spec, { clock, page, session, clockService, sink, logger, timeline });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(engineConfig.loginMaxDuration + engineConfig.loginWaitGrace).toBe(35);
+    clock.time = started + 34.999;
+    await vi.advanceTimersByTimeAsync(34_999);
+    expect(await settled(report)).toBe("offen");
+    clock.time = started + 35.001;
+    await vi.advanceTimersByTimeAsync(5);
+    expect(await settled(report)).not.toBe("offen");
+    expect(notices.flatMap((notice) => (notice.kind === "notify" ? [notice.code] : []))).toContain("job.session-unavailable");
+    expect(events).toContain("session.wait-deadline");
+    expect(loads).toEqual([]);
+    expect(held.finishes).toHaveLength(1);
+  });
+
+  test("W2″ (Manager-Modell): sichtbarer Login läuft, Erfolg nach 200 s → angenommen", async () => {
+    const env = managerEnv(true);
+    const first = env.manager.ensure("job-1", deadlineAt(Infinity, "caller"), env.clock, { reason: "initial" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.manager.current.phase).toBe("INTERACTIVE_REQUIRED");
+    expect(env.events).toContain("session.wait-rebound");
+    // Ein zweiter Auftrag tritt dem laufenden sichtbaren Vorgang bei.
+    const joined = env.manager.ensure("job-2", deadlineAt(Infinity, "caller"), env.clock);
+    env.set(1200);
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(await settled(first)).toBe("offen");
+    env.manager.userLoggedIn(`${site}/kdcs/i/u1/`, env.now);
+    expect(await settled(first)).toEqual({ ok: true, value: `${site}/kdcs/i/u1/` });
+    expect(await settled(joined)).toEqual({ ok: true, value: `${site}/kdcs/i/u1/` });
+  });
+
+  test("W2″ (Manager-Modell): sichtbarer Login, kein Erfolg bis Vorgangsfrist + loginWaitGrace → laut; späterer Erfolg wird nicht angenommen", async () => {
+    const env = managerEnv(true);
+    const pending = env.manager.ensure("job-1", deadlineAt(Infinity, "caller"), env.clock, { reason: "initial" });
+    await vi.advanceTimersByTimeAsync(0);
+    const end = 1000 + engineConfig.userLoginMaxDuration + engineConfig.loginWaitGrace;
+    env.set(end - 0.001);
+    await vi.advanceTimersByTimeAsync((end - 1000) * 1000);
+    expect(await settled(pending)).toBe("offen");
+    env.set(end + 0.001);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(await settled(pending)).toEqual({ ok: false, error: { code: "unavailable", details: "login-wait" } });
+    expect(env.events).toContain("session.wait-deadline");
+    // Spät: Die Session gilt (für andere), dieser Wartende bekommt nichts mehr.
+    env.manager.userLoggedIn(`${site}/kdcs/i/u1/`, env.now);
+    expect(env.manager.current.phase).toBe("LOGGED_IN");
+  });
+
+  test("W2″ mit Bindung: Feuerfrist vor der Vorgangsfrist → Wartefrist = Feuerfrist (min)", async () => {
+    const env = managerEnv(true);
+    const pending = env.manager.ensure("job-1", deadlineAt(1100, "fire-deadline"), env.clock, { reason: "initial" });
+    await vi.advanceTimersByTimeAsync(0);
+    env.set(1100.001);
+    await vi.advanceTimersByTimeAsync(100_005);
+    expect(await settled(pending)).toEqual({ ok: false, error: { code: "timeout", details: "too-late:fire-deadline" } });
+  });
+
+  test("W2′ Manager: Beitritt zu einem laufenden stillen Login → Frist ab dessen Start, nicht ab dem Beitritt", async () => {
+    const env = managerEnv(false);
+    const first = env.manager.ensure("job-1", deadlineAt(Infinity, "caller"), env.clock, { reason: "initial" });
+    await vi.advanceTimersByTimeAsync(0);
+    env.set(1020);
+    const joined = env.manager.ensure("job-2", deadlineAt(Infinity, "caller"), env.clock);
+    env.set(1035.001);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(await settled(first)).toEqual({ ok: false, error: { code: "unavailable", details: "login-wait" } });
+    expect(await settled(joined)).toEqual({ ok: false, error: { code: "unavailable", details: "login-wait" } });
+    expect(env.finishes).toHaveLength(1);
+  });
+
+  test("W7 (statisch): waitDeadline nur aus Bindung und Vorgangsfrist; keine zweite feste Zahl im Manager oder Host", () => {
+    const manager = source("src/core/engine/session-manager.ts").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    const body = manager.slice(manager.indexOf("private waitDeadlineFor("), manager.indexOf("\n  }\n", manager.indexOf("private waitDeadlineFor(")));
+    // Nur Bindung (notAfter), Vorgang (loginProcess) und die Konfigwerte; keine Zahlenliterale.
+    expect(body).toMatch(/notAfter\.at/);
+    expect(body).toMatch(/this\.loginProcess/);
+    expect(body).toMatch(/engineConfig\.loginWaitGrace/);
+    expect(body.replace(/engineConfig\.\w+/g, "")).not.toMatch(/\b\d+(\.\d+)?\b/);
+    // Die Vorgangsfristen stammen nur aus der Konfiguration.
+    const process = [...manager.matchAll(/this\.loginProcess = \{[^}]*\}/g)].map((match) => match[0]);
+    expect(process.length).toBeGreaterThanOrEqual(2);
+    for (const entry of process) expect(entry).toMatch(/engineConfig\.(loginMaxDuration|userLoginMaxDuration)/);
+    // Genau eine Stelle berechnet die Wartefrist von ensure; loginWaitGrace nur dort.
+    expect(manager.match(/engineConfig\.loginWaitGrace/g)).toHaveLength(1);
+    // Host: keine eigene Wartefrist (loginWaitGrace/userLoginMaxDuration gehören nur der Engine).
+    const host = source("src/main/session-electron.cts");
+    expect(host).not.toMatch(/loginWaitGrace|userLoginMaxDuration/);
+    expect(source("src/core/config.ts").match(/loginWaitGrace:/g)).toHaveLength(1);
+  });
+});
+
 describe("OR-HOST-A W1–W6", () => {
   test("W1 (GP70 R1): Uhr wirft im Wecker und erneut in accept → Ausgang deadline/clock-error, laut, keine unbehandelte Ausnahme", async () => {
     let now = 1000;
@@ -140,7 +266,9 @@ describe("OR-HOST-A W1–W6", () => {
     const waits = [...manager.matchAll(/new PortWait<[^(]*>\(([^,]+),/g)].map((match) => match[1]!.trim());
     expect(waits.length).toBeGreaterThanOrEqual(2);
     for (const first of waits) expect(first).toMatch(/^(finiteDeadline\(|waitDeadline$)/);
-    expect(manager).toMatch(/const waitDeadline = [^;]*finiteDeadline\(/s);
+    // LB-HOST1-N4: die Wartefrist von `ensure` entsteht in der einen Funktion `waitDeadlineFor` (immer finiteDeadline).
+    expect(manager).toMatch(/const waitDeadline = this\.waitDeadlineFor\(/);
+    expect(manager).toMatch(/private waitDeadlineFor\([^)]*\): FiniteDeadline/);
     expect(manager).not.toMatch(/setTimeout\(/);
   });
 

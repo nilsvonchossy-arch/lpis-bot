@@ -92,6 +92,20 @@ function setup(options: {
   return { clock, page, session, clockService, notices, events, records, sink, logger, urls, codes, logins: () => logins };
 }
 
+/**
+ * D-303 (OR-HOST-B, LB-HOST1-N4): Ein Login, der länger als loginMaxDuration dauert, ist im Produkt nur als sichtbarer
+ * Login möglich (der Host beendet einen stillen nach 30 s). Port meldet INTERACTIVE_REQUIRED; `move` stellt die Uhr auf
+ * das Ende, danach meldet sich der Nutzer an (Session `s<index>` wie zuvor beim stillen Login).
+ */
+function visibleLogin(env: ReturnType<typeof setup>, index: number, move: () => void, onDone?: () => void): Result<SessionStatus> {
+  setTimeout(() => {
+    move();
+    onDone?.();
+    env.session.userLoggedIn(`${site}/kdcs/i/s${index}/`, env.clock.now());
+  }, 0);
+  return { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } };
+}
+
 function run(env: ReturnType<typeof setup>, overrides: Partial<Parameters<typeof runJob>[1]> = {}, job: JobSpec = spec) {
   return runJob(job, { clock: env.clock, page: env.page, session: env.session, clockService: env.clockService, sink: env.sink, logger: env.logger, timeline, ...overrides });
 }
@@ -605,8 +619,9 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     let loginDone = -1;
     const env = setup({
       load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
+      // D-303: Login über 30 s nur sichtbar (vorher stiller 200-s-Login, im Produkt durch die Host-Grenze ausgeschlossen).
       login: (index) => {
-        if (index >= 2) env.clock.advance(200);
+        if (index >= 2) return visibleLogin(env, index, () => env.clock.advance(200), () => { loginDone = env.urls.length; });
         loginDone = env.urls.length;
         return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
       },
@@ -626,8 +641,9 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     let loginDone = -1;
     const env = setup({
       load: (index, url, now) => ({ ok: true, value: (url.includes("/s1/") && now >= opensAt) || url.includes("/s2/") ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
+      // D-303: Login über 30 s nur sichtbar (vorher stiller 200-s-Login, im Produkt durch die Host-Grenze ausgeschlossen).
       login: (index) => {
-        if (index >= 3) env.clock.advance(200);
+        if (index >= 3) return visibleLogin(env, index, () => env.clock.advance(200), () => { loginDone = env.urls.length; });
         loginDone = env.urls.length;
         return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
       },
@@ -648,8 +664,9 @@ describe("LB-42: Abwarten nach möglichem Klick (GP1, GP2) und Feuerfrist in der
     const env = setup({
       load: (index) => ({ ok: true, value: groups(index + 1, "register", true, null) }),
       click: () => { clicks += 1; return { ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } }; },
+      // D-303: Login über 30 s nur sichtbar (vorher stiller 200-s-Login, im Produkt durch die Host-Grenze ausgeschlossen).
       login: (index) => {
-        if (index >= 2) env.clock.advance(200);
+        if (index >= 2) return visibleLogin(env, index, () => env.clock.advance(200), () => { loginDone = env.urls.length; });
         loginDone = env.urls.length;
         return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
       },
@@ -742,8 +759,9 @@ describe("LB-40b R2: ein Fristanker für Feuer-Schleife, Erholung und Gate-Fenst
   test("Versatz 5 s: Re-Login endet 122,5 s nach der Öffnung → Erholung lädt noch (Frist Anker + 120 s), keine zweite, kürzere Frist", async () => {
     const env = setup({
       load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now >= opensAt ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", false, opensAt) }),
+      // D-303: Re-Login über 30 s nur sichtbar (vorher still bis Öffnung + 122,5 s).
       login: (index) => {
-        if (index >= 2) env.clock.time = opensAt + 122.5;
+        if (index >= 2) return visibleLogin(env, index, () => { env.clock.time = opensAt + 122.5; });
         return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
       },
     });
@@ -1330,12 +1348,15 @@ describe("LB-40c-A-N5 (OR-GP18 §5): Frist als Wert im Runner", () => {
     let loadsAtLogin = -1;
     const env = setup({
       // Keepalive in HOLDING sieht eine ausgeloggte Seite (alte Session s1).
-      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now > opensAt - 500 && now < opensAt - 100 ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", now >= opensAt, opensAt) }),
+      // D-303: Ein Login über 30 s ist nur sichtbar möglich (Frist des Vorgangs userLoginMaxDuration). Damit er nach
+      // notAfter fertig wird, sieht erst der letzte Keepalive (E − 120 s) die Abmeldung; sichtbarer Login 250 s (vorher
+      // stiller 800-s-Login ab E − 480 s, im Produkt durch die Host-Grenze ausgeschlossen).
+      load: (index, url, now) => ({ ok: true, value: url.includes("/s1/") && now > opensAt - 130 && now < opensAt - 100 ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", now >= opensAt, opensAt) }),
       click: registered,
       login: (index) => {
         if (index >= 2) {
           loadsAtLogin = env.urls.length;
-          env.clock.advance(800);
+          return visibleLogin(env, index, () => env.clock.advance(250));
         }
         return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env.clock.now() } };
       },
@@ -1459,6 +1480,11 @@ describe("LB-40c-A-N7 (PR-41 M-1, G-1, G-3): Vorbereitungs-Loads enden vor Z", (
     ({ ok: true, value: url.includes("/s1/") && now >= from && now < to ? { kind: "LOGGED_OUT", evidence: "login-document" } : groups(index + 1, "register", now >= opensAt, opensAt) });
   /** Zweiter Login endet kurz vor der Öffnung (stiller Login unter Last). */
   const slowRelogin = (env: () => ReturnType<typeof setup>) => (index: number): Result<SessionStatus> => {
+    // D-303: Dauert der Re-Login bis E − 10 s länger als loginMaxDuration (Keepalive-Erholung in HOLDING, b1), ist er
+    // nur sichtbar möglich; sonst (FINAL_SYNC, b2) still wie bisher.
+    if (index >= 2 && opensAt - 10 - env().clock.time > engineConfig.loginMaxDuration) {
+      return visibleLogin(env(), index, () => { env().clock.time = Math.max(env().clock.time, opensAt - 10); });
+    }
     if (index >= 2) env().clock.time = Math.max(env().clock.time, opensAt - 10);
     return { ok: true, value: { kind: "LOGGED_IN", baseUrl: `${site}/kdcs/i/s${index}/`, since: env().clock.now() } };
   };

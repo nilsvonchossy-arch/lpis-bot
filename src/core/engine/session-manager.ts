@@ -1,6 +1,6 @@
 import { engineConfig, maxSessionTtl } from "../config.js";
 import { describeError } from "./describe-error.js";
-import { deadlineAt, earlier, expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PortError, type Result, finiteDeadline, type SessionPort, type SessionStatus } from "../ports.js";
+import { deadlineAt, earlier, expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PortError, type Result, finiteDeadline, type FiniteDeadline, type SessionPort, type SessionStatus } from "../ports.js";
 import { safeLogger } from "./safe-logger.js";
 import { PortWait } from "./port-wait.js";
 import {
@@ -11,6 +11,8 @@ interface LoginWaiter {
   readonly notAfter: Deadline;
   readonly clock: Pick<Clock, "now">;
   accept(result: Result<string>): void;
+  /** OR-HOST-B (D-303): Frist neu aus Bindung und neuem Vorgang (Wechsel still → sichtbar). */
+  rebind?(): void;
 }
 
 /**
@@ -77,6 +79,11 @@ export class SessionManager {
   private pendingReason: { readonly reason: LoginReason; readonly evidenceEpoch: number | null } | null = null;
   /** Planmäßige Erneuerung verlangte die sichtbare Anmeldung; bis dahin gilt die bestehende Session weiter. */
   private awaitingUser = false;
+  /**
+   * LB-HOST1-N4 (OR-HOST-B, D-303): der laufende Login-Vorgang, auf den Aufträge warten, mit seiner Frist auf der
+   * Engine-Uhr (still: Start + loginMaxDuration; sichtbar: Übergang + userLoginMaxDuration). `null` ohne Vorgang.
+   */
+  private loginProcess: { readonly kind: "silent" | "visible"; readonly end: number; readonly clock: Pick<Clock, "now"> } | null = null;
   /** D-098 Punkt 5: letzte bestätigte Aktivität der aktuellen Epoche (Engine-Uhr); gilt nur angemeldet. */
   private activityAt: number | null = null;
 
@@ -478,15 +485,13 @@ export class SessionManager {
       const presented = request?.reason === "logout-observed" ? request.evidence.epoch : this.outCause.epoch;
       this.pendingReason = { reason, evidenceEpoch: reason === "logout-observed" ? presented : null };
     }
-    // OR-HOST-A §2 (D-302): „Ein Warten, eine Frist, ein Ausgang.“ Die Wartefrist wird einmal festgelegt und ist immer
-    // endlich: die Frist der Bindung (`notAfter`) bzw. ohne bekannte Feuerfrist („Jetzt anmelden“) die eigene
-    // `login-wait`-Frist (Einstieg + loginMaxDuration + loginWaitGrace, GP69 H1b). Wecker, Annahme und Fehler enden nur
-    // über `settle`; `accept` prüft nur gegen diese Frist (GP70 R2). Den Fensterplatz hält der Host bis zum Nachweis.
-    const waitDeadline = Number.isFinite(notAfter.at)
-      ? finiteDeadline(notAfter.at, notAfter.reason)
-      : finiteDeadline(clock.now() + engineConfig.loginMaxDuration + engineConfig.loginWaitGrace, "login-wait");
+    // OR-HOST-A §2 (D-302) / OR-HOST-B (D-303): „Ein Warten, eine Frist, ein Ausgang.“ Die Wartefrist wird einmal
+    // festgelegt und ist immer endlich: min(Frist der Bindung, Frist des Vorgangs + loginWaitGrace). Vorgang ist der
+    // laufende stille oder sichtbare Login; startet dieser Aufruf den Login (bzw. ist keiner bekannt), der stille Wert.
+    // Wecker, Annahme und Fehler enden nur über `settle`; `accept` prüft nur gegen diese Frist (GP70 R2).
+    const waitDeadline = this.waitDeadlineFor(notAfter, clock);
     const wait = new PortWait<Result<string>>(waitDeadline, clock, this.logger, { job: jobId });
-    const waiter = { notAfter, clock, accept: (result: Result<string>) => wait.accept(result) };
+    const waiter = { notAfter, clock, accept: (result: Result<string>) => wait.accept(result), rebind: () => wait.rebind(this.waitDeadlineFor(notAfter, clock)) };
     this.waiters.set(jobId, [...(this.waiters.get(jobId) ?? []), waiter]);
     const removeWaiter = () => {
       const pending = (this.waiters.get(jobId) ?? []).filter((entry) => entry !== waiter);
@@ -498,11 +503,29 @@ export class SessionManager {
       removeWaiter();
       if (outcome.kind === "error") return { ok: false, error: { code: "io", details: describeError(outcome.error) } };
       if (outcome.cause === "clock-error") return { ok: false, error: { code: "unavailable", details: "clock-error" } };
-      return waitDeadline.reason === "login-wait" ? { ok: false, error: { code: "unavailable", details: "login-wait" } } : tooLate();
+      return wait.waitDeadline.reason === "login-wait" ? { ok: false, error: { code: "unavailable", details: "login-wait" } } : tooLate();
     });
     wait.arm();
     if (!wait.done) this.apply({ type: "loginRequested", by: jobId });
     return result;
+  }
+
+  /**
+   * OR-HOST-B (D-303): einzige Stelle der Wartefrist. Nur aus der Frist der Bindung und der Frist des Vorgangs; die
+   * Vorgangsfrist entsteht beim Start des stillen Logins (loginMaxDuration) bzw. beim Übergang in den sichtbaren
+   * (userLoginMaxDuration). Ohne laufenden Vorgang beginnt hier ein stiller.
+   */
+  private waitDeadlineFor(notAfter: Deadline, clock: Pick<Clock, "now">): FiniteDeadline {
+    const now = clock.now();
+    const running = this.state.phase === "LOGGING_IN" || this.state.phase === "INTERACTIVE_REQUIRED";
+    if (!running || this.loginProcess === null) {
+      this.loginProcess = { kind: "silent", end: now + engineConfig.loginMaxDuration, clock };
+    }
+    // Die Vorgangsfrist gilt auf der Uhr dessen, der den Vorgang begann; für diesen Wartenden als Restzeit auf seiner Uhr.
+    const process = this.loginProcess;
+    const rest = process.clock === clock ? process.end - now : process.end - process.clock.now();
+    const processEnd = now + rest + engineConfig.loginWaitGrace;
+    return notAfter.at <= processEnd ? finiteDeadline(notAfter.at, notAfter.reason) : finiteDeadline(processEnd, "login-wait");
   }
 
   /**
@@ -562,6 +585,7 @@ export class SessionManager {
       this.outCause = { cause: "logout-observed", epoch: this.epochCount - 1 };
     }
     this.state = result.state;
+    if (this.state.phase !== "LOGGING_IN" && this.state.phase !== "INTERACTIVE_REQUIRED") this.loginProcess = null;
     this.logger?.log("session.transition", { phase: this.state.phase, event: event.type });
     for (const effect of result.effects) {
       this.execute(effect);
@@ -651,6 +675,10 @@ export class SessionManager {
       return;
     }
     if (!discarded && outcome.ok && outcome.value.kind === "INTERACTIVE_REQUIRED") {
+      // OR-HOST-B: ab hier läuft der sichtbare Vorgang mit eigener Frist (neue Wartende richten sich danach).
+      this.loginProcess = { kind: "visible", end: active.clock.now() + engineConfig.userLoginMaxDuration, clock: active.clock };
+      // Wer auf den stillen Vorgang wartete, wartet jetzt auf den sichtbaren: Frist neu aus Bindung und Vorgang.
+      for (const waiter of [...this.waiters.values()].flat()) waiter.rebind?.();
       this.apply({ type: "loginResult", result: { kind: "INTERACTIVE_REQUIRED" } });
       return;
     }

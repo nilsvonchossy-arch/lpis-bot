@@ -18,13 +18,39 @@ export class PortWait<T> {
   private settled = false;
   private handle: ReturnType<typeof setTimeout> | null = null;
 
+  private deadline: FiniteDeadline;
+
   constructor(
-    readonly waitDeadline: FiniteDeadline,
+    waitDeadline: FiniteDeadline,
     private readonly clock: Pick<Clock, "now">,
     private readonly logger: Logger | undefined,
     private readonly label: Readonly<Record<string, string | number | null>> = {},
   ) {
+    this.deadline = waitDeadline;
     this.promise = new Promise((resolve) => { this.resolve = resolve; });
+  }
+
+  /** Die eine Frist dieses Wartens (immer endlich). */
+  get waitDeadline(): FiniteDeadline {
+    return this.deadline;
+  }
+
+  /**
+   * OR-HOST-B (D-303): Der Vorgang, auf den gewartet wird, wechselt vom stillen zum sichtbaren Login. Die Frist wird an
+   * genau dieser Stelle neu aus Bindung und neuem Vorgang abgeleitet (weiterhin genau eine, endlich) und der Wecker neu
+   * gestellt. Nach dem Ausgang wirkungslos.
+   */
+  rebind(next: FiniteDeadline): void {
+    if (this.settled) return;
+    try {
+      this.logger?.log("session.wait-rebound", { ...this.label, from: this.deadline.reason, to: next.reason });
+    } catch {
+      // Ein werfender Logger ändert die Frist nicht.
+    }
+    this.deadline = next;
+    if (this.handle !== null) clearTimeout(this.handle);
+    this.handle = null;
+    this.arm();
   }
 
   get done(): boolean {

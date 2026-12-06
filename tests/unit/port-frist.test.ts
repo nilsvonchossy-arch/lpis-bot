@@ -69,10 +69,12 @@ afterEach(() => {
 describe("LB-HOST1-N2 (GP69): Warten auf den Port endet laut", () => {
   test("H1a: Zeitgeber feuert, während die Engine-Uhr knapp (Bruchteil einer ms) vor der Frist steht; danach über die Frist → lauter Job-Ausgang", async () => {
     const env = jobEnv();
+    const started = env.clock.time;
     const report = env.start({ ...spec, opensAt: exactInstant(1_000_000 + 900) });
     await vi.advanceTimersByTimeAsync(0);
     expect(env.calls).toHaveLength(1);
-    const deadline = env.calls[0]!.at;
+    // D-303 (LB-HOST1-N4): Wartefrist = min(Feuerfrist, Frist des stillen Vorgangs + loginWaitGrace).
+    const deadline = Math.min(env.calls[0]!.at, started + engineConfig.loginMaxDuration + engineConfig.loginWaitGrace);
     expect(Number.isFinite(deadline)).toBe(true);
     // Der erste Rückruf kommt, die Uhr steht 0,4 ms vor der Frist (Node kürzt Bruchteile ab, Uhren laufen auseinander).
     env.clock.time = deadline - 0.0004;
@@ -84,7 +86,7 @@ describe("LB-HOST1-N2 (GP69): Warten auf den Port endet laut", () => {
     const result = await settled(report);
     expect(result).not.toBe("offen");
     expect(env.events).toContain("session.wait-deadline");
-    expect(env.events).toContain("job.too-late-for-login");
+    expect(env.codes()).toContain("job.session-unavailable");
     expect(env.loads).toEqual([]);
     expect(env.calls).toHaveLength(1);
   });
@@ -155,8 +157,10 @@ describe("LB-HOST1-N2: Eigenschaft – jeder Weg endet spätestens an seiner (en
       const limit = calls.at(-1)!.at;
       // Frist des Wartenden: Erneuerungen enden an ihrer Port-Frist (Lease-Ende ≤ Frist); `ensure` an der Frist des
       // Auftrags; ohne bekannte Feuerfrist an der endlichen Wartefrist ab dem Einstieg (H1b).
+      // D-303 (LB-HOST1-N4): `ensure` endet an min(Frist des Auftrags, Frist des stillen Vorgangs + loginWaitGrace).
+      const processEnd = start + engineConfig.loginMaxDuration + engineConfig.loginWaitGrace;
       const end = path === "frueh" || path === "planmaessig" ? limit
-        : path === "initial-unendlich" ? start + engineConfig.loginMaxDuration + engineConfig.loginWaitGrace : cutoff;
+        : path === "initial-unendlich" ? processEnd : Math.min(cutoff, processEnd);
       if (path !== "initial-unendlich") expect(end).toBeLessThanOrEqual(cutoff);
       // Zeitgeber feuert, die Uhr steht noch zufällig knapp vor der Frist.
       clock.set(end - random() * 0.0009 - 0.00001);

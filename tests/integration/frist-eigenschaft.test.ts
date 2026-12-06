@@ -31,12 +31,27 @@ function lcg(seed: number) {
 async function runOnce(random: () => number) {
   const h = engineHarness({ ...loadScenario("S18"), opensInSec: 900, latency } as MatrixScenario);
   const opensAt = h.fake.opensAtMs / 1000;
-  const loginDelay = () => (random() < 0.5 ? 0 : random() * 300);
+  // D-303 (OR-HOST-B, LB-HOST1-N4): Ein stiller Login dauert höchstens loginMaxDuration (Host-Grenze). Längere Logins
+  // (vorher still bis 300 s) sind nur sichtbar möglich: Port meldet INTERACTIVE_REQUIRED, der Nutzer meldet sich bis zu
+  // 300 s später an (userLoggedIn). So bleiben späte Ergebnisse nach notAfter abgedeckt.
+  const loginDelay = () => (random() < 0.5 ? 0 : random() * engineConfig.loginMaxDuration);
   const loginStarts: number[] = [];
+  let session!: SessionManager;
   const port: SessionPort = {
     check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
     silentLogin: async () => {
       loginStarts.push(h.clock.time);
+      if (random() < 0.25) {
+        const delay = random() * 300;
+        setTimeout(() => {
+          h.clock.time += delay;
+          void h.navigate("/lpis").then((landed) => {
+            const base = sessionBaseOf(landed.url);
+            if (base) session.userLoggedIn(base, h.clock.now());
+          });
+        }, 0);
+        return { ok: true, value: { kind: "INTERACTIVE_REQUIRED" } };
+      }
       h.clock.time += loginDelay();
       const landed = await h.navigate("/lpis");
       const base = sessionBaseOf(landed.url);
@@ -53,7 +68,7 @@ async function runOnce(random: () => number) {
       if ((event === "opening.window" || event === "opening.window-widened") && typeof fields?.start === "number") zoneStart = fields.start;
     },
   };
-  const session = new SessionManager(port, h.sink, logger);
+  session = new SessionManager(port, h.sink, logger);
   const entries: { at: number; notAfter: number; loginsBefore: number }[] = [];
   const accepted: { at: number; notAfter: number }[] = [];
   const ensure = session.ensure.bind(session);
