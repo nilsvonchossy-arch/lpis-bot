@@ -117,3 +117,16 @@ test("UI-G3: Login-Texte ohne falsche Zusage, Knopfname stimmt mit der Oberfläc
   expect(texts.notify["job.attention.login"]).toContain("endet dieser Auftrag");
   expect(texts.notify["job.session-unavailable"]).toContain("Dieser Auftrag ist beendet");
 });
+
+/**
+ * LB-HOST1-G3MERGE (D-305, OR-HOST-B): Seit N4 endet eine Erholung auch, wenn die stille Anmeldung hängt oder scheitert
+ * (Wartefrist 35 s, Uhrfehler) – nicht nur bei verlangter Eingabe. Der Text nennt beide Ausgänge; neue Ausgänge aus
+ * N3–N5 laufen auf vorhandene Codes (keine neuen Notify-Codes ohne Text).
+ */
+test("LB-HOST1-G3MERGE: job.attention.login nennt auch das Scheitern der stillen Anmeldung", () => {
+  expect(texts.notify["job.attention.login"]).toContain("Gelingt das nicht oder verlangt LPIS eine Eingabe, endet dieser Auftrag.");
+  const manager = readFileSync("src/core/engine/session-manager.ts", "utf8");
+  for (const [, code] of manager.matchAll(/this\.report\("(?:info|alarm)", "([^"]+)"\)/g)) {
+    expect(texts.notify, code).toHaveProperty([code!]);
+  }
+});

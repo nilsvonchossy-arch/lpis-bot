@@ -10,7 +10,7 @@ const notify = {
   "job.disarmed": "Der Auftrag ist nicht mehr scharf.",
   "job.session-changed": "Die LPIS-Anmeldung wurde während des Wartens erneuert. Platzhirsch prüft die Kursseite neu und setzt den Auftrag fort.",
   // UI-G3 (PR-65 G-3, D-305): ohne Übernahme des sichtbaren Logins setzt nur die stille Neuanmeldung den Auftrag fort.
-  "job.attention.login": "Die LPIS-Anmeldung ist abgelaufen. Platzhirsch versucht eine neue Anmeldung ohne Eingabe. Verlangt LPIS eine Eingabe, endet dieser Auftrag. Dann bitte über „Login-Fenster öffnen“ anmelden und den Auftrag neu starten.",
+  "job.attention.login": "Die LPIS-Anmeldung ist abgelaufen. Platzhirsch versucht eine neue Anmeldung ohne Eingabe. Gelingt das nicht oder verlangt LPIS eine Eingabe, endet dieser Auftrag. Dann bitte über „Login-Fenster öffnen“ anmelden und den Auftrag neu starten.",
   "job.attention.lv-missing": "Eine gewählte Lehrveranstaltung ist auf der Kursseite nicht mehr zu finden. Bitte den Auftrag prüfen.",
   "job.attention.layout": "Die Kursseite sieht anders aus als erwartet. Bitte selbst in LPIS nachsehen.",
   "job.attention.opening-changed": "Die Öffnungszeit in LPIS hat sich geändert. Bitte den Auftrag prüfen.",
