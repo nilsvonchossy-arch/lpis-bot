@@ -115,6 +115,23 @@ describe("LB-34-AUDIT-N3 (OR-SESSION §4): Lease, Grund, transaktionale Erneueru
     expect(events.filter((entry) => entry.event === "session.scheduled-renewal-deferred").map((entry) => entry.data?.kind)).toEqual(["early", "final-sync"]);
   });
 
+  test("LB-HOST1 (D-294, PR-62m B-1): Lease endet genau an der fremden Grenze (boundary == start + loginMaxDuration) → abgelehnt; mit Abstand ε angenommen", async () => {
+    const { manager, clock, control, events } = await loggedInManager();
+    const epoch = manager.epoch;
+    manager.protectRenewalFrom(clock.now() + engineConfig.loginMaxDuration, "job-a");
+    expect(await manager.renewEarly(early(clock, "job-b", 1100))).toBeNull();
+    await flush();
+    expect(control.calls).toHaveLength(1);
+    expect(manager.snapshot()).toEqual({ baseUrl: base(1), epoch });
+    expect(events.filter((entry) => entry.event === "session.scheduled-renewal-deferred").map((entry) => entry.data?.kind)).toEqual(["early"]);
+    // Kontrolle: mit Abstand loginMaxDuration + leaseBoundaryMargin startet die Lease.
+    const later = await loggedInManager();
+    later.manager.protectRenewalFrom(later.clock.now() + engineConfig.loginMaxDuration + engineConfig.leaseBoundaryMargin, "job-a");
+    void later.manager.renewEarly(early(later.clock, "job-b", 1100));
+    await flush();
+    expect(later.control.calls).toHaveLength(2);
+  });
+
   test("S4 (R2): B's Früh-Erneuerung scheitert (Transport) → LOGGED_IN alte Epoche; C löst während A's FINAL_SYNC neu auf → kein Login-Start", async () => {
     const { manager, clock, control } = await loggedInManager();
     const epoch = manager.epoch;

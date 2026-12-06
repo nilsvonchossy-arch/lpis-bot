@@ -995,3 +995,61 @@ describe("LB-34-AUDIT-N3 S9 (OR-SESSION §3.2): Abbruch der Lease im versteckten
     expect(logs.filter((entry) => entry.event === "session.hidden-result")).toHaveLength(1);
   });
 });
+
+describe("LB-HOST1 (D-294, PR-62m B-1): Portfrist je Anfrage im stillen Fenster", () => {
+  const auth = "https://bach-id.wu.ac.at/realms/wu/protocol/openid-connect/auth?x=1";
+  const css = "https://bach-id.wu.ac.at/resources/login.css";
+
+  test("Unterressource genau an hardEnd (fire-deadline), Timer noch nicht gefeuert → abgewiesen, Fenster zu, too-late", async () => {
+    const session = await setup();
+    const clock = { now: () => clockMs / 1000 };
+    const pending = session.port.silentLogin({ at: 1001, reason: "fire-deadline" }, clock);
+    const window = lastWindow();
+    const contents = window.webContents;
+    expect(step(contents, `${lpis}/lpis`)).toBe(true);
+    expect(step(contents, auth)).toBe(true);
+    // Kontrolle: kurz vor der Grenze lädt die Unterressource.
+    clockMs = 1_000_999;
+    expect(request({ url: css, method: "GET", resourceType: "stylesheet", webContentsId: contents.id })).toBe(true);
+    clockMs = 1_001_000;
+    expect(request({ url: css, method: "GET", resourceType: "stylesheet", webContentsId: contents.id })).toBe(false);
+    expect(window.isDestroyed()).toBe(true);
+    await expect(pending).resolves.toEqual({ ok: false, error: { code: "timeout", details: "too-late:fire-deadline" } });
+    // Der Timer feuert danach: kein zweites Ergebnis, weitere Anfragen bleiben gesperrt.
+    vi.advanceTimersByTime(policy.appSession.hiddenTimeoutMs);
+    expect(logs.filter((entry) => entry.event === "session.hidden-result").map((entry) => (entry.fields as { reason: string }).reason)).toEqual(["port-deadline"]);
+    expect(request({ url: css, method: "GET", resourceType: "stylesheet", webContentsId: contents.id })).toBe(false);
+  });
+
+  test("Login-Schritt (Hauptrahmen) an der Grenze einer fire-deadline → abgewiesen", async () => {
+    const session = await setup();
+    const clock = { now: () => clockMs / 1000 };
+    const pending = session.port.silentLogin({ at: 1001, reason: "fire-deadline" }, clock);
+    const contents = lastWindow().webContents;
+    clockMs = 1_001_000;
+    expect(step(contents, `${lpis}/lpis`)).toBe(false);
+    await expect(pending).resolves.toMatchObject({ ok: false, error: { details: "too-late:fire-deadline" } });
+  });
+
+  test("erstes loadURL nach der Grenze → nicht geladen", async () => {
+    const session = await setup();
+    // Zulassung des Ports noch vor der Grenze, beim Fensteraufbau ist sie erreicht.
+    const times = [1000.5];
+    const clock = { now: () => times.shift() ?? 1001 };
+    const pending = session.port.silentLogin({ at: 1001, reason: "fire-deadline" }, clock);
+    const window = lastWindow();
+    expect(window.webContents.loaded).toEqual([]);
+    expect(window.isDestroyed()).toBe(true);
+    await expect(pending).resolves.toMatchObject({ ok: false, error: { code: "timeout", details: "too-late:fire-deadline" } });
+  });
+
+  test("Host-Budget nie länger als die Portfrist (auch fire-deadline)", async () => {
+    const session = await setup();
+    const pending = session.port.silentLogin({ at: 1002, reason: "fire-deadline" }, { now: () => clockMs / 1000 });
+    vi.advanceTimersByTime(1_999);
+    expect(lastWindow().isDestroyed()).toBe(false);
+    clockMs += 2_000;
+    vi.advanceTimersByTime(1);
+    await expect(pending).resolves.toMatchObject({ ok: false, error: { code: "timeout", details: "too-late:fire-deadline" } });
+  });
+});

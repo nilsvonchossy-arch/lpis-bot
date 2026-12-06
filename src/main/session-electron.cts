@@ -137,6 +137,12 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
   /** Login-Fenster (versteckt oder sichtbar): je WebContents-ID der Rückruf für Hauptschritte. */
   const loginSteps = new Map<number, MainStep>();
   /**
+   * LB-HOST1 (D-294, PR-62m B-1): Fristwächter je stillem Fenster. Jede Anfrage des Fensters (Unterressourcen,
+   * Login-Schritte) prüft synchron auf der Engine-Uhr die Portfrist; ab der Grenze schließt das Fenster, die Anfrage
+   * wird abgewiesen. `true` = Frist erreicht.
+   */
+  const hiddenLimits = new Map<number, () => boolean>();
+  /**
    * LB-ERK5-INT (OR-ERK5, D-234/D-239, dieselbe Regel wie die Erkundung): Auf `/kdcs/` entscheidet ausschließlich die
    * Login-Kette (`isLpisLoginChain`), nur im Hauptrahmen eines Login-Fensters, nur GET, solange dessen Login läuft. Sie
    * ersetzt die Rückleitung mit Request-ID (ERK3) und die einmalige Weiterleitung danach (ERK4). Gelandete Fenster
@@ -210,6 +216,8 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
     const verdict = (allowed: boolean) => allowed ? "allow" as const : "block" as const;
     const id = details.webContentsId;
     const step = id === undefined ? undefined : loginSteps.get(id);
+    // LB-HOST1: vor jeder anderen Prüfung, auch für Unterressourcen (der Login-Schritt läuft nur für den Hauptrahmen).
+    if (id !== undefined && hiddenLimits.get(id)?.() === true) return "stop";
     if (step && id !== undefined) {
       const mainFrame = details.resourceType === "mainFrame";
       const open = !(mainFrame && stopped.has(id));
@@ -295,9 +303,13 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
 
   let hiddenBusy = false;
 
-  function navigateHidden(mode: Mode, renewal?: { deadline: Deadline; clock: Pick<Clock, "now"> }, signal?: AbortSignal): Promise<Result<SessionStatus>> {
-    const pastRenewal = () => renewal !== undefined && renewal.clock.now() >= renewal.deadline.at;
-    const timeout = () => err("timeout", "early-renewal-deadline");
+  /**
+   * `limit`: Portfrist des stillen Logins auf der Engine-Uhr (LB-HOST1: jede Art, nicht nur `session-renewal`; bei einer
+   * Lease ist sie höchstens deren Ende). Sie gilt für das erste `loadURL`, jede Anfrage, jeden Schritt und das Budget.
+   */
+  function navigateHidden(mode: Mode, limit?: { deadline: Deadline; clock: Pick<Clock, "now"> }, signal?: AbortSignal): Promise<Result<SessionStatus>> {
+    const pastRenewal = () => limit !== undefined && limit.clock.now() >= limit.deadline.at;
+    const timeout = () => err("timeout", limit === undefined || limit.deadline.reason === "session-renewal" ? "early-renewal-deadline" : `too-late:${limit.deadline.reason}`);
     // LB-34-AUDIT-N3 (OR-SESSION §3.2): eine schon abgebrochene Lease öffnet kein Fenster und sendet nichts (L3).
     if (signal?.aborted === true) return Promise.resolve(err("timeout", "login-aborted"));
     if (hiddenBusy) return Promise.resolve(err("busy", "session-busy"));
@@ -323,6 +335,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         clearTimeout(settle);
         clearTimeout(total);
         loginSteps.delete(id);
+        hiddenLimits.delete(id);
         landed.delete(id);
         stopped.delete(id);
         hiddenBusy = false;
@@ -330,13 +343,21 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         if (!window.isDestroyed()) window.destroy();
         resolve(result);
       };
-      const budget = renewal === undefined ? appSession.hiddenTimeoutMs
-        : Math.min(appSession.hiddenTimeoutMs, Math.max(0, (renewal.deadline.at - renewal.clock.now()) * 1000));
+      // LB-HOST1: Host-Budget nie länger als die Portfrist (bei einer Lease höchstens deren Ende).
+      const budget = limit === undefined ? appSession.hiddenTimeoutMs
+        : Math.min(appSession.hiddenTimeoutMs, Math.max(0, (limit.deadline.at - limit.clock.now()) * 1000));
       const total = setTimeout(() => finish(pastRenewal() ? timeout() : err("timeout", "hidden-timeout"), "timeout"), budget);
       // GP23 G2: auch ein vorzeitig geschlossenes verstecktes Fenster räumt sofort auf (Zähler, Bestätigungen, Sperren,
       // `hiddenBusy`); `finish` ist idempotent, das reguläre Zerstören nach `finish` ändert nichts mehr.
       window.on("closed", () => finish(err("unavailable", "window-closed"), "window-closed"));
       signal?.addEventListener("abort", onAbort, { once: true });
+      hiddenLimits.set(id, () => {
+        if (done) return true;
+        if (!pastRenewal()) return false;
+        stopped.add(id);
+        finish(timeout(), "port-deadline");
+        return true;
+      });
       loginSteps.set(id, (allowed, url) => {
         clearTimeout(settle);
         if (done) return "stop";
@@ -520,7 +541,7 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       // die übergebene monotone Engine-Uhr prüfen; ab `notAfter` öffnet kein Fenster und es gibt keine Anfrage.
       silentLogin: (notAfter, clock, signal) => clock.now() >= notAfter.at
         ? Promise.resolve(err("timeout", `too-late:${notAfter.reason}`))
-        : navigateHidden("silent", notAfter.reason === "session-renewal" ? { deadline: notAfter, clock } : undefined, signal),
+        : navigateHidden("silent", { deadline: notAfter, clock }, signal),
     },
     permitSubmit,
     revokeSubmit,

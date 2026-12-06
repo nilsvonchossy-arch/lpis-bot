@@ -130,6 +130,11 @@ export const engineConfig = {
    * Host (`appSession.hiddenTimeoutMs`) leitet seine Fensterfrist daraus ab. Ersetzt `scheduledRenewalMinBudget` (N2).
    */
   loginMaxDuration: 30,
+  /**
+   * LB-HOST1 (D-294, PR-62m B-1): Abstand ε zwischen Lease-Ende und der frühesten fremden Grenze (Sekunden). Eine Lease
+   * startet nur bei `boundary ≥ now + loginMaxDuration + leaseBoundaryMargin`; Gleichheit mit der Grenze reicht nicht.
+   */
+  leaseBoundaryMargin: 1,
   /** Höchstzahl gleichzeitiger Aufträge in einer Session (04 §12, AC-10). */
   maxParallelJobs: 10,
   maxJobsPerOpening: 5,

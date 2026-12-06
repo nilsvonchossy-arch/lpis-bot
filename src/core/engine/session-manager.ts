@@ -208,7 +208,8 @@ export class SessionManager {
     // Start nur mit loginMaxDuration Platz vor der Grenze. Planmäßig endet die Lease danach hart; nach Beleg (ohne eigene
     // Frist, D-274) endet sie an der frühesten fremden Grenze, damit die AC-11-Erholung ihre Port-Frist behält.
     const end = deadline === null ? boundary : now + engineConfig.loginMaxDuration;
-    if (!(boundary >= now + engineConfig.loginMaxDuration)) {
+    // LB-HOST1 (D-294, PR-62m B-1): Abstand ε zur Grenze; Gleichheit mit `start + loginMaxDuration` reicht nicht.
+    if (!(boundary >= now + engineConfig.loginMaxDuration + engineConfig.leaseBoundaryMargin)) {
       this.logger?.log("session.scheduled-renewal-deferred", { job: jobId, kind, deadline: boundary, budget: boundary - now });
       return null;
     }
