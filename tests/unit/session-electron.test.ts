@@ -1053,3 +1053,30 @@ describe("LB-HOST1 (D-294, PR-62m B-1): Portfrist je Anfrage im stillen Fenster"
     await expect(pending).resolves.toMatchObject({ ok: false, error: { code: "timeout", details: "too-late:fire-deadline" } });
   });
 });
+
+describe("LB-HOST1 F2 (D-295, GP67): Platz erst nach bestätigter Zerstörung frei", () => {
+  test("destroy() wirft beim gesperrten Login-Schritt → Port bleibt belegt, kein zweites Fenster, laut; frei erst mit closed", async () => {
+    const session = await setup();
+    const pending = session.port.silentLogin(OPEN, ANY_TIME);
+    const window = lastWindow();
+    const contents = window.webContents;
+    vi.spyOn(window, "destroy").mockImplementationOnce(() => { throw new Error("destroy failed"); });
+    step(contents, `${lpis}/lpis`);
+    expect(step(contents, "https://evil.example/login")).toBe(false);
+    await expect(pending).resolves.toMatchObject({ ok: false, error: { details: "blocked-redirect" } });
+    expect(window.isDestroyed()).toBe(false);
+    expect(logs.map((entry) => entry.event)).toContain("session.hidden-destroy-failed");
+    // Kein zweiter Port: kein neues Fenster, laut busy.
+    const windows = FakeWindow.all.length;
+    await expect(session.port.silentLogin(OPEN, ANY_TIME)).resolves.toEqual({ ok: false, error: { code: "busy", details: "session-busy" } });
+    expect(FakeWindow.all.length).toBe(windows);
+    // Das unzerstörte Fenster lädt nichts mehr, auch keine Unterressource.
+    expect(request({ url: "https://bach-id.wu.ac.at/resources/login.css", method: "GET", resourceType: "stylesheet", webContentsId: contents.id })).toBe(false);
+    // Erst das tatsächliche Schließen gibt den Platz frei.
+    window.close();
+    const next = session.port.silentLogin(OPEN, ANY_TIME);
+    expect(FakeWindow.all.length).toBe(windows + 1);
+    lastWindow().close();
+    await expect(next).resolves.toMatchObject({ ok: false, error: { details: "window-closed" } });
+  });
+});

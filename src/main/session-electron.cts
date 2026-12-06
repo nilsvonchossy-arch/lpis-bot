@@ -334,14 +334,39 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
         signal?.removeEventListener("abort", onAbort);
         clearTimeout(settle);
         clearTimeout(total);
+        log("session.hidden-result", { mode, reason, steps, status: result.ok ? result.value.kind : result.error.code });
+        // LB-HOST1 F2 (D-295, GP67): Platz und Sperren erst nach nachgewiesener Zerstörung freigeben. Wirft `destroy()`
+        // oder lebt das Fenster weiter, bleibt der Port belegt (kein zweites Fenster, D-289), jede Anfrage des Fensters
+        // gesperrt, und es wird laut gemeldet; frei erst mit `closed`.
         loginSteps.delete(id);
+        if (destroyedNow()) release();
+        else {
+          stopped.add(id);
+          hiddenLimits.set(id, () => true);
+          log("session.hidden-destroy-failed", { mode });
+        }
+        resolve(result);
+      };
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
         hiddenLimits.delete(id);
         landed.delete(id);
         stopped.delete(id);
         hiddenBusy = false;
-        log("session.hidden-result", { mode, reason, steps, status: result.ok ? result.value.kind : result.error.code });
-        if (!window.isDestroyed()) window.destroy();
-        resolve(result);
+      };
+      const destroyedNow = (): boolean => {
+        try {
+          if (!window.isDestroyed()) window.destroy();
+        } catch {
+          // Fehler beim Zerstören: unten über isDestroyed entschieden (fail-closed).
+        }
+        try {
+          return window.isDestroyed();
+        } catch {
+          return false;
+        }
       };
       // LB-HOST1: Host-Budget nie länger als die Portfrist (bei einer Lease höchstens deren Ende).
       const budget = limit === undefined ? appSession.hiddenTimeoutMs
@@ -349,7 +374,11 @@ export function createElectronSession(options: ElectronSessionOptions): Electron
       const total = setTimeout(() => finish(pastRenewal() ? timeout() : err("timeout", "hidden-timeout"), "timeout"), budget);
       // GP23 G2: auch ein vorzeitig geschlossenes verstecktes Fenster räumt sofort auf (Zähler, Bestätigungen, Sperren,
       // `hiddenBusy`); `finish` ist idempotent, das reguläre Zerstören nach `finish` ändert nichts mehr.
-      window.on("closed", () => finish(err("unavailable", "window-closed"), "window-closed"));
+      window.on("closed", () => {
+        finish(err("unavailable", "window-closed"), "window-closed");
+        // LB-HOST1 F2: ein nach gescheiterter Zerstörung doch geschlossenes Fenster gibt den Platz frei.
+        if (done) release();
+      });
       signal?.addEventListener("abort", onAbort, { once: true });
       hiddenLimits.set(id, () => {
         if (done) return true;
