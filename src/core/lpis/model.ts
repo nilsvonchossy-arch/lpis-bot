@@ -86,6 +86,8 @@ export type PageSnapshot =
     readonly evidence: DocumentEvidence;
     /** OR-SESSION-D D4: Der Kurs-Tab hat nach der LPIS-Abweisung den Login-Host tatsächlich geladen (Filterfehler, laut). */
     readonly loginHostLoaded?: true;
+    /** LB-OBS1 (D-284): Beleg aus der LPIS-Weiterleitungskette (D-269), nicht aus einem gelesenen Dokument. */
+    readonly via?: "navigation";
   }
   /** Antwort außerhalb des Session-Präfixes ohne Beleg (OR-SESSION-C §3); Auswahlwert ohne URL (P-003). */
   | { readonly kind: "UNEXPECTED_PAGE"; readonly pageClass: PageClass }

@@ -2,7 +2,7 @@ import { safeLogger } from "./safe-logger.js";
 import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
 import { engineConfig, maxSessionTtl, type SessionTtlMode } from "../config.js";
 import type { PageClass, PageSnapshot } from "../lpis/model.js";
-import { logoutEvidence, type LogoutEvidence } from "../lpis/session-evidence.js";
+import { evidenceClass, logoutEvidence, type LogoutEvidence } from "../lpis/session-evidence.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
 import { deadlineAt, earlier, expired, isNetworkError, type Clock, type Deadline, type EngineEventSink, type FireLastAnswer, type Logger, type PageAdapter, type PortError, type Result } from "../ports.js";
 import { evaluateDocument } from "./evaluate-document.js";
@@ -333,6 +333,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     evidenceUsable: () => !session.foreignProtection(spec.id),
     onLateLogout: (page, requestEpoch) => {
       const evidence = logoutEvidence(page, requestEpoch);
+      // LB-OBS1 (D-284): Belegereignis mit der Klasse (nur Auswahlwert, P-003), auch für den späten Beleg.
+      if (evidence !== null) logger?.log("session.logout-observed", { evidence: evidenceClass(page) ?? evidence.evidence, phase: state.phase, late: true });
       if (evidence !== null && session.reportEvidence(evidence, spec.id)) {
         lateEvidence = evidence;
       }
@@ -473,7 +475,10 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
     const requestEpoch = page === null ? undefined : requestEpochOf.get(page);
     if (requestEpoch === undefined) return undefined;
     const evidence = logoutEvidence(page, requestEpoch);
-    return evidence === null ? undefined : { reason: "logout-observed", evidence };
+    if (evidence === null) return undefined;
+    // LB-OBS1 (D-284): Belegereignis mit der Klasse `login-document` / `logout-document` / `navigation` (D-269).
+    logger?.log("session.logout-observed", { evidence: (page === null ? null : evidenceClass(page)) ?? evidence.evidence, phase: state.phase, late: false });
+    return { reason: "logout-observed", evidence };
   };
   /** Session wurde erneuert oder verlassen (OR-N3 §1.5): laut und weiter, neue URL (die alte wird nie geladen). */
   const rebaseUrl = async (): Promise<boolean> => {

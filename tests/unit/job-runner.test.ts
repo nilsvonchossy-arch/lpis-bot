@@ -84,11 +84,12 @@ function setup(options: {
       if (options.sinkThrows) throw new Error("UI weg");
     },
   };
-  const logger = { log: (event: string) => events.push(event) };
+  const records: { event: string; fields: Readonly<Record<string, unknown>> | undefined }[] = [];
+  const logger = { log: (event: string, fields?: Readonly<Record<string, string | number | boolean | null>>) => { events.push(event); records.push({ event, fields }); } };
   const session = new SessionManager(port, sink, logger);
   const clockService = new ClockService(clock, transport, clockProbeFor(`${site}/`), [], logger, sink);
   const codes = () => notices.flatMap((notice) => (notice.kind === "notify" ? [notice.code] : []));
-  return { clock, page, session, clockService, notices, events, sink, logger, urls, codes, logins: () => logins };
+  return { clock, page, session, clockService, notices, events, records, sink, logger, urls, codes, logins: () => logins };
 }
 
 function run(env: ReturnType<typeof setup>, overrides: Partial<Parameters<typeof runJob>[1]> = {}, job: JobSpec = spec) {
@@ -242,6 +243,20 @@ describe("JobRunner: Fehlerpfade und Abbrüche (L5)", () => {
     expect(env.events).toContain("course-tab.login-host-loaded");
     expect(env.codes()).toContain("course-tab.login-host-loaded");
     expect(env.events).toContain("session.login-start");
+  });
+
+  test.each([
+    [{ kind: "LOGGED_OUT", evidence: "login-document", via: "navigation" }, "navigation"],
+    [{ kind: "LOGGED_OUT", evidence: "login-document" }, "login-document"],
+    [{ kind: "LOGGED_OUT", evidence: "logout-document" }, "logout-document"],
+  ] as const)("LB-OBS1 (D-284): Beleg %j → session.logout-observed mit Klasse %s, vor dem Login, ohne Werte", async (snapshot, expected) => {
+    const env = setup({ load: (index) => ({ ok: true, value: index === 0 ? groups(1, "register", false, opensAt) : snapshot }) });
+    await run(env);
+    const observed = env.records.filter((entry) => entry.event === "session.logout-observed");
+    expect(observed.length).toBeGreaterThan(0);
+    expect(observed[0]?.fields).toEqual({ evidence: expected, phase: expect.any(String), late: false });
+    const first = env.events.indexOf("session.logout-observed");
+    expect(env.events.indexOf("session.login-start", first)).toBeGreaterThan(first);
   });
 
   test("Preflight bleibt trotz Erholung ausgeloggt → NEEDS_ATTENTION login", async () => {

@@ -125,7 +125,7 @@ function blocked(cdp: FakeCdp, hops: Hop[], options: { loaderInAnswer?: boolean;
 describe("OR-SESSION-D (D1–D7): login-document aus der LPIS-Weiterleitung", () => {
   test("D1/E3 (GP45 R2): LPIS 302 → bach-id, Netzfilter bricht ab, Page.navigate mit errorText und loaderId, kein Commit, kein DOM → login-document", async () => {
     const { loaded, events } = await electronLoad((cdp) => blocked(cdp, [{ from: course, status: 302, to: bach }]));
-    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
+    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document", via: "navigation" } });
     expect(events.map((entry) => entry.event)).toContain("adapter.evidence-without-document");
     expect(events.map((entry) => entry.event)).not.toContain("navigation.no-loader-id");
   });
@@ -144,7 +144,7 @@ describe("OR-SESSION-D (D1–D7): login-document aus der LPIS-Weiterleitung", ()
     };
     const limit: OperationLimit = { budgetMs: 40, reason: "caller" };
     expect((await electronLoad((cdp) => hang(cdp, [{ from: course, status: 302, to: bach }]), limit)).loaded)
-      .toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
+      .toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document", via: "navigation" } });
     const plain = await electronLoad((cdp) => hang(cdp, []), limit);
     expect(plain.loaded.ok).toBe(false);
   });
@@ -177,7 +177,7 @@ describe("OR-SESSION-D (D1–D7): login-document aus der LPIS-Weiterleitung", ()
       return { loaded: await adapter.loadAndScan(course, fixtureAdmission), events };
     };
     const { loaded, events } = await scanFails([{ from: course, status: 302, to: bach }]);
-    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
+    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document", via: "navigation" } });
     expect(events).toContainEqual({ event: "adapter.evidence-without-document", data: { outcome: "scan-failed" } });
     // Gegenstück: ohne belegende Stationen bleibt ein gescheiterter Scan ein Fehler (kein Beleg aus dem Nichts).
     const plain = await scanFails([]);
@@ -187,7 +187,7 @@ describe("OR-SESSION-D (D1–D7): login-document aus der LPIS-Weiterleitung", ()
   test("D2: LPIS 302 → LPIS 302 → bach-id → login-document", async () => {
     const hop = "http://127.0.0.1/kdcs/i/s/start";
     const { loaded } = await electronLoad((cdp) => land(cdp, errorPage, "<p>x</p>", [{ from: course, status: 302, to: hop }, { from: hop, status: 301, to: bach }], null));
-    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
+    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document", via: "navigation" } });
   });
 
   test("D3: LPIS 302 → fremder Host → bach-id → kein Beleg, unexpected-page", async () => {
@@ -199,7 +199,7 @@ describe("OR-SESSION-D (D1–D7): login-document aus der LPIS-Weiterleitung", ()
   test("D4: Zwischenhalt LPIS 302 → bach-id 302 → LPIS 200 → login-document mit loginHostLoaded (Filterfehler, laut im Runner)", async () => {
     const fresh = "http://127.0.0.1/kdcs/i/s9/";
     const { loaded } = await electronLoad((cdp) => land(cdp, fresh, "<h1>Studium</h1>", [{ from: course, status: 302, to: bach }, { from: bach, status: 302, to: fresh }], 200));
-    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document", loginHostLoaded: true } });
+    expect(loaded).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document", loginHostLoaded: true, via: "navigation" } });
   });
 
   test("D5: gleiche Kette wie D1 aus einer Anfrage der alten Epoche → kein Beleg, nichts entwertet, kein Login", async () => {
@@ -456,7 +456,7 @@ describe("GP45 R1/R2 im Playwright-Adapter (gleiche CdpTab-Logik)", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(await adapter.scan()).toEqual({ ok: true, value: { kind: "UNEXPECTED_PAGE", pageClass: "session-suspect" } });
     tabs.tabs[0]!.fake.behave["Page.navigate"] = (_params, cdp) => blocked(cdp, [{ from: course, status: 302, to: bach }]);
-    expect(await adapter.loadAndScan(course, fixtureAdmission)).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document" } });
+    expect(await adapter.loadAndScan(course, fixtureAdmission)).toEqual({ ok: true, value: { kind: "LOGGED_OUT", evidence: "login-document", via: "navigation" } });
   });
 });
 

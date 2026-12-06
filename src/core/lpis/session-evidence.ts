@@ -103,8 +103,15 @@ export interface ScannedResponse {
 export function evidenceFromRedirects(stations: readonly RedirectStation[], admitted: boolean): PageSnapshot | null {
   if (!admitted || !lpisRejectedSession(stations)) return null;
   return stations.some((station) => station.from === "login")
-    ? { kind: "LOGGED_OUT", evidence: "login-document", loginHostLoaded: true }
-    : { kind: "LOGGED_OUT", evidence: "login-document" };
+    ? { kind: "LOGGED_OUT", evidence: "login-document", loginHostLoaded: true, via: "navigation" }
+    : { kind: "LOGGED_OUT", evidence: "login-document", via: "navigation" };
+}
+
+/** LB-OBS1 (D-284): Klasse des Belegs fürs Protokoll, nur der Auswahlwert (P-003). */
+export type EvidenceClass = DocumentEvidence | "navigation";
+export function evidenceClass(snapshot: PageSnapshot): EvidenceClass | null {
+  if (snapshot.kind !== "LOGGED_OUT") return null;
+  return snapshot.via === "navigation" ? "navigation" : snapshot.evidence;
 }
 
 /** OR-SESSION-E: Abweisung wahrscheinlich, Zuordnung zur zugelassenen Anfrage nicht bestätigt. */
@@ -135,7 +142,9 @@ function classifyScanned(response: ScannedResponse, snapshotId: number): PageSna
     // D4: Der Login-Host hat selbst geantwortet (Station ab dem Login-Host oder geladenes Dokument dort) – im Kurs-Tab
     // ein Filterfehler, laut beim Runner.
     const loaded = stations.some((station) => station.from === "login") || (response.status !== undefined && response.status !== null && hostClass(response.url, response.expectedBase) === "login");
-    return loaded ? { kind: "LOGGED_OUT", evidence: "login-document", loginHostLoaded: true } : loggedOut("login-document");
+    return loaded
+      ? { kind: "LOGGED_OUT", evidence: "login-document", loginHostLoaded: true, via: "navigation" }
+      : { kind: "LOGGED_OUT", evidence: "login-document", via: "navigation" };
   }
   const lpis = response.expectedBase === null ? null : URL.parse(response.expectedBase)?.origin ?? null;
   const onLpis = lpis !== null && URL.parse(response.url)?.origin === lpis;
