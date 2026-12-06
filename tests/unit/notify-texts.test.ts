@@ -98,3 +98,22 @@ test("Host-Fehler opening-running, opening-passed, too-many-jobs", () => {
   expect(texts.jobList.errors["too-many-jobs"]).toContain(` ${String(engineConfig.maxParallelJobs)} Aufträge`);
   expect(readFileSync("src/renderer/texte.ts", "utf8")).not.toMatch(/schon \d+ Aufträge/);
 });
+
+/**
+ * UI-G3 (PR-65 G-3, D-305): Im Stand ohne Übernahme des sichtbaren Logins versprechen die Session-/Login-Texte keine
+ * Fortsetzung, die nur der Login-Strang leisten könnte, und nennen den tatsächlich vorhandenen Knopf.
+ */
+test("UI-G3: Login-Texte ohne falsche Zusage, Knopfname stimmt mit der Oberfläche überein", () => {
+  const keys = ["job.attention.login", "job.session-unavailable", "session.login-failed", "session.interactive-required", "session.show-login-window", "session.hide-login-window"] as const;
+  for (const key of keys) {
+    const text = texts.notify[key];
+    expect(text, key).not.toMatch(/meldet sich neu an|setzt den Auftrag (danach )?fort|läuft weiter|ist geöffnet/);
+  }
+  const button = `„${texts.app.session.openLogin}“`;
+  for (const key of ["job.attention.login", "job.session-unavailable", "session.login-failed", "session.interactive-required", "session.show-login-window"] as const) {
+    expect(texts.notify[key], key).toContain(button);
+  }
+  expect(texts.notify["job.attention.login"]).toMatch(/^Die LPIS-Anmeldung ist abgelaufen\./);
+  expect(texts.notify["job.attention.login"]).toContain("endet dieser Auftrag");
+  expect(texts.notify["job.session-unavailable"]).toContain("Dieser Auftrag ist beendet");
+});
