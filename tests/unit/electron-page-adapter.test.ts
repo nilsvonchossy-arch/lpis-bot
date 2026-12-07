@@ -12,7 +12,7 @@ import { electronFakeTabs, fakeContents } from "../gemeinsam/fake-electron.js";
 /** UI-3-H1: Electron-spezifische Teile (Transport über webContents.debugger, Fenster, Absturz, Dialoge). */
 describe("debuggerTransport (OR-40d §1.6)", () => {
   test("attach einmal, sendCommand durchgereicht, Ereignisse je Methode gefiltert, Abmeldung ohne Rest", async () => {
-    const { contents, dbg, fake } = fakeContents();
+    const { contents, dbg, fake } = fakeContents(undefined, { loaded: true });
     const transport = debuggerTransport(contents);
     expect(dbg.attachCalls).toBe(1);
     debuggerTransport(contents);
@@ -28,7 +28,7 @@ describe("debuggerTransport (OR-40d §1.6)", () => {
   });
 
   test("detach des Debuggers → Pseudo-Ereignis close; close() detacht nur, wenn noch verbunden", async () => {
-    const { contents, dbg, destroy } = fakeContents();
+    const { contents, dbg, destroy } = fakeContents(undefined, { loaded: true });
     const transport = debuggerTransport(contents);
     let closed = 0;
     transport.on("close", () => { closed += 1; });
@@ -39,6 +39,42 @@ describe("debuggerTransport (OR-40d §1.6)", () => {
     expect(dbg.detachCalls).toBe(1);
     destroy();
     await expect(transport.close()).resolves.toBeUndefined();
+  });
+});
+
+describe("LB-ESPEC3: frisches Auftragsfenster ohne Dokument", () => {
+  // Echtes Electron beantwortet CDP-Befehle eines WebContents ohne geladenes Dokument nicht (CI 47709596878, Helfer-Lauf 1:
+  // jeder Vorgang endete nach seinem vollen Budget, ohne dass eine Anfrage das Netz erreichte). Der Fake wartet ebenso.
+  test("ohne Dokument: der Adapter lädt about:blank vor dem CDP-Aufbau und navigiert dann genau einmal", async () => {
+    const tabs = electronFakeTabs();
+    const entry = tabs.entries[0]!;
+    expect(entry.contents.getURL()).toBe("");
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, undefined, "fake");
+    const loaded = await adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT);
+    expect(loaded.ok).toBe(true);
+    expect(entry.loads).toEqual(["about:blank"]);
+    expect(entry.dbg.pendingCommands).toBe(0);
+    expect(entry.fake.calls.filter((call) => call === "Page.navigate")).toHaveLength(1);
+    // Zweiter Load: Tab hat ein Dokument, kein erneutes about:blank.
+    expect((await adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT)).ok).toBe(true);
+    expect(entry.loads).toEqual(["about:blank"]);
+  });
+
+  test("scan() vor dem ersten eigenen Load liest nicht das lokale about:blank: kein Dokument, nie LOGGED_OUT", async () => {
+    const tabs = electronFakeTabs();
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, undefined, "fake");
+    expect(await adapter.scan(OPEN_LIMIT)).toEqual({ ok: false, error: { code: "invalid-state", details: "no-document" } });
+    expect(tabs.entries[0]!.loads).toEqual(["about:blank"]);
+    expect((await adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT)).ok).toBe(true);
+  });
+
+  test("Ersatz-Tab nach Absturz ist wieder frisch: auch er bekommt about:blank vor dem CDP-Aufbau", async () => {
+    const tabs = electronFakeTabs();
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, undefined, "fake");
+    expect((await adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT)).ok).toBe(true);
+    tabs.entries[0]!.dbg.detach();
+    tabs.entries[0]!.crash("oom");
+    expect(await adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT)).toEqual({ ok: false, error: { code: "crashed" } });
   });
 });
 

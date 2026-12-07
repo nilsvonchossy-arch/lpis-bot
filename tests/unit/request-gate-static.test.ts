@@ -73,12 +73,18 @@ describe("L1: keine selbst gebauten Requests in src/ (D-061 d)", () => {
 });
 
 describe("L3: jede Navigation nur im RequestGate (Skizze §3)", () => {
-  test("Browser-Navigation nur über Page.navigate im Vorgangsmodul (LB-40e: kein goto, kein zweiter Ladeweg); loadURL nur im Login-Fenster der Erkundung und in den Login-/Session-Fenstern der App", () => {
+  test("Browser-Navigation nur über Page.navigate im Vorgangsmodul (LB-40e: kein goto, kein zweiter Ladeweg); loadURL nur im Login-Fenster der Erkundung, in den Login-/Session-Fenstern der App und about:blank im Electron-Adapter", () => {
     expect([...new Set(hits(/\.(?:goto|reload|waitForNavigation)\s*\(/))]).toEqual([]);
     expect([...new Set(hits(/["']Page\.navigate["']/))]).toEqual(["src/adapters/cdp-operation.ts"]);
     // Ausnahmen: das Login-Fenster der Nur-Lese-Erkundung (exploration-*, Schreiber worker-1) und die Login- und
     // Session-Fenster der App (UI-3-H2, session-electron.cts); kein Klickpfad.
-    expect([...new Set(hits(/\.loadURL\s*\(/))]).toEqual(["src/main/exploration-electron.cts", "src/main/session-electron.cts"]);
+    expect([...new Set(hits(/\.loadURL\s*\(/))]).toEqual([
+      "src/adapters/electron-page-adapter.ts", "src/main/exploration-electron.cts", "src/main/session-electron.cts",
+    ]);
+    // LB-ESPEC3: Der Electron-Adapter lädt genau einmal das lokale `about:blank` in ein frisches Fenster ohne Dokument
+    // (sonst antwortet CDP nicht). Keine Netzanfrage, keine Kursseite; jede andere Adresse dort wäre ein zweiter Ladeweg.
+    const adapter = sources.find((entry) => entry.path === "src/adapters/electron-page-adapter.ts")?.text ?? "";
+    expect(adapter.match(/\.loadURL\s*\([^)]*\)/g)).toEqual(['.loadURL("about:blank")']);
     // UI-3-H2: Die App-Session lädt nur den festen LPIS-Einstieg, nie eine Kursseite (die lädt nur der Adapter über das Gate).
     const session = sources.find((entry) => entry.path === "src/main/session-electron.cts")?.text ?? "";
     expect(session.match(/\.loadURL\s*\([^)]*\)/g)).toEqual([".loadURL(lpisEntry)", ".loadURL(lpisEntry)"]);

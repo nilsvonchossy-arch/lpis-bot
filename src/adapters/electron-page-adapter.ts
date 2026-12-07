@@ -46,6 +46,9 @@ export interface ElectronTab {
   readonly debugger: ElectronDebugger;
   on(event: "render-process-gone", listener: (event: unknown, details: { readonly reason: string }) => void): unknown;
   isDestroyed(): boolean;
+  /** Adresse des geladenen Dokuments; `""`, solange das Fenster noch nie etwas geladen hat. */
+  getURL(): string;
+  loadURL(url: string): Promise<void>;
 }
 
 /** Fenster je Auftrag: erster Tab, Ersatz nach einem Abbruch (OR-40d §1.4) und Schließen. */
@@ -133,6 +136,20 @@ export function debuggerTransport(tab: ElectronTab): CdpTransport {
   };
 }
 
+/**
+ * LB-ESPEC3: Ein frisch erzeugtes Auftragsfenster hat noch kein Dokument und keinen Renderer. Echtes Electron beantwortet
+ * die CDP-Befehle von `CdpTab.enable` (Page/Runtime/Network.enable, Page.getFrameTree) dann nicht; jeder Vorgang endete
+ * nach seinem vollen Budget, bevor `Page.navigate` gesendet wurde (CI 47709596878, Helfer-Lauf 1). Deshalb lädt der
+ * Standardtransport vorher `about:blank`: lokales Dokument ohne Netzanfrage (kein LPIS, L1/P-001 unberührt), nur wenn das
+ * Fenster noch nie etwas geladen hat. Die Wartezeit liegt im Vorgang (`op.race` in `ready`), ist also budgetiert.
+ */
+export async function attachedTransport(tab: ElectronTab): Promise<CdpTransport> {
+  if (tab.getURL() === "") {
+    await tab.loadURL("about:blank");
+  }
+  return debuggerTransport(tab);
+}
+
 /** R3: Nach dem Klick lud ein Dokument ohne Zuordnung zum Klick-POST (konkurrierende Navigation). */
 const foreignAnswer = (error: unknown): boolean => error instanceof OperationAborted && error.detail === "click-foreign-document";
 
@@ -148,7 +165,7 @@ export interface SubmitPermission {
 }
 
 export interface ElectronAdapterOptions {
-  /** Transport je Tab (Standard: `debuggerTransport`); Tests setzen einen Fake. */
+  /** Transport je Tab (Standard: `attachedTransport`); Tests setzen einen Fake. */
   readonly transportFor?: (tab: ElectronTab) => Promise<CdpTransport>;
   /** Budget je Vorgang (Standard `navTimeout`); nur Tests verkürzen es. */
   readonly budgetMs?: number;
@@ -185,7 +202,11 @@ export class ElectronPageAdapter implements PageAdapter {
   private dialogWatch: (() => void) | null = null;
   private poisoned = false;
   /** PR-32 A-G4: frisch ersetzter Tab ohne eigenes Dokument; erst ein eigenes Laden setzt das zurück. */
-  private blank = false;
+  /**
+   * Tab ohne eigenes Dokument (PR-32 A-G4): `scan()` liefert „kein Dokument“, nie LOGGED_OUT. LB-ESPEC3: gilt auch für
+   * den ersten Tab, denn dort steht vor dem ersten eigenen Load nur das lokale `about:blank` aus `attachedTransport`.
+   */
+  private blank = true;
   /** OR-GP18 R1: vergifteter Tab ist schon entsorgt; der nächste Aufruf braucht nur den Ersatz. */
   private retired = false;
   private replacements = 0;
@@ -449,7 +470,7 @@ export class ElectronPageAdapter implements PageAdapter {
     }
     if (this.tab === null) {
       const contents = this.contents;
-      const create = this.options.transportFor ?? ((target: ElectronTab) => Promise.resolve(debuggerTransport(target)));
+      const create = this.options.transportFor ?? attachedTransport;
       const creating = Promise.resolve().then(() => create(contents));
       let delivered = false;
       op.defer(() => {

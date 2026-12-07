@@ -14,8 +14,15 @@ export class FakeDebugger implements ElectronDebugger {
   private readonly messages = new Set<(event: unknown, method: string, params: unknown) => void>();
   private readonly detaches = new Set<(event: unknown, reason: string) => void>();
   private readonly send: (method: string, params?: Readonly<Record<string, unknown>>) => Promise<unknown>;
+  /**
+   * LB-ESPEC3: Hat das WebContents noch kein Dokument geladen (kein Renderer), beantwortet echtes Electron die
+   * CDP-Befehle nicht; sie warten, bis ein Dokument da ist. Der Fake bildet das nach: bis `live` bleiben sie offen.
+   */
+  private live: boolean;
+  private readonly waiting: (() => void)[] = [];
 
-  constructor(readonly fake: FakeCdp) {
+  constructor(readonly fake: FakeCdp, live = false) {
+    this.live = live;
     this.send = fake.transport().send;
     const emit = fake.emit.bind(fake);
     fake.emit = (event, params) => {
@@ -45,8 +52,23 @@ export class FakeDebugger implements ElectronDebugger {
     for (const listener of [...this.detaches]) listener({}, "target closed");
   }
 
+  /** Erstes Dokument geladen: wartende Befehle laufen weiter. */
+  documentLoaded(): void {
+    this.live = true;
+    for (const resume of this.waiting.splice(0)) resume();
+  }
+
+  /** Befehle, die auf ein erstes Dokument warten. */
+  get pendingCommands(): number {
+    return this.waiting.length;
+  }
+
   sendCommand(method: string, params?: object): Promise<unknown> {
     if (!this.attached) return Promise.reject(new Error("No target available"));
+    if (!this.live) {
+      return new Promise<void>((resolve) => { this.waiting.push(resolve); })
+        .then(() => this.send(method, params as Readonly<Record<string, unknown>>));
+    }
     return this.send(method, params as Readonly<Record<string, unknown>>);
   }
 
@@ -63,21 +85,33 @@ export class FakeDebugger implements ElectronDebugger {
 
 let nextContentsId = 1;
 
-/** Fake-WebContents: Debugger, `render-process-gone`, zerstörbar. */
-export function fakeContents(fake = new FakeCdp()) {
+/**
+ * Fake-WebContents: Debugger, `render-process-gone`, zerstörbar. Wie ein frisches `BrowserWindow` ohne Dokument
+ * (`getURL() === ""`), bis `loadURL` aufgerufen wird (`loaded: true` = schon geladen). `loads` zählt die Aufrufe.
+ */
+export function fakeContents(fake = new FakeCdp(), options: { readonly loaded?: boolean } = {}) {
   const gone: ((event: unknown, details: { reason: string }) => void)[] = [];
   let destroyed = false;
-  const dbg = new FakeDebugger(fake);
+  let url = options.loaded ? "about:blank" : "";
+  const loads: string[] = [];
+  const dbg = new FakeDebugger(fake, options.loaded ?? false);
   const contents: ElectronTab = {
     id: nextContentsId++,
     debugger: dbg,
     on: (_event, listener) => { gone.push(listener); return contents; },
     isDestroyed: () => destroyed,
+    getURL: () => url,
+    loadURL: async (next) => {
+      loads.push(next);
+      url = next;
+      dbg.documentLoaded();
+    },
   };
   return {
     contents,
     dbg,
     fake,
+    loads,
     crash: (reason = "crashed") => { for (const listener of gone) listener({}, { reason }); },
     destroy: () => { destroyed = true; },
   };
