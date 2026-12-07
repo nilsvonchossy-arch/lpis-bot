@@ -68,13 +68,35 @@ describe("LB-ESPEC3: frisches Auftragsfenster ohne Dokument", () => {
     expect((await adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT)).ok).toBe(true);
   });
 
-  test("Ersatz-Tab nach Absturz ist wieder frisch: auch er bekommt about:blank vor dem CDP-Aufbau", async () => {
+  test("Absturz ohne Ersatz bleibt laut (crashed), kein zweites Fenster", async () => {
     const tabs = electronFakeTabs();
     const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, undefined, "fake");
     expect((await adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT)).ok).toBe(true);
     tabs.entries[0]!.dbg.detach();
     tabs.entries[0]!.crash("oom");
     expect(await adapter.loadAndScan(url, fixtureAdmission, OPEN_LIMIT)).toEqual({ ok: false, error: { code: "crashed" } });
+    expect(tabs.entries).toHaveLength(1);
+  });
+
+  test("PR-67 B-1: vergifteter Tab wird ersetzt; der Ersatz-Tab bekommt about:blank vor dem CDP-Aufbau", async () => {
+    // Erster Tab: Page.navigate antwortet nie → Budget läuft nach dem Absenden ab → Tab vergiftet (Phase „sent“).
+    const tabs = electronFakeTabs((fake, index) => {
+      if (index === 0) fake.behave["Page.navigate"] = () => new Promise(() => undefined);
+    });
+    const events: string[] = [];
+    const adapter = new ElectronPageAdapter(tabs.first, tabs.tabs, tabs.permitter.permission, { log: (event) => events.push(event) }, "fake",
+      { budgetMs: 50 });
+    const first = await adapter.loadAndScan(url, fixtureAdmission);
+    expect(first.ok).toBe(false);
+    expect(adapter.state.poisoned).toBe(true);
+    expect(tabs.entries[0]!.loads).toEqual(["about:blank"]);
+    // Nächster Vorgang: neues Fenster (frisch, ohne Dokument) → about:blank, dann eigene Navigation.
+    const again = await adapter.loadAndScan(url, fixtureAdmission);
+    expect(again.ok).toBe(true);
+    expect(events).toContain("adapter.tab-replaced");
+    expect(tabs.entries).toHaveLength(2);
+    expect(tabs.entries[1]!.loads).toEqual(["about:blank"]);
+    expect(tabs.entries[1]!.fake.calls.filter((call) => call === "Page.navigate")).toHaveLength(1);
   });
 });
 
