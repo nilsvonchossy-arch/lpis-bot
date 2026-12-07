@@ -4,11 +4,12 @@ import {
   eventLoopLimitMs, fireWindowMarginMs, informationLabel, installLagProbe, lagPeak, lagPhaseOf, lagSections, messortFrom, phaseBounds,
   s18TimingVerdict, summarizeS18, type LagSample, type RunMarks, type S18Measurement, type S18Run,
 } from "../gemeinsam/h6-auswertung.js";
-import { navigateSendSyncMs, observeSpin } from "../../src/testhaken/test-hooks.js";
+import { navigateSendSyncMs, observeSpin, spinWakeClock, type SpinSample } from "../../src/testhaken/test-hooks.js";
 import { timedTransport } from "../../src/testhaken/test-hooks-electron.js";
 import type { CdpTransport } from "../../src/adapters/cdp-operation.js";
 import type { JobClock } from "../../src/core/engine/job-runner.js";
 import { clockConfig } from "../../src/core/config.js";
+import type { Clock } from "../../src/core/ports.js";
 
 /** LB-ESPEC5 (D-326): Messfühler D1/D2, Feuerfenster nach OR-ESPEC Frage 2, Messort (b). Ohne Electron. */
 const marks: RunMarks = {
@@ -178,8 +179,9 @@ describe("PR-68 B-1/B-2/B-3/B-5: fail-closed bei nils-probe", () => {
 });
 
 describe("D2: Beginn des Präzisionswartens (observeSpin)", () => {
-  test("meldet Frist − spinLead (auf performance.now()), frühestens den Aufruf, und reicht alles unverändert durch", async () => {
+  test("ohne Weckzeit: meldet rechnerisch Frist − spinLead (auf performance.now()), frühestens den Aufruf, und reicht alles unverändert durch", async () => {
     const seen: number[] = [];
+    const samples: SpinSample[] = [];
     const calls: string[] = [];
     const inner = {
       fireAt: () => { calls.push("fireAt"); return 1; },
@@ -188,7 +190,7 @@ describe("D2: Beginn des Präzisionswartens (observeSpin)", () => {
       waitPrecisely: async (deadline: number) => { calls.push(`wait:${deadline}`); return 0.001; },
       latest: null,
     } as unknown as JobClock;
-    const observed = observeSpin(inner, (at) => seen.push(at));
+    const observed = observeSpin(inner, (spin) => { seen.push(spin.startMs); samples.push(spin); });
     const future = (performance.timeOrigin + performance.now() + 5_000) / 1000;
     const before = performance.now();
     expect(await observed.waitPrecisely(future)).toBe(0.001);
@@ -198,6 +200,29 @@ describe("D2: Beginn des Präzisionswartens (observeSpin)", () => {
     expect(seen[1]!).toBeGreaterThanOrEqual(before);
     expect(observed.latest).toBeNull();
     expect(calls).toEqual([`wait:${future}`, `wait:${past}`]);
+    expect(samples[0]).toMatchObject({ measured: false, latenessMs: 1 });
+    expect(samples[0]!.spinMs).toBeCloseTo(clockConfig.spinLead * 1000, 3);
+  });
+
+  test("LB-SPIN30: mit spinWakeClock ist der Beginn die echte Weckzeit aus dem groben Schlaf (Frist − spinLead)", async () => {
+    let wakeAtMs = 0;
+    const inner: Clock = { now: () => 0, sleepUntil: async () => { wakeAtMs = performance.now(); } };
+    const wake = spinWakeClock(inner);
+    const deadline = (performance.timeOrigin + performance.now() + 5_000) / 1000;
+    const service = {
+      waitPrecisely: async (frist: number) => { await wake.clock.sleepUntil(frist - clockConfig.spinLead); return 0.0004; },
+    } as unknown as JobClock;
+    const samples: SpinSample[] = [];
+    const observed = observeSpin(service, (spin) => samples.push(spin), wake.wokeAt);
+    expect(await observed.waitPrecisely(deadline)).toBe(0.0004);
+    expect(samples).toHaveLength(1);
+    expect(samples[0]!.measured).toBe(true);
+    expect(samples[0]!.startMs).toBeGreaterThanOrEqual(wakeAtMs);
+    expect(samples[0]!.startMs - wakeAtMs).toBeLessThan(5);
+    expect(samples[0]!.spinMs).toBeCloseTo(deadline * 1000 - performance.timeOrigin - samples[0]!.startMs, 6);
+    expect(samples[0]!.latenessMs).toBeCloseTo(0.4, 6);
+    // Weckzeit wird je Schlafziel einmal verbraucht.
+    expect(wake.wokeAt(deadline - clockConfig.spinLead)).toBeUndefined();
   });
 });
 

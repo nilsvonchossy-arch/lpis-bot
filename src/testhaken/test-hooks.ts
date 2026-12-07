@@ -14,7 +14,7 @@ import type { JobClock } from "../core/engine/job-runner.js";
 import { Scheduler } from "../core/engine/scheduler.js";
 import { SessionManager } from "../core/engine/session-manager.js";
 import { clockConfig, engineConfig } from "../core/config.js";
-import type { Logger, NavigationAdmission, PageAdapter, SessionPort, TimeTransport } from "../core/ports.js";
+import type { Clock, Logger, NavigationAdmission, PageAdapter, SessionPort, TimeTransport } from "../core/ports.js";
 
 /**
  * LB-ESPEC1 (CI 47557893353, S18: „Resulting promise was garbage collected“): Spur der letzten Engine-Ereignisse des
@@ -91,6 +91,8 @@ export interface RunResult {
   readonly offset: number;
   /** LB-ESPEC5 (D2): Abschnittsgrenzen des Laufs in `performance.now()` (ms) des Hauptprozesses. */
   readonly marks: RunMarks;
+  /** LB-SPIN30: jedes Präzisionswarten des Laufs (Wartepunkt: genau eins je Öffnung). */
+  readonly spins: readonly SpinSample[];
 }
 
 /**
@@ -115,18 +117,59 @@ export interface RunMarks {
 /** Engine-Uhr (s, `EngineClock`: timeOrigin + performance.now()) → `performance.now()` (ms). */
 const toPerfMs = (engineSec: number): number => engineSec * 1000 - performance.timeOrigin;
 
+/** LB-SPIN30: ein Präzisionswarten (`waitPrecisely`), nur Zahlen in ms (P-003). */
+export interface SpinSample {
+  /** Beginn des Spins: echte Weckzeit aus dem groben Schlaf, sonst rechnerisch (Frist − spinLead, frühestens Aufruf). */
+  readonly startMs: number;
+  /** Spin-Dauer Weckzeit bis Frist (ms); rechnerisch, wenn `measured` false. */
+  readonly spinMs: number;
+  /** Rückgabe von `waitPrecisely`: Verspätung nach der Frist (ms). */
+  readonly latenessMs: number;
+  /** true = Weckzeit gemessen (`spinWakeClock`), false = rechnerischer Ersatz. */
+  readonly measured: boolean;
+}
+
 /**
- * LB-ESPEC5 (D2): meldet den Beginn des Spins jedes `waitPrecisely`-Aufrufs, sonst unverändert durchgereicht. Der Spin
- * beginnt bei Frist − spinLead (ClockService), frühestens beim Aufruf.
+ * LB-SPIN30: Hülle um die Uhr des ClockService. Merkt sich je Schlafziel die echte Weckzeit (`performance.now()` bei
+ * der Rückkehr aus `sleepUntil`). `waitPrecisely` schläft bis Frist − spinLead (gleicher Ausdruck, gleicher Wert) und
+ * spinnt danach synchron, also ist diese Weckzeit der echte Spin-Beginn. Sonst unverändert durchgereicht.
  */
-export function observeSpin(clock: JobClock, onSpin: (spinStartMs: number) => void): JobClock {
+export function spinWakeClock(inner: Clock): { readonly clock: Clock; readonly wokeAt: (sleepDeadline: number) => number | undefined } {
+  const woke = new Map<number, number>();
+  return {
+    clock: {
+      now: () => inner.now(),
+      sleepUntil: async (deadline, signal) => {
+        await inner.sleepUntil(deadline, signal);
+        woke.set(deadline, performance.now());
+      },
+    },
+    wokeAt: (sleepDeadline) => {
+      const at = woke.get(sleepDeadline);
+      woke.delete(sleepDeadline);
+      return at;
+    },
+  };
+}
+
+/**
+ * LB-ESPEC5 (D2), LB-SPIN30: meldet nach jedem `waitPrecisely` Beginn, Dauer und Verspätung des Spins, sonst
+ * unverändert durchgereicht. Mit `wokeAt` (aus `spinWakeClock`) ist der Beginn die echte Weckzeit; ohne ihn rechnerisch
+ * Frist − spinLead, frühestens beim Aufruf.
+ */
+export function observeSpin(clock: JobClock, onSpin: (spin: SpinSample) => void, wokeAt?: (sleepDeadline: number) => number | undefined): JobClock {
   return {
     fireAt: (opening, sync, url) => clock.fireAt(opening, sync, url),
     current: (deadline, signal) => clock.current(deadline, signal),
     measure: (deadline, signal) => clock.measure(deadline, signal),
-    waitPrecisely: (deadline) => {
-      onSpin(Math.max(performance.now(), toPerfMs(deadline) - clockConfig.spinLead * 1000));
-      return clock.waitPrecisely(deadline);
+    waitPrecisely: async (deadline) => {
+      const calledMs = performance.now();
+      const lateness = await clock.waitPrecisely(deadline);
+      const deadlineMs = toPerfMs(deadline);
+      const woke = wokeAt?.(deadline - clockConfig.spinLead);
+      const startMs = woke ?? Math.max(calledMs, deadlineMs - clockConfig.spinLead * 1000);
+      onSpin({ startMs, spinMs: deadlineMs - startMs, latenessMs: lateness * 1000, measured: woke !== undefined });
+      return lateness;
     },
     get latest() {
       return clock.latest;
@@ -209,7 +252,10 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
       }
     },
   };
-  const service = new ClockService(clock, transport, clockProbeFor(`${options.base}/`));
+  // LB-SPIN30: echte Weckzeit des Präzisionswartens (nur die Uhr des ClockService, Engine-Uhr sonst unverändert).
+  const wake = spinWakeClock(clock);
+  const spins: SpinSample[] = [];
+  const service = new ClockService(wake.clock, transport, clockProbeFor(`${options.base}/`));
   const starts: GateStart[] = [];
   const dispatch = new Map<string, number>();
   const loads = new Map<string, number>();
@@ -252,9 +298,10 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
   }
   const plan = new Scheduler({
     clock, session: new SessionManager(sessionPort), logger,
-    clockService: observeSpin(options.wrapClock?.(service) ?? service, (at) => {
-      if (Number.isNaN(spinStartMs) || at < spinStartMs) spinStartMs = at;
-    }),
+    clockService: observeSpin(options.wrapClock?.(service) ?? service, (spin) => {
+      spins.push(spin);
+      if (Number.isNaN(spinStartMs) || spin.startMs < spinStartMs) spinStartMs = spin.startMs;
+    }, wake.wokeAt),
     clickMode: "fake",
     createPage: (id) => {
       const tab = tabs.get(id);
@@ -291,6 +338,7 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
       runStartMs, windowsEndMs, prepEndMs, spinStartMs, openingMs: settled === null ? Number.NaN : toPerfMs(settled), releasedMs,
       runEndMs: performance.now(),
     },
+    spins,
   };
 }
 

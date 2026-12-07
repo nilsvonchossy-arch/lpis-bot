@@ -65,6 +65,8 @@ export interface S18Run {
   readonly sendSyncMs?: readonly number[];
   /** LB-ESPEC5 (D2): Abschnittsgrenzen (ms, `performance.now()` des Hauptprozesses). */
   readonly marks?: RunMarks;
+  /** LB-SPIN30: Präzisionswarten des Laufs (Spin Weckzeit bis Frist, Verspätung; ms), nur Information. */
+  readonly spins?: readonly SpinSample[];
   /** PR-68 B-3: Kurs-GETs je Auftrag um die Öffnung (±5 s), nur Information (Erwartung 1). */
   readonly courseGetsNearOpening?: readonly number[];
   /** LB-ESPEC5 (D2): größte Blockade der Ereignisschleife je Abschnitt dieses Laufs (ms). */
@@ -72,8 +74,8 @@ export interface S18Run {
 }
 
 /** LB-ESPEC5 (D2): Zeitmarken eines Laufs, Form aus dem Testhaken. */
-export type { RunMarks } from "../../src/testhaken/test-hooks.js";
-import type { RunMarks } from "../../src/testhaken/test-hooks.js";
+export type { RunMarks, SpinSample } from "../../src/testhaken/test-hooks.js";
+import type { RunMarks, SpinSample } from "../../src/testhaken/test-hooks.js";
 
 export interface ProbeRun {
   readonly scenario: string;

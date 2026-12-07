@@ -18,7 +18,7 @@ import type { CdpTransport } from "../adapters/cdp-operation.js";
 import type { EngineClock } from "../core/clock/engine-clock.js";
 import type { Logger, PageAdapter, Result } from "../core/ports.js";
 import type { SubmitPermitter } from "../shared/submit-permit.js";
-import { navigateSendSyncMs, runScheduledJobs, runZ1, s18Jobs, type HookJob, type RunMarks, type SendSample, type Z1Outcome } from "./test-hooks.js";
+import { navigateSendSyncMs, runScheduledJobs, runZ1, s18Jobs, type HookJob, type RunMarks, type SendSample, type SpinSample, type Z1Outcome } from "./test-hooks.js";
 import { runAdapterContract, type ContractCase } from "./test-hooks-vertrag.js";
 
 export const testPartition = "platzhirsch-test";
@@ -56,6 +56,8 @@ export interface TestHooks {
     readonly sendSyncMs: readonly number[];
     /** LB-ESPEC5 (D2): Abschnittsgrenzen des Laufs. */
     readonly marks: RunMarks;
+    /** LB-SPIN30: Präzisionswarten des Laufs (echte Spin-Dauer, Verspätung; nur Zahlen). */
+    readonly spins: readonly SpinSample[];
   }>;
   engineProbe(options: HookTarget & { readonly scenario: string; readonly jobs: readonly HookJob[] }): Promise<{ readonly scenario: string; readonly phases: readonly string[] }>;
 }
@@ -163,7 +165,7 @@ export function installTestHooks(electron: TestHookElectron, argv: readonly stri
         try {
           const run = await runScheduledJobs({ base, sessionBase, transport, jobs: list, createTab: pages(list) });
           const sendSyncMs = navigateSendSyncMs(list.map((job) => job.id), run.navigateStartMs, collected);
-          return { navigateStartMs: run.navigateStartMs, phases: run.phases, sendSyncMs, marks: run.marks };
+          return { navigateStartMs: run.navigateStartMs, phases: run.phases, sendSyncMs, marks: run.marks, spins: run.spins };
         } finally {
           sends = null;
         }
