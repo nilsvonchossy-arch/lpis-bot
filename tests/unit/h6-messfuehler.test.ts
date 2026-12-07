@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import {
-  eventLoopLimitMs, fireWindowMarginMs, informationLabel, installLagProbe, lagPeak, lagPhaseOf, lagSections, phaseBounds, s18TimingVerdict,
-  summarizeS18, type LagSample, type RunMarks, type S18Run,
+  eventLoopLimitMs, fireWindowMarginMs, informationLabel, installLagProbe, lagPeak, lagPhaseOf, lagSections, messortFrom, phaseBounds,
+  s18TimingVerdict, summarizeS18, type LagSample, type RunMarks, type S18Measurement, type S18Run,
 } from "../gemeinsam/h6-auswertung.js";
 import { navigateSendSyncMs, observeSpin } from "../../src/testhaken/test-hooks.js";
 import { timedTransport } from "../../src/testhaken/test-hooks-electron.js";
@@ -31,9 +31,11 @@ describe("D2: Phasen eines Laufs (Feuerfenster OR-ESPEC Frage 2)", () => {
     expect(lagPhaseOf(90_000.1, bounds)).toBeNull();
   });
 
-  test("ohne Spin-Beginn: Öffnung − 1 s; ohne Öffnung: Freigabe − 1 s; Vorbereitung endet nie nach dem Feuerbeginn", () => {
-    expect(phaseBounds({ ...marks, spinStartMs: Number.NaN }, starts).ends.wait).toBe(79_000);
-    expect(phaseBounds({ ...marks, spinStartMs: Number.NaN, openingMs: Number.NaN, releasedMs: 80_100 }, starts).ends.wait).toBe(79_100);
+  test("ohne Spin-Beginn: Öffnung − 1 s; ohne Öffnung: Freigabe − 1 s (dann nicht gemessen); Vorbereitung endet nie nach dem Feuerbeginn", () => {
+    expect(phaseBounds(marks, starts).fireMeasured).toBe(true);
+    expect(phaseBounds({ ...marks, spinStartMs: Number.NaN }, starts)).toMatchObject({ fireMeasured: true, ends: { wait: 79_000 } });
+    expect(phaseBounds({ ...marks, spinStartMs: Number.NaN, openingMs: Number.NaN, releasedMs: 80_100 }, starts))
+      .toMatchObject({ fireMeasured: false, ends: { wait: 79_100 } });
     const late = phaseBounds({ ...marks, prepEndMs: 85_000 }, starts);
     expect(late.ends.prepare).toBe(79_960);
     expect(lagPhaseOf(80_001, late)).toBe("fire");
@@ -63,13 +65,13 @@ describe("D2: Gesamtmaximum, Feuerfenster über alle Läufe", () => {
       { dueMs: 80_001, lagMs: 3 },
     ];
     expect(lagPeak(samples, runs, false)).toEqual({
-      maxMs: 893.83, atMs: 100_100, run: 2, phase: "windows", fireMaxMs: 12, betweenRunsMs: 400, samples: 5, truncated: false,
+      maxMs: 893.83, atMs: 100_100, run: 2, phase: "windows", fireMaxMs: 12, fireUnmeasuredRuns: [], betweenRunsMs: 400, samples: 5, truncated: false,
     });
   });
 
   test("Maximum außerhalb aller Läufe → between; ohne Aufzeichnung → 0, NaN, null", () => {
     expect(lagPeak([{ dueMs: 95_000, lagMs: 50 }], runs, true)).toMatchObject({ run: null, phase: "between", betweenRunsMs: 50, fireMaxMs: 0, truncated: true });
-    expect(lagPeak([], runs, false)).toEqual({ maxMs: 0, atMs: Number.NaN, run: null, phase: null, fireMaxMs: 0, betweenRunsMs: 0, samples: 0, truncated: false });
+    expect(lagPeak([], runs, false)).toEqual({ maxMs: 0, atMs: Number.NaN, run: null, phase: null, fireMaxMs: 0, fireUnmeasuredRuns: [], betweenRunsMs: 0, samples: 0, truncated: false });
   });
 });
 
@@ -77,23 +79,25 @@ describe("D-326 Messort (b): Zeitkriterien hart nur bei nils-probe", () => {
   const run = (spread: number): S18Run => ({ navigateStartMs: [0, 1, 2, 3, spread], phases: Array(5).fill("REGISTERED") });
   const eightOfTwenty = summarizeS18([...Array.from({ length: 8 }, () => run(9)), ...Array.from({ length: 12 }, () => run(11.88))], 5);
   const twentyOfTwenty = summarizeS18(Array.from({ length: 20 }, () => run(10)), 5);
+  const m = (fireLagMaxMs: number, extra: Partial<S18Measurement> = {}): S18Measurement =>
+    ({ fireLagMaxMs, fireUnmeasuredRuns: [], truncated: false, jobs: 5, ...extra });
 
   test("Gegenprobe: nils-probe mit 8/20 → Fehlschlag (failures nicht leer), Grenze 10 ms und 20/20 unverändert", () => {
     expect(eightOfTwenty).toMatchObject({ withinLimit: 8, passed: false });
-    const verdict = s18TimingVerdict("nils-probe", eightOfTwenty, 12);
+    const verdict = s18TimingVerdict("nils-probe", eightOfTwenty, m(12));
     expect(verdict.binding).toBe(true);
     expect(verdict.failures).toEqual(["Staffel 8/20 ≤ 10 ms (Läufe 20)"]);
   });
 
   test("nils-probe: Ereignisschleife im Feuerfenster über 50 ms → Fehlschlag; genau 50 ms und 20/20 → bestanden", () => {
-    expect(s18TimingVerdict("nils-probe", twentyOfTwenty, 50.01).failures).toEqual([`Ereignisschleife im Feuerfenster 50.01 ms > ${eventLoopLimitMs} ms`]);
-    expect(s18TimingVerdict("nils-probe", twentyOfTwenty, eventLoopLimitMs).failures).toEqual([]);
-    expect(s18TimingVerdict("nils-probe", twentyOfTwenty, Number.POSITIVE_INFINITY).failures).toHaveLength(1);
+    expect(s18TimingVerdict("nils-probe", twentyOfTwenty, m(50.01)).failures).toEqual([`Ereignisschleife im Feuerfenster 50.01 ms > ${eventLoopLimitMs} ms`]);
+    expect(s18TimingVerdict("nils-probe", twentyOfTwenty, m(eventLoopLimitMs)).failures).toEqual([]);
+    expect(s18TimingVerdict("nils-probe", twentyOfTwenty, m(Number.POSITIVE_INFINITY)).failures).toHaveLength(1);
   });
 
   test("ci und lokal: dieselben Befunde nur als Information, ohne Fehlschlag", () => {
     for (const messort of ["ci", "lokal"] as const) {
-      const verdict = s18TimingVerdict(messort, eightOfTwenty, 893.83);
+      const verdict = s18TimingVerdict(messort, eightOfTwenty, m(893.83));
       expect(verdict).toMatchObject({ binding: false, failures: [], label: informationLabel });
       expect(verdict.findings).toHaveLength(2);
     }
@@ -103,13 +107,73 @@ describe("D-326 Messort (b): Zeitkriterien hart nur bei nils-probe", () => {
   test("Statik: Die Spec prüft die Zeitkriterien nur über verdict.failures, Messort nur über messortFrom; Phasen und „nie vor der Öffnung“ bleiben hart", () => {
     const spec = readFileSync(new URL("../e2e-electron/h6-s18.spec.ts", import.meta.url), "utf8");
     expect(spec).toMatch(/const messort = messortFrom\(process\.env\.H6_MESSORT\);/);
-    expect(spec).toMatch(/s18TimingVerdict\(messort, summary, fireLagMaxMs\)/);
+    expect(spec).toMatch(/s18TimingVerdict\(messort, summary, \{/);
+    expect(spec).toMatch(/fireUnmeasuredRuns: eventLoopPeak\.fireUnmeasuredRuns, truncated: eventLoopPeak\.truncated, jobs,/);
+    // PR-68 B-1: Messort am Dateianfang, also vor dem ersten Lauf.
+    expect(spec.indexOf("const messort = messortFrom(")).toBeLessThan(spec.indexOf("test(`H6 S18"));
     expect(spec).toMatch(/expect\(verdict\.failures,[^\n]*\)\.toEqual\(\[\]\);/);
     expect(spec).toMatch(/every\(\(phase\) => phase === "REGISTERED"\)\)\.toBe\(true\)/);
     expect(spec).toMatch(/nie vor der Öffnung`\)\.toBe\(true\)/);
     // Kein weiterer Bezug des Messorts (kein eigenes nils-probe in der Spec) und keine zweite harte Zeitprüfung.
     expect(spec).not.toMatch(/nils-probe"/);
     expect(spec).not.toMatch(/expect\(summary\.passed|expect\(eventLoopMaxMs\)|expect\(fireLagMaxMs\)/);
+  });
+});
+
+describe("PR-68 B-1/B-2/B-3/B-5: fail-closed bei nils-probe", () => {
+  const run = (spread: number, extra: Partial<S18Run> = {}): S18Run => ({ navigateStartMs: [0, 1, 2, 3, spread], phases: Array(5).fill("REGISTERED"), ...extra });
+  const good = summarizeS18(Array.from({ length: 20 }, () => run(8)), 5);
+  const m = (extra: Partial<S18Measurement> = {}): S18Measurement => ({ fireLagMaxMs: 10, fireUnmeasuredRuns: [], truncated: false, jobs: 5, ...extra });
+
+  test("B-1: Sondenwerte aus PR-68 werfen; nur ci, lokal, nils-probe gelten; fehlend = lokal", () => {
+    for (const value of ["nils_probe", "Nils-Probe", " nils-probe", "nils-probe ", "CI", "local"]) {
+      expect(() => messortFrom(value), value).toThrow(/H6_MESSORT unbekannt/);
+    }
+    expect(["ci", "lokal", "nils-probe"].map((value) => messortFrom(value))).toEqual(["ci", "lokal", "nils-probe"]);
+    expect(messortFrom(undefined)).toBe("lokal");
+  });
+
+  test("B-2 Sonde: Blockade 300 ms mitten im Feuern, aber Spin/Öffnung/Freigabe fehlen → nicht gemessen → nils-probe rot", () => {
+    // 20 Läufe à ~120 s, Messpunkte bei 76 000 ms + Lauf; Blockade 76 005 ms im ersten Lauf zwischen den Messpunkten.
+    const runs = Array.from({ length: 20 }, (_, index) => {
+      const base = index * 120_000;
+      const navigateStartMs = [76_000, 76_002, 76_004, 76_006, 76_008].map((at) => at + base);
+      const runMarks: RunMarks = { runStartMs: base, windowsEndMs: base + 500, prepEndMs: base + 5_000, spinStartMs: Number.NaN, openingMs: Number.NaN, releasedMs: Number.NaN, runEndMs: base + 90_000 };
+      return { navigateStartMs, marks: runMarks };
+    });
+    const peak = lagPeak([{ dueMs: 76_005, lagMs: 300 }], runs, false);
+    expect(peak.fireUnmeasuredRuns).toHaveLength(20);
+    // Ersatz „erster Messpunkt − 1 s“ statt runEndMs: die Blockade liegt sichtbar im Feuerfenster.
+    expect(peak.phase).toBe("fire");
+    const verdict = s18TimingVerdict("nils-probe", good, m({ fireLagMaxMs: peak.fireMaxMs, fireUnmeasuredRuns: peak.fireUnmeasuredRuns }));
+    expect(verdict.failures).toContain("Feuerfenster nicht gemessen (Läufe 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20)");
+    expect(verdict.failures).toContain("Ereignisschleife im Feuerfenster 300 ms > 50 ms");
+  });
+
+  test("B-2 Sonde: Lauf ohne marks → nicht gemessen; ci nur Information mit Hinweis", () => {
+    const runs = [{ navigateStartMs: [76_000, 76_002] }];
+    const peak = lagPeak([{ dueMs: 76_001, lagMs: 300 }], runs, false);
+    expect(peak).toMatchObject({ phase: "between", fireMaxMs: 0, fireUnmeasuredRuns: [1] });
+    expect(s18TimingVerdict("nils-probe", good, m({ fireLagMaxMs: peak.fireMaxMs, fireUnmeasuredRuns: peak.fireUnmeasuredRuns })).failures)
+      .toEqual(["Feuerfenster nicht gemessen (Läufe 1)"]);
+    const info = s18TimingVerdict("ci", good, m({ fireLagMaxMs: peak.fireMaxMs, fireUnmeasuredRuns: peak.fireUnmeasuredRuns }));
+    expect(info).toMatchObject({ failures: [], findings: ["Feuerfenster nicht gemessen (Läufe 1)"] });
+  });
+
+  test("B-2: ohne Freigabe fällt der Feuerbeginn nie auf runEndMs, solange Messpunkte da sind", () => {
+    const bounds = phaseBounds({ ...marks, spinStartMs: Number.NaN, openingMs: Number.NaN, releasedMs: Number.NaN }, starts);
+    expect(bounds.ends.wait).toBe(79_000.5);
+    expect(bounds.ends.fire).toBe(81_008.5);
+    expect(bounds.fireMeasured).toBe(false);
+    // Ganz ohne Anhaltspunkt: leere Feuerphase, ausdrücklich nicht gemessen.
+    expect(phaseBounds({ ...marks, spinStartMs: Number.NaN, openingMs: Number.NaN, releasedMs: Number.NaN }, []).fireMeasured).toBe(false);
+  });
+
+  test("B-3: nils-probe verlangt genau 5 Aufträge; B-5: truncated ist Befund; beides bei ci nur Information", () => {
+    expect(s18TimingVerdict("nils-probe", good, m({ jobs: 1 })).failures).toEqual(["Aufträge je Öffnung 1 ≠ 5"]);
+    expect(s18TimingVerdict("nils-probe", good, m({ truncated: true })).failures).toEqual(["Aufzeichnung der Ereignisschleife abgeschnitten (truncated)"]);
+    expect(s18TimingVerdict("nils-probe", good, m()).failures).toEqual([]);
+    expect(s18TimingVerdict("ci", good, m({ jobs: 1, truncated: true }))).toMatchObject({ failures: [], findings: ["Aufträge je Öffnung 1 ≠ 5", "Aufzeichnung der Ereignisschleife abgeschnitten (truncated)"] });
   });
 });
 

@@ -66,8 +66,11 @@ describe("summarizeS18", () => {
   test("Messort nur aus fester Liste", () => {
     expect(messortFrom("nils-probe")).toBe("nils-probe");
     expect(messortFrom("ci")).toBe("ci");
-    expect(messortFrom("C:\\Users\\name")).toBe("lokal");
+    expect(messortFrom("lokal")).toBe("lokal");
     expect(messortFrom(undefined)).toBe("lokal");
+    expect(messortFrom("")).toBe("lokal");
+    // PR-68 B-1: fail-closed, nie still „lokal“.
+    expect(() => messortFrom("C:\\Users\\name")).toThrow(/H6_MESSORT unbekannt/);
   });
 });
 

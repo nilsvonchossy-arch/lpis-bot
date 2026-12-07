@@ -65,6 +65,8 @@ export interface S18Run {
   readonly sendSyncMs?: readonly number[];
   /** LB-ESPEC5 (D2): Abschnittsgrenzen (ms, `performance.now()` des Hauptprozesses). */
   readonly marks?: RunMarks;
+  /** PR-68 B-3: Kurs-GETs je Auftrag um die Öffnung (±5 s), nur Information (Erwartung 1). */
+  readonly courseGetsNearOpening?: readonly number[];
   /** LB-ESPEC5 (D2): größte Blockade der Ereignisschleife je Abschnitt dieses Laufs (ms). */
   readonly lag?: LagSections;
 }
@@ -226,23 +228,35 @@ export interface PhaseBounds {
   readonly start: number;
   /** Phasenende je Phase (exklusiv, außer `fire` inklusiv); monoton. */
   readonly ends: Readonly<Record<LagPhase, number>>;
+  /**
+   * PR-68 B-2: Feuerfenster gemessen = Beginn aus Spin oder Öffnung (nicht nur aus dem Ersatz Freigabe − 1 s) und das
+   * Fenster ist positiv lang. Sonst „nicht gemessen“ (Befund bei nils-probe), nie still 0 ms.
+   */
+  readonly fireMeasured: boolean;
 }
 
 /** Monotone Phasengrenzen eines Laufs; fehlende Marken lassen die Phase leer. */
 export function phaseBounds(marks: RunMarks, navigateStartMs: readonly number[]): PhaseBounds {
   const finite = (value: number, fallback: number) => (Number.isFinite(value) ? value : fallback);
   const starts = navigateStartMs.filter(Number.isFinite);
+  const anchored = Number.isFinite(marks.spinStartMs) || Number.isFinite(marks.openingMs);
+  // Ersatzkette ohne Fall auf runEndMs (PR-68 B-2): Spin → Öffnung − 1 s → Freigabe − 1 s → erster Messpunkt − 1 s.
   const fireStartRaw = Number.isFinite(marks.spinStartMs) ? marks.spinStartMs
     : Number.isFinite(marks.openingMs) ? marks.openingMs - fireWindowMarginMs
-    : Number.isFinite(marks.releasedMs) ? marks.releasedMs - fireWindowMarginMs : marks.runEndMs;
+    : Number.isFinite(marks.releasedMs) ? marks.releasedMs - fireWindowMarginMs
+    : starts.length > 0 ? Math.min(...starts) - fireWindowMarginMs : Number.NaN;
   const fireEndRaw = starts.length > 0 ? Math.max(...starts) + fireWindowMarginMs
-    : Number.isFinite(marks.releasedMs) ? marks.releasedMs + fireWindowMarginMs : fireStartRaw;
+    : Number.isFinite(marks.releasedMs) ? marks.releasedMs + fireWindowMarginMs : Number.NaN;
   const clamp = (value: number, low: number) => Math.min(Math.max(value, low), marks.runEndMs);
-  const fireStart = clamp(fireStartRaw, marks.runStartMs);
+  // Ohne jeden Anhaltspunkt keine Feuerphase (leer am Laufende), dann aber ausdrücklich nicht gemessen.
+  const fireStart = Number.isFinite(fireStartRaw) ? clamp(fireStartRaw, marks.runStartMs) : marks.runEndMs;
   const windows = Math.min(clamp(finite(marks.windowsEndMs, marks.runStartMs), marks.runStartMs), fireStart);
   const prepare = Math.min(clamp(finite(marks.prepEndMs, windows), windows), fireStart);
-  const fire = clamp(fireEndRaw, fireStart);
-  return { start: marks.runStartMs, ends: { windows, prepare, wait: fireStart, fire, teardown: marks.runEndMs } };
+  const fire = Number.isFinite(fireEndRaw) ? clamp(fireEndRaw, fireStart) : fireStart;
+  return {
+    start: marks.runStartMs, ends: { windows, prepare, wait: fireStart, fire, teardown: marks.runEndMs },
+    fireMeasured: anchored && fire > fireStart,
+  };
 }
 
 /** Phase eines Zeitpunkts in einem Lauf, oder null außerhalb des Laufs. */
@@ -284,6 +298,8 @@ export interface LagPeak {
   readonly phase: LagPhase | "between" | null;
   /** Größtes Maximum der Phase `fire` über alle Läufe (Messfenster der Grenze 50 ms). */
   readonly fireMaxMs: number;
+  /** PR-68 B-2: Läufe (1…n), deren Feuerfenster nicht gemessen ist (fehlende `marks`, kein Spin/keine Öffnung, leer). */
+  readonly fireUnmeasuredRuns: readonly number[];
   /** Größte Verspätung außerhalb aller Läufe (Spec-Seite: Fake starten, Auswertung). */
   readonly betweenRunsMs: number;
   readonly samples: number;
@@ -309,9 +325,11 @@ export function lagPeak(samples: readonly LagSample[], runs: readonly { readonly
     if (where.phase === "fire") fire = Math.max(fire, sample.lagMs);
   }
   const where = peak === null ? { run: null, phase: null } : locate(peak.dueMs);
+  const fireUnmeasuredRuns = bounds.flatMap((entry, index) => (entry === null || !entry.fireMeasured ? [index + 1] : []));
   return {
     maxMs: peak === null ? 0 : round(peak.lagMs), atMs: peak === null ? Number.NaN : round(peak.dueMs),
-    run: where.run, phase: where.phase, fireMaxMs: round(fire), betweenRunsMs: round(between), samples: samples.length, truncated,
+    run: where.run, phase: where.phase, fireMaxMs: round(fire), fireUnmeasuredRuns, betweenRunsMs: round(between),
+    samples: samples.length, truncated,
   };
 }
 
@@ -324,7 +342,18 @@ export const informationLabel = "Information, nicht maßgeblich (OR-SHELL §7.3)
  * Grenzen unverändert: 20/20 Läufe mit Staffel ≤ 10 ms (`summary.passed`, D-130/D-172) und Ereignisschleife ≤ 50 ms im
  * Feuerfenster (`fireLagMaxMs`, OR-SHELL §5/§7.3).
  */
-export function s18TimingVerdict(messort: S18Export["messort"], summary: S18Summary, fireLagMaxMs: number): {
+/** Auftragszahl je Öffnung für S18 (D-130/D-172, E-031); fest, nie aus `S18_JOBS`. */
+export const s18JobCount = 5;
+
+/** Messwerte zum Urteil: Feuerfenster, ob es gemessen ist, ob die Aufzeichnung vollständig ist, Auftragszahl. */
+export interface S18Measurement {
+  readonly fireLagMaxMs: number;
+  readonly fireUnmeasuredRuns: readonly number[];
+  readonly truncated: boolean;
+  readonly jobs: number;
+}
+
+export function s18TimingVerdict(messort: S18Export["messort"], summary: S18Summary, measurement: S18Measurement): {
   readonly binding: boolean;
   readonly findings: readonly string[];
   /** Befunde, an denen die Spec scheitert (leer außer bei `nils-probe`). */
@@ -332,8 +361,15 @@ export function s18TimingVerdict(messort: S18Export["messort"], summary: S18Summ
   readonly label: string;
 } {
   const findings: string[] = [];
+  const { fireLagMaxMs, fireUnmeasuredRuns, truncated, jobs } = measurement;
+  // PR-68 B-3: Die Grenze gilt für 5 Aufträge je Öffnung; mit weniger wäre die Staffel trivial klein.
+  if (jobs !== s18JobCount) findings.push(`Aufträge je Öffnung ${jobs} ≠ ${s18JobCount}`);
   if (!summary.passed) findings.push(`Staffel ${summary.withinLimit}/${s18Runs} ≤ ${fireSpreadLimitMs} ms (Läufe ${summary.runs})`);
+  // PR-68 B-2: Ein nicht gemessenes Feuerfenster ist ein Befund, nie 0 ms.
+  if (fireUnmeasuredRuns.length > 0) findings.push(`Feuerfenster nicht gemessen (Läufe ${fireUnmeasuredRuns.join(",")})`);
   if (!(fireLagMaxMs <= eventLoopLimitMs)) findings.push(`Ereignisschleife im Feuerfenster ${fireLagMaxMs} ms > ${eventLoopLimitMs} ms`);
+  // PR-68 B-5: abgeschnittene Aufzeichnung kann späte Feuerfenster-Proben verschweigen.
+  if (truncated) findings.push("Aufzeichnung der Ereignisschleife abgeschnitten (truncated)");
   const binding = messort === "nils-probe";
   return { binding, findings, failures: binding ? findings : [], label: binding ? "maßgeblich (nils-probe)" : informationLabel };
 }
@@ -354,8 +390,15 @@ export interface S18Export {
   readonly timing?: { readonly label: string; readonly binding: boolean; readonly findings: readonly string[] };
 }
 
+/**
+ * Messort aus `H6_MESSORT` (D-326, PR-68 B-1): fail-closed. Gültig sind nur `ci`, `lokal`, `nils-probe`, exakt so
+ * geschrieben. Fehlt der Wert (nicht gesetzt oder leer), gilt `lokal`. Jeder andere Wert (Tippfehler, Großschreibung,
+ * Leerzeichen) wirft, denn der Messort entscheidet, ob die Zeitkriterien hart sind; nie still eine weichere Stufe.
+ */
 export function messortFrom(value: string | undefined): S18Export["messort"] {
-  return value === "ci" || value === "nils-probe" ? value : "lokal";
+  if (value === undefined || value === "") return "lokal";
+  if (value === "ci" || value === "lokal" || value === "nils-probe") return value;
+  throw new Error(`H6_MESSORT unbekannt (${JSON.stringify(value.slice(0, 40))}); gültig nur ci, lokal, nils-probe`);
 }
 
 /**

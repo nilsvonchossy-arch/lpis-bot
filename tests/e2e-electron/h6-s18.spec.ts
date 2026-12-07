@@ -34,6 +34,8 @@ test.skip(!process.env.ELECTRON_H6_E2E, "Nur mit Electron und ELECTRON_H6_E2E=1 
 test.setTimeout(45 * 60 * 1000);
 
 const jobs = Number(process.env.S18_JOBS ?? 5);
+/** Kennungen der synthetischen Aufträge wie `s18Jobs` im Testhaken (job-1 … job-n). */
+const s18JobIds = Array.from({ length: jobs }, (_, index) => `job-${index + 1}`);
 const openingInSec = 75;
 const out = process.env.H6_S18_OUT ?? "evidence-entwurf/h6-s18-electron.json";
 
@@ -45,6 +47,9 @@ function scenarioFor(count: number) {
   }));
   return { ...base, opensInSec: openingInSec, planPoints, app: { ...base.app, jobPlanPoints: planPoints.map((point) => point.sppId) } } as typeof base;
 }
+
+// PR-68 B-1: unbekannter Messort scheitert sofort, nicht erst nach 20 Läufen.
+const messort = messortFrom(process.env.H6_MESSORT);
 
 test(`H6 S18: ${jobs} Aufträge derselben Öffnung, ${s18Runs} Läufe → Staffel ≤ 10 ms (20/20), Ereignisschleife ≤ ${eventLoopLimitMs} ms`, async () => {
   const application = await electron.launch({ args: [".", "--h6"], env: { ...process.env, PLATZHIRSCH_TESTNETZ: "sperren" } });
@@ -79,9 +84,10 @@ test(`H6 S18: ${jobs} Aufträge derselben Öffnung, ${s18Runs} Läufe → Staffe
             scope.__h6Pending = undefined;
           }
         }, { base: fake.baseUrl, sessionBase: await fakeSessionBase(fake.baseUrl), jobs, limitMs: (openingInSec + 120) * 1000 });
-        runs.push(run);
-        // Je Lauf genau ein Kurs-GET je Auftrag um die Öffnung, keiner davor (wie scheduler.spec.ts).
+        // Kurs-GETs um die Öffnung (±5 s): hart nur „keiner davor“. Die Zahl je Auftrag (Erwartung genau 1, wie
+        // scheduler.spec.ts) steht nur als Information im Export (`courseGetsNearOpening`), keine neue Grenze (PR-68 B-3).
         const near = fake.getRequests().filter((entry) => entry.method === "GET" && entry.path.includes("DLVO") && Math.abs(entry.relativeToOpeningMs) < 5000);
+        runs.push({ ...run, courseGetsNearOpening: s18JobIds.map((id) => near.filter((entry) => entry.jobId === id).length) });
         expect(near.every((entry) => entry.relativeToOpeningMs >= 0), `Lauf ${index + 1}: nie vor der Öffnung`).toBe(true);
       } finally {
         await fake.close();
@@ -99,10 +105,11 @@ test(`H6 S18: ${jobs} Aufträge derselben Öffnung, ${s18Runs} Läufe → Staffe
     const measured = runs.map((run) => (run.marks ? { ...run, lag: lagSections(samples, run.marks, run.navigateStartMs) } : run));
     const eventLoopPeak = lagPeak(samples, measured, probe?.truncated ?? false);
     const summary = summarizeS18(runs, jobs);
-    const messort = messortFrom(process.env.H6_MESSORT);
     // Ohne Aufzeichnung (kein Messfühler) gilt das Feuerfenster als nicht gemessen → Befund, nie still bestanden.
     const fireLagMaxMs = probe ? eventLoopPeak.fireMaxMs : Number.POSITIVE_INFINITY;
-    const verdict = s18TimingVerdict(messort, summary, fireLagMaxMs);
+    const verdict = s18TimingVerdict(messort, summary, {
+      fireLagMaxMs, fireUnmeasuredRuns: eventLoopPeak.fireUnmeasuredRuns, truncated: eventLoopPeak.truncated, jobs,
+    });
     const report: S18Export = {
       kind: "h6-s18-electron", messort, platform: `${process.platform}-${process.arch}`,
       electron: electronVersion, jobs, summary, runs: measured, eventLoopMaxMs, eventLoopPeak,
