@@ -41,8 +41,12 @@ export const clockConfig = {
   adaptiveThreshold: 1,
   adaptiveLeadShare: 0.5,
   adaptiveMaxLead: 2,
-  /** Präzises Warten: ab fireAt minus diesem Wert aktiv auf der monotonen Uhr warten (04 §4.3: 30–50 ms). */
-  spinLead: 0.04,
+  /**
+   * Präzises Warten: ab fireAt minus diesem Wert aktiv auf der monotonen Uhr warten (04 §4.3 Z. 137: Band 30–50 ms).
+   * D-332 (OR-ESPEC2 Option A): unterer Rand 30 ms, weil Spin und die synchronen Sendeaufrufe der Freigabe im
+   * Electron-Hauptprozess einen ununterbrochenen Task bilden (Feuerfenster). Unter 30 ms nur mit Messdaten (Stufe 2).
+   */
+  spinLead: 0.03,
   /**
    * Zeitgrenzen je Transport-Stichprobe (HTTP-Date-HEAD bzw. NTP) in Millisekunden, gelesen vom Host
    * (time-electron, PR-26 I1/PR-28 A1). Höchstens `transportTimeoutMaxMs`, damit FINAL_SYNC den Vorlauf behält.

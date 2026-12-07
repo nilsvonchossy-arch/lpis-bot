@@ -4,6 +4,7 @@ import { startFakeLpis } from "../../fakelpis/server.js";
 import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapter.js";
 import { clockProbeFor, probeUrl } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
+import { clockConfig } from "../../src/core/config.js";
 import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
@@ -66,7 +67,7 @@ test("LB-38 S18-Diagnose", async () => {
       fireAt: (o, sync, u) => { const r = inner.fireAt(o, sync, u); ev.push({ e: "fireAt", at: wall(), fireAt: r }); return r; },
       waitPrecisely: async (deadline) => {
         const s = wall();
-        await clock.sleepUntil(deadline - 0.04);
+        await clock.sleepUntil(deadline - clockConfig.spinLead);
         const spin = wall();
         const late = await inner.waitPrecisely(deadline);
         ev.push({ e: "wait", deadline, s, spin, end: wall(), lateMs: late * 1000 });
