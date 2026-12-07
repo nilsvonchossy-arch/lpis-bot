@@ -5,7 +5,8 @@ import { hostWired, notWiredReason, waitForHooks } from "./anschluss-status.js";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
 import {
-  eventLoopLimitMs, fakeSessionBase, installLagProbe, messortFrom, s18Runs, summarizeS18, type H6Hooks, type S18Export, type S18Run,
+  eventLoopLimitMs, fakeSessionBase, installLagProbe, lagPeak, lagSections, messortFrom, s18Runs, s18TimingVerdict, summarizeS18,
+  type H6Hooks, type LagSample, type S18Export, type S18Run,
 } from "../gemeinsam/h6-auswertung.js";
 
 /**
@@ -15,6 +16,13 @@ import {
  *
  * Messort 1 CI Windows (nur Information), Messort 2 Nils' Rechner (`H6_MESSORT=nils-probe`, maßgeblich; Anleitung
  * docs/anleitungen/messung-s18-electron.md). Messexport nach `H6_S18_OUT` (Standard evidence-entwurf/h6-s18-electron.json).
+ *
+ * D-326 (OR-ESPEC, Messort (b)): Hart an **jedem** Messort sind alle Phasen REGISTERED, „nie vor der Öffnung“ und der
+ * geschriebene Export. Die Zeitkriterien (Staffel 20/20 ≤ 10 ms, Ereignisschleife ≤ 50 ms im Feuerfenster = frühester
+ * Spin von `waitPrecisely` bis letzter Messpunkt + 1 s) sind nur bei `H6_MESSORT=nils-probe` hart (`s18TimingVerdict`
+ * über `messortFrom`); bei `ci`/`lokal` stehen sie als „Information, nicht maßgeblich (OR-SHELL §7.3)“ in Export und
+ * Konsole. Grenzen unverändert. Ein grüner Lauf an `ci`/`lokal` belegt AC-10 im Electron-Pfad nicht.
+ * LB-ESPEC5: D1 `runs[].sendSyncMs` (synchroner Teil von `Page.navigate`), D2 Ereignisschleife je Phase mit Zeitpunkt.
  *
  * Nur mit Electron und `ELECTRON_H6_E2E=1` (P-008); fixme, bis UI-3-ANSCHLUSS den Host in `main.cts` lädt. Voraussetzung
  * im Hauptprozess: `globalThis.__platzhirschH6.s18({ base, jobs })` (`src/testhaken/test-hooks.ts`, `runScheduledJobs`)
@@ -79,21 +87,33 @@ test(`H6 S18: ${jobs} Aufträge derselben Öffnung, ${s18Runs} Läufe → Staffe
         await fake.close();
       }
     }
-    const eventLoopMaxMs = await application.evaluate(() => {
-      const probe = (globalThis as typeof globalThis & { __h6Lag?: { stop: () => number } }).__h6Lag;
-      return probe ? probe.stop() : Number.POSITIVE_INFINITY;
+    // LB-ESPEC5 (D2): neben dem Gesamtmaximum die aufgezeichneten Verspätungen, Auswertung je Lauf und Abschnitt hier.
+    const probe = await application.evaluate(() => {
+      const lag = (globalThis as typeof globalThis & {
+        __h6Lag?: { stop: () => number; samples: () => { dueMs: number; lagMs: number }[]; truncated: () => boolean };
+      }).__h6Lag;
+      return lag ? { max: lag.stop(), samples: lag.samples(), truncated: lag.truncated() } : null;
     });
+    const eventLoopMaxMs = probe ? probe.max : Number.POSITIVE_INFINITY;
+    const samples: readonly LagSample[] = probe?.samples ?? [];
+    const measured = runs.map((run) => (run.marks ? { ...run, lag: lagSections(samples, run.marks, run.navigateStartMs) } : run));
+    const eventLoopPeak = lagPeak(samples, measured, probe?.truncated ?? false);
     const summary = summarizeS18(runs, jobs);
+    const messort = messortFrom(process.env.H6_MESSORT);
+    // Ohne Aufzeichnung (kein Messfühler) gilt das Feuerfenster als nicht gemessen → Befund, nie still bestanden.
+    const fireLagMaxMs = probe ? eventLoopPeak.fireMaxMs : Number.POSITIVE_INFINITY;
+    const verdict = s18TimingVerdict(messort, summary, fireLagMaxMs);
     const report: S18Export = {
-      kind: "h6-s18-electron", messort: messortFrom(process.env.H6_MESSORT), platform: `${process.platform}-${process.arch}`,
-      electron: electronVersion, jobs, summary, runs, eventLoopMaxMs,
+      kind: "h6-s18-electron", messort, platform: `${process.platform}-${process.arch}`,
+      electron: electronVersion, jobs, summary, runs: measured, eventLoopMaxMs, eventLoopPeak,
+      timing: { label: verdict.label, binding: verdict.binding, findings: verdict.findings },
     };
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
-    console.log(JSON.stringify({ out, ...summary, eventLoopMaxMs }));
+    console.log(JSON.stringify({ out, ...summary, eventLoopMaxMs, eventLoopPeak, timing: report.timing }));
     expect(runs.flatMap((run) => run.phases).every((phase) => phase === "REGISTERED")).toBe(true);
-    expect(summary.passed, `Staffel je Lauf: ${summary.spreadsMs.join(", ")} ms`).toBe(true);
-    expect(eventLoopMaxMs).toBeLessThanOrEqual(eventLoopLimitMs);
+    // D-326: Zeitkriterien (Grenzen eventLoopLimitMs, fireSpreadLimitMs unverändert) nur bei nils-probe hart.
+    expect(verdict.failures, `Staffel je Lauf: ${summary.spreadsMs.join(", ")} ms; Feuerfenster ${fireLagMaxMs} ms (Grenze ${eventLoopLimitMs})`).toEqual([]);
   } finally {
     await application.close();
   }

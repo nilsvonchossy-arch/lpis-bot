@@ -1,0 +1,203 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, test } from "vitest";
+import {
+  eventLoopLimitMs, fireWindowMarginMs, informationLabel, installLagProbe, lagPeak, lagPhaseOf, lagSections, phaseBounds, s18TimingVerdict,
+  summarizeS18, type LagSample, type RunMarks, type S18Run,
+} from "../gemeinsam/h6-auswertung.js";
+import { navigateSendSyncMs, observeSpin } from "../../src/testhaken/test-hooks.js";
+import { timedTransport } from "../../src/testhaken/test-hooks-electron.js";
+import type { CdpTransport } from "../../src/adapters/cdp-operation.js";
+import type { JobClock } from "../../src/core/engine/job-runner.js";
+import { clockConfig } from "../../src/core/config.js";
+
+/** LB-ESPEC5 (D-326): Messfühler D1/D2, Feuerfenster nach OR-ESPEC Frage 2, Messort (b). Ohne Electron. */
+const marks: RunMarks = {
+  runStartMs: 1_000, windowsEndMs: 1_500, prepEndMs: 5_000, spinStartMs: 79_960, openingMs: 80_000, releasedMs: 80_000, runEndMs: 90_000,
+};
+const starts = [80_000.5, 80_002.5, 80_004.5, 80_006.5, 80_008.5];
+
+describe("D2: Phasen eines Laufs (Feuerfenster OR-ESPEC Frage 2)", () => {
+  test("Grenzen: Fensteraufbau, Vorbereitung, Warten bis Spin-Beginn, Feuern bis letzter Messpunkt + 1 s, Abbau", () => {
+    const bounds = phaseBounds(marks, starts);
+    expect(lagPhaseOf(999, bounds)).toBeNull();
+    expect(lagPhaseOf(1_000, bounds)).toBe("windows");
+    expect(lagPhaseOf(1_500, bounds)).toBe("prepare");
+    expect(lagPhaseOf(5_000, bounds)).toBe("wait");
+    expect(lagPhaseOf(79_959.9, bounds)).toBe("wait");
+    expect(lagPhaseOf(79_960, bounds)).toBe("fire");
+    expect(lagPhaseOf(80_008.5 + fireWindowMarginMs, bounds)).toBe("fire");
+    expect(lagPhaseOf(80_008.6 + fireWindowMarginMs, bounds)).toBe("teardown");
+    expect(lagPhaseOf(90_000, bounds)).toBe("teardown");
+    expect(lagPhaseOf(90_000.1, bounds)).toBeNull();
+  });
+
+  test("ohne Spin-Beginn: Öffnung − 1 s; ohne Öffnung: Freigabe − 1 s; Vorbereitung endet nie nach dem Feuerbeginn", () => {
+    expect(phaseBounds({ ...marks, spinStartMs: Number.NaN }, starts).ends.wait).toBe(79_000);
+    expect(phaseBounds({ ...marks, spinStartMs: Number.NaN, openingMs: Number.NaN, releasedMs: 80_100 }, starts).ends.wait).toBe(79_100);
+    const late = phaseBounds({ ...marks, prepEndMs: 85_000 }, starts);
+    expect(late.ends.prepare).toBe(79_960);
+    expect(lagPhaseOf(80_001, late)).toBe("fire");
+    const none = phaseBounds({ ...marks, windowsEndMs: Number.NaN, prepEndMs: Number.NaN }, starts);
+    expect(lagPhaseOf(1_000, none)).toBe("wait");
+  });
+
+  test("Maximum je Phase mit Zeitpunkt; leere Phase = 0 und NaN", () => {
+    const samples: LagSample[] = [
+      { dueMs: 1_200, lagMs: 893.83 }, { dueMs: 3_000, lagMs: 300.126 }, { dueMs: 60_000, lagMs: 7 },
+      { dueMs: 80_003, lagMs: 41.5 }, { dueMs: 95_000, lagMs: 900 },
+    ];
+    expect(lagSections(samples, marks, starts)).toEqual({
+      windows: { maxMs: 893.83, atMs: 1_200 }, prepare: { maxMs: 300.13, atMs: 3_000 }, wait: { maxMs: 7, atMs: 60_000 },
+      fire: { maxMs: 41.5, atMs: 80_003 }, teardown: { maxMs: 0, atMs: Number.NaN },
+    });
+  });
+});
+
+describe("D2: Gesamtmaximum, Feuerfenster über alle Läufe", () => {
+  const second: RunMarks = { ...marks, runStartMs: 100_000, windowsEndMs: 100_400, prepEndMs: 104_000, spinStartMs: 179_960, openingMs: 180_000, releasedMs: 180_000, runEndMs: 190_000 };
+  const runs = [{ marks, navigateStartMs: starts }, { marks: second, navigateStartMs: starts.map((at) => at + 100_000) }];
+
+  test("Lauf und Phase des Maximums; fireMaxMs nur aus dem Feuerfenster; Maximum zwischen den Läufen getrennt", () => {
+    const samples: LagSample[] = [
+      { dueMs: 3_000, lagMs: 100 }, { dueMs: 95_000, lagMs: 400 }, { dueMs: 100_100, lagMs: 893.83 }, { dueMs: 180_004, lagMs: 12 },
+      { dueMs: 80_001, lagMs: 3 },
+    ];
+    expect(lagPeak(samples, runs, false)).toEqual({
+      maxMs: 893.83, atMs: 100_100, run: 2, phase: "windows", fireMaxMs: 12, betweenRunsMs: 400, samples: 5, truncated: false,
+    });
+  });
+
+  test("Maximum außerhalb aller Läufe → between; ohne Aufzeichnung → 0, NaN, null", () => {
+    expect(lagPeak([{ dueMs: 95_000, lagMs: 50 }], runs, true)).toMatchObject({ run: null, phase: "between", betweenRunsMs: 50, fireMaxMs: 0, truncated: true });
+    expect(lagPeak([], runs, false)).toEqual({ maxMs: 0, atMs: Number.NaN, run: null, phase: null, fireMaxMs: 0, betweenRunsMs: 0, samples: 0, truncated: false });
+  });
+});
+
+describe("D-326 Messort (b): Zeitkriterien hart nur bei nils-probe", () => {
+  const run = (spread: number): S18Run => ({ navigateStartMs: [0, 1, 2, 3, spread], phases: Array(5).fill("REGISTERED") });
+  const eightOfTwenty = summarizeS18([...Array.from({ length: 8 }, () => run(9)), ...Array.from({ length: 12 }, () => run(11.88))], 5);
+  const twentyOfTwenty = summarizeS18(Array.from({ length: 20 }, () => run(10)), 5);
+
+  test("Gegenprobe: nils-probe mit 8/20 → Fehlschlag (failures nicht leer), Grenze 10 ms und 20/20 unverändert", () => {
+    expect(eightOfTwenty).toMatchObject({ withinLimit: 8, passed: false });
+    const verdict = s18TimingVerdict("nils-probe", eightOfTwenty, 12);
+    expect(verdict.binding).toBe(true);
+    expect(verdict.failures).toEqual(["Staffel 8/20 ≤ 10 ms (Läufe 20)"]);
+  });
+
+  test("nils-probe: Ereignisschleife im Feuerfenster über 50 ms → Fehlschlag; genau 50 ms und 20/20 → bestanden", () => {
+    expect(s18TimingVerdict("nils-probe", twentyOfTwenty, 50.01).failures).toEqual([`Ereignisschleife im Feuerfenster 50.01 ms > ${eventLoopLimitMs} ms`]);
+    expect(s18TimingVerdict("nils-probe", twentyOfTwenty, eventLoopLimitMs).failures).toEqual([]);
+    expect(s18TimingVerdict("nils-probe", twentyOfTwenty, Number.POSITIVE_INFINITY).failures).toHaveLength(1);
+  });
+
+  test("ci und lokal: dieselben Befunde nur als Information, ohne Fehlschlag", () => {
+    for (const messort of ["ci", "lokal"] as const) {
+      const verdict = s18TimingVerdict(messort, eightOfTwenty, 893.83);
+      expect(verdict).toMatchObject({ binding: false, failures: [], label: informationLabel });
+      expect(verdict.findings).toHaveLength(2);
+    }
+    expect(informationLabel).toBe("Information, nicht maßgeblich (OR-SHELL §7.3)");
+  });
+
+  test("Statik: Die Spec prüft die Zeitkriterien nur über verdict.failures, Messort nur über messortFrom; Phasen und „nie vor der Öffnung“ bleiben hart", () => {
+    const spec = readFileSync(new URL("../e2e-electron/h6-s18.spec.ts", import.meta.url), "utf8");
+    expect(spec).toMatch(/const messort = messortFrom\(process\.env\.H6_MESSORT\);/);
+    expect(spec).toMatch(/s18TimingVerdict\(messort, summary, fireLagMaxMs\)/);
+    expect(spec).toMatch(/expect\(verdict\.failures,[^\n]*\)\.toEqual\(\[\]\);/);
+    expect(spec).toMatch(/every\(\(phase\) => phase === "REGISTERED"\)\)\.toBe\(true\)/);
+    expect(spec).toMatch(/nie vor der Öffnung`\)\.toBe\(true\)/);
+    // Kein weiterer Bezug des Messorts (kein eigenes nils-probe in der Spec) und keine zweite harte Zeitprüfung.
+    expect(spec).not.toMatch(/nils-probe"/);
+    expect(spec).not.toMatch(/expect\(summary\.passed|expect\(eventLoopMaxMs\)|expect\(fireLagMaxMs\)/);
+  });
+});
+
+describe("D2: Beginn des Präzisionswartens (observeSpin)", () => {
+  test("meldet Frist − spinLead (auf performance.now()), frühestens den Aufruf, und reicht alles unverändert durch", async () => {
+    const seen: number[] = [];
+    const calls: string[] = [];
+    const inner = {
+      fireAt: () => { calls.push("fireAt"); return 1; },
+      current: async () => { calls.push("current"); return null; },
+      measure: async () => { calls.push("measure"); return null; },
+      waitPrecisely: async (deadline: number) => { calls.push(`wait:${deadline}`); return 0.001; },
+      latest: null,
+    } as unknown as JobClock;
+    const observed = observeSpin(inner, (at) => seen.push(at));
+    const future = (performance.timeOrigin + performance.now() + 5_000) / 1000;
+    const before = performance.now();
+    expect(await observed.waitPrecisely(future)).toBe(0.001);
+    expect(seen[0]! - (future * 1000 - performance.timeOrigin - clockConfig.spinLead * 1000)).toBeCloseTo(0, 3);
+    const past = (performance.timeOrigin + performance.now() - 5_000) / 1000;
+    await observed.waitPrecisely(past);
+    expect(seen[1]!).toBeGreaterThanOrEqual(before);
+    expect(observed.latest).toBeNull();
+    expect(calls).toEqual([`wait:${future}`, `wait:${past}`]);
+  });
+});
+
+describe("D2: installLagProbe zeichnet Verspätungen mit Zeitpunkt auf", () => {
+  const probe = () => (globalThis as typeof globalThis & {
+    __h6Lag?: { stop: () => number; samples: () => LagSample[]; truncated: () => boolean };
+  }).__h6Lag;
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  test("eine Blockade von 120 ms erscheint als Eintrag mit Zeitpunkt in der Blockade; Gesamtmaximum wie bisher", async () => {
+    installLagProbe();
+    await wait(30);
+    const blockStart = performance.now();
+    while (performance.now() < blockStart + 120) { /* blockiert die Ereignisschleife */ }
+    const blockEnd = performance.now();
+    await wait(30);
+    const lag = probe();
+    const max = lag?.stop() ?? 0;
+    const samples = lag?.samples() ?? [];
+    expect(max).toBeGreaterThanOrEqual(90);
+    const peak = samples.reduce((best, sample) => (sample.lagMs > best.lagMs ? sample : best), { dueMs: 0, lagMs: 0 });
+    expect(Math.round(peak.lagMs * 100) / 100).toBe(max);
+    expect(peak.dueMs).toBeLessThanOrEqual(blockEnd);
+    expect(peak.dueMs).toBeGreaterThanOrEqual(blockStart - 20);
+    expect(lag?.truncated()).toBe(false);
+    expect(installLagProbe.toString()).not.toMatch(/eventLoopLimitMs|import|require/);
+  });
+});
+
+describe("D1: synchroner Teil von Page.navigate je Auftrag", () => {
+  test("erster Sendeaufruf des Auftrags ab seinem Messpunkt; fremde und frühere Aufrufe zählen nicht; NaN ohne Messpunkt", () => {
+    const sends = [
+      { job: "job-1", startedMs: 10, syncMs: 9 }, // Vorbereitung, vor dem Messpunkt
+      { job: "job-1", startedMs: 100.01, syncMs: 2.1234 }, // Page.navigate direkt nach start()
+      { job: "job-2", startedMs: 102.2, syncMs: 2.5 },
+      { job: "job-1", startedMs: 150, syncMs: 0.2 }, // späterer Befehl
+    ];
+    expect(navigateSendSyncMs(["job-1", "job-2", "job-3"], [100, 102.2, 104], sends)).toEqual([2.123, 2.5, Number.NaN]);
+    expect(navigateSendSyncMs(["job-1"], [Number.NaN], sends)).toEqual([Number.NaN]);
+  });
+
+  test("timedTransport misst nur die synchrone Rückkehr und reicht Aufruf, Antwort, Ereignisse und close unverändert durch", async () => {
+    const calls: string[] = [];
+    let resolveSend: (value: unknown) => void = () => undefined;
+    const inner: CdpTransport = {
+      send: (method, params) => {
+        calls.push(`${method}:${JSON.stringify(params ?? {})}`);
+        const until = performance.now() + 15;
+        while (performance.now() < until) { /* synchroner Anteil */ }
+        return new Promise((resolve) => { resolveSend = resolve; });
+      },
+      on: (event) => { calls.push(`on:${event}`); return () => { calls.push(`off:${event}`); }; },
+      close: async () => { calls.push("close"); },
+    };
+    const samples: { startedMs: number; syncMs: number }[] = [];
+    const timed = timedTransport(inner, (startedMs, syncMs) => samples.push({ startedMs, syncMs }));
+    const pending = timed.send("Page.navigate", { url: "http://127.0.0.1:1/x" });
+    expect(samples).toHaveLength(1);
+    expect(samples[0]!.syncMs).toBeGreaterThanOrEqual(14);
+    resolveSend({ frameId: "f", loaderId: "l" });
+    expect(await pending).toEqual({ frameId: "f", loaderId: "l" });
+    expect(samples).toHaveLength(1);
+    timed.on("close", () => undefined)();
+    await timed.close();
+    expect(calls).toEqual(['Page.navigate:{"url":"http://127.0.0.1:1/x"}', "on:close", "off:close", "close"]);
+  });
+});

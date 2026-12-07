@@ -13,11 +13,12 @@
  */
 import type { BrowserWindow as BrowserWindowType, Session as ElectronSessionType } from "electron";
 import { createElectronTimeTransport, type ElectronClockHttp } from "../adapters/time-electron.js";
-import { ElectronPageAdapter, hiddenJobWindows, type ElectronTab, type ElectronTabs, type JobWindowFactory } from "../adapters/electron-page-adapter.js";
+import { attachedTransport, ElectronPageAdapter, hiddenJobWindows, type ElectronTab, type ElectronTabs, type JobWindowFactory } from "../adapters/electron-page-adapter.js";
+import type { CdpTransport } from "../adapters/cdp-operation.js";
 import type { EngineClock } from "../core/clock/engine-clock.js";
 import type { Logger, PageAdapter, Result } from "../core/ports.js";
 import type { SubmitPermitter } from "../shared/submit-permit.js";
-import { runScheduledJobs, runZ1, s18Jobs, type HookJob, type Z1Outcome } from "./test-hooks.js";
+import { navigateSendSyncMs, runScheduledJobs, runZ1, s18Jobs, type HookJob, type RunMarks, type SendSample, type Z1Outcome } from "./test-hooks.js";
 import { runAdapterContract, type ContractCase } from "./test-hooks-vertrag.js";
 
 export const testPartition = "platzhirsch-test";
@@ -48,7 +49,14 @@ interface HookTarget {
 
 export interface TestHooks {
   z1(options: HookTarget & { readonly opensAtMs: number; readonly serverClockOffsetMs: number }): Promise<Z1Outcome>;
-  s18(options: HookTarget & { readonly jobs: number }): Promise<{ readonly navigateStartMs: readonly number[]; readonly phases: readonly string[] }>;
+  s18(options: HookTarget & { readonly jobs: number }): Promise<{
+    readonly navigateStartMs: readonly number[];
+    readonly phases: readonly string[];
+    /** LB-ESPEC5 (D1): synchroner Teil von `Page.navigate` je Auftrag (ms). */
+    readonly sendSyncMs: readonly number[];
+    /** LB-ESPEC5 (D2): Abschnittsgrenzen des Laufs. */
+    readonly marks: RunMarks;
+  }>;
   engineProbe(options: HookTarget & { readonly scenario: string; readonly jobs: readonly HookJob[] }): Promise<{ readonly scenario: string; readonly phases: readonly string[] }>;
 }
 
@@ -63,8 +71,29 @@ const permitAll: SubmitPermitter = {
   revokeSubmit: () => undefined,
 };
 
-/** Tab-Fabrik der Testpartition; setzt `x-fake-job`/`x-fake-tab` je Auftrag über `onBeforeSendHeaders`. */
-export function testTabs(electron: TestHookElectron, logger?: Logger, budgetMs?: number) {
+/**
+ * LB-ESPEC5 (D1): Messhülle um den Standardtransport des Adapters. Jeder Sendeaufruf meldet Beginn und Dauer bis zur
+ * synchronen Rückkehr (in Electron führt `sendCommand` den Befehl im Hauptprozess an). Inhalt und Antwort bleiben
+ * unverändert; die Hülle sendet nichts selbst.
+ */
+export function timedTransport(inner: CdpTransport, record: (startedMs: number, syncMs: number) => void): CdpTransport {
+  return {
+    send: (method, params) => {
+      const startedMs = performance.now();
+      const pending = inner.send(method, params);
+      record(startedMs, performance.now() - startedMs);
+      return pending;
+    },
+    on: (event, handler) => inner.on(event, handler),
+    close: () => inner.close(),
+  };
+}
+
+/**
+ * Tab-Fabrik der Testpartition; setzt `x-fake-job`/`x-fake-tab` je Auftrag über `onBeforeSendHeaders`. Mit `onSend`
+ * (LB-ESPEC5 D1) läuft der Standardtransport `attachedTransport` durch `timedTransport`.
+ */
+export function testTabs(electron: TestHookElectron, logger?: Logger, budgetMs?: number, onSend?: (sample: SendSample) => void) {
   const owner = new Map<number, string>();
   const windows = new Map<number, BrowserWindowType>();
   electron.session.fromPartition(testPartition).webRequest.onBeforeSendHeaders((details, callback) => {
@@ -88,8 +117,12 @@ export function testTabs(electron: TestHookElectron, logger?: Logger, budgetMs?:
       },
       close: (tab: ElectronTab) => tabs.close(tab),
     };
-    const adapter = new ElectronPageAdapter(first, tracked, { permitter: permitAll, untilMonoMs: () => Number.POSITIVE_INFINITY }, logger, "fake",
-      budgetMs === undefined ? {} : { budgetMs });
+    const transportFor = onSend === undefined ? undefined : async (tab: ElectronTab) =>
+      timedTransport(await attachedTransport(tab), (startedMs, syncMs) => onSend({ job: jobId, startedMs, syncMs }));
+    const adapter = new ElectronPageAdapter(first, tracked, { permitter: permitAll, untilMonoMs: () => Number.POSITIVE_INFINITY }, logger, "fake", {
+      ...(budgetMs === undefined ? {} : { budgetMs }),
+      ...(transportFor === undefined ? {} : { transportFor }),
+    });
     return { adapter, contentsId: first.id };
   };
   return { createTab, tabWithContents, windowOf: (id: number) => windows.get(id) ?? null };
@@ -99,7 +132,9 @@ export function testTabs(electron: TestHookElectron, logger?: Logger, budgetMs?:
 export function installTestHooks(electron: TestHookElectron, argv: readonly string[], logger?: Logger): string[] {
   const installed: string[] = [];
   if (argv.includes("--h6")) {
-    const tabs = testTabs(electron, logger);
+    // LB-ESPEC5 (D1): Sendeaufrufe nur während eines S18-Laufs gesammelt (sonst null; Zahlen, keine Inhalte).
+    let sends: SendSample[] | null = null;
+    const tabs = testTabs(electron, logger, undefined, (sample) => { sends?.push(sample); });
     // GP33 G1: Tabs erst beim ersten Bedarf des Läufers, also nach dessen Loopback-Prüfung (`assertLoopbackTarget`).
     const pages = (jobs: readonly HookJob[]) => {
       const known = new Set(jobs.map((job) => job.id));
@@ -123,8 +158,15 @@ export function installTestHooks(electron: TestHookElectron, argv: readonly stri
       z1: (options) => runZ1({ ...options, transport, createTab: (id) => tabs.createTab(id) }),
       s18: async ({ base, sessionBase, jobs }) => {
         const list = s18Jobs(jobs);
-        const run = await runScheduledJobs({ base, sessionBase, transport, jobs: list, createTab: pages(list) });
-        return { navigateStartMs: run.navigateStartMs, phases: run.phases };
+        const collected: SendSample[] = [];
+        sends = collected;
+        try {
+          const run = await runScheduledJobs({ base, sessionBase, transport, jobs: list, createTab: pages(list) });
+          const sendSyncMs = navigateSendSyncMs(list.map((job) => job.id), run.navigateStartMs, collected);
+          return { navigateStartMs: run.navigateStartMs, phases: run.phases, sendSyncMs, marks: run.marks };
+        } finally {
+          sends = null;
+        }
       },
       engineProbe: async ({ base, sessionBase, scenario, jobs }) => {
         const run = await runScheduledJobs({ base, sessionBase, transport, jobs, createTab: pages(jobs) });

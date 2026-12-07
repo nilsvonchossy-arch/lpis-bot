@@ -13,7 +13,7 @@ import { EngineClock } from "../core/clock/engine-clock.js";
 import type { JobClock } from "../core/engine/job-runner.js";
 import { Scheduler } from "../core/engine/scheduler.js";
 import { SessionManager } from "../core/engine/session-manager.js";
-import { engineConfig } from "../core/config.js";
+import { clockConfig, engineConfig } from "../core/config.js";
 import type { Logger, NavigationAdmission, PageAdapter, SessionPort, TimeTransport } from "../core/ports.js";
 
 /**
@@ -89,6 +89,72 @@ export interface RunResult {
   /** Anker A auf der Engine-Uhr (s) und letzter gemessener Offset Server − Engine (s). */
   readonly anchor: number | null;
   readonly offset: number;
+  /** LB-ESPEC5 (D2): Abschnittsgrenzen des Laufs in `performance.now()` (ms) des Hauptprozesses. */
+  readonly marks: RunMarks;
+}
+
+/**
+ * LB-ESPEC5 (D2, D-326/OR-ESPEC Frage 2): Zeitmarken eines Laufs (ms, `performance.now()` des Hauptprozesses), NaN, wenn
+ * es die Marke im Lauf nicht gab.
+ * - `windowsEndMs`: alle Auftragsfenster angelegt (Ende Fensteraufbau)
+ * - `prepEndMs`: Ende des letzten Loads vor der Freigabe (Ende Vorbereitung)
+ * - `spinStartMs`: frühester Beginn des Präzisionswartens (`waitPrecisely`-Spin) aller Aufträge
+ * - `openingMs`: Anker A (Feuerzeitpunkt der Öffnung) auf derselben Zeitachse, Ersatz für den Spin-Beginn
+ * - `releasedMs`: Freigabe des Wartepunkts (`fire.gate-released`)
+ */
+export interface RunMarks {
+  readonly runStartMs: number;
+  readonly windowsEndMs: number;
+  readonly prepEndMs: number;
+  readonly spinStartMs: number;
+  readonly openingMs: number;
+  readonly releasedMs: number;
+  readonly runEndMs: number;
+}
+
+/** Engine-Uhr (s, `EngineClock`: timeOrigin + performance.now()) → `performance.now()` (ms). */
+const toPerfMs = (engineSec: number): number => engineSec * 1000 - performance.timeOrigin;
+
+/**
+ * LB-ESPEC5 (D2): meldet den Beginn des Spins jedes `waitPrecisely`-Aufrufs, sonst unverändert durchgereicht. Der Spin
+ * beginnt bei Frist − spinLead (ClockService), frühestens beim Aufruf.
+ */
+export function observeSpin(clock: JobClock, onSpin: (spinStartMs: number) => void): JobClock {
+  return {
+    fireAt: (opening, sync, url) => clock.fireAt(opening, sync, url),
+    current: (deadline, signal) => clock.current(deadline, signal),
+    measure: (deadline, signal) => clock.measure(deadline, signal),
+    waitPrecisely: (deadline) => {
+      onSpin(Math.max(performance.now(), toPerfMs(deadline) - clockConfig.spinLead * 1000));
+      return clock.waitPrecisely(deadline);
+    },
+    get latest() {
+      return clock.latest;
+    },
+  };
+}
+
+/** LB-ESPEC5 (D1): ein CDP-Sendeaufruf eines Auftrags, Beginn und Dauer bis zur synchronen Rückkehr (ms). */
+export interface SendSample {
+  readonly job: string;
+  readonly startedMs: number;
+  readonly syncMs: number;
+}
+
+/**
+ * LB-ESPEC5 (D1): Dauer des synchronen Teils von `Page.navigate` je Auftrag. Der Adapter sendet `Page.navigate` im selben
+ * Tick unmittelbar nach `start()` (Messpunkt `navigateStartMs`, `cdp-operation.ts` navigate). Deshalb ist der erste
+ * Sendeaufruf des Auftrags ab seinem Messpunkt genau dieser Aufruf. NaN ohne Messpunkt oder ohne passenden Aufruf.
+ */
+export function navigateSendSyncMs(jobs: readonly string[], navigateStartMs: readonly number[], sends: readonly SendSample[]): number[] {
+  return jobs.map((job, index) => {
+    const at = navigateStartMs[index];
+    if (at === undefined || !Number.isFinite(at)) return Number.NaN;
+    const first = sends
+      .filter((send) => send.job === job && send.startedMs >= at)
+      .reduce<SendSample | null>((best, send) => (best === null || send.startedMs < best.startedMs ? send : best), null);
+    return first === null ? Number.NaN : Math.round(first.syncMs * 1000) / 1000;
+  });
 }
 
 /** Ein Lauf aller Aufträge derselben Öffnung über den Kern-Scheduler (wie `tests/e2e/scheduler.spec.ts`). */
@@ -116,6 +182,10 @@ export function assertLoopbackTarget(base: string, sessionBase: string): void {
 
 export async function runScheduledJobs(options: RunOptions): Promise<RunResult> {
   assertLoopbackTarget(options.base, options.sessionBase);
+  const runStartMs = performance.now();
+  let prepEndMs = Number.NaN;
+  let releasedMs = Number.NaN;
+  let spinStartMs = Number.NaN;
   const clock = new EngineClock({ timeOrigin: performance.timeOrigin, now: () => performance.now() });
   const sessionPort: SessionPort = {
     check: async () => ({ ok: true, value: { kind: "UNKNOWN" } }),
@@ -128,7 +198,11 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
   const logger: Logger = {
     log: (event, fields) => {
       trace(event, fields);
-      if (event === "fire.gate-released") released = true;
+      if (event === "fire.gate-released") {
+        released = true;
+        // Synchron vor den Fortsetzungen der Wartenden (Freigabe im selben Tick, fire-gate.ts), also vor jedem Messpunkt.
+        if (Number.isNaN(releasedMs)) releasedMs = performance.now();
+      }
       if (event === "fire.anchor" && anchor === null && typeof fields?.start === "number") anchor = fields.start;
       if (event === "gate.navigate" && typeof fields?.at === "number") {
         navigations.push({ at: fields.at, inWindow: typeof fields.inWindow === "number" ? fields.inWindow : 0 });
@@ -158,6 +232,7 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
     } } };
   };
   const tabs = new Map<string, PageAdapter>();
+  let windowsEndMs = Number.NaN;
   for (const job of options.jobs) {
     const adapter = options.createTab(job.id);
     tabs.set(job.id, {
@@ -165,15 +240,21 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
         const index = loads.get(job.id) ?? 0;
         loads.set(job.id, index + 1);
         await options.beforeLoad?.(job.id, index);
-        return adapter.loadAndScan(url, counted(job.id, admit), limit);
+        const loaded = await adapter.loadAndScan(url, counted(job.id, admit), limit);
+        if (!released) prepEndMs = performance.now();
+        return loaded;
       },
       scan: (limit) => adapter.scan(limit),
       clickAndWait: (target, admit, limit, timing) => adapter.clickAndWait(target, counted(job.id, admit), limit, timing),
       ...(adapter.takeSelfNavigations ? { takeSelfNavigations: () => adapter.takeSelfNavigations?.() ?? 0 } : {}),
     });
+    windowsEndMs = performance.now();
   }
   const plan = new Scheduler({
-    clock, session: new SessionManager(sessionPort), clockService: options.wrapClock?.(service) ?? service, logger,
+    clock, session: new SessionManager(sessionPort), logger,
+    clockService: observeSpin(options.wrapClock?.(service) ?? service, (at) => {
+      if (Number.isNaN(spinStartMs) || at < spinStartMs) spinStartMs = at;
+    }),
     clickMode: "fake",
     createPage: (id) => {
       const tab = tabs.get(id);
@@ -206,6 +287,10 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
     gate,
     anchor: settled,
     offset: service.latest?.offset ?? 0,
+    marks: {
+      runStartMs, windowsEndMs, prepEndMs, spinStartMs, openingMs: settled === null ? Number.NaN : toPerfMs(settled), releasedMs,
+      runEndMs: performance.now(),
+    },
   };
 }
 

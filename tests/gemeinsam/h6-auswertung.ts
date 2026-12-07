@@ -61,7 +61,17 @@ export function anchorFromPairs(report: Z1Report, requests: readonly ServerReque
 export interface S18Run {
   readonly navigateStartMs: readonly number[];
   readonly phases: readonly string[];
+  /** LB-ESPEC5 (D1): synchroner Teil von `Page.navigate` je Auftrag (ms, Hauptprozess). */
+  readonly sendSyncMs?: readonly number[];
+  /** LB-ESPEC5 (D2): Abschnittsgrenzen (ms, `performance.now()` des Hauptprozesses). */
+  readonly marks?: RunMarks;
+  /** LB-ESPEC5 (D2): größte Blockade der Ereignisschleife je Abschnitt dieses Laufs (ms). */
+  readonly lag?: LagSections;
 }
+
+/** LB-ESPEC5 (D2): Zeitmarken eines Laufs, Form aus dem Testhaken. */
+export type { RunMarks } from "../../src/testhaken/test-hooks.js";
+import type { RunMarks } from "../../src/testhaken/test-hooks.js";
 
 export interface ProbeRun {
   readonly scenario: string;
@@ -154,15 +164,30 @@ export function summarizeS18(runs: readonly S18Run[], jobs: number): S18Summary 
 /**
  * Selbständige Messfunktion für die Ereignisschleife, zum Übergeben an `application.evaluate` (läuft im Hauptprozess,
  * darf deshalb nichts von außen verwenden). Ein Intervall von 10 ms misst die größte Verspätung; `stop` liefert sie.
+ *
+ * LB-ESPEC5 (D2): Zusätzlich wird jede Verspätung ab `sampleFromMs` mit ihrem Fälligkeitszeitpunkt aufgezeichnet
+ * (`dueMs` = letzter Takt + 10 ms, `performance.now()`; die Blockade lag zwischen `dueMs` und dem verspäteten Takt).
+ * Höchstens `sampleLimit` Einträge; danach `truncated`. Das Gesamtmaximum (`stop`) bleibt unverändert.
  */
 export function installLagProbe(): void {
-  const target = globalThis as typeof globalThis & { __h6Lag?: { max: number; stop: () => number } };
+  const target = globalThis as typeof globalThis & {
+    __h6Lag?: { max: number; stop: () => number; samples: () => { dueMs: number; lagMs: number }[]; truncated: () => boolean };
+  };
   const step = 10;
+  const sampleFromMs = 2;
+  const sampleLimit = 200_000;
+  const samples: { dueMs: number; lagMs: number }[] = [];
+  let truncated = false;
   let last = performance.now();
   let max = 0;
   const timer = setInterval(() => {
     const now = performance.now();
-    max = Math.max(max, now - last - step);
+    const lag = now - last - step;
+    max = Math.max(max, lag);
+    if (lag >= sampleFromMs) {
+      if (samples.length < sampleLimit) samples.push({ dueMs: last + step, lagMs: lag });
+      else truncated = true;
+    }
     last = now;
   }, step);
   target.__h6Lag = {
@@ -171,7 +196,146 @@ export function installLagProbe(): void {
       clearInterval(timer);
       return Math.max(0, Math.round(max * 100) / 100);
     },
+    samples: () => samples.slice(),
+    truncated: () => truncated,
   };
+}
+
+/** LB-ESPEC5 (D2): eine aufgezeichnete Verspätung der Ereignisschleife (siehe `installLagProbe`). */
+export interface LagSample {
+  readonly dueMs: number;
+  readonly lagMs: number;
+}
+
+/**
+ * LB-ESPEC5 (D2, D-326/OR-ESPEC Frage 2): Phasen eines Laufs. Das harte Messfenster der Grenze 50 ms ist `fire`:
+ * Beginn des frühesten Präzisionswartens (`spinStartMs`), ersatzweise Öffnung − 1 s, bis letzter Messpunkt + 1 s.
+ * - `windows`: Laufbeginn bis alle Auftragsfenster angelegt
+ * - `prepare`: bis Ende des letzten Loads vor der Freigabe (Login, Vorbereitungs-Loads)
+ * - `wait`: bis Beginn des Feuerfensters (Uhrabgleich, grobes Warten)
+ * - `fire`: Feuerfenster
+ * - `teardown`: danach bis Laufende (Klick-Ergebnis, Abbau)
+ */
+export type LagPhase = "windows" | "prepare" | "wait" | "fire" | "teardown";
+export const lagPhases: readonly LagPhase[] = ["windows", "prepare", "wait", "fire", "teardown"];
+
+/** Rand des Feuerfensters um die Öffnung bzw. den letzten Messpunkt (OR-ESPEC Frage 2). */
+export const fireWindowMarginMs = 1_000;
+
+export interface PhaseBounds {
+  readonly start: number;
+  /** Phasenende je Phase (exklusiv, außer `fire` inklusiv); monoton. */
+  readonly ends: Readonly<Record<LagPhase, number>>;
+}
+
+/** Monotone Phasengrenzen eines Laufs; fehlende Marken lassen die Phase leer. */
+export function phaseBounds(marks: RunMarks, navigateStartMs: readonly number[]): PhaseBounds {
+  const finite = (value: number, fallback: number) => (Number.isFinite(value) ? value : fallback);
+  const starts = navigateStartMs.filter(Number.isFinite);
+  const fireStartRaw = Number.isFinite(marks.spinStartMs) ? marks.spinStartMs
+    : Number.isFinite(marks.openingMs) ? marks.openingMs - fireWindowMarginMs
+    : Number.isFinite(marks.releasedMs) ? marks.releasedMs - fireWindowMarginMs : marks.runEndMs;
+  const fireEndRaw = starts.length > 0 ? Math.max(...starts) + fireWindowMarginMs
+    : Number.isFinite(marks.releasedMs) ? marks.releasedMs + fireWindowMarginMs : fireStartRaw;
+  const clamp = (value: number, low: number) => Math.min(Math.max(value, low), marks.runEndMs);
+  const fireStart = clamp(fireStartRaw, marks.runStartMs);
+  const windows = Math.min(clamp(finite(marks.windowsEndMs, marks.runStartMs), marks.runStartMs), fireStart);
+  const prepare = Math.min(clamp(finite(marks.prepEndMs, windows), windows), fireStart);
+  const fire = clamp(fireEndRaw, fireStart);
+  return { start: marks.runStartMs, ends: { windows, prepare, wait: fireStart, fire, teardown: marks.runEndMs } };
+}
+
+/** Phase eines Zeitpunkts in einem Lauf, oder null außerhalb des Laufs. */
+export function lagPhaseOf(atMs: number, bounds: PhaseBounds): LagPhase | null {
+  if (!(atMs >= bounds.start && atMs <= bounds.ends.teardown)) return null;
+  if (atMs < bounds.ends.windows) return "windows";
+  if (atMs < bounds.ends.prepare) return "prepare";
+  if (atMs < bounds.ends.wait) return "wait";
+  if (atMs <= bounds.ends.fire) return "fire";
+  return "teardown";
+}
+
+/** Größte Verspätung einer Phase (ms) mit Zeitpunkt (`dueMs`, NaN ohne Eintrag ab 2 ms). */
+export interface PhaseLag {
+  readonly maxMs: number;
+  readonly atMs: number;
+}
+
+export type LagSections = Readonly<Record<LagPhase, PhaseLag>>;
+
+/** Maximum je Phase eines Laufs, jeweils mit Zeitpunkt. */
+export function lagSections(samples: readonly LagSample[], marks: RunMarks, navigateStartMs: readonly number[]): LagSections {
+  const bounds = phaseBounds(marks, navigateStartMs);
+  const best: Record<LagPhase, LagSample | null> = { windows: null, prepare: null, wait: null, fire: null, teardown: null };
+  for (const sample of samples) {
+    const phase = lagPhaseOf(sample.dueMs, bounds);
+    if (phase !== null && (best[phase] === null || sample.lagMs > (best[phase]?.lagMs ?? 0))) best[phase] = sample;
+  }
+  const out = (sample: LagSample | null): PhaseLag => (sample === null ? { maxMs: 0, atMs: Number.NaN } : { maxMs: round(sample.lagMs), atMs: round(sample.dueMs) });
+  return { windows: out(best.windows), prepare: out(best.prepare), wait: out(best.wait), fire: out(best.fire), teardown: out(best.teardown) };
+}
+
+/** LB-ESPEC5 (D2): Gesamtmaximum mit Lauf und Phase, Maximum im Feuerfenster über alle Läufe und außerhalb der Läufe. */
+export interface LagPeak {
+  readonly maxMs: number;
+  /** Fälligkeitszeitpunkt (ms, `performance.now()` des Hauptprozesses); NaN ohne Aufzeichnung. */
+  readonly atMs: number;
+  readonly run: number | null;
+  readonly phase: LagPhase | "between" | null;
+  /** Größtes Maximum der Phase `fire` über alle Läufe (Messfenster der Grenze 50 ms). */
+  readonly fireMaxMs: number;
+  /** Größte Verspätung außerhalb aller Läufe (Spec-Seite: Fake starten, Auswertung). */
+  readonly betweenRunsMs: number;
+  readonly samples: number;
+  readonly truncated: boolean;
+}
+
+export function lagPeak(samples: readonly LagSample[], runs: readonly { readonly marks?: RunMarks; readonly navigateStartMs: readonly number[] }[], truncated: boolean): LagPeak {
+  const bounds = runs.map((run) => (run.marks ? phaseBounds(run.marks, run.navigateStartMs) : null));
+  const locate = (atMs: number): { run: number | null; phase: LagPhase | "between" } => {
+    for (const [index, entry] of bounds.entries()) {
+      const phase = entry === null ? null : lagPhaseOf(atMs, entry);
+      if (phase !== null) return { run: index + 1, phase };
+    }
+    return { run: null, phase: "between" };
+  };
+  let peak: LagSample | null = null;
+  let between = 0;
+  let fire = 0;
+  for (const sample of samples) {
+    if (peak === null || sample.lagMs > peak.lagMs) peak = sample;
+    const where = locate(sample.dueMs);
+    if (where.phase === "between") between = Math.max(between, sample.lagMs);
+    if (where.phase === "fire") fire = Math.max(fire, sample.lagMs);
+  }
+  const where = peak === null ? { run: null, phase: null } : locate(peak.dueMs);
+  return {
+    maxMs: peak === null ? 0 : round(peak.lagMs), atMs: peak === null ? Number.NaN : round(peak.dueMs),
+    run: where.run, phase: where.phase, fireMaxMs: round(fire), betweenRunsMs: round(between), samples: samples.length, truncated,
+  };
+}
+
+/** Kennzeichnung der Werte außerhalb des maßgeblichen Messorts (D-326, OR-SHELL §7.3). */
+export const informationLabel = "Information, nicht maßgeblich (OR-SHELL §7.3)";
+
+/**
+ * D-326 (OR-ESPEC Frage 1, Messort (b)): Befunde der Zeitkriterien von S18. Hart, also Fehlschlag der Spec, nur bei
+ * `nils-probe` (maßgeblicher Messort). Bei `ci` und `lokal` sind dieselben Befunde nur Information (Export, Konsole).
+ * Grenzen unverändert: 20/20 Läufe mit Staffel ≤ 10 ms (`summary.passed`, D-130/D-172) und Ereignisschleife ≤ 50 ms im
+ * Feuerfenster (`fireLagMaxMs`, OR-SHELL §5/§7.3).
+ */
+export function s18TimingVerdict(messort: S18Export["messort"], summary: S18Summary, fireLagMaxMs: number): {
+  readonly binding: boolean;
+  readonly findings: readonly string[];
+  /** Befunde, an denen die Spec scheitert (leer außer bei `nils-probe`). */
+  readonly failures: readonly string[];
+  readonly label: string;
+} {
+  const findings: string[] = [];
+  if (!summary.passed) findings.push(`Staffel ${summary.withinLimit}/${s18Runs} ≤ ${fireSpreadLimitMs} ms (Läufe ${summary.runs})`);
+  if (!(fireLagMaxMs <= eventLoopLimitMs)) findings.push(`Ereignisschleife im Feuerfenster ${fireLagMaxMs} ms > ${eventLoopLimitMs} ms`);
+  const binding = messort === "nils-probe";
+  return { binding, findings, failures: binding ? findings : [], label: binding ? "maßgeblich (nils-probe)" : informationLabel };
 }
 
 /** Messdatei (S18, Messort 1 CI oder 2 `nils-probe`): nur Zahlen, Phasen und Umgebung, keine personenbezogenen Daten (P-003). */
@@ -184,6 +348,10 @@ export interface S18Export {
   readonly summary: S18Summary;
   readonly runs: readonly S18Run[];
   readonly eventLoopMaxMs: number;
+  /** LB-ESPEC5 (D2): Lage des Gesamtmaximums, Maximum im Feuerfenster und außerhalb der Läufe (nur Zahlen). */
+  readonly eventLoopPeak?: LagPeak;
+  /** D-326: Zeitkriterien maßgeblich (nils-probe) oder Information, mit Befunden. */
+  readonly timing?: { readonly label: string; readonly binding: boolean; readonly findings: readonly string[] };
 }
 
 export function messortFrom(value: string | undefined): S18Export["messort"] {
