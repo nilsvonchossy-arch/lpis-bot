@@ -79,9 +79,14 @@ test("Läufer S18: 5 Aufträge, ein Lauf → alle REGISTERED, Staffel gemessen",
     for (const job of jobs) pages.set(job.id, await createTab(job.id));
     const run = await runScheduledJobs({ base: fake.baseUrl, sessionBase: await fakeSessionBase(fake.baseUrl), transport: fetchTransport, jobs, createTab: (id) => pages.get(id) as PlaywrightPageAdapter });
     const summary = summarizeS18([{ navigateStartMs: run.navigateStartMs, phases: run.phases }], jobs.length);
-    console.log(JSON.stringify({ phases: run.phases, summary }));
+    // PR-69 B-1 (A/B): Freigabe − Frist (performance.now(), ms) und Spin, nur Zahlen.
+    const releasedMinusOpeningMs = run.marks.releasedMs - run.marks.openingMs;
+    console.log(JSON.stringify({ phases: run.phases, summary, releasedMinusOpeningMs, spins: run.spins }));
     expect(run.phases).toEqual(Array(5).fill("REGISTERED"));
     expect(run.navigateStartMs.every(Number.isFinite)).toBe(true);
+    // PR-69 B-2: Der Wartepunkt spint genau einmal, und die Weckzeit ist gemessen (Schlüssel Frist − spinLead trifft).
+    expect(run.spins).toHaveLength(1);
+    expect(run.spins[0]?.measured).toBe(true);
   } finally {
     await browser.close();
     await fake.close();

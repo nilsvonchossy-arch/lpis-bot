@@ -5,7 +5,7 @@ import { hostWired, notWiredReason, waitForHooks } from "./anschluss-status.js";
 import { loadScenario } from "../../fakelpis/scenario.js";
 import { startFakeLpis } from "../../fakelpis/server.js";
 import {
-  eventLoopLimitMs, fakeSessionBase, installLagProbe, lagPeak, lagSections, messortFrom, s18Runs, s18TimingVerdict, summarizeS18,
+  eventLoopLimitMs, fakeSessionBase, installLagProbe, lagPeak, lagSections, messortFrom, s18Runs, s18TimingVerdict, spinUnmeasuredRuns, summarizeS18,
   type H6Hooks, type LagSample, type S18Export, type S18Run,
 } from "../gemeinsam/h6-auswertung.js";
 
@@ -109,6 +109,7 @@ test(`H6 S18: ${jobs} Aufträge derselben Öffnung, ${s18Runs} Läufe → Staffe
     const fireLagMaxMs = probe ? eventLoopPeak.fireMaxMs : Number.POSITIVE_INFINITY;
     const verdict = s18TimingVerdict(messort, summary, {
       fireLagMaxMs, fireUnmeasuredRuns: eventLoopPeak.fireUnmeasuredRuns, truncated: eventLoopPeak.truncated, jobs,
+      spinUnmeasuredRuns: spinUnmeasuredRuns(runs),
     });
     const report: S18Export = {
       kind: "h6-s18-electron", messort, platform: `${process.platform}-${process.arch}`,

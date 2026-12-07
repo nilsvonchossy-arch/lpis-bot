@@ -241,9 +241,13 @@ export interface PhaseBounds {
 export function phaseBounds(marks: RunMarks, navigateStartMs: readonly number[]): PhaseBounds {
   const finite = (value: number, fallback: number) => (Number.isFinite(value) ? value : fallback);
   const starts = navigateStartMs.filter(Number.isFinite);
-  const anchored = Number.isFinite(marks.spinStartMs) || Number.isFinite(marks.openingMs);
+  // PR-69 B-3 (PR-68b B-6): Ein Spin-Beginn nach dem ersten Messpunkt ist unplausibel → nicht verwenden, nicht gemessen.
+  const spinFinite = Number.isFinite(marks.spinStartMs);
+  const spinPlausible = !spinFinite || starts.length === 0 || marks.spinStartMs <= Math.min(...starts);
+  const spinOk = spinFinite && spinPlausible;
+  const anchored = spinOk || Number.isFinite(marks.openingMs);
   // Ersatzkette ohne Fall auf runEndMs (PR-68 B-2): Spin → Öffnung − 1 s → Freigabe − 1 s → erster Messpunkt − 1 s.
-  const fireStartRaw = Number.isFinite(marks.spinStartMs) ? marks.spinStartMs
+  const fireStartRaw = spinOk ? marks.spinStartMs
     : Number.isFinite(marks.openingMs) ? marks.openingMs - fireWindowMarginMs
     : Number.isFinite(marks.releasedMs) ? marks.releasedMs - fireWindowMarginMs
     : starts.length > 0 ? Math.min(...starts) - fireWindowMarginMs : Number.NaN;
@@ -257,7 +261,7 @@ export function phaseBounds(marks: RunMarks, navigateStartMs: readonly number[])
   const fire = Number.isFinite(fireEndRaw) ? clamp(fireEndRaw, fireStart) : fireStart;
   return {
     start: marks.runStartMs, ends: { windows, prepare, wait: fireStart, fire, teardown: marks.runEndMs },
-    fireMeasured: anchored && fire > fireStart,
+    fireMeasured: anchored && spinPlausible && fire > fireStart,
   };
 }
 
@@ -353,6 +357,13 @@ export interface S18Measurement {
   readonly fireUnmeasuredRuns: readonly number[];
   readonly truncated: boolean;
   readonly jobs: number;
+  /** PR-69 B-3: Läufe (1…n) ohne gemessenen Spin (kein `spins`-Eintrag oder `measured: false`). */
+  readonly spinUnmeasuredRuns: readonly number[];
+}
+
+/** PR-69 B-3: Läufe (1…n), deren Präzisionswarten nicht gemessen ist (fehlt oder rechnerischer Ersatz). */
+export function spinUnmeasuredRuns(runs: readonly Pick<S18Run, "spins">[]): number[] {
+  return runs.flatMap((run, index) => (run.spins && run.spins.length > 0 && run.spins.every((spin) => spin.measured) ? [] : [index + 1]));
 }
 
 export function s18TimingVerdict(messort: S18Export["messort"], summary: S18Summary, measurement: S18Measurement): {
@@ -363,7 +374,7 @@ export function s18TimingVerdict(messort: S18Export["messort"], summary: S18Summ
   readonly label: string;
 } {
   const findings: string[] = [];
-  const { fireLagMaxMs, fireUnmeasuredRuns, truncated, jobs } = measurement;
+  const { fireLagMaxMs, fireUnmeasuredRuns, truncated, jobs, spinUnmeasuredRuns: spinless } = measurement;
   // PR-68 B-3: Die Grenze gilt für 5 Aufträge je Öffnung; mit weniger wäre die Staffel trivial klein.
   if (jobs !== s18JobCount) findings.push(`Aufträge je Öffnung ${jobs} ≠ ${s18JobCount}`);
   if (!summary.passed) findings.push(`Staffel ${summary.withinLimit}/${s18Runs} ≤ ${fireSpreadLimitMs} ms (Läufe ${summary.runs})`);
@@ -372,6 +383,8 @@ export function s18TimingVerdict(messort: S18Export["messort"], summary: S18Summ
   if (!(fireLagMaxMs <= eventLoopLimitMs)) findings.push(`Ereignisschleife im Feuerfenster ${fireLagMaxMs} ms > ${eventLoopLimitMs} ms`);
   // PR-68 B-5: abgeschnittene Aufzeichnung kann späte Feuerfenster-Proben verschweigen.
   if (truncated) findings.push("Aufzeichnung der Ereignisschleife abgeschnitten (truncated)");
+  // PR-69 B-3: rechnerischer Spin-Beginn (measured false) ist bei nils-probe kein gültiger Feuerfenster-Beginn.
+  if (spinless.length > 0) findings.push(`Spin nicht gemessen (Läufe ${spinless.join(",")})`);
   const binding = messort === "nils-probe";
   return { binding, findings, failures: binding ? findings : [], label: binding ? "maßgeblich (nils-probe)" : informationLabel };
 }

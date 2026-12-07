@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import {
   eventLoopLimitMs, fireWindowMarginMs, informationLabel, installLagProbe, lagPeak, lagPhaseOf, lagSections, messortFrom, phaseBounds,
-  s18TimingVerdict, summarizeS18, type LagSample, type RunMarks, type S18Measurement, type S18Run,
+  s18TimingVerdict, spinUnmeasuredRuns, summarizeS18, type LagSample, type RunMarks, type S18Measurement, type S18Run,
 } from "../gemeinsam/h6-auswertung.js";
 import { navigateSendSyncMs, observeSpin, spinWakeClock, type SpinSample } from "../../src/testhaken/test-hooks.js";
 import { timedTransport } from "../../src/testhaken/test-hooks-electron.js";
@@ -81,7 +81,7 @@ describe("D-326 Messort (b): Zeitkriterien hart nur bei nils-probe", () => {
   const eightOfTwenty = summarizeS18([...Array.from({ length: 8 }, () => run(9)), ...Array.from({ length: 12 }, () => run(11.88))], 5);
   const twentyOfTwenty = summarizeS18(Array.from({ length: 20 }, () => run(10)), 5);
   const m = (fireLagMaxMs: number, extra: Partial<S18Measurement> = {}): S18Measurement =>
-    ({ fireLagMaxMs, fireUnmeasuredRuns: [], truncated: false, jobs: 5, ...extra });
+    ({ fireLagMaxMs, fireUnmeasuredRuns: [], truncated: false, jobs: 5, spinUnmeasuredRuns: [], ...extra });
 
   test("Gegenprobe: nils-probe mit 8/20 → Fehlschlag (failures nicht leer), Grenze 10 ms und 20/20 unverändert", () => {
     expect(eightOfTwenty).toMatchObject({ withinLimit: 8, passed: false });
@@ -109,7 +109,7 @@ describe("D-326 Messort (b): Zeitkriterien hart nur bei nils-probe", () => {
     const spec = readFileSync(new URL("../e2e-electron/h6-s18.spec.ts", import.meta.url), "utf8");
     expect(spec).toMatch(/const messort = messortFrom\(process\.env\.H6_MESSORT\);/);
     expect(spec).toMatch(/s18TimingVerdict\(messort, summary, \{/);
-    expect(spec).toMatch(/fireUnmeasuredRuns: eventLoopPeak\.fireUnmeasuredRuns, truncated: eventLoopPeak\.truncated, jobs,/);
+    expect(spec).toMatch(/fireUnmeasuredRuns: eventLoopPeak\.fireUnmeasuredRuns, truncated: eventLoopPeak\.truncated, jobs,\s+spinUnmeasuredRuns: spinUnmeasuredRuns\(runs\),/);
     // PR-68 B-1: Messort am Dateianfang, also vor dem ersten Lauf.
     expect(spec.indexOf("const messort = messortFrom(")).toBeLessThan(spec.indexOf("test(`H6 S18"));
     expect(spec).toMatch(/expect\(verdict\.failures,[^\n]*\)\.toEqual\(\[\]\);/);
@@ -124,7 +124,7 @@ describe("D-326 Messort (b): Zeitkriterien hart nur bei nils-probe", () => {
 describe("PR-68 B-1/B-2/B-3/B-5: fail-closed bei nils-probe", () => {
   const run = (spread: number, extra: Partial<S18Run> = {}): S18Run => ({ navigateStartMs: [0, 1, 2, 3, spread], phases: Array(5).fill("REGISTERED"), ...extra });
   const good = summarizeS18(Array.from({ length: 20 }, () => run(8)), 5);
-  const m = (extra: Partial<S18Measurement> = {}): S18Measurement => ({ fireLagMaxMs: 10, fireUnmeasuredRuns: [], truncated: false, jobs: 5, ...extra });
+  const m = (extra: Partial<S18Measurement> = {}): S18Measurement => ({ fireLagMaxMs: 10, fireUnmeasuredRuns: [], truncated: false, jobs: 5, spinUnmeasuredRuns: [], ...extra });
 
   test("B-1: Sondenwerte aus PR-68 werfen; nur ci, lokal, nils-probe gelten; fehlend = lokal", () => {
     for (const value of ["nils_probe", "Nils-Probe", " nils-probe", "nils-probe ", "CI", "local"]) {
@@ -178,6 +178,31 @@ describe("PR-68 B-1/B-2/B-3/B-5: fail-closed bei nils-probe", () => {
   });
 });
 
+describe("PR-69 B-3: Spin bei nils-probe gemessen und plausibel", () => {
+  const good = summarizeS18(Array.from({ length: 20 }, () => ({ navigateStartMs: [0, 1, 2, 3, 8], phases: Array(5).fill("REGISTERED") })), 5);
+  const base = { fireLagMaxMs: 10, fireUnmeasuredRuns: [], truncated: false, jobs: 5 };
+  const spin = (measured: boolean) => ({ startMs: 1, spinMs: 30, latenessMs: 0, measured });
+
+  test("measured false oder fehlender Spin → Befund; bei nils-probe rot, bei ci nur Information", () => {
+    const runs = [{ spins: [spin(true)] }, { spins: [spin(false)] }, {}, { spins: [] }];
+    expect(spinUnmeasuredRuns(runs)).toEqual([2, 3, 4]);
+    expect(s18TimingVerdict("nils-probe", good, { ...base, spinUnmeasuredRuns: [2, 3, 4] }).failures).toEqual(["Spin nicht gemessen (Läufe 2,3,4)"]);
+    expect(s18TimingVerdict("ci", good, { ...base, spinUnmeasuredRuns: [2] })).toMatchObject({ failures: [], findings: ["Spin nicht gemessen (Läufe 2)"] });
+    expect(s18TimingVerdict("nils-probe", good, { ...base, spinUnmeasuredRuns: spinUnmeasuredRuns([{ spins: [spin(true)] }]) }).failures).toEqual([]);
+  });
+
+  test("Spin-Beginn nach dem ersten Messpunkt → unplausibel: Feuerfenster nicht gemessen, Beginn aus Öffnung − 1 s", () => {
+    const starts = [80_000.5, 80_002, 80_004, 80_006, 80_008.5];
+    const okMarks: RunMarks = { runStartMs: 1_000, windowsEndMs: 2_000, prepEndMs: 5_000, spinStartMs: 79_970, openingMs: 80_000, releasedMs: 80_000.3, runEndMs: 90_000 };
+    expect(phaseBounds(okMarks, starts).fireMeasured).toBe(true);
+    const late = phaseBounds({ ...okMarks, spinStartMs: 80_001 }, starts);
+    expect(late.fireMeasured).toBe(false);
+    expect(late.ends.wait).toBe(79_000);
+    // Gleich am ersten Messpunkt ist noch plausibel.
+    expect(phaseBounds({ ...okMarks, spinStartMs: 80_000.5 }, starts).fireMeasured).toBe(true);
+  });
+});
+
 describe("D2: Beginn des Präzisionswartens (observeSpin)", () => {
   test("ohne Weckzeit: meldet rechnerisch Frist − spinLead (auf performance.now()), frühestens den Aufruf, und reicht alles unverändert durch", async () => {
     const seen: number[] = [];
@@ -223,6 +248,36 @@ describe("D2: Beginn des Präzisionswartens (observeSpin)", () => {
     expect(samples[0]!.latenessMs).toBeCloseTo(0.4, 6);
     // Weckzeit wird je Schlafziel einmal verbraucht.
     expect(wake.wokeAt(deadline - clockConfig.spinLead)).toBeUndefined();
+  });
+
+  test("PR-69 B-1: Hüllen geben das innere Promise selbst zurück (kein zusätzlicher Promise-Schritt im Feuerpfad)", async () => {
+    const slept = Promise.resolve();
+    const inner: Clock = { now: () => 0, sleepUntil: () => slept };
+    expect(spinWakeClock(inner).clock.sleepUntil(1)).toBe(slept);
+    const waited = Promise.resolve(0.0002);
+    const service = { waitPrecisely: () => waited } as unknown as JobClock;
+    expect(observeSpin(service, () => undefined).waitPrecisely(1)).toBe(waited);
+    // Reihenfolge: Die Aufzeichnung läuft vor der Fortsetzung des Aufrufers, ohne dass er einen Schritt später dran ist.
+    const order: string[] = [];
+    const recorded = observeSpin({ waitPrecisely: () => waited } as unknown as JobClock, () => order.push("record"));
+    const plain = Promise.resolve(0);
+    await Promise.all([recorded.waitPrecisely(1).then(() => order.push("gate")), plain.then(() => order.push("other"))]);
+    expect(order).toEqual(["record", "gate", "other"]);
+  });
+
+  test("PR-69 B-4: geweckt erst nach der Frist → spinMs negativ (kein Spin), Betrag ≈ Verspätung", async () => {
+    const deadline = (performance.timeOrigin + performance.now() - 20) / 1000;
+    const inner: Clock = { now: () => 0, sleepUntil: async () => undefined };
+    const wake = spinWakeClock(inner);
+    const service = {
+      waitPrecisely: async (frist: number) => { await wake.clock.sleepUntil(frist - clockConfig.spinLead); return (performance.timeOrigin + performance.now()) / 1000 - frist; },
+    } as unknown as JobClock;
+    const samples: SpinSample[] = [];
+    await observeSpin(service, (sample) => samples.push(sample), wake.wokeAt).waitPrecisely(deadline);
+    expect(samples[0]!.measured).toBe(true);
+    expect(samples[0]!.spinMs).toBeLessThan(-19);
+    expect(samples[0]!.latenessMs).toBeGreaterThanOrEqual(20);
+    expect(Math.abs(samples[0]!.latenessMs + samples[0]!.spinMs)).toBeLessThan(5);
   });
 });
 

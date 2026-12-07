@@ -121,7 +121,11 @@ const toPerfMs = (engineSec: number): number => engineSec * 1000 - performance.t
 export interface SpinSample {
   /** Beginn des Spins: echte Weckzeit aus dem groben Schlaf, sonst rechnerisch (Frist − spinLead, frühestens Aufruf). */
   readonly startMs: number;
-  /** Spin-Dauer Weckzeit bis Frist (ms); rechnerisch, wenn `measured` false. */
+  /**
+   * Spin-Dauer Weckzeit bis Frist (ms); rechnerisch, wenn `measured` false. Negativ (PR-69 B-4), wenn der grobe Schlaf
+   * erst nach der Frist endet (Timer- oder Prozessverzug größer als spinLead): dann gab es keinen Spin, und der Betrag
+   * ist ungefähr die Verspätung (`latenessMs`).
+   */
   readonly spinMs: number;
   /** Rückgabe von `waitPrecisely`: Verspätung nach der Frist (ms). */
   readonly latenessMs: number;
@@ -133,15 +137,19 @@ export interface SpinSample {
  * LB-SPIN30: Hülle um die Uhr des ClockService. Merkt sich je Schlafziel die echte Weckzeit (`performance.now()` bei
  * der Rückkehr aus `sleepUntil`). `waitPrecisely` schläft bis Frist − spinLead (gleicher Ausdruck, gleicher Wert) und
  * spinnt danach synchron, also ist diese Weckzeit der echte Spin-Beginn. Sonst unverändert durchgereicht.
+ *
+ * PR-69 B-1: kein eigener Promise-Schritt. Die Hülle gibt das Promise der inneren Uhr selbst zurück; die Aufzeichnung
+ * hängt als zuerst registrierte Reaktion daran und läuft unmittelbar vor der Fortsetzung des Aufrufers.
  */
 export function spinWakeClock(inner: Clock): { readonly clock: Clock; readonly wokeAt: (sleepDeadline: number) => number | undefined } {
   const woke = new Map<number, number>();
   return {
     clock: {
       now: () => inner.now(),
-      sleepUntil: async (deadline, signal) => {
-        await inner.sleepUntil(deadline, signal);
-        woke.set(deadline, performance.now());
+      sleepUntil: (deadline, signal) => {
+        const slept = inner.sleepUntil(deadline, signal);
+        slept.then(() => { woke.set(deadline, performance.now()); }, () => undefined);
+        return slept;
       },
     },
     wokeAt: (sleepDeadline) => {
@@ -156,20 +164,26 @@ export function spinWakeClock(inner: Clock): { readonly clock: Clock; readonly w
  * LB-ESPEC5 (D2), LB-SPIN30: meldet nach jedem `waitPrecisely` Beginn, Dauer und Verspätung des Spins, sonst
  * unverändert durchgereicht. Mit `wokeAt` (aus `spinWakeClock`) ist der Beginn die echte Weckzeit; ohne ihn rechnerisch
  * Frist − spinLead, frühestens beim Aufruf.
+ *
+ * PR-69 B-1: Der heiße Pfad (Spin-Ende → Freigabe des Wartepunkts) bekommt keinen zusätzlichen `await`. Zurück geht das
+ * Promise des inneren `waitPrecisely` selbst; die Aufzeichnung hängt nur daran (Reaktion, synchron, ohne eigenes Promise
+ * in der Kette des Aufrufers).
  */
 export function observeSpin(clock: JobClock, onSpin: (spin: SpinSample) => void, wokeAt?: (sleepDeadline: number) => number | undefined): JobClock {
   return {
     fireAt: (opening, sync, url) => clock.fireAt(opening, sync, url),
     current: (deadline, signal) => clock.current(deadline, signal),
     measure: (deadline, signal) => clock.measure(deadline, signal),
-    waitPrecisely: async (deadline) => {
+    waitPrecisely: (deadline) => {
       const calledMs = performance.now();
-      const lateness = await clock.waitPrecisely(deadline);
-      const deadlineMs = toPerfMs(deadline);
-      const woke = wokeAt?.(deadline - clockConfig.spinLead);
-      const startMs = woke ?? Math.max(calledMs, deadlineMs - clockConfig.spinLead * 1000);
-      onSpin({ startMs, spinMs: deadlineMs - startMs, latenessMs: lateness * 1000, measured: woke !== undefined });
-      return lateness;
+      const waited = clock.waitPrecisely(deadline);
+      waited.then((lateness) => {
+        const deadlineMs = toPerfMs(deadline);
+        const woke = wokeAt?.(deadline - clockConfig.spinLead);
+        const startMs = woke ?? Math.max(calledMs, deadlineMs - clockConfig.spinLead * 1000);
+        onSpin({ startMs, spinMs: deadlineMs - startMs, latenessMs: lateness * 1000, measured: woke !== undefined });
+      }, () => undefined);
+      return waited;
     },
     get latest() {
       return clock.latest;
