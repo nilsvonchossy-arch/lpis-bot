@@ -56,6 +56,9 @@ test("D1/E2/E3: LPIS 302 → Login-Host, Filter bricht ab → Abweisung erkannt,
     logins: run.logins, loginReasons: run.loginReasons, evidence: run.evidence, suspect: run.suspect,
     filter: { allowedLoopback: run.filter.allowedLoopback, appRuleAllowed: run.filter.appRuleAllowed, blocked: run.filter.blocked },
     server: { ...counters, posts }, notices: run.notices,
+    // LB-ESPEC3: Ereigniszähler des Kerns und Adapters (nur Ereignisnamen und Zahlen), damit ein Stillstand vor der ersten
+    // Navigation (z. B. `adapter.cdp-unavailable`) im Artefakt sichtbar ist.
+    events: run.events,
   };
   const out = repo(`test-results/espec2/navigation-zaehler-${process.platform}.json`);
   mkdirSync(repo("test-results/espec2"), { recursive: true });
