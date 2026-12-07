@@ -138,8 +138,8 @@ export interface SpinSample {
  * der Rückkehr aus `sleepUntil`). `waitPrecisely` schläft bis Frist − spinLead (gleicher Ausdruck, gleicher Wert) und
  * spinnt danach synchron, also ist diese Weckzeit der echte Spin-Beginn. Sonst unverändert durchgereicht.
  *
- * PR-69 B-1: kein eigener Promise-Schritt. Die Hülle gibt das Promise der inneren Uhr selbst zurück; die Aufzeichnung
- * hängt als zuerst registrierte Reaktion daran und läuft unmittelbar vor der Fortsetzung des Aufrufers.
+ * PR-69 B-1: kein eigener Promise-Schritt. Die Hülle gibt das Promise der inneren Uhr selbst zurück; die Weckzeit hängt
+ * als Reaktion daran und läuft vor dem Spin (der Spin gleicht sie bis zur Frist aus), nie zwischen Spin-Ende und Freigabe.
  */
 export function spinWakeClock(inner: Clock): { readonly clock: Clock; readonly wokeAt: (sleepDeadline: number) => number | undefined } {
   const woke = new Map<number, number>();
@@ -165,24 +165,36 @@ export function spinWakeClock(inner: Clock): { readonly clock: Clock; readonly w
  * unverändert durchgereicht. Mit `wokeAt` (aus `spinWakeClock`) ist der Beginn die echte Weckzeit; ohne ihn rechnerisch
  * Frist − spinLead, frühestens beim Aufruf.
  *
- * PR-69 B-1: Der heiße Pfad (Spin-Ende → Freigabe des Wartepunkts) bekommt keinen zusätzlichen `await`. Zurück geht das
- * Promise des inneren `waitPrecisely` selbst; die Aufzeichnung hängt nur daran (Reaktion, synchron, ohne eigenes Promise
- * in der Kette des Aufrufers).
+ * PR-69 B-1: Der heiße Pfad (Spin-Ende → Freigabe des Wartepunkts) bekommt weder einen zusätzlichen `await` noch eine
+ * Reaktion. Zurück geht das Promise des inneren `waitPrecisely` selbst; die Hülle merkt sich nur Frist, Aufrufzeit und
+ * Promise. Ausgewertet (und `onSpin` gerufen) wird erst mit `settle()` nach dem Lauf, in Aufrufreihenfolge.
  */
-export function observeSpin(clock: JobClock, onSpin: (spin: SpinSample) => void, wokeAt?: (sleepDeadline: number) => number | undefined): JobClock {
+export function observeSpin(
+  clock: JobClock, onSpin: (spin: SpinSample) => void, wokeAt?: (sleepDeadline: number) => number | undefined,
+): JobClock & { readonly settle: () => Promise<void> } {
+  const pending: { readonly deadline: number; readonly calledMs: number; readonly waited: Promise<number> }[] = [];
   return {
+    settle: async () => {
+      for (const { deadline, calledMs, waited } of pending.splice(0)) {
+        let lateness: number;
+        try {
+          lateness = await waited;
+        } catch {
+          continue; // Fehler gehört dem Aufrufer (Wartepunkt), nicht der Messung.
+        }
+        const deadlineMs = toPerfMs(deadline);
+        const woke = wokeAt?.(deadline - clockConfig.spinLead);
+        const startMs = woke ?? Math.max(calledMs, deadlineMs - clockConfig.spinLead * 1000);
+        onSpin({ startMs, spinMs: deadlineMs - startMs, latenessMs: lateness * 1000, measured: woke !== undefined });
+      }
+    },
     fireAt: (opening, sync, url) => clock.fireAt(opening, sync, url),
     current: (deadline, signal) => clock.current(deadline, signal),
     measure: (deadline, signal) => clock.measure(deadline, signal),
     waitPrecisely: (deadline) => {
       const calledMs = performance.now();
       const waited = clock.waitPrecisely(deadline);
-      waited.then((lateness) => {
-        const deadlineMs = toPerfMs(deadline);
-        const woke = wokeAt?.(deadline - clockConfig.spinLead);
-        const startMs = woke ?? Math.max(calledMs, deadlineMs - clockConfig.spinLead * 1000);
-        onSpin({ startMs, spinMs: deadlineMs - startMs, latenessMs: lateness * 1000, measured: woke !== undefined });
-      }, () => undefined);
+      pending.push({ deadline, calledMs, waited });
       return waited;
     },
     get latest() {
@@ -310,12 +322,13 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
     });
     windowsEndMs = performance.now();
   }
+  const observed = observeSpin(options.wrapClock?.(service) ?? service, (spin) => {
+    spins.push(spin);
+    if (Number.isNaN(spinStartMs) || spin.startMs < spinStartMs) spinStartMs = spin.startMs;
+  }, wake.wokeAt);
   const plan = new Scheduler({
     clock, session: new SessionManager(sessionPort), logger,
-    clockService: observeSpin(options.wrapClock?.(service) ?? service, (spin) => {
-      spins.push(spin);
-      if (Number.isNaN(spinStartMs) || spin.startMs < spinStartMs) spinStartMs = spin.startMs;
-    }, wake.wokeAt),
+    clockService: observed,
     clickMode: "fake",
     createPage: (id) => {
       const tab = tabs.get(id);
@@ -328,6 +341,8 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
     if (!added.ok) throw new Error(`Auftrag ${job.id} abgelehnt`);
   }
   const results = await plan.run().all;
+  // PR-69 B-1: Spins erst nach dem Lauf auswerten (nichts im Feuerpfad).
+  await observed.settle();
   const settled: number | null = anchor;
   const gate = options.jobs.map((job) => {
     const own = starts.filter((start) => start.job === job.id);

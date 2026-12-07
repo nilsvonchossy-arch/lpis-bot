@@ -219,9 +219,13 @@ describe("D2: Beginn des Präzisionswartens (observeSpin)", () => {
     const future = (performance.timeOrigin + performance.now() + 5_000) / 1000;
     const before = performance.now();
     expect(await observed.waitPrecisely(future)).toBe(0.001);
+    // PR-69 B-1: ausgewertet wird erst nach dem Lauf.
+    expect(seen).toEqual([]);
+    await observed.settle();
     expect(seen[0]! - (future * 1000 - performance.timeOrigin - clockConfig.spinLead * 1000)).toBeCloseTo(0, 3);
     const past = (performance.timeOrigin + performance.now() - 5_000) / 1000;
     await observed.waitPrecisely(past);
+    await observed.settle();
     expect(seen[1]!).toBeGreaterThanOrEqual(before);
     expect(observed.latest).toBeNull();
     expect(calls).toEqual([`wait:${future}`, `wait:${past}`]);
@@ -240,6 +244,7 @@ describe("D2: Beginn des Präzisionswartens (observeSpin)", () => {
     const samples: SpinSample[] = [];
     const observed = observeSpin(service, (spin) => samples.push(spin), wake.wokeAt);
     expect(await observed.waitPrecisely(deadline)).toBe(0.0004);
+    await observed.settle();
     expect(samples).toHaveLength(1);
     expect(samples[0]!.measured).toBe(true);
     expect(samples[0]!.startMs).toBeGreaterThanOrEqual(wakeAtMs);
@@ -257,12 +262,19 @@ describe("D2: Beginn des Präzisionswartens (observeSpin)", () => {
     const waited = Promise.resolve(0.0002);
     const service = { waitPrecisely: () => waited } as unknown as JobClock;
     expect(observeSpin(service, () => undefined).waitPrecisely(1)).toBe(waited);
-    // Reihenfolge: Die Aufzeichnung läuft vor der Fortsetzung des Aufrufers, ohne dass er einen Schritt später dran ist.
+    // Reihenfolge: Der Aufrufer ist so früh dran wie ohne Hülle; aufgezeichnet wird erst mit settle() nach dem Lauf.
     const order: string[] = [];
     const recorded = observeSpin({ waitPrecisely: () => waited } as unknown as JobClock, () => order.push("record"));
     const plain = Promise.resolve(0);
     await Promise.all([recorded.waitPrecisely(1).then(() => order.push("gate")), plain.then(() => order.push("other"))]);
-    expect(order).toEqual(["record", "gate", "other"]);
+    expect(order).toEqual(["gate", "other"]);
+    await recorded.settle();
+    expect(order).toEqual(["gate", "other", "record"]);
+    // Abgelehntes Warten: Fehler bleibt beim Aufrufer, die Messung überspringt es.
+    const failing = observeSpin({ waitPrecisely: () => Promise.reject(new Error("x")) } as unknown as JobClock, () => order.push("never"));
+    await expect(failing.waitPrecisely(1)).rejects.toThrow("x");
+    await failing.settle();
+    expect(order).not.toContain("never");
   });
 
   test("PR-69 B-4: geweckt erst nach der Frist → spinMs negativ (kein Spin), Betrag ≈ Verspätung", async () => {
@@ -273,7 +285,9 @@ describe("D2: Beginn des Präzisionswartens (observeSpin)", () => {
       waitPrecisely: async (frist: number) => { await wake.clock.sleepUntil(frist - clockConfig.spinLead); return (performance.timeOrigin + performance.now()) / 1000 - frist; },
     } as unknown as JobClock;
     const samples: SpinSample[] = [];
-    await observeSpin(service, (sample) => samples.push(sample), wake.wokeAt).waitPrecisely(deadline);
+    const observedLate = observeSpin(service, (sample) => samples.push(sample), wake.wokeAt);
+    await observedLate.waitPrecisely(deadline);
+    await observedLate.settle();
     expect(samples[0]!.measured).toBe(true);
     expect(samples[0]!.spinMs).toBeLessThan(-19);
     expect(samples[0]!.latenessMs).toBeGreaterThanOrEqual(20);

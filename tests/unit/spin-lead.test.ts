@@ -81,6 +81,7 @@ describe("LB-SPIN30 (D-332): spinLead 30 ms", () => {
     for (let index = 0; index < 5; index++) {
       await observed.waitPrecisely(clock.now() + 0.1);
     }
+    await observed.settle();
     expect(spins).toHaveLength(5);
     expect(spins.every((spin) => spin.measured)).toBe(true);
     // Der grobe Schlaf endet nie vor Frist − spinLead (EngineClock schläft bis zum Ziel), also ist der Spin höchstens 30 ms.
