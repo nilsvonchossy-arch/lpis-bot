@@ -55,7 +55,13 @@
 | S-07 | Ist `anmelden` einer anderen Gruppe klickbar, während man auf einer Warteliste desselben Planpunkts steht? | F-23 Race-Erholung | Funktion bleibt aus |
 | S-08 | Struktur der Nummerneingabe | F-26 | Funktion später |
 | S-09 | Welche Hosts lädt der Microsoft-Login (für die Navigations-Allowlist)? | Sicherheit | Allowlist großzügiger für `*.microsoftonline.com`, `*.msauth.net`, `*.msftauth.net`, `*.live.com` |
-| S-10 | Reaktionszeiten von LPIS normal vs. zur Öffnung | Latenzmodell im Fake-LPIS, Sicherheitsmarge | Werte aus discreteagent/rafaelmohr (1–8 s zur Öffnung) annehmen, in T7 messen |
+| S-10 | Reaktionszeiten von LPIS normal vs. zur Öffnung | Latenzmodell im Fake-LPIS, Sicherheitsmarge | Werte aus discreteagent/rafaelmohr (1–8 s zur Öffnung) annehmen, in T7 messen. Nils von Hand: 10–35 s (D-051) |
+| S-11 | **Prüft LPIS „offen?“ bei Ankunft (H-B) oder beim Abarbeiten (H-A)?** (04 §4.4) | **größter Hebel für den Fixplatz:** Vorlauf wie von Hand oder exakte Ankunft | Arbeitshypothese H-A (Nils' Handerfahrung); im ersten echten Lauf Zustand der ersten Antwort messen und Standard nachjustieren |
+
+### Offene Entscheidung für Nils: Ankunftsstrategie (Stufe 2, 08.12.2026)
+- Frage: Mit welchem Vorlauf schickt die App bei echten Läufen den Reload? Details und Begründung: 04 §4.4.
+- Optionen: (a) **2 s Vorlauf wie von Hand (Empfehlung)** · (b) 1 s · (c) +20 ms wie bisher · (d) Doppelstrategie (zwei Requests, braucht eine eng begrenzte Ausnahme von L3).
+- Voreinstellung ohne Antwort: (c) bleibt Standard, `arrivalOffset` wird aber bis −3 s einstellbar gebaut und getestet (S31–S33).
 
 ## 4. Was Fat Man frei entscheiden darf (Stufe 1, mit `decisions.md`)
 

@@ -111,7 +111,7 @@ Eine Tabelle `table.b3k-data`, **eine Zeile pro Gruppe/Parallel-LV**:
 
 ## 4. Zeitverhalten zur Öffnung
 
-- Die Freischaltung passiert **serverseitig zur vollen Minute der LPIS-Uhr**. Wer zu früh lädt, bekommt die gesperrte Seite und verliert eine Antwortzeit. ✅ (Schlussfolgerung aller Bots)
+- Die Freischaltung passiert **serverseitig zur vollen Minute der LPIS-Uhr**. ✅ Wer zu früh lädt, bekommt die gesperrte Seite und verliert eine Antwortzeit – ⚠️ das gilt sicher nur bei wenig Last. **Widerspruch aus der Praxis (Nils, D-051):** Ein Reload etwa 2 s vor der Öffnung lädt unter Überlast 10–35 s und kommt mit **aktivem** Anmelde-Knopf zurück. Das spricht dafür, dass LPIS den Öffnungszustand erst beim Abarbeiten prüft (H-A). Folgen für die Engine: 04 §4.4. ❓ Belegt erst durch den ersten echten Lauf.
 - Typische Öffnungszeit: **14:00 Uhr** Wiener Zeit; Fristende meist **12:00 Uhr** am letzten Tag. ✅ (WU Termine & Fristen)
 - **Andrang ist extrem**: „Popular groups lost more than a third of their seats within two seconds of opening" (WiSe 2026). ✅
 - LPIS antwortet zur Öffnungssekunde **deutlich langsamer** (discreteagent: Navigations-Timeout 60 s; rafaelmohr: Vorlauf 500–1000 ms nötig). ✅
@@ -132,6 +132,8 @@ Eine Tabelle `table.b3k-data`, **eine Zeile pro Gruppe/Parallel-LV**:
 | discreteagent (09/2026, live getestet, Erstwunsch-Gruppen erhalten) | Request so getimt, dass er **~20 ms nach Öffnung ankommt**; 0,15-s-Retries nur in den ersten 2 s, dann 0,5 s, dann 2 s; Abbruch nach 30 s gesperrt / 120 s gesamt; max. 3 Klicks je Gruppe |
 
 **Empfehlung:** discreteagent-Strategie (präzise zielen statt Dauerfeuer). Sie war im September 2026 erfolgreich **und** ist die sanfteste.
+
+**Ergänzung (08.12.2026):** „Präzise zielen“ bleibt, das **Ziel** ist aber offen: knapp nach der Öffnung (H-B) oder mit Vorlauf wie von Hand (H-A). Die meisten Bots oben nutzen einen Vorlauf (0,06–1 s), Nils von Hand etwa 2 s. Festlegung und Optionen: 04 §4.4.
 
 ## 5. Vergaberegeln & Wartelisten (offizielle WU-Angaben) ✅
 

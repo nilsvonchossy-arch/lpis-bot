@@ -133,9 +133,39 @@ measure(): ClockSync {
 fireAt = opensAt − offset − trip/2 + uncertainty + SAFETY_MARGIN   // SAFETY_MARGIN = 0,020 s
 ```
 - Ziel: Der Reload-Request soll **knapp nach** der Öffnung (≈ +20 ms) beim Server ankommen. Zu früh = gesperrte Seite + eine verlorene Antwortzeit (unter Last oft Sekunden). Zu spät = Plätze weg.
+- **Achtung:** Dieses Ziel stimmt nur, wenn LPIS den Öffnungszustand bei der **Ankunft** prüft (H-B). Prüft LPIS ihn erst beim **Abarbeiten** einer Warteschlange (H-A), ist ein Vorlauf besser. Welche Ankunft gilt, regelt §4.4 (`arrivalOffset`). Die Formel oben ist der Fall `arrivalOffset = +20 ms`.
 - `uncertainty` verschiebt bewusst nach hinten: lieber 30 ms zu spät als 300 ms zu früh.
 - **Präzises Warten:** grob schlafen bis `fireAt − 30…50 ms`, dann aktiv auf der monotonen Uhr warten (Spin). Windows-Timer sind nur ~1–16 ms genau. Alle Jobs mit derselben Öffnung werden **innerhalb weniger ms** nacheinander ausgelöst (nicht `await`-sequenziell!).
 - Nachkalibrierung (KANN): nach jedem echten Lauf die gemessenen Zeiten (Dispatch → Antwort → Seite offen/gesperrt) in der Timeline speichern; daraus lässt sich die Sicherheitsmarge empirisch justieren.
+
+### 4.4 Ankunftsstrategie: Vorlauf oder exakte Ankunft (Schwerpunkt, Nils 08.12.2026)
+
+> **Warum das der größte Hebel ist:** Zur Öffnung lädt LPIS 10–35 s (D-051). In diesem Fenster entscheidet der **Platz in der Warteschlange des Servers** über den Fixplatz – um Sekunden, nicht um Millisekunden. Millisekunden-Präzision (§4.3, AC-06, AC-10) bringt wenig, wenn der Request hinter allen Hand-Nutzern einsortiert ist, die bei :58 neu geladen haben.
+
+**Nils' Handablauf (D-051, sinngemäß):** Etwa 2 s vor der Öffnung die Seite neu laden. Sie lädt wegen Überlast 10–35 s. Währenddessen steht die Maus auf „Anmelden“; sobald die Seite da ist, sofort klicken. Einige Sekunden später zeigt LPIS, ob es ein Platz ist.
+
+**Die zwei Hypothesen (D-052):**
+
+| | H-A: Entscheidung beim Abarbeiten | H-B: Entscheidung bei Ankunft |
+|---|---|---|
+| Server | reiht Requests ein (FIFO), prüft „offen?“ erst beim Verarbeiten | prüft „offen?“ sofort bei Ankunft |
+| Reload bei T−2 s unter Last | kommt nach 10–35 s **offen** zurück, steht weit vorne | kommt nach 10–35 s **gesperrt** zurück, Zeit verloren |
+| Reload bei T+20 ms | steht hinter allen, die vorher geladen haben | steht vorne |
+| Beleg | ⚠️ **Nils' Handerfahrung spricht dafür:** Sein Reload bei T−2 s liefert eine Seite mit aktivem Knopf. | ⚠️ Schlussfolgerung anderer Bots (02 §4), für die heutige Last nicht belegt |
+
+**Festlegung für den Plan:**
+1. **Arbeitshypothese ist H-A** (⚠️, bis der erste echte Lauf es belegt). Begründung: der einzige direkte Beleg aus der heutigen WU-Praxis; außerdem nutzen die meisten Bots einen Vorlauf (02 §4.2: 0,7–1 s; rafaelmohr: 500–1000 ms nötig).
+2. Unter H-A ist ein Vorlauf **risikoarm**: Bei wenig Last kommt die Antwort schnell gesperrt zurück, und der nächste Reload folgt sofort (kleiner Verlust). Bei hoher Last – genau dann, wenn es zählt – wird der früh eingereihte Request erst nach der Öffnung verarbeitet und kommt offen zurück.
+3. `arrivalOffset` wird **je Auftrag einstellbar** von −3 s bis +20 ms. Heute begrenzt `openingSendLead` (1 s) den Vorlauf; diese Grenze und die Zählfenster-Invariante werden dafür angepasst. Die Sanftheit (L3) bleibt unverändert: ein Request je Kurs in Flight, höchstens 15 Aufrufe in 10 s (AC-08).
+4. **Standard für echte Läufe: Entscheidung Nils (neuer E-Eintrag, Stufe 2).** Optionen:
+   - (a) **Vorlauf 2 s wie von Hand** (Empfehlung): gleiche Startposition wie die schnellsten Hand-Nutzer; danach klickt die App in 20–40 ms statt in mehreren hundert ms.
+   - (b) Vorlauf 1 s (heutige Obergrenze) als Kompromiss.
+   - (c) +20 ms beibehalten (heutiger Standard), nur sinnvoll, wenn H-B belegt ist.
+   - (d) **Doppelstrategie:** ein Reload bei T−2 s und ein zweiter bei T+20 ms in einem zweiten Tab desselben Kurses. Deckt H-A und H-B ab, verletzt aber L3 („kein paralleles Mehrfach-Laden“) – nur mit ausdrücklicher, eng begrenzter Ausnahme von Nils (genau 2 Requests, nur im Öffnungsfenster, danach normaler Backoff).
+5. **Fällt die erste Antwort gesperrt aus**, lädt die App sofort neu (Backoff nach §6). `GIVE_UP_IF_LOCKED` zählt ab der ersten gesperrten Antwort (D-052 (1), LB-20), nicht ab `fireAt` – sonst gäbe ein Vorlauf zu früh auf.
+6. **Messpflicht in jedem echten Lauf** (Timeline §14, Beobachtungslauf): Sendezeit (LPIS-Uhr), Antwortzeit, Zustand der ersten Antwort (offen/gesperrt), Zeit bis zum Klick, Ergebnis. Nach dem ersten Lauf ist damit klar, ob H-A oder H-B gilt; danach wird der Standard nachjustiert (Nachkalibrierung §4.3).
+7. Die Session muss bis T+120 s sicher halten, auch wenn der erste Reload schon bei T−3 s geht (Preflight §5 bleibt bei 10 min).
+8. **Prioritäten:** Die Ankunftsstrategie geht vor weiterem Feinschliff an der Millisekunden-Staffel (AC-10, h6-s18). Die übrigen Kapitel und Abnahmekriterien bleiben unverändert.
 
 ## 5. Zeitplan eines Laufs
 
@@ -153,6 +183,7 @@ T − 10 min       PREFLIGHT: frischer stiller Login (neuer Session-Pfad), Studi
 T − 10 min…−45 s HOLDING: Keepalive-Reload je Tab alle 120 s (prüft auch: noch eingeloggt?)
 T − 45 s         FINAL_SYNC: letzter Reload + Uhr neu messen + fireAt neu berechnen
 fireAt           FIRING: Reload aller Job-Tabs (innerhalb weniger ms) → scan → Klick
+                 (fireAt folgt der Ankunftsstrategie §4.4: Vorlauf bis T−3 s oder T+20 ms)
 fireAt + ≤120 s  Terminalzustand je Job → Benachrichtigung → Zusammenfassung
 ```
 Alle Zeiten sind Parameter (siehe §10). Der Preflight-Zeitpunkt muss so liegen, dass eine 30-min-Session bis zur Öffnung sicher reicht – daher **frischer Login 10 min vorher** statt „Nutzer startet 15–25 min vorher" (das war die Krücke der Skript-Bots).
@@ -273,6 +304,8 @@ function chooseTarget(job, rows, tries) {
 | Parameter | Startwert | Herkunft/Begründung |
 |---|---|---|
 | `SAFETY_MARGIN` | 20 ms | discreteagent, live erfolgreich |
+| `arrivalOffset` | Entscheidung Nils (§4.4), Empfehlung −2 s | Nils' Handablauf (D-051), H-A als Arbeitshypothese |
+| `openingSendLead` | 1 s → 3 s (§4.4) | Vorlauf bis −3 s zulassen, Sanftheit (L3) unverändert |
 | `PREFLIGHT_BEFORE` | 10 min | frische Session sicher bis Öffnung |
 | `SESSION_HEALTHCHECK_BEFORE` | 30 min | Zeit für manuellen Login, falls nötig |
 | `KEEPALIVE_EVERY` | 120 s | discreteagent/kursfix |

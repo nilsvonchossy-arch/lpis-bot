@@ -63,6 +63,9 @@ Das optionale `openingLoad` enthält `fromMs` und `toMs` relativ zur Öffnung so
 | S28 · Ladezeit 35 s | Der einzelne Reload bei T−2 s erhält unter H-A nach 35 s die offene Seite. |
 | S29 · Schlange H-A | Vor T0 eingereihte Requests werden nach T0 offen verarbeitet. Ältere Fremd-Requests erhalten verfügbare Plätze zuerst. |
 | S30 · Schlange H-B | Dieselbe vorzeitige Ankunft liefert nach der Wartezeit die gesperrte Seite. Ein späterer Reload sieht die Öffnung. |
+| S31 · Vorlauf 2 s unter H-A, hohe Last (04 §4.4) | Mit `arrivalOffset` −2 s und synthetischen Hand-Nutzern bei T−2 s steht der Bot-Request in der Schlange **nicht hinter** den Hand-Nutzern, die Antwort ist offen, der Klick folgt in ≤ 40 ms. Vergleich mit +20 ms im selben Szenario (Rang, Ergebnis) in der Messtabelle. |
+| S32 · Vorlauf 2 s unter H-B (04 §4.4) | Die erste Antwort ist gesperrt; die App lädt sofort neu, gibt nicht vor 30 s ab der ersten gesperrten Antwort auf und bleibt in der Sanftheitsgrenze (≤ 15 Aufrufe in 10 s). |
+| S33 · Vorlauf bei wenig Last (04 §4.4) | Die Antwort kommt vor der Öffnung gesperrt zurück; der nächste Reload sieht die Öffnung; Verlust gegenüber +20 ms ≤ eine Antwortzeit. |
 
 ## 3. Szenario-Matrix (Integration, Pflicht für v1.0)
 

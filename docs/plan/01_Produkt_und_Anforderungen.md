@@ -62,7 +62,7 @@ IDs werden im Zielvertrag (`fat-man-vorlagen/zielvertrag-v001.entwurf.json`) als
 | F-04 | **Studienplan-Browser** | Studium wählen, Planpunkte als Baum mit Suche, je Planpunkt alle Gruppen (Nr., Lehrende, frei/gesamt, Warteliste, Öffnung, Status). Aktualisieren-Knopf. |
 | F-05 | **Anmeldeaufträge** | Pro Planpunkt: Gruppen per Drag & Drop reihen, Wartelistenregel (`firstChoice` / `inOrder` / `none`), Öffnungszeit automatisch oder manuell, Klartext-Zusammenfassung. |
 | F-06 | **Mehrere Aufträge parallel** | Bis zu 10 gleichzeitig, auch zur selben Sekunde; Validierung „ein Auftrag pro Planpunkt". |
-| F-07 | **Präzises Timing** | Uhrabgleich (WU-NTP + LPIS-Serveruhr + Fallbacks), monotone Uhr, Ankunft ≈ +20 ms nach Öffnung, Re-Sync 45 s vorher. |
+| F-07 | **Präzises Timing** | Uhrabgleich (WU-NTP + LPIS-Serveruhr + Fallbacks), monotone Uhr, Ankunft nach Ankunftsstrategie (04 §4.4: Vorlauf wie von Hand oder ≈ +20 ms nach Öffnung), Re-Sync 45 s vorher. |
 | F-08 | **Anmelde-Engine** | Reload + echter Klick, Gruppenwahl, Retries mit Backoff, Ergebnisklassifikation, Logout-Erholung (siehe `04_…`). |
 | F-09 | **„Jetzt anmelden"** | Wenn die Anmeldung schon offen ist (Add & Drop): sofortiger Versuch mit derselben Logik. |
 | F-10 | **Dashboard & Live-Status** | Countdown (ms), Session-Status, Uhrstatus (Abweichung, Quelle), Auftragskarten mit Zustand, verständliches Protokoll. |
