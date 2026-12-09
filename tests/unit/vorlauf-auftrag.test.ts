@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { arrivalOffsetIssue, arrivalOffsetRange, fireAt, jobArrivalOffset } from "../../src/core/clock/clock-math.js";
+import { adaptiveArrivalOffset, arrivalOffsetIssue, arrivalOffsetRange, fireAt, jobArrivalOffset } from "../../src/core/clock/clock-math.js";
 import { clockConfig, engineConfig } from "../../src/core/config.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
 import { exactInstant } from "../../src/core/lpis/opening.js";
@@ -106,6 +106,10 @@ describe("Oberfläche: Feld „Vorlauf (s)“ unter „Erweitert“", () => {
     for (const issue of ["invalid", "too-early", "too-late"] as const) expect(texts.app.editor.leadProblems[issue].length).toBeGreaterThan(20);
     expect(texts.app.editor.advanced).toBe("Erweitert");
     expect(texts.app.editor.lead).toBe("Vorlauf (s)");
+    // D-347 A2: Grenzen in den Texten stammen aus der Konfiguration (eine Stelle), nicht ein zweites Mal hart.
+    expect(texts.app.editor.leadProblems["too-early"]).toContain(`Höchstens ${engineConfig.openingSendLead} Sekunden`);
+    expect(texts.app.editor.leadProblems["too-late"]).toContain("−0,02 s (20 ms");
+    expect(texts.app.editor.leadHint).toContain(`bis ${engineConfig.openingSendLead} lädt`);
   });
 });
 
@@ -132,3 +136,44 @@ describe("IPC-Vertrag und Speicher", () => {
 });
 
 vi.restoreAllMocks();
+
+describe("D-347 A1: Standard bitgenau wie vor LB-VORLAUF (Formeln aus d29008c)", () => {
+  /** d29008c clock-math.ts `fireAt`: opensAt − offset − trip/2 + uncertainty + arrivalOffset (Standard 0,02). */
+  const oldFireAt = (opensAt: number, s: { offset: number; trip: number; uncertainty: number }, arrival = 0.02) =>
+    opensAt - s.offset - s.trip / 2 + s.uncertainty + arrival;
+  /** d29008c `adaptiveArrivalOffset` mit damaligem openingSendLead = 1 s. */
+  const oldAdaptive = (sample: { loadTime: number; rtt: number }) =>
+    sample.loadTime - sample.rtt <= 1 ? 0.02 : -Math.min(0.5 * sample.loadTime, 2, 1);
+  const samples = Array.from({ length: 2000 }, (_, index) => {
+    const x = Math.sin(index * 12.9898) * 43_758.5453;
+    const frac = (n: number) => n - Math.floor(n);
+    return {
+      opensAt: 1_765_000_000 + Math.floor(frac(x) * 1e6) + frac(x * 7),
+      sync: { offset: (frac(x * 3) - 0.5) * 4, trip: frac(x * 5) * 0.3, uncertainty: frac(x * 11) * 0.5 },
+      sample: { loadTime: frac(x * 13) * 40, rtt: frac(x * 17) * 0.2 },
+    };
+  });
+
+  test("Standardauftrag: fireAt ohne arrivalOffset ist bitgenau (Object.is) wie vorher, in 2000 Stichproben", () => {
+    for (const { opensAt, sync: s } of samples) {
+      expect(Object.is(fireAt(opensAt, s), oldFireAt(opensAt, s))).toBe(true);
+      expect(Object.is(fireAt(opensAt, s, undefined), oldFireAt(opensAt, s))).toBe(true);
+    }
+  });
+
+  test("adaptiver Fall: Versatz und fireAt bitgenau wie vorher (Obergrenze 1 s bleibt trotz openingSendLead 3 s)", () => {
+    const on = { ...clockConfig, adaptiveArrival: true };
+    expect(clockConfig.adaptiveMaxLead).toBe(2);
+    let capped = 0;
+    for (const { opensAt, sync: s, sample } of samples) {
+      const now = adaptiveArrivalOffset(sample, on);
+      expect(Object.is(now, oldAdaptive(sample))).toBe(true);
+      expect(Object.is(fireAt(opensAt, s, now), oldFireAt(opensAt, s, oldAdaptive(sample)))).toBe(true);
+      if (now === -1) capped += 1;
+    }
+    // Die Stichproben treffen den Bereich, in dem openingSendLead 3 s sonst einen größeren Vorlauf ergäbe.
+    expect(capped).toBeGreaterThan(100);
+    // Ohne Freischaltung: fester Standard.
+    expect(adaptiveArrivalOffset({ loadTime: 30, rtt: 0.05 })).toBe(0.02);
+  });
+});

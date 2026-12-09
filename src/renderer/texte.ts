@@ -1,7 +1,12 @@
-import { engineConfig } from "../core/config.js";
+import { clockConfig, engineConfig } from "../core/config.js";
 
 /** PR-28 G8 (P-004): Grenze je Öffnung aus der zentralen Konfiguration, nicht als feste Zahl im Text. */
 const perOpening = engineConfig.maxJobsPerOpening;
+// LB-VORLAUF (D-347 A2): Grenzen des Vorlaufs nur aus der Konfiguration, hier nur als Text formatiert.
+const decimal = (value: number) => String(value).replace(".", ",");
+const maxLead = decimal(engineConfig.openingSendLead);
+const defaultArrivalMs = Math.round(clockConfig.arrivalOffset * 1000);
+const minLead = decimal(-clockConfig.arrivalOffset);
 /** OR-HOST §4: Höchstzahl gleichzeitiger Aufträge, ebenfalls aus der Konfiguration. */
 const parallelJobs = engineConfig.maxParallelJobs;
 
@@ -326,11 +331,11 @@ export const texts = {
       // LB-VORLAUF (D-346): Vorlauf je Auftrag, Standard leer = 20 ms nach der Öffnung.
       advanced: "Erweitert",
       lead: "Vorlauf (s)",
-      leadHint: "Leer lassen für den Standard: Die Seite kommt 20 ms nach der Öffnung bei LPIS an. Eine Zahl bis 3 lädt so viele Sekunden vor der Öffnung neu, zum Beispiel 2 wie von Hand. Alle Aufträge einer Öffnung brauchen denselben Vorlauf.",
+      leadHint: `Leer lassen für den Standard: Die Seite kommt ${defaultArrivalMs} ms nach der Öffnung bei LPIS an. Eine Zahl bis ${maxLead} lädt so viele Sekunden vor der Öffnung neu, zum Beispiel 2 wie von Hand. Kommt diese frühe Antwort noch gesperrt zurück, lädt Platzhirsch erst zur Öffnung wieder. Alle Aufträge einer Öffnung brauchen denselben Vorlauf.`,
       leadProblems: {
         invalid: "Bitte eine Zahl in Sekunden eintragen, zum Beispiel 2 oder 1,5. Leer lassen für den Standard.",
-        "too-early": "Höchstens 3 Sekunden Vorlauf. Mehr lässt Platzhirsch nicht zu, damit die Seitenaufrufe sanft bleiben.",
-        "too-late": "Ein negativer Vorlauf ist höchstens −0,02 s (20 ms nach der Öffnung). Leer lassen für den Standard.",
+        "too-early": `Höchstens ${maxLead} Sekunden Vorlauf. Mehr lässt Platzhirsch nicht zu, damit die Seitenaufrufe sanft bleiben.`,
+        "too-late": `Ein negativer Vorlauf ist höchstens ${minLead.replace("-", "−")} s (${defaultArrivalMs} ms nach der Öffnung). Leer lassen für den Standard.`,
       },
       summaryTitle: "So läuft es ab",
       summaryNone: "Wähle einen Planpunkt und mindestens eine Gruppe.",

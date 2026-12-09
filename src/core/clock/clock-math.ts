@@ -368,17 +368,19 @@ export interface ArrivalConfig {
   readonly adaptiveThreshold: number;
   readonly adaptiveLeadShare: number;
   readonly adaptiveMaxLead: number;
+  readonly adaptiveSendLead: number;
 }
 
 /**
  * Adaptiver Ankunftsversatz (D-052 (2)(b)): ohne Freischaltung oder Messung der feste `arrivalOffset`. Mit
  * Freischaltung und Verarbeitungszeit (Ladezeit − RTT) über der Schwelle ein Vorlauf von
- * min(Anteil × Ladezeit, adaptiveMaxLead, openingSendLead), sonst `arrivalOffset`. Ungültige Messung → fester Wert.
+ * min(Anteil × Ladezeit, adaptiveMaxLead, adaptiveSendLead), sonst `arrivalOffset`. Ungültige Messung → fester Wert.
+ * D-347 A1: `adaptiveSendLead` (1 s) statt `openingSendLead`, damit der adaptive Pfad bitgenau wie vor LB-VORLAUF bleibt.
  */
 export function adaptiveArrivalOffset(
   sample: ArrivalSample | null,
   config: ArrivalConfig = clockConfig,
-  sendLead: number = engineConfig.openingSendLead,
+  sendLead: number = config.adaptiveSendLead,
 ): number {
   if (!config.adaptiveArrival || !sample || !Number.isFinite(sample.loadTime) || !Number.isFinite(sample.rtt) ||
     sample.loadTime < 0 || sample.rtt < 0) {

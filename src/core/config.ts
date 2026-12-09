@@ -35,13 +35,18 @@ export const clockConfig = {
   arrivalOffset: 0.02,
   /**
    * Adaptiver Modus (D-052 (2)(b)), Standard aus: Liegt die gemessene Verarbeitungszeit (Ladezeit − RTT) über
-   * `adaptiveThreshold`, gilt Vorlauf = min(adaptiveLeadShare × Ladezeit, adaptiveMaxLead, openingSendLead), sonst
+   * `adaptiveThreshold`, gilt Vorlauf = min(adaptiveLeadShare × Ladezeit, adaptiveMaxLead, adaptiveSendLead), sonst
    * `arrivalOffset`.
    */
   adaptiveArrival: false,
   adaptiveThreshold: 1,
   adaptiveLeadShare: 0.5,
   adaptiveMaxLead: 2,
+  /**
+   * D-347 A1: Obergrenze des adaptiven Modus wie vor LB-VORLAUF (damals `openingSendLead` = 1 s). Bleibt fest, damit
+   * `openingSendLead` 3 s den adaptiven Pfad nicht still ändert; ein größerer adaptiver Vorlauf wäre Stufe 2.
+   */
+  adaptiveSendLead: 1,
   /**
    * Präzises Warten: ab fireAt minus diesem Wert aktiv auf der monotonen Uhr warten (04 §4.3 Z. 137: Band 30–50 ms).
    * D-332 (OR-ESPEC2 Option A): unterer Rand 30 ms, weil Spin und die synchronen Sendeaufrufe der Freigabe im
