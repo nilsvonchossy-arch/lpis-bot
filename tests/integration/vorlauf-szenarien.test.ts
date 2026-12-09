@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { loadScenario, type MatrixScenario, type OpeningLoad } from "../../fakelpis/scenario.js";
+import { engineConfig } from "../../src/core/config.js";
 import { runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
 
@@ -179,5 +180,35 @@ describe("S33 · Vorlauf bei wenig Last (06 §2, 04 §4.4)", () => {
     expect(loss).toBeGreaterThan(1);
     expectGentle(lead.h, lead.row);
     expectGentle(exact.h, exact.row);
+  });
+});
+
+describe("§4.4 Punkt 7: Session hält bis T+120 s, auch wenn der erste Reload bei T−3 s geht", () => {
+  test.each([
+    ["Standard-Session (30 min)", 1800],
+    ["kurze Session (450 s): ohne Erneuerung liefe sie bei T+50 s ab", 450],
+  ] as const)("%s: alle Fire-Requests in einer Session, deren Ablauf ≥ T+120 s liegt; kein Logout im Feuern", async (_name, ttlSec) => {
+    const base = scenario(undefined);
+    const h = engineHarness({ ...base, session: { ...base.session, ttlSec } });
+    const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice", arrivalOffset: -3 };
+    const report = await runJob(spec, {
+      clock: h.clock, page: h.page, session: h.session, clockService: h.clockService, sink: h.sink, logger: h.logger,
+      timeline: { preflightBefore: engineConfig.preflightBefore, keepaliveEvery: engineConfig.keepaliveEvery, finalSyncBefore: engineConfig.finalSyncBefore, sessionTtl: ttlSec },
+    });
+    expect(report.state.phase).toBe("REGISTERED");
+    const requests = h.fake.getRequests();
+    const fire = requests.filter((entry) => entry.jobId === "job-1" && entry.path.includes("DLVO") && entry.relativeToOpeningMs >= -3_100);
+    expect(fire[0]!.relativeToOpeningMs).toBeLessThan(-2_900);
+    const sessions = new Set(fire.map((entry) => entry.sessionId));
+    expect(sessions.size).toBe(1);
+    // Login dieser Session: letzter Login-Einstieg vor ihrem ersten Request (untere Schranke für den Sessionbeginn).
+    const firstSeen = requests.find((entry) => entry.sessionId === fire[0]!.sessionId)!;
+    const login = requests.filter((entry) => entry.path === "/lpis" && entry.arrivedAtMs <= firstSeen.arrivedAtMs).at(-1)!;
+    expect(login.arrivedAtMs + ttlSec * 1000 - h.fake.opensAtMs).toBeGreaterThanOrEqual(engineConfig.giveUpAfter * 1000);
+    // Die kurze Session wurde vor dem Feuern erneuert (sonst liefe die erste bei T+50 s ab).
+    const allSessions = new Set(requests.map((entry) => entry.sessionId).filter(Boolean));
+    expect(allSessions.size).toBeGreaterThanOrEqual(ttlSec < 600 ? 2 : 1);
+    expect(h.events).not.toContain("job.recover");
+    expect(report.fire?.result.kind).toBe("REGISTERED");
   });
 });
