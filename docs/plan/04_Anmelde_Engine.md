@@ -156,12 +156,12 @@ fireAt = opensAt − offset − trip/2 + uncertainty + SAFETY_MARGIN   // SAFETY
 **Festlegung für den Plan:**
 1. **Arbeitshypothese ist H-A** (⚠️, bis der erste echte Lauf es belegt). Begründung: der einzige direkte Beleg aus der heutigen WU-Praxis; außerdem nutzen die meisten Bots einen Vorlauf (02 §4.2: 0,7–1 s; rafaelmohr: 500–1000 ms nötig).
 2. Unter H-A ist ein Vorlauf **risikoarm**: Bei wenig Last kommt die Antwort schnell gesperrt zurück, und der nächste Reload folgt sofort (kleiner Verlust). Bei hoher Last – genau dann, wenn es zählt – wird der früh eingereihte Request erst nach der Öffnung verarbeitet und kommt offen zurück.
-3. `arrivalOffset` wird **je Auftrag einstellbar** von −3 s bis +20 ms. Heute begrenzt `openingSendLead` (1 s) den Vorlauf; diese Grenze und die Zählfenster-Invariante werden dafür angepasst. Die Sanftheit (L3) bleibt unverändert: ein Request je Kurs in Flight, höchstens 15 Aufrufe in 10 s (AC-08).
-4. **Standard für echte Läufe: Entscheidung Nils (neuer E-Eintrag, Stufe 2).** Optionen:
-   - (a) **Vorlauf 2 s wie von Hand** (Empfehlung): gleiche Startposition wie die schnellsten Hand-Nutzer; danach klickt die App in 20–40 ms statt in mehreren hundert ms.
-   - (b) Vorlauf 1 s (heutige Obergrenze) als Kompromiss.
-   - (c) +20 ms beibehalten (heutiger Standard), nur sinnvoll, wenn H-B belegt ist.
-   - (d) **Doppelstrategie:** ein Reload bei T−2 s und ein zweiter bei T+20 ms in einem zweiten Tab desselben Kurses. Deckt H-A und H-B ab, verletzt aber L3 („kein paralleles Mehrfach-Laden“) – nur mit ausdrücklicher, eng begrenzter Ausnahme von Nils (genau 2 Requests, nur im Öffnungsfenster, danach normaler Backoff).
+3. `arrivalOffset` wird **je Auftrag einstellbar** von −3 s bis +20 ms. Dafür steigt `openingSendLead` von 1 s auf 3 s, und die Zählfenster-Invariante wird angepasst (`openingUncertainty` 3 → 4,1 s, `finalSyncBefore` 75 → 77 s). Alle Aufträge einer Öffnung teilen einen Anker (D-128); ein abweichender Vorlauf in derselben Öffnung wird laut abgelehnt. Die Sanftheit (L3) bleibt unverändert: ein Request je Kurs in Flight, höchstens 15 Aufrufe in 10 s (AC-08).
+4. **Standard für echte Läufe: entschieden (Nils 09.12.2026, D-346): Option (c), `arrivalOffset` = +20 ms.** Je Auftrag ist ein Vorlauf bis −3 s einstellbar (Feld „Vorlauf (s)“ unter „Erweitert“, leer = +20 ms). Zur Wahl standen:
+   - (a) Vorlauf 2 s wie von Hand: gleiche Startposition wie die schnellsten Hand-Nutzer; danach klickt die App in 20–40 ms statt in mehreren hundert ms.
+   - (b) Vorlauf 1 s (frühere Obergrenze) als Kompromiss.
+   - (c) **+20 ms beibehalten (gewählt).** Nachjustieren erst mit Messwerten aus dem ersten echten Lauf (Punkt 6).
+   - (d) Doppelstrategie (ein Reload bei T−2 s und ein zweiter bei T+20 ms in einem zweiten Tab): nicht beauftragt; L3 bleibt unverändert.
 5. **Fällt die erste Antwort gesperrt aus**, lädt die App sofort neu (Backoff nach §6). `GIVE_UP_IF_LOCKED` zählt ab der ersten gesperrten Antwort (D-052 (1), LB-20), nicht ab `fireAt` – sonst gäbe ein Vorlauf zu früh auf.
 6. **Messpflicht in jedem echten Lauf** (Timeline §14, Beobachtungslauf): Sendezeit (LPIS-Uhr), Antwortzeit, Zustand der ersten Antwort (offen/gesperrt), Zeit bis zum Klick, Ergebnis. Nach dem ersten Lauf ist damit klar, ob H-A oder H-B gilt; danach wird der Standard nachjustiert (Nachkalibrierung §4.3).
 7. Die Session muss bis T+120 s sicher halten, auch wenn der erste Reload schon bei T−3 s geht (Preflight §5 bleibt bei 10 min).
@@ -304,8 +304,8 @@ function chooseTarget(job, rows, tries) {
 | Parameter | Startwert | Herkunft/Begründung |
 |---|---|---|
 | `SAFETY_MARGIN` | 20 ms | discreteagent, live erfolgreich |
-| `arrivalOffset` | Entscheidung Nils (§4.4), Empfehlung −2 s | Nils' Handablauf (D-051), H-A als Arbeitshypothese |
-| `openingSendLead` | 1 s → 3 s (§4.4) | Vorlauf bis −3 s zulassen, Sanftheit (L3) unverändert |
+| `arrivalOffset` | +20 ms (Entscheidung Nils 09.12.2026, D-346); je Auftrag −3 s … +20 ms | §4.4; Nachjustieren erst mit Messwerten |
+| `openingSendLead` | 3 s (vorher 1 s, §4.4) | Vorlauf bis −3 s zulassen, Sanftheit (L3) unverändert |
 | `PREFLIGHT_BEFORE` | 10 min | frische Session sicher bis Öffnung |
 | `SESSION_HEALTHCHECK_BEFORE` | 30 min | Zeit für manuellen Login, falls nötig |
 | `KEEPALIVE_EVERY` | 120 s | discreteagent/kursfix |
