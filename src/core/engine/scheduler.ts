@@ -1,4 +1,5 @@
 import { noClockMeasurement, type MeasuredSync } from "../clock/clock-service.js";
+import { arrivalOffsetIssue, jobArrivalOffset } from "../clock/clock-math.js";
 import { engineConfig } from "../config.js";
 import { deadlineAt, expired, type Clock, type Deadline, type EngineEventSink, type Logger, type PageAdapter, type Result } from "../ports.js";
 import { initialJobState, planPointConflicts, transitionJob, type JobPhase } from "./job-machine.js";
@@ -129,7 +130,7 @@ export function sharedClock(inner: JobClock, clock: Pick<Clock, "now" | "sleepUn
   return {
     measure: (deadline, signal) => withDeadline(deadline, (stop) => inner.measure(deadline, stop), signal),
     current: (deadline, signal) => withDeadline(deadline, (stop) => inner.current(deadline, stop), signal),
-    fireAt: (opensAt, sync, fireUrl) => inner.fireAt(opensAt, sync, fireUrl),
+    fireAt: (opensAt, sync, fireUrl, arrivalOffset) => inner.fireAt(opensAt, sync, fireUrl, arrivalOffset),
     waitPrecisely: (deadline) => inner.waitPrecisely(deadline),
   };
 }
@@ -213,6 +214,29 @@ export class Scheduler {
     }
     if (this.jobs.some((job) => job.spec.id === spec.id)) {
       return { ok: false, error: { code: "invalid-state", details: "duplicate-job" } };
+    }
+    // LB-VORLAUF (D-346): Vorlauf je Auftrag nur im Bereich −openingSendLead … Standard; laut abgelehnt (L5).
+    const issue = arrivalOffsetIssue(spec.arrivalOffset);
+    if (issue !== null) {
+      safeLogger(this.deps.logger)?.log("scheduler.arrival-offset-invalid", { job: spec.id, issue });
+      return { ok: false, error: { code: "invalid-state", details: `arrival-offset-${issue}` } };
+    }
+    // D-128: Alle Aufträge einer Öffnung teilen einen Anker. Ein anderer Vorlauf in derselben bekannten Öffnung ginge
+    // still verloren; daher laut ablehnen (Alarm), bevor ein Platz vergeben wird.
+    if (spec.opensAt != null) {
+      const key = openingKey(spec.opensAt, spec.id);
+      const own = jobArrivalOffset(spec.arrivalOffset);
+      const other = this.jobs.find((job) => job.spec.opensAt != null && openingKey(job.spec.opensAt, job.spec.id) === key &&
+        jobArrivalOffset(job.spec.arrivalOffset) !== own);
+      if (other) {
+        safeLogger(this.deps.logger)?.log("scheduler.arrival-mismatch", { job: spec.id, other: other.spec.id, own, theirs: jobArrivalOffset(other.spec.arrivalOffset) });
+        try {
+          this.deps.sink?.report({ kind: "notify", source: "job", jobId: spec.id, level: "alarm", code: "job.arrival-mismatch" });
+        } catch {
+          // Der Empfänger darf das Anlegen nicht stören; die Ablehnung steht im Ergebnis.
+        }
+        return { ok: false, error: { code: "invalid-state", details: "arrival-mismatch" } };
+      }
     }
     // E-031: Mit bekannter Öffnung wird der Platz schon beim Anlegen vergeben; der 6. Auftrag wird laut abgelehnt.
     if (spec.opensAt != null && !this.claim(openingKey(spec.opensAt, spec.id), spec.id)) {

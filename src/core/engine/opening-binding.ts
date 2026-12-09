@@ -24,6 +24,11 @@ export interface OpeningAnchor {
   readonly start: number;
   readonly windowEnd: number;
   readonly fireDeadline: number;
+  /**
+   * LB-VORLAUF (D-346): Ankunftsversatz, mit dem der festlegende Auftrag A berechnet hat; fehlt beim geschätzten Anker
+   * (Z.start ohne Messung) und bei `fixOpen`. Spätere Aufträge übernehmen A und vergleichen ihren Wert damit.
+   */
+  readonly arrivalOffset?: number;
 }
 
 export function countWindowAround(estimate: number): CountWindow {
@@ -121,7 +126,7 @@ export class OpeningRegister {
   }
 
   /** Anker aus einer Messung (FINAL_SYNC) oder „Jetzt“; ist er schon fest (auch durch Z.start), bleibt er. */
-  fix(key: OpeningKey, proposed: number): OpeningAnchor {
+  fix(key: OpeningKey, proposed: number, arrivalOffset?: number): OpeningAnchor {
     if (!Number.isFinite(proposed)) {
       throw new RangeError("Invalid anchor");
     }
@@ -137,7 +142,7 @@ export class OpeningRegister {
       }
       return existing;
     }
-    return this.settle(key, entry, proposed, false);
+    return this.settle(key, entry, proposed, false, arrivalOffset);
   }
 
   /**
@@ -164,9 +169,10 @@ export class OpeningRegister {
     return entry.anchor;
   }
 
-  private settle(key: OpeningKey, entry: Entry, start: number, estimated: boolean): OpeningAnchor {
+  private settle(key: OpeningKey, entry: Entry, start: number, estimated: boolean, arrivalOffset?: number): OpeningAnchor {
     const anchor: OpeningAnchor = {
       key, start, windowEnd: start + engineConfig.openingWindow, fireDeadline: start + engineConfig.giveUpAfter,
+      ...(arrivalOffset === undefined ? {} : { arrivalOffset }),
     };
     // A ∈ Z und [A, A + 10 s) ⊆ Z: sonst Z erweitern (strenger, nie kleiner).
     this.widen(key, entry, { start, end: anchor.windowEnd });
@@ -252,10 +258,10 @@ export class OpeningBinding {
     return this.current === null ? null : this.register.fixOpen(this.current, now);
   }
 
-  fix(start: number): OpeningAnchor {
+  fix(start: number, arrivalOffset?: number): OpeningAnchor {
     if (this.current === null) {
       throw new Error("Anker ohne Bindung (OR-N3 §1.1)");
     }
-    return this.register.fix(this.current, start);
+    return this.register.fix(this.current, start, arrivalOffset);
   }
 }

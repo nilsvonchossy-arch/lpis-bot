@@ -4,7 +4,7 @@
  * Felder, Accessor-Eigenschaften, fremde Prototypen und Symbol-Schlüssel werden abgelehnt (geschlossenes Schema).
  * Die Guards dienen auch dem Store beim Lesen (OR-SHELL §4).
  */
-import { clockWarningLevels, type ClockWarning } from "../core/clock/clock-math.js";
+import { arrivalOffsetIssue, clockWarningLevels, type ClockWarning } from "../core/clock/clock-math.js";
 import { attentionReasons, jobOutcomes, jobPhases } from "../core/engine/job-machine.js";
 import { fireLastAnswers, type Result } from "../core/ports.js";
 import {
@@ -100,7 +100,9 @@ const position = shape({ position: count, total: count });
 
 /** GP24 G1 / GP32 F4: Zeitpunkt (Unix-Sekunden) im darstellbaren Datumsbereich, sonst wirft die Datumsausgabe. */
 const instant = (value: unknown): value is number => duration(value) && value <= planLimits.maxInstantSec;
-const jobDraft = shape({ sppId: id, groups: selected(lv), waitlist, opensAt: nullable(instant) });
+/** LB-VORLAUF (D-346): Vorlauf je Auftrag nur im Bereich des Kerns (`arrivalOffsetIssue`), sonst ungültige Nutzlast. */
+const arrivalOffset = (value: unknown): value is number => finite(value) && arrivalOffsetIssue(value) === null;
+const jobDraft = shape({ sppId: id, groups: selected(lv), waitlist, opensAt: nullable(instant) }, { arrivalOffset: nullable(arrivalOffset) });
 
 const commands = {
   "app.snapshot": empty,
@@ -138,7 +140,7 @@ const jobView = shape({
   )),
   lastNotice: nullable(shape({ level, code: id })),
   hints: list(oneOf("too-close", "opening-full", "synthetic-signature")),
-}, { revision: count });
+}, { revision: count, arrivalOffset: nullable(arrivalOffset) });
 const sessionView = shape({ phase: sessionPhase, since: nullable(duration) }, { renewal: oneOf("interactive-required") });
 const clockPayload = shape({
   measuredAt: duration, warnings: list(clockWarning), visible: list(clockWarning), alarm: boolean,
@@ -292,7 +294,7 @@ export function validateReply<C extends AppCommandType>(type: C, value: unknown)
 /** Gemeinsame Bausteine für den Store (OR-SHELL §4: Prüfung beim Lesen über diese Guards). */
 export const guards = {
   record, shape, oneOf, list, nullable, text, shortText, boolean, finite, duration, count, id, lv, instant,
-  phase, outcome, attentionReason, position, jobDraft, endReason: oneOf(...endReasons),
+  phase, outcome, attentionReason, position, jobDraft, arrivalOffset, endReason: oneOf(...endReasons),
 } as const;
 
 export { appCommandTypes, appEventTypes };

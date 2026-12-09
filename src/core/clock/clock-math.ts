@@ -323,6 +323,38 @@ export function fireAt(
   return opensAt - offset - trip / 2 + uncertainty + arrivalOffset;
 }
 
+/** Grund, warum ein Vorlauf je Auftrag nicht zulässig ist (LB-VORLAUF, D-346); Texte nur in der Oberfläche (P-004). */
+export type ArrivalOffsetIssue = "invalid" | "too-early" | "too-late";
+
+/** Zulässiger Bereich des Ankunftsversatzes je Auftrag in Sekunden: −openingSendLead (−3 s) bis zum Standard (+20 ms). */
+export const arrivalOffsetRange = { min: -engineConfig.openingSendLead, max: clockConfig.arrivalOffset } as const;
+
+/**
+ * LB-VORLAUF (D-346): Prüft einen Ankunftsversatz je Auftrag. `undefined`/`null` = Standard (zulässig). Früher als
+ * −openingSendLead verletzte die Zählfenster-Invariante, später als der Standard verschöbe die Ankunft hinter +20 ms.
+ */
+export function arrivalOffsetIssue(value: unknown): ArrivalOffsetIssue | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return "invalid";
+  }
+  if (value < arrivalOffsetRange.min) {
+    return "too-early";
+  }
+  return value > arrivalOffsetRange.max ? "too-late" : null;
+}
+
+/** Wirksamer Ankunftsversatz eines Auftrags: ohne Angabe der Standard; unzulässig → laut (RangeError, L5). */
+export function jobArrivalOffset(value: number | null | undefined): number {
+  const issue = arrivalOffsetIssue(value);
+  if (issue !== null) {
+    throw new RangeError(`arrivalOffset ${String(value)} unzulässig (${issue}), erlaubt ${arrivalOffsetRange.min} … ${arrivalOffsetRange.max} s`);
+  }
+  return value ?? clockConfig.arrivalOffset;
+}
+
 /** Messwerte für den adaptiven Modus: Ladezeit eines Keepalive- bzw. Mess-Reloads und RTT, beides in Sekunden. */
 export interface ArrivalSample {
   readonly loadTime: number;

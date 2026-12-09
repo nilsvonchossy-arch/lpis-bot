@@ -14,6 +14,7 @@ import { openingKey, type OpeningKey, type SessionBrake } from "./session-brake.
 import { clickSignatures, liveSignatureWarning, type ClickMode, type ClickSignature } from "../lpis/click-signatures.js";
 import type { Classification, WaitlistPosition } from "../lpis/classify.js";
 import { describeError } from "./describe-error.js";
+import { jobArrivalOffset } from "../clock/clock-math.js";
 import {
   initialJobState, isTerminal, transitionJob, type AttentionReason, type JobEvent, type JobOutcome, type JobPhase, type JobState,
 } from "./job-machine.js";
@@ -27,6 +28,12 @@ export interface JobSpec {
   readonly waitlist: "firstChoice" | "none";
   /** Exakte Öffnung (manuell oder Test, nur über `exactInstant`, D-047); sonst der minutengenaue Seitenwert. */
   readonly opensAt?: ExactInstant | null;
+  /**
+   * LB-VORLAUF (D-346): Ankunftsversatz dieses Auftrags in Sekunden relativ zur Öffnung, −3 s … +0,02 s
+   * (`arrivalOffsetRange`). Ohne Angabe gilt `clockConfig.arrivalOffset` (+20 ms). Alle Aufträge einer Öffnung teilen
+   * einen Anker (D-128): Der Scheduler lehnt einen abweichenden Wert in derselben bekannten Öffnung laut ab.
+   */
+  readonly arrivalOffset?: number | null;
 }
 
 /** Zeitplan eines Laufs in Sekunden (04 §5, §10); Standard aus `engineConfig`, kürzer nur in Tests. */
@@ -211,7 +218,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
   const clockService: JobClock = {
     measure: (deadline) => untilStopped(() => deps.clockService.measure(deadline, stopSignal)),
     current: (deadline) => untilStopped(() => deps.clockService.current(deadline, stopSignal)),
-    fireAt: (opensAt, sync, fireUrl) => deps.clockService.fireAt(opensAt, sync, fireUrl),
+    fireAt: (opensAt, sync, fireUrl, arrivalOffset) => deps.clockService.fireAt(opensAt, sync, fireUrl, arrivalOffset),
     waitPrecisely: (deadline) => untilStopped(() => deps.clockService.waitPrecisely(deadline)),
     get latest() {
       return deps.clockService.latest ?? null;
@@ -806,6 +813,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
 
   /** Ablauf des Auftrags; eine unerwartete Ausnahme setzt nur diesen Auftrag auf NEEDS_ATTENTION (AC-29). */
   const body = async (): Promise<void> => {
+    // LB-VORLAUF (D-346): Vorlauf vor jedem Request prüfen; unzulässig → Ausnahme (laut, NEEDS_ATTENTION, kein Load).
+    const arrival = jobArrivalOffset(spec.arrivalOffset);
     // 1. Session, Seite, Validierung (READY verlangt keine Kollision im Planpunkt, L6).
     if (!(await resolve({ reason: "initial" }))) {
       notify("alarm", "job.session-unavailable");
@@ -1081,8 +1090,14 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       sync = measured;
       // D-128/OR-N3 §1.2: Der Anker der Öffnung steht ab hier fest (der erste Auftrag legt ihn fest, alle weiteren
       // übernehmen ihn, auch mit abweichender Uhrschätzung); ab Z.start ist er ohnehin fest. Das Gate liest ihn selbst.
-      fireAt = clockService.fireAt(opensAt, sync, target.url);
-      anchor = binding.fix(fireAt + (deps.fireOffset ?? 0));
+      fireAt = clockService.fireAt(opensAt, sync, target.url, arrival);
+      anchor = binding.fix(fireAt + (deps.fireOffset ?? 0), arrival);
+      logger?.log("fire.arrival", { arrivalOffset: arrival, anchorArrivalOffset: anchor.arrivalOffset ?? null, fireAt, anchor: anchor.start });
+      if (anchor.arrivalOffset !== undefined && anchor.arrivalOffset !== arrival) {
+        // D-128: Ein anderer Auftrag derselben Öffnung hat den Anker mit anderem Vorlauf festgelegt; dieser feuert am
+        // gemeinsamen Anker. Laut und weiter (der Scheduler verhindert das, wenn die Öffnung beim Anlegen bekannt ist).
+        notify("info", "fire.arrival-kept");
+      }
       // Letzter Reload mit derselben Prüfung wie Preflight und Keepalive (N-2), nur vor dem Anker (sonst ersetzt ihn der
       // erste Fire-Load). OR-FS §3.2 (D-192): harte Frist Z.start − tabReplaceReserve für Start, Adapter-Vorgang und
       // Warteseite. Reicht schon Erneuerung oder Messung bis zur Frist, startet er gar nicht. Wird sie überschritten,

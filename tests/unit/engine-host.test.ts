@@ -940,3 +940,49 @@ describe("GP37 A5 (UI-3-ANSCHLUSS-N5): Live-Modus – erkundete Signatur ohne Di
     expect(asked).toHaveLength(1);
   });
 });
+
+describe("LB-VORLAUF (D-346): Vorlauf je Auftrag vom Entwurf bis zum JobSpec", () => {
+  test("Entwurf mit −2 s: Ansicht, Speicher und JobSpec tragen den Wert; ohne Angabe fehlt er (Standard +20 ms)", async () => {
+    const { host, clock, writes, events } = setup();
+    const reply = await host.invoke("job.create", { draft: { ...draft("900001"), arrivalOffset: -2 } });
+    if (!reply.ok) throw new Error(reply.error.code);
+    const plain = await created(host, "900002", opening + 60);
+    expect(reply.value.arrivalOffset).toBe(-2);
+    expect(host.snapshot().jobs.find((job) => job.id === plain)).not.toHaveProperty("arrivalOffset");
+    await host.persist();
+    expect(writes.at(-1)?.jobs.find((job) => job.id === reply.value.id)?.arrivalOffset).toBe(-2);
+    await host.invoke("job.arm", { id: reply.value.id });
+    await host.invoke("job.arm", { id: plain });
+    clock.advanceTo(startAt + 60);
+    await tick();
+    await tick();
+    expect(runs.find(({ spec }) => spec.id === reply.value.id)?.spec.arrivalOffset).toBe(-2);
+    expect(runs.find(({ spec }) => spec.id === plain)?.spec).not.toHaveProperty("arrivalOffset");
+    for (const event of events) expect(validateEvent(event)).toEqual({ ok: true, value: event });
+  });
+
+  test("zwei Aufträge derselben Öffnung mit verschiedenem Vorlauf → der zweite läuft nicht mit, laut (job.arrival-mismatch)", async () => {
+    const { host, clock, notices, phaseOf } = setup();
+    const first = await host.invoke("job.create", { draft: { ...draft("900001"), arrivalOffset: -2 } });
+    if (!first.ok) throw new Error(first.error.code);
+    const second = await created(host, "900002");
+    await host.invoke("job.arm", { id: first.value.id });
+    await host.invoke("job.arm", { id: second });
+    clock.advanceTo(startAt);
+    await tick();
+    await tick();
+    expect(runs.map(({ spec }) => spec.id)).toEqual([first.value.id]);
+    expect(phaseOf(second)).toBe("DRAFT");
+    expect(notices("job.arrival-mismatch").length).toBeGreaterThanOrEqual(1);
+  });
+
+  test("gespeicherter Auftrag mit Vorlauf wird wiederhergestellt und behält ihn", async () => {
+    const stored: StoredJob = {
+      id: "job-7", sppId: "900001", title: "X", groups: ["9001"], waitlist: "firstChoice", opensAt: opening, opensAtSource: "manual",
+      arrivalOffset: -1.5, armedAt: null, phase: "DRAFT", immediate: false, attention: null, outcome: null,
+    };
+    const { host } = setup([stored]);
+    await host.start();
+    expect(host.snapshot().jobs[0]?.arrivalOffset).toBe(-1.5);
+  });
+});

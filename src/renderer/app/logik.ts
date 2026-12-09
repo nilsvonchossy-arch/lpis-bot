@@ -8,6 +8,7 @@ import {
   type PowerCode,
 } from "../../shared/app-bridge.js";
 import { phaseLook, type Tone } from "./format.js";
+import { arrivalOffsetIssue, type ArrivalOffsetIssue } from "../../core/clock/clock-math.js";
 
 export const activePhases: readonly JobPhase[] = ["ARMED", "PREFLIGHT", "HOLDING", "FINAL_SYNC", "FIRING", "RECOVERING"];
 export const armedPhases: readonly JobPhase[] = ["ARMED", "PREFLIGHT", "HOLDING", "FINAL_SYNC"];
@@ -201,4 +202,36 @@ export function viennaToUnix(local: string): number | null {
   const first = guess - offsetAt(guess);
   // Zweiter Schritt für Tage mit Zeitumstellung: Offset am gefundenen Zeitpunkt statt am Schätzwert.
   return guess - offsetAt(first);
+}
+
+/** Eingabe „Vorlauf (s)“ im Editor (LB-VORLAUF, D-346): leer = Standard, sonst Ankunftsversatz = −Vorlauf. */
+export type LeadInput =
+  | { readonly ok: true; readonly arrivalOffset: number | null }
+  | { readonly ok: false; readonly issue: ArrivalOffsetIssue };
+
+/**
+ * Liest „Vorlauf (s)“: positive Sekunden = so viel vor der Öffnung neu laden (2 = wie von Hand), Komma oder Punkt.
+ * Leer = Standard (+20 ms nach der Öffnung). Grenzen prüft der Kern (`arrivalOffsetIssue`), damit es eine Stelle gibt.
+ */
+export function parseLead(text: string): LeadInput {
+  const normalized = text.trim().replace(",", ".");
+  if (normalized === "") {
+    return { ok: true, arrivalOffset: null };
+  }
+  if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) {
+    return { ok: false, issue: "invalid" };
+  }
+  const lead = Number(normalized);
+  const arrivalOffset = lead === 0 ? 0 : -lead;
+  const issue = arrivalOffsetIssue(arrivalOffset);
+  return issue === null ? { ok: true, arrivalOffset } : { ok: false, issue };
+}
+
+/** Anzeige eines gespeicherten Ankunftsversatzes als „Vorlauf (s)“; Standard = leeres Feld. */
+export function leadText(arrivalOffset: number | null | undefined): string {
+  if (arrivalOffset === null || arrivalOffset === undefined) {
+    return "";
+  }
+  const lead = arrivalOffset === 0 ? 0 : -arrivalOffset;
+  return String(lead).replace(".", ",");
 }

@@ -13,7 +13,7 @@ import {
   formatCountdown, formatDateTime, formatOffset, formatRelative, formatTime, formatTimeSeconds, noticeText, phaseLook, spokenCountdown,
 } from "./format.js";
 import {
-  alarmPhases, alarmTarget, appendProtocol, applyEvent, applyPower, attentionCode, cardView, gaveUpView, historyJobs, moveItem, nextOpening,
+  alarmPhases, alarmTarget, appendProtocol, applyEvent, applyPower, attentionCode, cardView, gaveUpView, historyJobs, leadText, moveItem, nextOpening, parseLead,
   terminalPhases, usedPlanPoints, viennaToUnix, type CardAction, type ProtocolEntry,
 } from "./logik.js";
 import { dryRunDefaults, type DryRunPort, type DryRunSummary } from "./trockenlauf.js";
@@ -361,12 +361,22 @@ function Editor({ snapshot, id, actions }: { readonly snapshot: AppSnapshot; rea
   const [manual, setManual] = useState(existing?.opensAtSource === "manual");
   const [manualValue, setManualValue] = useState("");
   const [problems, setProblems] = useState<readonly ValidationProblem[]>([]);
+  const [leadValue, setLeadValue] = useState(leadText(existing?.arrivalOffset));
+  const [leadShown, setLeadShown] = useState(false);
 
   const opensAt = manual ? viennaToUnix(manualValue) : point?.opensAt ?? existing?.opensAt ?? null;
-  const draft: JobDraft = { sppId, groups, waitlist, opensAt: manual ? opensAt : null };
+  const lead = parseLead(leadValue);
+  const draft: JobDraft = {
+    sppId, groups, waitlist, opensAt: manual ? opensAt : null,
+    ...(lead.ok && lead.arrivalOffset !== null ? { arrivalOffset: lead.arrivalOffset } : {}),
+  };
   const missing = point?.groups.filter((group) => !groups.includes(group.lv)) ?? [];
 
   const save = async (arm: boolean) => {
+    if (!lead.ok) {
+      setLeadShown(true);
+      return;
+    }
     const reply = id === null
       ? await actions.bridge.invoke("job.create", { draft })
       : await actions.bridge.invoke("job.update", { id, draft });
@@ -456,6 +466,17 @@ function Editor({ snapshot, id, actions }: { readonly snapshot: AppSnapshot; rea
         {manual && <input type="datetime-local" step="1" aria-label={t.editor.openingManual} value={manualValue} onChange={(event) => setManualValue(event.target.value)} />}
         {fieldError("no-opening")}
       </fieldset>
+
+      <details className="field advanced" open={leadValue !== "" || undefined}>
+        <summary>{t.editor.advanced}</summary>
+        <label htmlFor="lead">{t.editor.lead}</label>
+        <input id="lead" type="text" inputMode="decimal" autoComplete="off" value={leadValue} aria-describedby="lead-hint"
+          aria-invalid={!lead.ok && leadShown} onChange={(event) => setLeadValue(event.target.value)} onBlur={() => setLeadShown(true)} />
+        <p id="lead-hint" className="muted">{t.editor.leadHint}</p>
+        {!lead.ok && leadShown && (
+          <p className="field-error" role="alert"><span aria-hidden="true">✕ </span>{t.editor.leadProblems[lead.issue]}</p>
+        )}
+      </details>
 
       <div className="summary" aria-live="polite">
         <h3>{t.editor.summaryTitle}</h3>

@@ -56,6 +56,9 @@ const notify = {
   // D-250 F5: Rückfrage im Hauptprozess abgebrochen oder Auftrag inzwischen geändert (Entwurfstext, Übernahme durch worker-3).
   "job.arm-cancelled": "Nicht scharf geschaltet: Die Rückfrage wurde abgebrochen oder der Auftrag hat sich inzwischen geändert.",
   "fire.late-join": "Dieser Auftrag kam zu spät zum gemeinsamen Startpunkt der Öffnung und startet einzeln. Die Reihenfolge der Aufträge ist dadurch nicht garantiert.",
+  // LB-VORLAUF (D-346): Vorlauf je Auftrag; alle Aufträge einer Öffnung starten gemeinsam.
+  "job.arrival-mismatch": "Für diese Öffnung läuft schon ein Auftrag mit anderem Vorlauf. Alle Aufträge einer Öffnung starten gemeinsam; bitte denselben Vorlauf wählen.",
+  "fire.arrival-kept": "Ein anderer Auftrag dieser Öffnung hat einen anderen Vorlauf. Dieser Auftrag startet gemeinsam mit ihm, nicht mit seinem eigenen Vorlauf.",
   "fire.gate-error": "Der gemeinsame Startpunkt der Öffnung ist fehlgeschlagen. Dieser Auftrag hat nichts gesendet. Bitte selbst in LPIS nachsehen.",
   "job.final-sync-unchecked": "Die letzte Prüfung vor der Öffnung kam nicht rechtzeitig zurück. Der Auftrag bleibt scharf und prüft die Seite beim ersten Laden zur Öffnung.",
   "job.too-late-for-login": "Die LPIS-Anmeldung hätte erst nach dem Ende des Anmeldefensters stattfinden können. Der Auftrag wurde aufgegeben.",
@@ -320,6 +323,15 @@ export const texts = {
       openingFromPage: (time: string) => `Aus LPIS: ${time}`,
       openingMissing: "LPIS zeigt für diesen Planpunkt keine Öffnungszeit.",
       openingManual: "Selbst eintragen (Wiener Zeit)",
+      // LB-VORLAUF (D-346): Vorlauf je Auftrag, Standard leer = 20 ms nach der Öffnung.
+      advanced: "Erweitert",
+      lead: "Vorlauf (s)",
+      leadHint: "Leer lassen für den Standard: Die Seite kommt 20 ms nach der Öffnung bei LPIS an. Eine Zahl bis 3 lädt so viele Sekunden vor der Öffnung neu, zum Beispiel 2 wie von Hand. Alle Aufträge einer Öffnung brauchen denselben Vorlauf.",
+      leadProblems: {
+        invalid: "Bitte eine Zahl in Sekunden eintragen, zum Beispiel 2 oder 1,5. Leer lassen für den Standard.",
+        "too-early": "Höchstens 3 Sekunden Vorlauf. Mehr lässt Platzhirsch nicht zu, damit die Seitenaufrufe sanft bleiben.",
+        "too-late": "Ein negativer Vorlauf ist höchstens −0,02 s (20 ms nach der Öffnung). Leer lassen für den Standard.",
+      },
       summaryTitle: "So läuft es ab",
       summaryNone: "Wähle einen Planpunkt und mindestens eine Gruppe.",
       summary: (time: string | null, groups: readonly string[], waitlist: "firstChoice" | "none") => {

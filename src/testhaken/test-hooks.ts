@@ -188,7 +188,7 @@ export function observeSpin(
         onSpin({ startMs, spinMs: deadlineMs - startMs, latenessMs: lateness * 1000, measured: woke !== undefined });
       }
     },
-    fireAt: (opening, sync, url) => clock.fireAt(opening, sync, url),
+    fireAt: (opening, sync, url, arrivalOffset) => clock.fireAt(opening, sync, url, arrivalOffset),
     current: (deadline, signal) => clock.current(deadline, signal),
     measure: (deadline, signal) => clock.measure(deadline, signal),
     waitPrecisely: (deadline) => {
@@ -426,7 +426,7 @@ export async function runZ1(options: Pick<RunOptions, "base" | "sessionBase" | "
         return clock.measure(deadline);
       },
       current: (deadline) => clock.current(deadline),
-      fireAt: (opening, sync, url) => clock.fireAt(opening, sync, url),
+      fireAt: (opening, sync, url, arrivalOffset) => clock.fireAt(opening, sync, url, arrivalOffset),
       waitPrecisely: (deadline) => clock.waitPrecisely(deadline),
     }),
   });

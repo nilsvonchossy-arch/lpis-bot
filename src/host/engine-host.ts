@@ -98,6 +98,8 @@ interface HostJob {
   waitlist: JobDraft["waitlist"];
   opensAt: number | null;
   opensAtSource: JobView["opensAtSource"];
+  /** LB-VORLAUF (D-346): eigener Vorlauf in Sekunden; `null`/fehlt = Standard +20 ms. */
+  arrivalOffset?: number | null;
   armedAt: number | null;
   phase: JobPhase;
   immediate: boolean;
@@ -382,7 +384,7 @@ export class EngineHost {
     return { ok: true, value: this.changed(job) };
   }
 
-  private fromDraft(draft: JobDraft): Pick<HostJob, "sppId" | "title" | "groups" | "waitlist" | "opensAt" | "opensAtSource"> {
+  private fromDraft(draft: JobDraft): Pick<HostJob, "sppId" | "title" | "groups" | "waitlist" | "opensAt" | "opensAtSource" | "arrivalOffset"> {
     const point = this.plan?.planPoints.find((candidate) => candidate.sppId === draft.sppId);
     return {
       sppId: draft.sppId,
@@ -391,6 +393,7 @@ export class EngineHost {
       waitlist: draft.waitlist,
       opensAt: draft.opensAt,
       opensAtSource: draft.opensAt === null ? null : point?.opensAt === draft.opensAt ? "page" : "manual",
+      arrivalOffset: draft.arrivalOffset ?? null,
     };
   }
 
@@ -662,6 +665,7 @@ export class EngineHost {
       const spec: JobSpec = {
         id, sppId: job.sppId, groups: job.groups, waitlist: job.waitlist,
         opensAt: run.opensAt === null ? null : exactInstant(run.opensAt),
+        ...(job.arrivalOffset != null ? { arrivalOffset: job.arrivalOffset } : {}),
       };
       const added = scheduler.add(spec);
       if (!added.ok) {
@@ -669,7 +673,8 @@ export class EngineHost {
         this.logger?.log("host.add-refused", { job: id, details: added.error.details ?? "" });
         run.jobIds.splice(run.jobIds.indexOf(id), 1);
         Object.assign(job, { phase: "DRAFT", armedAt: null });
-        this.notifyJob(job, "alarm", added.error.details === "opening-full" ? "job.opening-full" : "job.guard-failed");
+        this.notifyJob(job, "alarm", added.error.details === "opening-full" ? "job.opening-full"
+          : added.error.details === "arrival-mismatch" ? "job.arrival-mismatch" : "job.guard-failed");
       }
     }
     this.logger?.log("host.run-started", { run: run.key.startsWith("now:") ? "now" : "opening", jobs: run.jobIds.length });
@@ -911,6 +916,7 @@ export class EngineHost {
       id: job.id, sppId: job.sppId, title: job.title, groups: job.groups, waitlist: job.waitlist, opensAt: job.opensAt,
       opensAtSource: job.opensAtSource, phase: job.phase, immediate: job.immediate, attention: job.attention,
       outcome: job.outcome, lastNotice: job.lastNotice, hints, revision: this.revisions.get(job.id) ?? 0,
+      ...(job.arrivalOffset != null ? { arrivalOffset: job.arrivalOffset } : {}),
     };
   }
 
@@ -971,6 +977,7 @@ export class EngineHost {
       opensAtSource: job.opensAtSource, armedAt: job.armedAt,
       phase: job.firingFloor && beforeFiring.has(job.phase) ? "FIRING" : job.phase,
       immediate: job.immediate, attention: job.attention, outcome: job.outcome,
+      ...(job.arrivalOffset != null ? { arrivalOffset: job.arrivalOffset } : {}),
     };
   }
 

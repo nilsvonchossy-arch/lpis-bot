@@ -217,7 +217,8 @@ p {
 
 .theme-switch select,
 .field select,
-.field input[type="datetime-local"] {
+.field input[type="datetime-local"],
+.field input#lead {
   min-height: 40px;
   padding: 0 var(--space-3);
   border: 1px solid var(--line);
@@ -613,6 +614,17 @@ p {
 .field-error {
   color: var(--danger);
   font-weight: 600;
+}
+
+/* LB-VORLAUF (D-346): „Erweitert“ mit dem Feld „Vorlauf (s)“, standardmäßig zugeklappt. */
+.advanced > summary {
+  cursor: pointer;
+  font-weight: 600;
+  width: fit-content;
+}
+
+.advanced input#lead {
+  max-width: 8rem;
 }
 
 .summary {

@@ -33,6 +33,8 @@ export interface StoredJob {
   /** Öffnung in LPIS-Serverzeit (Unix-Sekunden); `null`, wenn keine bekannt ist. */
   readonly opensAt: number | null;
   readonly opensAtSource: "page" | "manual" | null;
+  /** LB-VORLAUF (D-346): eigener Vorlauf in Sekunden; fehlt in älteren Dateien (= Standard +20 ms). */
+  readonly arrivalOffset?: number | null;
   /** Zeitpunkt des Scharfschaltens (LPIS-Zeit-Schätzung); `null`, wenn nicht scharf. */
   readonly armedAt: number | null;
   readonly phase: JobPhase;
@@ -72,7 +74,7 @@ export interface HistoryEntry {
   readonly alert: string | null;
 }
 
-const { shape, list, nullable, oneOf, id, lv, shortText, boolean, duration, phase, outcome, attentionReason, position, endReason } = guards;
+const { shape, list, nullable, oneOf, id, lv, shortText, boolean, duration, phase, outcome, attentionReason, position, endReason, arrivalOffset } = guards;
 
 const storedJob = shape({
   id, sppId: id, title: shortText, groups: list(lv), waitlist: oneOf("firstChoice", "none"), opensAt: nullable(duration),
@@ -82,7 +84,7 @@ const storedJob = shape({
     { outcome, lv: nullable(lv), position: nullable(position), alert: nullable(shortText) },
     { endReason: nullable(endReason) },
   )),
-});
+}, { arrivalOffset: nullable(arrivalOffset) });
 export const isJobsFile = shape({ jobs: list(storedJob) });
 export const isSettings = shape({
   consent: nullable(shape({ version: id, at: duration })), sound: boolean, language: oneOf("de", "en"),

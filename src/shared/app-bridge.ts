@@ -37,6 +37,11 @@ export interface JobDraft {
   readonly waitlist: WaitlistRule;
   /** Manuell gesetzte exakte Öffnung (D-047); `null`: der minutengenaue Wert der Kursseite gilt. */
   readonly opensAt: number | null;
+  /**
+   * LB-VORLAUF (D-346): Vorlauf dieses Auftrags in Sekunden relativ zur Öffnung (−3 … +0,02, `arrivalOffsetRange`).
+   * Fehlt oder `null`: Standard +20 ms. Optional, damit ältere Entwürfe gültig bleiben.
+   */
+  readonly arrivalOffset?: number | null;
 }
 
 /** Gründe für NEEDS_ATTENTION, deckungsgleich mit der Engine (seit LB-40c-A, fa657cc). */
@@ -63,6 +68,8 @@ export interface JobView {
   readonly waitlist: WaitlistRule;
   readonly opensAt: number | null;
   readonly opensAtSource: "page" | "manual" | null;
+  /** LB-VORLAUF (D-346): eigener Vorlauf in Sekunden; fehlt = Standard +20 ms. */
+  readonly arrivalOffset?: number | null;
   readonly phase: JobPhase;
   /** „Jetzt anmelden“ (AC-26) läuft oder lief. */
   readonly immediate: boolean;
