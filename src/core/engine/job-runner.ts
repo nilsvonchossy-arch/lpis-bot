@@ -1213,6 +1213,9 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         const report: FireReport = await runFireLoop(
           {
             target, groups: spec.groups, fireAt: anchor.start, waitlist: spec.waitlist, clockWarnings: sync.warnings,
+            // LB-VORLAUF (04 §4.4 Punkt 6): Messwerte in LPIS-Zeit und mit dem gewählten Vorlauf.
+            // Nur ein mit Vorlauf berechneter Anker trägt ihn („Jetzt anmelden“ und geschätzter Anker nicht).
+            lpisOffset: sync.offset, ...(anchor.arrivalOffset === undefined ? {} : { arrivalOffset: anchor.arrivalOffset }),
             clicksByGroup: state.clicksByGroup, onClick: (lv) => void step({ type: "clicked", lv }),
             // OR-SESSION-C §3: im Feuern ein erfolgloser Versuch (Backoff der Schleife), laut; die zweite in Folge beendet
             // die Schleife (UNEXPECTED_PAGES, GP43 F3).

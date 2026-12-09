@@ -26,6 +26,35 @@ export interface FireJob {
   readonly onClick?: (lv: string) => void;
   /** OR-SESSION-C §3: unerwartete Seite im Feuern (erfolgloser Versuch, normales Backoff); der Runner warnt laut. */
   readonly onUnexpectedPage?: (pageClass: PageClass) => void;
+  /** LB-VORLAUF (04 §4.4 Punkt 6): Offset der Uhrmessung (LPIS-Zeit = Engine-Zeit + Offset) für die Messwerte. */
+  readonly lpisOffset?: number;
+  /** LB-VORLAUF: gewählter Ankunftsversatz des Auftrags (Sekunden relativ zur Öffnung), nur für die Messwerte. */
+  readonly arrivalOffset?: number;
+}
+
+/** Zustand der ersten Antwort im Feuern (04 §4.4 Punkt 6): Seite offen (Klickziel), gesperrt oder etwas anderes. */
+export type FirstAnswerState = "open" | "locked" | "other";
+
+/**
+ * LB-VORLAUF (04 §4.4 Punkt 6, Messpflicht): Zeiten eines Laufs, je in Engine-Zeit und LPIS-Zeit (Unix-Sekunden).
+ * `null`, wenn der Schritt nicht vorkam. Die Feuer-Schleife schreibt sie am Ende als `fire.timing` in die Timeline.
+ */
+export interface FireTiming {
+  readonly arrivalOffset: number | null;
+  readonly lpisOffset: number | null;
+  readonly firstSendAt: number | null;
+  readonly firstSendLpis: number | null;
+  readonly firstAnswerAt: number | null;
+  readonly firstAnswerLpis: number | null;
+  /** Antwortzeit des ersten Fire-Loads (Antwort − Senden). */
+  readonly firstResponseTime: number | null;
+  readonly firstAnswerState: FirstAnswerState | null;
+  readonly clickAt: number | null;
+  readonly clickLpis: number | null;
+  /** Zeit von der Antwort mit dem Klickziel bis zum Start des Klicks (04 §6: Ziel 20–40 ms). */
+  readonly timeToClick: number | null;
+  /** Antwortzeit auf den ersten Klick (Start bis Antwortseite). */
+  readonly clickResponseTime: number | null;
 }
 
 type LoggedOutPage = Extract<PageSnapshot, { kind: "LOGGED_OUT" }>;
@@ -60,6 +89,8 @@ export interface FireReport {
   /** Letztes gelesenes Gruppen-Dokument und ob es die Antwort auf einen Klick war (für classify, AC-09, LB-15). */
   readonly last: { readonly snapshot: Groups; readonly afterClick: boolean } | null;
   readonly lastAnswer?: FireLastAnswer;
+  /** LB-VORLAUF (04 §4.4 Punkt 6): Messwerte des Laufs. */
+  readonly timing?: FireTiming;
 }
 
 type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
@@ -95,12 +126,30 @@ export async function runFireLoop(
   let lastAnswer: FireLastAnswer = "none";
   /** GP43 F3: unerwartete Seiten in Folge (eine Kursseite setzt zurück). */
   let unexpectedInRow = 0;
+  /** LB-VORLAUF (04 §4.4 Punkt 6): Messwerte; `answeredAt` ist die Ankunft des zuletzt gelesenen Dokuments. */
+  let answeredAt: number | null = null;
+  let firstSendAt: number | null = null;
+  let firstAnswerAt: number | null = null;
+  let firstAnswerState: FirstAnswerState | null = null;
+  let clickAt: number | null = null;
+  let timeToClick: number | null = null;
+  let clickResponseTime: number | null = null;
+  const lpis = (at: number | null) => (at === null || job.lpisOffset === undefined ? null : at + job.lpisOffset);
+  const timing = (): FireTiming => ({
+    arrivalOffset: job.arrivalOffset ?? null, lpisOffset: job.lpisOffset ?? null,
+    firstSendAt, firstSendLpis: lpis(firstSendAt), firstAnswerAt, firstAnswerLpis: lpis(firstAnswerAt),
+    firstResponseTime: firstSendAt === null || firstAnswerAt === null ? null : firstAnswerAt - firstSendAt,
+    firstAnswerState, clickAt, clickLpis: lpis(clickAt), timeToClick, clickResponseTime,
+  });
   const report = (result: FireResult): FireReport => {
     const loads = gate.stats.loads - loadsBefore;
     logger?.log("fire.finished", { kind: result.kind, loads, clicks });
+    const measured = timing();
+    logger?.log("fire.timing", { ...measured, result: result.kind });
     return {
       result, loads, clicks, firstLoadLate, clockWarnings: job.clockWarnings ?? [], last,
       ...(result.kind === "GAVE_UP" ? { lastAnswer } : {}),
+      timing: measured,
     };
   };
 
@@ -122,6 +171,10 @@ export async function runFireLoop(
     }
     const verdict = evaluateDocument(snapshot, job, tries, context, clickedEarlier || clicks > 0);
     logger?.log("fire.verdict", { context, kind: verdict.kind });
+    if (firstAnswerState === null && context !== "click-response") {
+      firstAnswerAt = answeredAt;
+      firstAnswerState = verdict.kind === "target" ? "open" : verdict.kind === "none" && verdict.allLocked ? "locked" : "other";
+    }
     switch (verdict.kind) {
       case "logged-out":
         return { kind: "LOGGED_OUT", page: snapshot.kind === "LOGGED_OUT" ? snapshot : null, epoch: requestEpoch };
@@ -175,6 +228,7 @@ export async function runFireLoop(
     tries.set(verdict.lv, (tries.get(verdict.lv) ?? 0) + 1);
     let after: Result<PageSnapshot>;
     const submitEpoch = job.target.epoch;
+    const submitAt = clock.now();
     try {
       // OR-N5 (D-215): Die Antwort eines ausgelösten Klicks hat ihre eigene Frist (Klickstart + navTimeout), auch über die
       // Feuerfrist hinaus; währenddessen kein weiterer Request. Danach gilt der Ausgang als unklar.
@@ -218,6 +272,12 @@ export async function runFireLoop(
       return { kind: "CLICK_REFUSED", lv: verdict.lv, reason };
     }
     clicks += 1;
+    if (clickAt === null) {
+      clickAt = submitAt;
+      timeToClick = answeredAt === null ? null : submitAt - answeredAt;
+      clickResponseTime = clock.now() - submitAt;
+    }
+    answeredAt = clock.now();
     job.onClick?.(verdict.lv);
     logger?.log("fire.click", { lv: verdict.lv, action: verdict.action, ok: after.ok });
     // Nach Übertragungsfehlern oder weiterem BUSY kann der Submit weiterhin verarbeitet werden (B7/B10).
@@ -238,6 +298,11 @@ export async function runFireLoop(
     const loaded = await gate.load(job.target, "fire", fireDeadline);
     const started = gate.lastStartedAt;
     firstLoadLate ??= started - job.fireAt;
+    answeredAt = clock.now();
+    if (gate.stats.loads > busyBefore) {
+      // Nur ein tatsächlich gestarteter Fire-Load zählt als Sendezeit (nicht der Start einer früheren Vorbereitung).
+      firstSendAt ??= started;
+    }
     logger?.log("fire.load", { dt: clock.now() - started, ok: loaded.ok, kind: loaded.ok ? loaded.value.kind : loaded.error.code });
     if (!loaded.ok && loaded.error.code === "invalid-state" && loaded.error.details === "session-brake") {
       return report({ kind: "SESSION_BRAKE" });
