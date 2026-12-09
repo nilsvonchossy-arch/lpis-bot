@@ -40,16 +40,24 @@ export function countWindowAround(estimate: number): CountWindow {
  * Invariante zu ε (OR-N3 §1.2): Jeder Fire-Load liegt in Z, auch einer mit Sendevorlauf vor der Öffnung. Die größte
  * Abweichung des Ankers von der wahren Öffnung ist 2 × Uhrunsicherheit (Offsetfehler plus aufgeschlagene Unsicherheit,
  * `fireAtFrom`) + safetyMargin; dazu Sendevorlauf (LB-20) und Spin-Vorlauf. Leer heißt erfüllt.
+ *
+ * D-347 A3: Der Anker ist der Standard-Feuerzeitpunkt (Ankunft +arrivalOffset); ein Vorlauf-Request startet höchstens
+ * `openingSendLead + arrivalOffset` vor ihm (Senden bei −3 s statt +0,02 s). Diesen Abstand deckt ε zusätzlich ab:
+ * 2 × 0,5 + 0,02 + 3 + 0,02 + 0,03 = 4,07 s ≤ 4,1 s.
  */
 export function openingUncertaintyProblems(
   config: { readonly openingUncertainty: number; readonly openingSendLead: number } = engineConfig,
-  clock: { readonly maxWebUncertainty: number; readonly localUncertainty: number; readonly safetyMargin: number; readonly spinLead: number } = clockConfig,
+  clock: {
+    readonly maxWebUncertainty: number; readonly localUncertainty: number; readonly safetyMargin: number; readonly spinLead: number;
+    readonly arrivalOffset?: number;
+  } = clockConfig,
 ): string[] {
   const clockError = 2 * Math.max(clock.maxWebUncertainty, clock.localUncertainty) + clock.safetyMargin;
-  const required = clockError + config.openingSendLead + clock.spinLead;
+  const sendBeforeAnchor = config.openingSendLead + Math.max(0, clock.arrivalOffset ?? clockConfig.arrivalOffset);
+  const required = clockError + sendBeforeAnchor + clock.spinLead;
   const problems: string[] = [];
   if (!(Number.isFinite(config.openingUncertainty) && config.openingUncertainty >= required)) {
-    problems.push(`openingUncertainty ${config.openingUncertainty} < ${required.toFixed(3)} (Uhrfehler ${clockError.toFixed(3)} + Vorlauf ${config.openingSendLead} + Spin ${clock.spinLead})`);
+    problems.push(`openingUncertainty ${config.openingUncertainty} < ${required.toFixed(3)} (Uhrfehler ${clockError.toFixed(3)} + Vorlauf ${sendBeforeAnchor.toFixed(3)} + Spin ${clock.spinLead})`);
   }
   if (!(config.openingSendLead >= 0)) {
     problems.push(`openingSendLead ${config.openingSendLead} < 0`);

@@ -374,11 +374,12 @@ describe("LB-51 Z5: Z wird erweitert, nie verkleinert; Invariante zu ε", () => 
 
   test("Invariante: Standard erfüllt, ε unter Uhrfehler + Vorlauf + Spin schlägt fehl", () => {
     expect(openingUncertaintyProblems()).toEqual([]);
-    // LB-VORLAUF (D-346): 3 s Sendevorlauf → ε ≥ 2 × 0,5 + 0,02 + 3 + 0,03 = 4,05 s; Konfiguration 4,1 s.
+    // LB-VORLAUF (D-346, D-347 A3): Anker = Standard-Feuerzeitpunkt, Vorlauf-Request bis 3 s + 0,02 s davor →
+    // ε ≥ 2 × 0,5 + 0,02 + 3,02 + 0,03 = 4,07 s; Konfiguration 4,1 s.
     expect(engineConfig.openingSendLead).toBe(3);
     expect(engineConfig.openingUncertainty).toBe(4.1);
-    expect(openingUncertaintyProblems({ openingUncertainty: 4.05, openingSendLead: 3 })).toEqual([]);
-    expect(openingUncertaintyProblems({ openingUncertainty: 4, openingSendLead: 3 })).toHaveLength(1);
+    expect(openingUncertaintyProblems({ openingUncertainty: 4.07, openingSendLead: 3 })).toEqual([]);
+    expect(openingUncertaintyProblems({ openingUncertainty: 4.06, openingSendLead: 3 })).toHaveLength(1);
     // Gegenprobe: das alte ε (3 s) trägt den neuen Vorlauf nicht.
     expect(openingUncertaintyProblems({ openingUncertainty: 3, openingSendLead: 3 })).toHaveLength(1);
     expect(openingUncertaintyProblems({ openingUncertainty: 2, openingSendLead: 1 })).toHaveLength(1);

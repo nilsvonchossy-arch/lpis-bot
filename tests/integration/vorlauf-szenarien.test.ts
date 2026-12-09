@@ -65,6 +65,8 @@ async function run(name: string, arrivalOffset: number | undefined, openingLoad:
     gets: gets.length, posts: own.filter((entry) => entry.method === "POST").length,
     loadsFirst10s: Math.max(...h.fake.getGentleness().map((entry) => entry.jobPageLoadsFirst10s)),
     // AC-08 ab dem ersten Fire-Load (mit Vorlauf vor der Öffnung): Seitenaufrufe und Klicks in [Senden, Senden + 10 s).
+    // D-347 A3: Requests dieses Auftrags vor der Öffnung im Feuerfenster (höchstens der eine Vorlauf-Request).
+    beforeOpening: own.filter((entry) => entry.relativeToOpeningMs < 0).length,
     navsFirst10sFromSend: first ? own.filter((entry) => entry.relativeToOpeningMs >= first.relativeToOpeningMs && entry.relativeToOpeningMs < first.relativeToOpeningMs + 10_000).length : 0,
     phase: report.state.phase,
   };
@@ -73,8 +75,11 @@ async function run(name: string, arrivalOffset: number | undefined, openingLoad:
 }
 
 /** Sanftheit (L3, AC-08) je Auftrag laut Fake-Zähler: ≤ 15 Seitenaufrufe in 10 s, nie zwei Requests gleichzeitig. */
-function expectGentle(h: ReturnType<typeof engineHarness>, row?: { readonly navsFirst10sFromSend: number }) {
-  if (row) expect(row.navsFirst10sFromSend).toBeLessThanOrEqual(acLoadLimit);
+function expectGentle(h: ReturnType<typeof engineHarness>, row?: { readonly navsFirst10sFromSend: number; readonly beforeOpening: number }) {
+  if (row) {
+    expect(row.navsFirst10sFromSend).toBeLessThanOrEqual(acLoadLimit);
+    expect(row.beforeOpening).toBeLessThanOrEqual(1);
+  }
   const report = h.fake.getGentleness();
   expect(report.length).toBeGreaterThan(0);
   for (const entry of report) {
@@ -167,17 +172,20 @@ describe("S33 · Vorlauf bei wenig Last (06 §2, 04 §4.4)", () => {
     expectGentle(exact.h, exact.row);
   });
 
-  test("Beobachtung ohne Schlange (nur 20 ms RTT): Burst-Budget vor der Öffnung, Sanftheit bleibt; Verlust gemessen (L3 unverändert)", async () => {
-    const lead = await run("S33-RTT −2 s", -2, undefined);
+  test.each([-2, -3])("D-347 A3 ohne Schlange (nur 20 ms RTT), Vorlauf %d s: Antwort sofort gesperrt → 1 Request vor T, nächster am Anker, Verlust ≤ eine Antwortzeit", async (offset) => {
+    const lead = await run(`S33-RTT ${offset} s`, offset, undefined);
     const exact = await run("S33-RTT +20 ms", undefined, undefined);
     expect(lead.report.state.phase).toBe("REGISTERED");
     expect(exact.report.state.phase).toBe("REGISTERED");
+    expect(lead.report.fire?.timing).toMatchObject({ firstAnswerState: "locked", firstAnswerBeforeAnchor: true });
+    expect(lead.row.beforeOpening).toBe(1);
+    // Der zweite Reload kommt wie der Standard an (+20 ms nach der Öffnung, RTT/2 dazu), nicht schon im Burst davor.
+    expect(lead.gets[1]!.relativeToOpeningMs).toBeCloseTo(exact.gets[0]!.relativeToOpeningMs, 0);
     const loss = (lead.report.fire?.timing?.clickLpis ?? Number.NaN) - (exact.report.fire?.timing?.clickLpis ?? Number.NaN);
-    console.log(`VORLAUF ${JSON.stringify({ name: "S33-RTT Verlust", lossMs: Math.round(loss * 1000), locked: lead.gets.filter((entry) => entry.relativeToOpeningMs < 0).length })}`);
-    // Befund (an den Taskmanager): Ohne Wartezeit verbraucht der Burst (12 Aufrufe in 2 s ab dem Anker) das Budget vor
-    // der Öffnung; der nächste Aufruf folgt erst nach der Budgetverteilung. Gemessen, nicht verschärft (L3 unverändert).
-    expect(lead.row.navsFirst10sFromSend).toBe(acLoadLimit - 1);
-    expect(loss).toBeGreaterThan(1);
+    const responseTime = lead.report.fire?.timing?.firstResponseTime ?? Number.NaN;
+    console.log(`VORLAUF ${JSON.stringify({ name: `S33-RTT ${offset} s Verlust`, lossMs: Math.round(loss * 1000), responseMs: Math.round(responseTime * 1000) })}`);
+    expect(loss).toBeLessThanOrEqual(responseTime);
+    expect(lead.row.navsFirst10sFromSend).toBeLessThanOrEqual(acLoadLimit);
     expectGentle(lead.h, lead.row);
     expectGentle(exact.h, exact.row);
   });
@@ -210,5 +218,27 @@ describe("§4.4 Punkt 7: Session hält bis T+120 s, auch wenn der erste Reload b
     expect(allSessions.size).toBeGreaterThanOrEqual(ttlSec < 600 ? 2 : 1);
     expect(h.events).not.toContain("job.recover");
     expect(report.fire?.result.kind).toBe("REGISTERED");
+  });
+});
+
+describe("D-347 A1 im ganzen Auftrag: ohne arrivalOffset Anker = Standard-fireAt, erster Reload genau am Anker", () => {
+  test.each([
+    ["ohne Angabe", undefined],
+    ["Standard ausdrücklich (+0,02)", 0.02],
+  ] as const)("%s: fire.arrival mit fireAt === anchor === start (Object.is), erster Fire-Load startet am Anker", async (_name, arrivalOffset) => {
+    const h = engineHarness(scenario(undefined));
+    const fields: Record<string, unknown>[] = [];
+    const logger = { log: (event: string, data?: Readonly<Record<string, unknown>>) => { if (event === "fire.arrival" && data) fields.push({ ...data }); h.logger.log(event, data as never); } };
+    const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice", ...(arrivalOffset === undefined ? {} : { arrivalOffset }) };
+    const report = await runJob(spec, { clock: h.clock, page: h.page, session: h.session, clockService: h.clockService, sink: h.sink, logger });
+    expect(report.state.phase).toBe("REGISTERED");
+    expect(fields).toHaveLength(1);
+    const arrival = fields[0]!;
+    expect(Object.is(arrival.fireAt, arrival.anchor)).toBe(true);
+    expect(Object.is(arrival.start, arrival.anchor)).toBe(true);
+    expect(arrival.arrivalOffset).toBe(0.02);
+    expect(report.fire?.timing?.firstSendAt).toBeGreaterThanOrEqual(arrival.anchor as number);
+    expect(report.fire?.timing?.firstAnswerBeforeAnchor).toBe(false);
+    expect(report.fire?.timing?.anchorAt).toBe(arrival.anchor);
   });
 });

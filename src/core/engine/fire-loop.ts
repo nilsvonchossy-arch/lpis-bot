@@ -17,6 +17,13 @@ export interface FireJob {
   readonly groups: readonly string[];
   /** Anker A der Öffnung (aus der Bindung des Gates); Fenster und Budget liest das Gate selbst (LB-51). */
   readonly fireAt: number;
+  /**
+   * D-347 A3: Sendezeit des ersten Reloads mit Vorlauf (≤ fireAt; fehlt = fireAt). Vor dem Anker geht höchstens dieser
+   * eine Request; kommt seine Antwort vor dem Anker zurück (gesperrt o. Ä.), folgt der nächste erst am Anker.
+   */
+  readonly sendAt?: number;
+  /** Präzises Warten bis zum Anker nach einer frühen Antwort (ClockService.waitPrecisely); sonst grober Schlaf. */
+  readonly waitPrecisely?: (deadline: number) => Promise<unknown>;
   readonly waitlist: "firstChoice" | "none";
   /** Warnungen der Uhrmessung, aus der fireAt stammt (B8); landen unverändert im Bericht. */
   readonly clockWarnings?: readonly ClockWarning[];
@@ -49,6 +56,10 @@ export interface FireTiming {
   /** Antwortzeit des ersten Fire-Loads (Antwort − Senden). */
   readonly firstResponseTime: number | null;
   readonly firstAnswerState: FirstAnswerState | null;
+  /** D-347 A6: Anker (Standard-Feuerzeitpunkt) und ob die erste Antwort vor ihm ankam. */
+  readonly anchorAt: number;
+  readonly anchorLpis: number | null;
+  readonly firstAnswerBeforeAnchor: boolean | null;
   readonly clickAt: number | null;
   readonly clickLpis: number | null;
   /** Zeit von der Antwort mit dem Klickziel bis zum Start des Klicks (04 §6: Ziel 20–40 ms). */
@@ -82,7 +93,7 @@ export interface FireReport {
   readonly result: FireResult;
   readonly loads: number;
   readonly clicks: number;
-  /** Tatsächlicher Start des ersten Reloads relativ zu fireAt (Sekunden). */
+  /** Tatsächlicher Start des ersten Reloads relativ zu seiner Sollzeit (sendAt, ohne Vorlauf fireAt), Sekunden. */
   readonly firstLoadLate: number | null;
   /** Uhrwarnungen des Laufs (B8), damit sie mit dem Ergebnis angezeigt werden können. */
   readonly clockWarnings: readonly ClockWarning[];
@@ -108,7 +119,8 @@ export async function runFireLoop(
   unsafeLogger?: Logger,
 ): Promise<FireReport> {
   const logger = safeLogger(unsafeLogger);
-  await waitUntil(job.fireAt);
+  const sendAt = Math.min(job.sendAt ?? job.fireAt, job.fireAt);
+  await waitUntil(sendAt);
   const tries = new Map<string, number>(Object.entries(job.clicksByGroup ?? {}));
   const clickedEarlier = [...tries.values()].some((count) => count > 0);
   const deadline = job.fireAt + engineConfig.giveUpAfter;
@@ -139,7 +151,8 @@ export async function runFireLoop(
     arrivalOffset: job.arrivalOffset ?? null, lpisOffset: job.lpisOffset ?? null,
     firstSendAt, firstSendLpis: lpis(firstSendAt), firstAnswerAt, firstAnswerLpis: lpis(firstAnswerAt),
     firstResponseTime: firstSendAt === null || firstAnswerAt === null ? null : firstAnswerAt - firstSendAt,
-    firstAnswerState, clickAt, clickLpis: lpis(clickAt), timeToClick, clickResponseTime,
+    firstAnswerState, anchorAt: job.fireAt, anchorLpis: lpis(job.fireAt),
+    firstAnswerBeforeAnchor: firstAnswerAt === null ? null : firstAnswerAt < job.fireAt, clickAt, clickLpis: lpis(clickAt), timeToClick, clickResponseTime,
   });
   const report = (result: FireResult): FireReport => {
     const loads = gate.stats.loads - loadsBefore;
@@ -209,9 +222,14 @@ export async function runFireLoop(
         if (!verdict.allLocked) {
           return null;
         }
-        const answeredAt = clock.now();
-        firstLockedAt ??= answeredAt;
-        return answeredAt > firstLockedAt + engineConfig.giveUpIfLocked ? { kind: "NEVER_OPENED" } : null;
+        const lockedAt = clock.now();
+        // D-347 A4: Gesperrte Antworten vor dem Anker (Vorlauf) zählen nicht; die Frist beginnt mit der ersten gesperrten
+        // Antwort am oder nach dem Anker.
+        if (lockedAt < job.fireAt) {
+          return null;
+        }
+        firstLockedAt ??= lockedAt;
+        return lockedAt > firstLockedAt + engineConfig.giveUpIfLocked ? { kind: "NEVER_OPENED" } : null;
       }
       case "target":
         break;
@@ -293,11 +311,18 @@ export async function runFireLoop(
       await clock.sleepUntil(deadline);
       break;
     }
+    if (gate.stats.loads > loadsBefore && clock.now() < job.fireAt) {
+      // D-347 A3 (L3): Die Vorlauf-Antwort kam vor dem Anker zurück. Kein zweiter Request vor dem Anker; ab ihm gilt der
+      // normale Burst/Backoff wie ohne Vorlauf (der nächste Reload kommt wie der Standard bei +20 ms an).
+      logger?.log("fire.wait-anchor", { remaining: job.fireAt - clock.now() });
+      await (job.waitPrecisely ?? ((deadline: number) => clock.sleepUntil(deadline)))(job.fireAt);
+      continue;
+    }
     const busyBefore = gate.stats.loads;
     const loadEpoch = job.target.epoch;
     const loaded = await gate.load(job.target, "fire", fireDeadline);
     const started = gate.lastStartedAt;
-    firstLoadLate ??= started - job.fireAt;
+    firstLoadLate ??= started - sendAt;
     answeredAt = clock.now();
     if (gate.stats.loads > busyBefore) {
       // Nur ein tatsächlich gestarteter Fire-Load zählt als Sendezeit (nicht der Start einer früheren Vorbereitung).

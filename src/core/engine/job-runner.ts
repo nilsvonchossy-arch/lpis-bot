@@ -1,6 +1,6 @@
 import { safeLogger } from "./safe-logger.js";
 import type { ClockService, MeasuredSync } from "../clock/clock-service.js";
-import { engineConfig, maxSessionTtl, type SessionTtlMode } from "../config.js";
+import { clockConfig, engineConfig, maxSessionTtl, type SessionTtlMode } from "../config.js";
 import type { PageClass, PageSnapshot } from "../lpis/model.js";
 import { evidenceClass, logoutEvidence, type LogoutEvidence } from "../lpis/session-evidence.js";
 import type { ExactInstant, Opening } from "../lpis/opening.js";
@@ -119,6 +119,15 @@ export const courseUrl = (baseUrl: string, sppId: string) => `${baseUrl}DLVO?SPP
 
 type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;
 type LoggedOut = Extract<PageSnapshot, { kind: "LOGGED_OUT" }>;
+
+/**
+ * D-347 A3: Sendezeit des ersten Reloads. Ohne Vorlauf (oder Anker ohne Vorlauf: geschätzt, „Jetzt anmelden“) genau der
+ * Anker; mit Vorlauf um den Unterschied zum Standard-Ankunftsversatz früher (−2 s → 2,02 s vor dem Anker).
+ */
+export function sendTimeOf(anchor: Pick<OpeningAnchor, "start" | "arrivalOffset">): number {
+  const arrival = anchor.arrivalOffset;
+  return arrival === undefined || arrival === clockConfig.arrivalOffset ? anchor.start : anchor.start + (arrival - clockConfig.arrivalOffset);
+}
 
 /** Endzustand aus Feuer-Schleife und Klassifikation der Zielzeile (K7-3, AC-09). */
 export function outcomeOf(fire: FireReport): { outcome: JobOutcome; lv: string | null; alert: string | null; position?: WaitlistPosition | null } {
@@ -1090,9 +1099,11 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       sync = measured;
       // D-128/OR-N3 §1.2: Der Anker der Öffnung steht ab hier fest (der erste Auftrag legt ihn fest, alle weiteren
       // übernehmen ihn, auch mit abweichender Uhrschätzung); ab Z.start ist er ohnehin fest. Das Gate liest ihn selbst.
-      fireAt = clockService.fireAt(opensAt, sync, target.url, arrival);
+      // D-347 A1/A3: Der Anker bleibt der Standard-Feuerzeitpunkt (bitgenau wie ohne Vorlauf); der Vorlauf verschiebt
+      // nur den ersten Reload (`sendTimeOf`), Fenster, Burst, Backoff und Fristen hängen weiter am Anker.
+      fireAt = clockService.fireAt(opensAt, sync, target.url);
       anchor = binding.fix(fireAt + (deps.fireOffset ?? 0), arrival);
-      logger?.log("fire.arrival", { arrivalOffset: arrival, anchorArrivalOffset: anchor.arrivalOffset ?? null, fireAt, anchor: anchor.start });
+      logger?.log("fire.arrival", { arrivalOffset: arrival, anchorArrivalOffset: anchor.arrivalOffset ?? null, fireAt, anchor: anchor.start, start: sendTimeOf(anchor) });
       if (anchor.arrivalOffset !== undefined && anchor.arrivalOffset !== arrival) {
         // D-128: Ein anderer Auftrag derselben Öffnung hat den Anker mit anderem Vorlauf festgelegt; dieser feuert am
         // gemeinsamen Anker. Laut und weiter (der Scheduler verhindert das, wenn die Öffnung beim Anlegen bekannt ist).
@@ -1149,7 +1160,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       const gateHandle = deps.fireGate;
       let release: FireRelease;
       try {
-        release = await untilStopped(() => (stopSignal ? gateHandle.join(opensAt, anchor.start, stopSignal) : gateHandle.join(opensAt, anchor.start)));
+        const sendAt = sendTimeOf(anchor);
+        release = await untilStopped(() => (stopSignal ? gateHandle.join(opensAt, sendAt, stopSignal) : gateHandle.join(opensAt, sendAt)));
       } catch (error) {
         // OR-HOST §3: gestoppt am Wartepunkt → kein Fehler des Wartepunkts (still, Stopp am Rand von runJob).
         if (error instanceof JobStopped || isStopped()) {
@@ -1176,7 +1188,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         return;
       }
     } else {
-      await clockService.waitPrecisely(anchor.start);
+      await clockService.waitPrecisely(sendTimeOf(anchor));
       // D-128 Punkt 7: Stopp auch im Einzel-Wartepfad (ohne Wartepunkt) vor dem ersten Request.
       if (isStopped()) {
         logger?.log("fire.stopped-before-release", { rank: null });
@@ -1213,6 +1225,8 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
         const report: FireReport = await runFireLoop(
           {
             target, groups: spec.groups, fireAt: anchor.start, waitlist: spec.waitlist, clockWarnings: sync.warnings,
+            // D-347 A3: erster Reload mit Vorlauf vor dem Anker (sonst am Anker), danach präzise bis zum Anker warten.
+            sendAt: sendTimeOf(anchor), waitPrecisely: (deadline: number) => clockService.waitPrecisely(deadline),
             // LB-VORLAUF (04 §4.4 Punkt 6): Messwerte in LPIS-Zeit und mit dem gewählten Vorlauf.
             // Nur ein mit Vorlauf berechneter Anker trägt ihn („Jetzt anmelden“ und geschätzter Anker nicht).
             lpisOffset: sync.offset, ...(anchor.arrivalOffset === undefined ? {} : { arrivalOffset: anchor.arrivalOffset }),

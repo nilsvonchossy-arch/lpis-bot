@@ -55,7 +55,7 @@ const classFields = new Set(`
   stop target text to total trip ttl type uncertainty warnings wasEnd wasStart
   anchor anchorArrivalOffset arrivalOffset issue own theirs
   lpisOffset firstSendAt firstSendLpis firstAnswerAt firstAnswerLpis firstResponseTime firstAnswerState
-  clickAt clickLpis timeToClick clickResponseTime
+  clickAt clickLpis timeToClick clickResponseTime anchorAt anchorLpis firstAnswerBeforeAnchor
 `.trim().split(/\s+/));
 /** Felder, die der Code loggt, die aber nie in die Datei gehören (vollständige Adresse). */
 export const excludedFileFields: readonly string[] = ["fireUrl"];

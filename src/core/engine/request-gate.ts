@@ -1,6 +1,6 @@
 import { safeLogger } from "./safe-logger.js";
 import { describeError } from "./describe-error.js";
-import { engineConfig } from "../config.js";
+import { clockConfig, engineConfig } from "../config.js";
 import type { ClickTarget, PageSnapshot } from "../lpis/model.js";
 import { sessionSuspect } from "../lpis/session-evidence.js";
 import { deadlineAt, earlier, operationLimit, type ClickTiming, type Clock, type Deadline, type Logger, type NavigationAdmission, type OperationLimit, type PageAdapter, type PortError, type Result } from "../ports.js";
@@ -12,6 +12,14 @@ const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadRese
 const unknownClick = { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } } as const;
 
 /** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
+/**
+ * D-347 A3: Zeitraum vor dem Anker, in dem nur ein Vorlauf-Request starten kann: [A − openingSendLead − arrivalOffset, A).
+ * Er liegt ganz in Z (Invariante zu ε), Vorbereitungsaufrufe starten dort nie (nur vor Z.start).
+ */
+export function earlyWindow(anchor: number): { readonly start: number; readonly end: number } {
+  return { start: anchor - engineConfig.openingSendLead - Math.max(0, clockConfig.arrivalOffset), end: anchor };
+}
+
 export function retryPause(sinceFire: number): number {
   const step = engineConfig.retryPauses.find(({ until }) => sinceFire < until);
   return Math.max(step?.pause ?? engineConfig.minRetryPause, engineConfig.minRetryPause);
@@ -188,7 +196,9 @@ export class RequestGate {
     const paced = nextLoadAt(anchor.start, this.lastStarted, now, used);
     // Budget in Z erschöpft: bis zum Ende von Z keine Navigation mehr (Z umfasst [A, A + 10 s)).
     const full = window !== null && now < window.end && used >= engineConfig.openingLoadBudget;
-    return Math.max(now, paced, full && window ? window.end : Number.NEGATIVE_INFINITY);
+    // D-347 A3 (L3): höchstens ein Request vor dem Anker. Nach einem Vorlauf-Start wartet die nächste Navigation bis A.
+    const early = now < anchor.start && this.startsIn(earlyWindow(anchor.start)) > 0;
+    return Math.max(now, paced, full && window ? window.end : Number.NEGATIVE_INFINITY, early ? anchor.start : Number.NEGATIVE_INFINITY);
   }
 
   /**
@@ -377,7 +387,8 @@ export class RequestGate {
         const anchor = this.binding.anchor();
         const used = this.startsIn(window);
         const inBurst = anchor !== null && now >= anchor.start && now - anchor.start < burstEnd;
-        const burst = anchor === null ? 0 : this.startsIn({ start: anchor.start, end: anchor.start + burstEnd });
+        // D-347 A3: Der Burst zählt ab dem ersten tatsächlichen Senden, also einschließlich eines Vorlauf-Requests.
+        const burst = anchor === null ? 0 : this.startsIn({ start: earlyWindow(anchor.start).start, end: anchor.start + burstEnd });
         if (used >= engineConfig.openingLoadBudget || (inBurst && burst >= burstLimit)) {
           this.logger?.log("gate.budget-exhausted", { kind, inWindow: used, burst });
           return refuse({ code: "invalid-state", details: "budget" });

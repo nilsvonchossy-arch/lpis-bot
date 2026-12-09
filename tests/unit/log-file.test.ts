@@ -245,7 +245,7 @@ describe("LB-OBS1-N1 (GP59 F1–F3): Positivliste an der Dateigrenze", () => {
     const { logger, dir: logDir } = appLogger(dir, at("2026-12-10T01:20:00.000Z"));
     const timing = {
       arrivalOffset: -2, lpisOffset: 0.25, firstSendAt: 998, firstSendLpis: 998.25, firstAnswerAt: 1006, firstAnswerLpis: 1006.25,
-      firstResponseTime: 8, firstAnswerState: "open", clickAt: 1006.001, clickLpis: 1006.251, timeToClick: 0.001, clickResponseTime: 0.4,
+      firstResponseTime: 8, firstAnswerState: "open", anchorAt: 1000.02, anchorLpis: 1000.27, firstAnswerBeforeAnchor: false, clickAt: 1006.001, clickLpis: 1006.251, timeToClick: 0.001, clickResponseTime: 0.4,
     };
     logger.log("fire.finished", { kind: "REGISTERED", loads: 1, clicks: 1, ...timing });
     await settle();
