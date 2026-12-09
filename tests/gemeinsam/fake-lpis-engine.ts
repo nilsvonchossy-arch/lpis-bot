@@ -26,11 +26,12 @@ const pathOf = (url: string) => {
  * Formulare und Links aus und erzwingt `checkClick`, Dokument-Token und „ein Aufruf zur Zeit“ wie der
  * PlaywrightPageAdapter.
  */
-export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab-1" }) {
+export function engineHarness(scenario: Scenario, job = { id: "job-1", tab: "tab-1" }, options: { readonly random?: () => number } = {}) {
   const clock = new JumpClock(initialClientTime / 1000, 0.0001);
   const fake = createFakeLpis({
     scenario,
-    random: () => 0.5,
+    // LB-VORLAUF: S31 streut synthetische Hand-Nutzer mit einer festen, gesäten Zufallsquelle; Standard bleibt 0,5.
+    random: options.random ?? (() => 0.5),
     nowMs: () => clock.time * 1000,
     sleep: async (ms) => clock.sleepUntil(clock.time + ms / 1000),
   });

@@ -1,0 +1,183 @@
+import { describe, expect, test } from "vitest";
+import { loadScenario, type MatrixScenario, type OpeningLoad } from "../../fakelpis/scenario.js";
+import { runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
+import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
+
+/**
+ * LB-VORLAUF (06 §2 S31–S33, 04 §4.4, D-346): ganze Aufträge (JobRunner mit PREFLIGHT, FINAL_SYNC, Feuer-Schleife) gegen
+ * den Fake-LPIS mit Öffnungsschlange (`openingLoad`) auf der Fake-Uhr. Der Vorlauf kommt aus `JobSpec.arrivalOffset`
+ * (durchgereicht bis fireAt). Jeder Lauf schreibt eine Messzeile `VORLAUF {…}` für die Rückgabe-Tabelle.
+ *
+ * Hinweis: Die Szenario-Datei `fakelpis/scenarios/S31.json` gehört zu LB-26 (Zeile nur mit Link); die Vorlauf-Szenarien
+ * aus 06 §2 stehen deshalb hier als Daten im Test.
+ */
+const acLoadLimit = 15;
+const acGiveUpIfLocked = 30;
+const standardArrival = 0.02;
+const latency = { normalMs: [20, 20], atOpeningMs: [20, 20], spikeSec: 0 };
+const planPoints: MatrixScenario["planPoints"] = [{
+  sppId: "900001", type: "PI", name: "Synthetischer Planpunkt",
+  groups: [{ lv: "9001", capacity: 10, free: 10, fillCurve: [], waitlist: true }],
+}];
+
+/** Gesäte Zufallsquelle (LCG), damit die Hand-Nutzer gestreut und trotzdem reproduzierbar ankommen. */
+function seeded(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state / 2 ** 32;
+  };
+}
+
+function scenario(openingLoad: OpeningLoad | undefined): MatrixScenario {
+  const base = loadScenario("S29");
+  const { openingLoad: _drop, ...rest } = base;
+  return { ...rest, opensInSec: 400, latency, planPoints, ...(openingLoad ? { openingLoad } : {}) };
+}
+
+async function run(name: string, arrivalOffset: number | undefined, openingLoad: OpeningLoad | undefined) {
+  const h = engineHarness(scenario(openingLoad), undefined, { random: seeded(31) });
+  const spec: JobSpec = {
+    id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice",
+    ...(arrivalOffset === undefined ? {} : { arrivalOffset }),
+  };
+  const report = await runJob(spec, { clock: h.clock, page: h.page, session: h.session, clockService: h.clockService, sink: h.sink, logger: h.logger });
+  const requests = h.fake.getRequests();
+  const fireWindow = (entry: { relativeToOpeningMs: number }) => entry.relativeToOpeningMs >= -5_000 && entry.relativeToOpeningMs < 60_000;
+  const own = requests.filter((entry) => !entry.foreign && entry.jobId === "job-1" && entry.path.includes("DLVO") && fireWindow(entry));
+  const gets = own.filter((entry) => entry.method === "GET");
+  const post = own.find((entry) => entry.method === "POST");
+  const first = gets[0];
+  const opened = gets.find((entry) => entry.decision === "open" || (entry.decision === undefined && entry.relativeToOpeningMs >= 0));
+  const foreign = requests.filter((entry) => entry.foreign);
+  const ms = (value: number | undefined | null) => (value === undefined || value === null ? null : Math.round(value * 10) / 10);
+  const row = {
+    name, arrivalOffsetMs: Math.round((arrivalOffset ?? standardArrival) * 1000),
+    firstArrivalMs: ms(first?.relativeToOpeningMs), firstRank: first?.queuePosition ?? null, firstDecision: first?.decision ?? null,
+    firstAnswerState: report.fire?.timing?.firstAnswerState ?? null,
+    firstResponseMs: ms((report.fire?.timing?.firstResponseTime ?? Number.NaN) * 1000),
+    openAnswerMs: ms(opened?.responseAtMs === undefined ? undefined : opened.responseAtMs - h.fake.opensAtMs),
+    timeToClickMs: ms((report.fire?.timing?.timeToClick ?? Number.NaN) * 1000),
+    postArrivalMs: ms(post?.relativeToOpeningMs), postRank: post?.queuePosition ?? null, placement: post?.placement ?? null,
+    foreignAhead: first ? foreign.filter((entry) => entry.arrivedAtMs < first.arrivedAtMs).length : null,
+    foreignSeated: foreign.filter((entry) => entry.placement === "seat").length,
+    gets: gets.length, posts: own.filter((entry) => entry.method === "POST").length,
+    loadsFirst10s: Math.max(...h.fake.getGentleness().map((entry) => entry.jobPageLoadsFirst10s)),
+    // AC-08 ab dem ersten Fire-Load (mit Vorlauf vor der Öffnung): Seitenaufrufe und Klicks in [Senden, Senden + 10 s).
+    navsFirst10sFromSend: first ? own.filter((entry) => entry.relativeToOpeningMs >= first.relativeToOpeningMs && entry.relativeToOpeningMs < first.relativeToOpeningMs + 10_000).length : 0,
+    phase: report.state.phase,
+  };
+  console.log(`VORLAUF ${JSON.stringify(row)}`);
+  return { h, report, row, gets, first, post };
+}
+
+/** Sanftheit (L3, AC-08) je Auftrag laut Fake-Zähler: ≤ 15 Seitenaufrufe in 10 s, nie zwei Requests gleichzeitig. */
+function expectGentle(h: ReturnType<typeof engineHarness>, row?: { readonly navsFirst10sFromSend: number }) {
+  if (row) expect(row.navsFirst10sFromSend).toBeLessThanOrEqual(acLoadLimit);
+  const report = h.fake.getGentleness();
+  expect(report.length).toBeGreaterThan(0);
+  for (const entry of report) {
+    expect(entry.jobPageLoadsFirst10s).toBeLessThanOrEqual(acLoadLimit);
+    expect(entry.maxConcurrentRequests).toBeLessThanOrEqual(1);
+    expect(entry.passed).toBe(true);
+  }
+}
+
+describe("S31 · Vorlauf 2 s unter H-A, hohe Last (06 §2, 04 §4.4)", () => {
+  // 20 Hand-Nutzer laden zwischen T−2 s und T−1,5 s neu; jede Ankunft von T−3 s bis T+4 s wartet 8 s in der FIFO-Schlange,
+  // „offen?“ entscheidet der Server erst bei der Verarbeitung (H-A). 10 Plätze.
+  const load: OpeningLoad = {
+    fromMs: -3_000, toMs: 4_000, waitMs: [8_000, 8_000], decideAt: "processing",
+    foreign: { count: 20, fromMs: -2_000, toMs: -1_500, sppId: "900001", lv: "9001" },
+  };
+
+  test("−2 s: Bot-Request nicht hinter den Hand-Nutzern, Antwort offen, Klick ≤ 40 ms; Vergleich mit +20 ms (Rang, Ergebnis)", async () => {
+    const lead = await run("S31 −2 s", -2, load);
+    const exact = await run("S31 +20 ms", undefined, load);
+    // Vorlauf: vor allen Hand-Nutzern eingereiht (Rang 1), offen verarbeitet, Klick unmittelbar nach der Antwort.
+    expect(lead.first?.relativeToOpeningMs).toBeLessThan(-1_900);
+    expect(lead.row.foreignAhead).toBe(0);
+    expect(lead.first?.queuePosition).toBe(1);
+    expect(lead.first?.decision).toBe("open");
+    expect(lead.row.firstAnswerState).toBe("open");
+    expect(lead.report.fire?.timing?.timeToClick).toBeLessThanOrEqual(0.04);
+    expect(lead.report.fire?.timing?.arrivalOffset).toBe(-2);
+    // +20 ms im selben Szenario: hinter allen 20 Hand-Nutzern, offene Seite und Klick 2 s später.
+    expect(exact.first?.relativeToOpeningMs).toBeGreaterThanOrEqual(0);
+    expect(exact.row.foreignAhead).toBe(20);
+    expect(exact.first?.queuePosition).toBeGreaterThan(20);
+    expect(lead.first!.queuePosition!).toBeLessThan(exact.first!.queuePosition!);
+    expect(exact.post!.relativeToOpeningMs - lead.post!.relativeToOpeningMs).toBeGreaterThan(1_900);
+    // Ergebnis nur gemessen (Messtabelle): Die synthetischen Hand-Nutzer belegen ihren Platz schon mit dem Reload, der
+    // Klick des Bots (POST) reiht sich unter H-A erneut in die FIFO-Schlange; mit 10 Plätzen und 20 Hand-Nutzern
+    // bleibt beiden Varianten nur die Warteliste. Ein Endzustand muss es in jedem Fall geben (L5).
+    for (const result of [lead, exact]) expect(["REGISTERED", "WAITLISTED"]).toContain(result.report.state.phase);
+    expectGentle(lead.h, lead.row);
+    expectGentle(exact.h, exact.row);
+  });
+});
+
+describe("S32 · Vorlauf 2 s unter H-B (06 §2, 04 §4.4)", () => {
+  // H-B: „offen?“ bei Ankunft. Ankünfte T−3 s … T+4 s warten 31 s: Die Antwort auf den Reload bei T−2 s kommt erst
+  // ≈ T+29 s gesperrt zurück, also mehr als 30 s nach fireAt (Gegenprobe Bezug fireAt → NEVER_OPENED).
+  const load: OpeningLoad = { fromMs: -3_000, toMs: 4_000, waitMs: [31_000, 31_000], decideAt: "arrival" };
+
+  test("erste Antwort gesperrt → sofort neu laden, nicht vor 30 s ab der ersten gesperrten Antwort aufgeben, ≤ 15 Aufrufe in 10 s", async () => {
+    const lead = await run("S32 −2 s", -2, load);
+    expect(lead.first?.relativeToOpeningMs).toBeLessThan(0);
+    expect(lead.first?.decision).toBe("locked");
+    expect(lead.row.firstAnswerState).toBe("locked");
+    const firstAnswer = lead.report.fire?.timing?.firstAnswerAt ?? Number.NaN;
+    expect(lead.gets.length).toBeGreaterThanOrEqual(2);
+    // Der nächste Reload folgt unmittelbar (Backoff ab der letzten Navigation längst verstrichen) und sieht die Öffnung.
+    expect(lead.gets[1]!.relativeToOpeningMs - lead.first!.relativeToOpeningMs).toBeGreaterThan(30_000);
+    expect(lead.gets[1]?.decision).toBe("open");
+    expect(lead.report.state.phase).toBe("REGISTERED");
+    expect(lead.report.state.phase).not.toBe("NEVER_OPENED");
+    expect(Number.isFinite(firstAnswer)).toBe(true);
+    expect(lead.row.gets).toBeLessThanOrEqual(acLoadLimit);
+    expectGentle(lead.h, lead.row);
+    // Referenz im selben Szenario: +20 ms kommt nach 31 s offen zurück.
+    const exact = await run("S32 +20 ms", undefined, load);
+    expect(exact.report.state.phase).toBe("REGISTERED");
+    expect(acGiveUpIfLocked).toBe(30);
+  });
+});
+
+describe("S33 · Vorlauf bei wenig Last (06 §2, 04 §4.4)", () => {
+  // Wenig Last: 1,2 s Wartezeit je Anfrage um die Öffnung (statt 10–35 s), H-A.
+  const load: OpeningLoad = { fromMs: -3_000, toMs: 4_000, waitMs: [1_200, 1_200], decideAt: "processing" };
+
+  test("Antwort vor der Öffnung gesperrt, der nächste Reload sieht die Öffnung, Verlust gegenüber +20 ms ≤ eine Antwortzeit", async () => {
+    const lead = await run("S33 −2 s", -2, load);
+    const exact = await run("S33 +20 ms", undefined, load);
+    const timing = lead.report.fire?.timing;
+    expect(timing?.firstAnswerState).toBe("locked");
+    expect(lead.first?.responseAtMs).toBeLessThan(lead.h.fake.opensAtMs);
+    expect(lead.gets[1]?.decision).toBe("open");
+    expect(lead.report.state.phase).toBe("REGISTERED");
+    expect(exact.report.state.phase).toBe("REGISTERED");
+    const responseTime = timing?.firstResponseTime ?? Number.NaN;
+    // Verlust = späterer Klick des Vorlaufs gegenüber +20 ms (Klickzeiten in LPIS-Zeit).
+    const loss = (lead.report.fire?.timing?.clickLpis ?? Number.NaN) - (exact.report.fire?.timing?.clickLpis ?? Number.NaN);
+    console.log(`VORLAUF ${JSON.stringify({ name: "S33 Verlust", lossMs: Math.round(loss * 1000), responseMs: Math.round(responseTime * 1000) })}`);
+    expect(loss).toBeLessThanOrEqual(responseTime);
+    expectGentle(lead.h, lead.row);
+    expectGentle(exact.h, exact.row);
+  });
+
+  test("Beobachtung ohne Schlange (nur 20 ms RTT): Burst-Budget vor der Öffnung, Sanftheit bleibt; Verlust gemessen (L3 unverändert)", async () => {
+    const lead = await run("S33-RTT −2 s", -2, undefined);
+    const exact = await run("S33-RTT +20 ms", undefined, undefined);
+    expect(lead.report.state.phase).toBe("REGISTERED");
+    expect(exact.report.state.phase).toBe("REGISTERED");
+    const loss = (lead.report.fire?.timing?.clickLpis ?? Number.NaN) - (exact.report.fire?.timing?.clickLpis ?? Number.NaN);
+    console.log(`VORLAUF ${JSON.stringify({ name: "S33-RTT Verlust", lossMs: Math.round(loss * 1000), locked: lead.gets.filter((entry) => entry.relativeToOpeningMs < 0).length })}`);
+    // Befund (an den Taskmanager): Ohne Wartezeit verbraucht der Burst (12 Aufrufe in 2 s ab dem Anker) das Budget vor
+    // der Öffnung; der nächste Aufruf folgt erst nach der Budgetverteilung. Gemessen, nicht verschärft (L3 unverändert).
+    expect(lead.row.navsFirst10sFromSend).toBe(acLoadLimit - 1);
+    expect(loss).toBeGreaterThan(1);
+    expectGentle(lead.h, lead.row);
+    expectGentle(exact.h, exact.row);
+  });
+});
