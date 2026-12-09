@@ -239,6 +239,22 @@ describe("LB-OBS1-N1 (GP59 F1–F3): Positivliste an der Dateigrenze", () => {
     expect(content).not.toContain(mark);
   });
 
+  test("LB-VORLAUF (04 §4.4 Punkt 6): fire.timing kommt mit allen Messwerten in die Datei (Feldliste per Spread geloggt)", async () => {
+    const dir = fresh();
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { logger, dir: logDir } = appLogger(dir, at("2026-12-10T01:20:00.000Z"));
+    const timing = {
+      arrivalOffset: -2, lpisOffset: 0.25, firstSendAt: 998, firstSendLpis: 998.25, firstAnswerAt: 1006, firstAnswerLpis: 1006.25,
+      firstResponseTime: 8, firstAnswerState: "open", clickAt: 1006.001, clickLpis: 1006.251, timeToClick: 0.001, clickResponseTime: 0.4,
+    };
+    logger.log("fire.timing", { ...timing, result: "REGISTERED" });
+    await settle();
+    const [file] = readdirSync(logDir).filter(isLogFileName);
+    const line = readFileSync(join(logDir, file!), "utf8").split("\n").map((text) => text.trim()).filter(Boolean)
+      .map((text) => JSON.parse(text) as Record<string, unknown>).find((entry) => entry.event === "fire.timing");
+    expect(line).toMatchObject({ ...timing, result: "REGISTERED" });
+  });
+
   test("statisch: jedes im Code geloggte Feld steht in der Positivliste oder ist ausdrücklich ausgeschlossen", () => {
     const root = fileURLToPath(new URL("../..", import.meta.url));
     const files = (readdirSync(join(root, "src"), { recursive: true }) as string[])

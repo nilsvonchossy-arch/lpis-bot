@@ -41,7 +41,8 @@ export function isLogFileName(name: string): boolean {
  * je Start (`pseudonym`), nie im Klartext (F3). Unbekannte Felder fallen weg und werden nur gezählt (`dropped`).
  */
 // GP60 F3: auch `by` (Auftrag, der eine Lease abbricht) und vorsorglich jede Auftrags-/Laufkennung unter anderem Namen.
-const keyedFields = new Set(["lv", "job", "key", "order", "group", "groups", "sppId", "id", "by", "owner", "jobId", "runId", "holder"]);
+// LB-VORLAUF: `other` = anderer Auftrag derselben Öffnung (scheduler.arrival-mismatch).
+const keyedFields = new Set(["lv", "job", "key", "order", "group", "groups", "sppId", "id", "by", "owner", "jobId", "runId", "holder", "other"]);
 // Als Text mit Leerzeichen, nicht als Liste von Literalen: Der Import-Sperrtest (R5) hielte das Feld „from“ in
 // Anführungszeichen sonst für ein Importziel.
 const classFields = new Set(`
@@ -52,6 +53,9 @@ const classFields = new Set(`
   participants partition phase problems proposed purpose rank reason remaining renewal replacements reported
   reports requested resourceType result run runs sender severity sinceLast source start started status steps
   stop target text to total trip ttl type uncertainty warnings wasEnd wasStart
+  anchor anchorArrivalOffset arrivalOffset issue own theirs
+  lpisOffset firstSendAt firstSendLpis firstAnswerAt firstAnswerLpis firstResponseTime firstAnswerState
+  clickAt clickLpis timeToClick clickResponseTime
 `.trim().split(/\s+/));
 /** Felder, die der Code loggt, die aber nie in die Datei gehören (vollständige Adresse). */
 export const excludedFileFields: readonly string[] = ["fireUrl"];
