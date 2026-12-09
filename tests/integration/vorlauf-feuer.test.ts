@@ -95,7 +95,7 @@ describe("§4.4 Punkt 5: GIVE_UP_IF_LOCKED zählt ab der ersten gesperrten Antwo
   });
 });
 
-describe("§4.4 Punkt 6: Messwerte je Lauf (fire.timing)", () => {
+describe("§4.4 Punkt 6: Messwerte je Lauf (Felder von fire.finished)", () => {
   test("Vorlauf −2 s, wenig Last: Sendezeit (LPIS-Uhr), Vorlauf, Antwortzeit, Zustand der ersten Antwort, Zeit bis zum Klick", async () => {
     const run = await fire(-2, 0.6, (_startedAt, answeredAt) => answeredAt - 0.3 >= opensAt);
     const timing = run.report.timing;
@@ -127,6 +127,6 @@ describe("§4.4 Punkt 6: Messwerte je Lauf (fire.timing)", () => {
       boundGate(page, clock, { fireAt: 1000 }).gate, clock, undefined, { log: (event, fields) => void events.push({ event, fields }) },
     );
     expect(report.timing).toMatchObject({ firstAnswerState: "open", arrivalOffset: null, firstSendLpis: null, clickLpis: null });
-    expect(events.find(({ event }) => event === "fire.timing")?.fields).toMatchObject({ firstAnswerState: "open", result: "REGISTERED" });
+    expect(events.find(({ event }) => event === "fire.finished")?.fields).toMatchObject({ firstAnswerState: "open", kind: "REGISTERED", firstSendAt: 1000 });
   });
 });

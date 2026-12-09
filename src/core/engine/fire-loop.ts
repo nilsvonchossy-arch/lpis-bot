@@ -37,7 +37,7 @@ export type FirstAnswerState = "open" | "locked" | "other";
 
 /**
  * LB-VORLAUF (04 §4.4 Punkt 6, Messpflicht): Zeiten eines Laufs, je in Engine-Zeit und LPIS-Zeit (Unix-Sekunden).
- * `null`, wenn der Schritt nicht vorkam. Die Feuer-Schleife schreibt sie am Ende als `fire.timing` in die Timeline.
+ * `null`, wenn der Schritt nicht vorkam. Die Feuer-Schleife schreibt sie als Felder von `fire.finished` in die Timeline.
  */
 export interface FireTiming {
   readonly arrivalOffset: number | null;
@@ -143,9 +143,9 @@ export async function runFireLoop(
   });
   const report = (result: FireResult): FireReport => {
     const loads = gate.stats.loads - loadsBefore;
-    logger?.log("fire.finished", { kind: result.kind, loads, clicks });
     const measured = timing();
-    logger?.log("fire.timing", { ...measured, result: result.kind });
+    // LB-VORLAUF: Messwerte als Felder des Schlussereignisses (eine Zeile je Lauf in der Timeline).
+    logger?.log("fire.finished", { kind: result.kind, loads, clicks, ...measured });
     return {
       result, loads, clicks, firstLoadLate, clockWarnings: job.clockWarnings ?? [], last,
       ...(result.kind === "GAVE_UP" ? { lastAnswer } : {}),
