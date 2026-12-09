@@ -29,7 +29,8 @@ export const clockConfig = {
   /**
    * Ankunftsversatz (D-052 (2)(a), LB-20): Soll-Ankunft des Fire-Loads relativ zur Öffnung in Sekunden. Positiv =
    * nach der Öffnung (Standard +20 ms wie AC-25/04 §4.3, gleich safetyMargin), negativ = Vorlauf (Hypothese H-A).
-   * Untergrenze −openingSendLead (Invariante des Zählfensters). Den Standard umzustellen ist Stufe 2 (D-052 (2)(d)).
+   * D-346 (Nils 09.12.2026, Option c): Standard bleibt +20 ms; je Auftrag einstellbar von −openingSendLead (−3 s) bis
+   * zu diesem Wert (`JobSpec.arrivalOffset`, `arrivalOffsetIssue`). Den Standard umzustellen ist Stufe 2.
    */
   arrivalOffset: 0.02,
   /**
@@ -94,10 +95,11 @@ export const engineConfig = {
   sessionHealthcheckBefore: 1800,
   keepaliveEvery: 120,
   /**
-   * OR-FS §3.1 (D-192): finalSyncBefore ≥ finalSyncMeasureBudgetMs/1000 + navTimeout + openingUncertainty = 12 + 60 + 3,
-   * damit Messung und FINAL_SYNC-Reload vor Z.start fertig sind (Test in tests/unit/config.test.ts).
+   * OR-FS §3.1 (D-192): finalSyncBefore ≥ finalSyncMeasureBudgetMs/1000 + navTimeout + openingUncertainty, damit Messung
+   * und FINAL_SYNC-Reload vor Z.start fertig sind (Test in tests/unit/config.test.ts). LB-VORLAUF (D-346): mit ε = 4,1 s
+   * mindestens 12 + 60 + 4,1 = 76,1 s, also 77 s (vorher 75 s bei ε = 3 s).
    */
-  finalSyncBefore: 75,
+  finalSyncBefore: 77,
   /** OR-FS §3.2: Reserve vor Z.start für den Tab-Ersatz nach einem abgebrochenen FINAL_SYNC-Reload (Sekunden). */
   tabReplaceReserve: 2,
   navTimeout: 60,
@@ -117,10 +119,17 @@ export const engineConfig = {
   /**
    * ε des Zählfensters Z = [E − ε, E + ε + openingWindow) (LB-51, OR-N3 §1.2). Invariante (`openingUncertaintyProblems`):
    * ε ≥ größte Abweichung des Ankers von der Öffnung (2 × Uhrunsicherheit + safetyMargin) + `openingSendLead` + spinLead.
+   * LB-VORLAUF (D-346): 2 × 0,5 + 0,02 + 3 + 0,03 = 4,05 s, aufgerundet 4,1 s (vorher 3 s bei 1 s Sendevorlauf). So liegt
+   * auch ein Fire-Load mit 3 s Vorlauf bei größtem Uhrfehler in Z; Budget (AC-08) und Burst zählen weiter in Z.
    */
-  openingUncertainty: 3,
-  /** Größter zulässiger Sendevorlauf eines Fire-Loads vor dem Anker (LB-20, arrivalOffset/RTT-Ausgleich); Teil der Invariante. */
-  openingSendLead: 1,
+  openingUncertainty: 4.1,
+  /**
+   * Größter zulässiger Sendevorlauf eines Fire-Loads vor der Öffnung (LB-20, `arrivalOffset`); Teil der Invariante.
+   * LB-VORLAUF (D-346): 3 s statt 1 s, weil Nils' Handablauf etwa 2 s vor der Öffnung neu lädt (D-051, 04 §4.4) und
+   * ein Auftrag dafür bis −3 s einstellbar sein soll (1 s Reserve über dem Handwert für Uhrfehler und Netz). Mehr
+   * Vorlauf brächte bei 10–35 s Ladezeit kaum Rang, verbrauchte aber Burst-Budget vor der Öffnung (L3 unverändert).
+   */
+  openingSendLead: 3,
   /** Warteseite: Abstand der erneuten DOM-Lesung desselben Dokuments, ohne Netzaufruf (B4, S12). */
   busyPoll: 0.25,
   /** Angenommene Lebensdauer einer LPIS-Session (04 §5: 30 min) und Erneuerungsmarge bei FINAL_SYNC (D-048). */

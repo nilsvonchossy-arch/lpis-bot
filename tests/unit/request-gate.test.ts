@@ -7,7 +7,7 @@ import { JumpClock } from "../gemeinsam/jump-clock.js";
 import { rowControl } from "../gemeinsam/row-control.js";
 import { viaAdmission } from "../gemeinsam/admission.js";
 import { alwaysCurrent, boundGate, course } from "../gemeinsam/gate.js";
-import { OpeningBinding, OpeningRegister } from "../../src/core/engine/opening-binding.js";
+import { OpeningBinding, OpeningRegister, countWindowAround } from "../../src/core/engine/opening-binding.js";
 import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { OPEN, until } from "../gemeinsam/frist.js";
 
@@ -478,7 +478,7 @@ describe("LB-51: Zählung aus der Historie, Zweck, Epoche (OR-N3 §1.3–1.5)", 
     let late = false;
     const { page, navigations } = delayed(clock, () => { if (late) clock.time = 997.2; });
     const { gate, binding } = boundGate(page, clock, { fireAt: 1000, anchor: false, key });
-    expect(binding.window()).toEqual({ start: 997, end: 1013 });
+    expect(binding.window()).toEqual(countWindowAround(1000));
     expect((await gate.load(course(), "prep", OPEN)).ok).toBe(true);
     late = true;
     expect(await gate.load(course(), "prep", OPEN)).toEqual({ ok: false, error: { code: "timeout", details: "late-start" } });
@@ -506,11 +506,11 @@ describe("LB-51: Zählung aus der Historie, Zweck, Epoche (OR-N3 §1.3–1.5)", 
     await gate.load(course(), "prep", OPEN);
     expect(gate.stats.inWindow).toBe(0);
     binding.refine(992); // neue Messung: Öffnung 8 s früher
-    expect(binding.window()).toEqual({ start: 989, end: 1013 });
+    expect(binding.window()).toEqual({ start: countWindowAround(992).start, end: countWindowAround(1000).end });
     expect(events).toContain("opening.window-widened");
     expect(gate.stats.inWindow).toBe(1);
     binding.refine(1000);
-    expect(binding.window()).toEqual({ start: 989, end: 1013 });
+    expect(binding.window()).toEqual({ start: countWindowAround(992).start, end: countWindowAround(1000).end });
   });
 
   test("Session-Epoche wechselt während der Tab-Bereitstellung → session-changed, die alte URL wird nie geladen", async () => {
@@ -540,11 +540,11 @@ describe("LB-51: Zählung aus der Historie, Zweck, Epoche (OR-N3 §1.3–1.5)", 
   });
 
   test("N3: sicher abgelehnter Klick gibt die Reservierung frei; Gate und Bremse buchen am Zulassungszeitpunkt", async () => {
-    const clock = new JumpClock(1012.99, 0);
+    const clock = new JumpClock(1014.09, 0);
     const brake = new SessionBrake();
     const page: PageAdapter = {
       // Zwischen Zulassung und start() vergeht Zeit über das Ende von Z.
-      loadAndScan: async (_url, admit) => { const a = admit(); if (!a.ok) return { ok: false, error: a.error }; clock.time = 1013.2; a.value.start(); return { ok: true, value: open(1) }; },
+      loadAndScan: async (_url, admit) => { const a = admit(); if (!a.ok) return { ok: false, error: a.error }; clock.time = 1014.3; a.value.start(); return { ok: true, value: open(1) }; },
       scan: async () => ({ ok: true, value: open(2) }),
       clickAndWait: (_target, admit) => viaAdmission(admit, () => ({ ok: false, error: { code: "invalid-state", details: "button-changed" } }), "click"),
     };
@@ -552,7 +552,7 @@ describe("LB-51: Zählung aus der Historie, Zweck, Epoche (OR-N3 §1.3–1.5)", 
     await gate.load(course(), "fire", OPEN);
     const window = binding.window() ?? { start: 0, end: 0 };
     expect([gate.stats.inWindow, brake.count(key, window)]).toEqual([1, 1]);
-    expect(gate.lastStartedAt).toBe(1012.99);
+    expect(gate.lastStartedAt).toBe(1014.09);
     clock.time = 1001;
     expect(await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN, OPEN))
       .toEqual({ ok: false, error: { code: "invalid-state", details: "button-changed" } });
@@ -718,7 +718,7 @@ describe("LB-51: Randfälle der Zulassung", () => {
 });
 
 describe("LB-51-N2 (GP10): Historie, Vertragsbruch und Logger", () => {
-  test("H1: Starts 990/991, Schätzung 1000 (ε 3), danach refine auf 989,5 → Z links erweitert, Gate und Bremse zählen beide Starts", async () => {
+  test("H1: Starts 990/991, Schätzung 1000 (ε 4,1), danach refine auf 989,5 → Z links erweitert, Gate und Bremse zählen beide Starts", async () => {
     const clock = new JumpClock(990, 0);
     const brake = new SessionBrake();
     const key = openingKey(1000, "job-1");
@@ -730,7 +730,7 @@ describe("LB-51-N2 (GP10): Historie, Vertragsbruch und Logger", () => {
     expect(log.loads).toEqual([990, 991]);
     binding.refine(989.5);
     const window = binding.window() ?? { start: 0, end: 0 };
-    expect(window.start).toBe(986.5);
+    expect(window.start).toBe(countWindowAround(989.5).start);
     expect(binding.fix(989.5).start).toBe(989.5);
     expect(gate.stats.inWindow).toBe(2);
     expect(brake.count(key, window)).toBe(2);
@@ -845,14 +845,14 @@ describe("LB-51-N3 (GP11 R1): ungeklärter GET-Start ist ein eigener Fehler, gez
 
   test.each([
     ["Start in Z, Fehler erst nach der Fensterkante", 1012.5, 2],
-    ["Aufruf kurz vor Z, Fehler in Z", 996.5, 1.5],
+    ["Aufruf kurz vor Z, Fehler in Z", 995.4, 1.5],
   ] as const)("%s → in Z gezählt (Gate und Bremse)", async (_name, invoke, takes) => {
     const clock = new JumpClock(invoke, 0);
     const brake = new SessionBrake();
     const key = openingKey(1000, "job-1");
     const { gate, binding } = boundGate(unasked(clock, takes, { code: "timeout" }), clock, { fireAt: 1000, key, brake: { brake, jobId: "job-1" } });
     const window = binding.window() ?? { start: 0, end: 0 };
-    expect(window).toEqual({ start: 997, end: 1013 });
+    expect(window).toEqual(countWindowAround(1000));
     expect((await gate.load(course(), invoke < window.start ? "prep" : "fire", OPEN)).ok).toBe(false);
     expect(clock.time).toBeGreaterThan(invoke);
     expect(gate.stats.inWindow).toBe(1);

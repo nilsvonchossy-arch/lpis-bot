@@ -10,8 +10,8 @@ import type { EngineNotice } from "../../src/core/ports.js";
 const key = openingKey(exactInstant(1020), "job-1");
 
 describe("OpeningRegister", () => {
-  test("Z = [E − 3, E + 13); ungültige Schätzung oder ungültiger Anker → Ausnahme", () => {
-    expect(countWindowAround(1000)).toEqual({ start: 997, end: 1013 });
+  test("Z = [E − 4,1, E + 14,1) (ε 4,1 s, LB-VORLAUF); ungültige Schätzung oder ungültiger Anker → Ausnahme", () => {
+    expect(countWindowAround(1000)).toEqual({ start: 995.9, end: 1014.1 });
     const register = new OpeningRegister(new JumpClock(900, 0));
     expect(() => register.open(key, Number.NaN)).toThrow(RangeError);
     register.open(key, 1000);
@@ -25,7 +25,7 @@ describe("OpeningRegister", () => {
     expect(register.anchor(key)).toBeNull();
     expect(register.fixOpen(key, 1000)).toBeNull();
     expect(register.fix(key, 1000).start).toBe(1000);
-    expect(register.window(key)).toEqual({ start: 997, end: 1013 });
+    expect(register.window(key)).toEqual({ start: 995.9, end: 1014.1 });
   });
 
   test("fixOpen: Anker = max(Schätzung, jetzt), auf Z beschränkt; ein fester Anker bleibt", () => {
@@ -55,7 +55,7 @@ describe("OpeningBinding", () => {
     const binding = new OpeningBinding(new OpeningRegister(new JumpClock(900, 0)), key, 1000);
     binding.settle(key, 1001);
     expect(binding.key).toBe(key);
-    expect(binding.window()).toEqual({ start: 997, end: 1013 });
+    expect(binding.window()).toEqual({ start: 995.9, end: 1014.1 });
     expect(() => binding.settle(openingKey(null, "job-1"), 1000)).toThrow(/Bindung verletzt/);
     expect(binding.key).toBe(key);
   });

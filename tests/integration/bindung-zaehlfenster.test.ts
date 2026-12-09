@@ -4,7 +4,7 @@ import { ClockService } from "../../src/core/clock/clock-service.js";
 import { engineConfig } from "../../src/core/config.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import { runJob, type JobClock, type JobSpec } from "../../src/core/engine/job-runner.js";
-import { OpeningRegister, openingUncertaintyProblems } from "../../src/core/engine/opening-binding.js";
+import { OpeningRegister, countWindowAround, openingUncertaintyProblems } from "../../src/core/engine/opening-binding.js";
 import { RequestGate } from "../../src/core/engine/request-gate.js";
 import { openingKey } from "../../src/core/engine/session-brake.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
@@ -217,7 +217,7 @@ describe("LB-51 Z2: Anker vor der Navigation (übliche Reihenfolge)", () => {
     register.open(key, 1000);
     const anchor = register.fix(key, 1000.2);
     register.open(key, 1001);
-    expect(register.window(key)).toEqual({ start: 997, end: 1013 });
+    expect(register.window(key)).toEqual(countWindowAround(1000));
     expect(register.fix(key, 1001.3)).toBe(anchor);
     expect(events).toContain("fire.anchor-kept");
     expect(events).not.toContain("opening.window-widened");
@@ -247,7 +247,7 @@ describe("LB-51 Z3 (F2): opens:-Auftrag, Seite schon offen ohne Countdown", () =
 
   test("jetzt in Z → Feuern unter opens:, nur ein Schlüssel; Anker = max(Schätzung, jetzt) in Z", async () => {
     const env = environment();
-    env.clock.time = opensAt - 3.2; // erster Load startet vor Z.start, die Seite kommt in Z zurück
+    env.clock.time = opensAt - engineConfig.openingUncertainty - 0.2; // erster Load startet vor Z.start, die Seite kommt in Z zurück
     const report = await runJob(specOf("job-a", "9001"), deps(env, openPage(env, "9001", 0.5)));
     expect(report.phases).toContain("FIRING");
     expect(report.state.phase).toBe("REGISTERED");
@@ -262,7 +262,7 @@ describe("LB-51 Z3 (F2): opens:-Auftrag, Seite schon offen ohne Countdown", () =
 
   test("Seite erst nach Z offen zurück → NEEDS_ATTENTION (laut und anhalten), kein weiterer Load", async () => {
     const env = environment();
-    env.clock.time = opensAt - 3.2;
+    env.clock.time = opensAt - engineConfig.openingUncertainty - 0.2;
     const report = await runJob(specOf("job-a", "9001"), deps(env, openPage(env, "9001", 20)));
     expect(report.state.phase).toBe("NEEDS_ATTENTION");
     expect(report.state.attention).toMatchObject({ reason: "opening-changed", details: "opening-passed" });
@@ -358,22 +358,29 @@ describe("LB-51 Z5: Z wird erweitert, nie verkleinert; Invariante zu ε", () => 
     register.open(key, 1000);
     // Innerhalb von Z deckt ε die Abweichung: Z bleibt, keine Warnung.
     register.refine(key, 1002);
-    expect(register.window(key)).toEqual({ start: 997, end: 1013 });
+    expect(register.window(key)).toEqual(countWindowAround(1000));
     expect(events).not.toContain("opening.window-widened");
     // Außerhalb von Z (Sprung > ε): Hülle, laut.
     register.refine(key, 1015);
-    expect(register.window(key)).toEqual({ start: 997, end: 1028 });
+    const hull = { start: countWindowAround(1000).start, end: countWindowAround(1015).end };
+    expect(register.window(key)).toEqual(hull);
     expect(events).toContain("opening.window-widened");
     register.refine(key, 1000);
-    expect(register.window(key)).toEqual({ start: 997, end: 1028 });
+    expect(register.window(key)).toEqual(hull);
     // Ein Anker, dessen [A, A + 10 s) über Z hinausgeht, erweitert ebenfalls.
     register.fix(key, 1020);
-    expect(register.window(key)).toEqual({ start: 997, end: 1030 });
+    expect(register.window(key)).toEqual({ start: hull.start, end: 1030 });
   });
 
   test("Invariante: Standard erfüllt, ε unter Uhrfehler + Vorlauf + Spin schlägt fehl", () => {
     expect(openingUncertaintyProblems()).toEqual([]);
-    expect(engineConfig.openingUncertainty).toBe(3);
+    // LB-VORLAUF (D-346): 3 s Sendevorlauf → ε ≥ 2 × 0,5 + 0,02 + 3 + 0,03 = 4,05 s; Konfiguration 4,1 s.
+    expect(engineConfig.openingSendLead).toBe(3);
+    expect(engineConfig.openingUncertainty).toBe(4.1);
+    expect(openingUncertaintyProblems({ openingUncertainty: 4.05, openingSendLead: 3 })).toEqual([]);
+    expect(openingUncertaintyProblems({ openingUncertainty: 4, openingSendLead: 3 })).toHaveLength(1);
+    // Gegenprobe: das alte ε (3 s) trägt den neuen Vorlauf nicht.
+    expect(openingUncertaintyProblems({ openingUncertainty: 3, openingSendLead: 3 })).toHaveLength(1);
     expect(openingUncertaintyProblems({ openingUncertainty: 2, openingSendLead: 1 })).toHaveLength(1);
     expect(openingUncertaintyProblems({ openingUncertainty: 3, openingSendLead: 1 }, { maxWebUncertainty: 1, localUncertainty: 0.5, safetyMargin: 0.02, spinLead: 0.04 })).toHaveLength(1);
     expect(openingUncertaintyProblems({ openingUncertainty: 3, openingSendLead: -1 })).toHaveLength(1);

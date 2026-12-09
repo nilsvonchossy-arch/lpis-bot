@@ -41,8 +41,9 @@ describe("adaptiver Modus (D-052 (2)(b))", () => {
   test("an, Verarbeitungszeit über der Schwelle → Vorlauf min(0,5 × Ladezeit, 2 s, openingSendLead)", () => {
     expect(adaptiveArrivalOffset({ loadTime: 1.6, rtt: 0.05 }, on, 2)).toBeCloseTo(-0.8, 9);
     expect(adaptiveArrivalOffset({ loadTime: 30, rtt: 0.05 }, on, 5)).toBeCloseTo(-2, 9);
-    // Zählfenster-Invariante: nie mehr Vorlauf als openingSendLead (Standard 1 s).
-    expect(adaptiveArrivalOffset({ loadTime: 30, rtt: 0.05 }, on)).toBeCloseTo(-engineConfig.openingSendLead, 9);
+    // Zählfenster-Invariante: nie mehr Vorlauf als openingSendLead (seit LB-VORLAUF 3 s, also greift hier adaptiveMaxLead).
+    expect(adaptiveArrivalOffset({ loadTime: 30, rtt: 0.05 }, on)).toBeCloseTo(-Math.min(on.adaptiveMaxLead, engineConfig.openingSendLead), 9);
+    expect(adaptiveArrivalOffset({ loadTime: 30, rtt: 0.05 }, on, 1)).toBeCloseTo(-1, 9);
   });
 
   test("ohne oder mit ungültiger Messung → fester Versatz", () => {
