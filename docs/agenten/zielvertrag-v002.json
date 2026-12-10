@@ -1,0 +1,704 @@
+{
+  "projekt": "lpis-bot",
+  "version": "v002",
+  "status": "approved",
+  "erstellt": "2026-12-03",
+  "hinweis": "v002 aus v001 (v001 bleibt unverändert liegen). Einzige inhaltliche Änderung: AC-06 wird Präzisionsprüfung relativ zum Sollzeitpunkt Server-Öffnung + arrivalOffset (E-079 Option a, Nils 10.12.2026 16:34 im Taskmanager-Chat, D-350). Alle übrigen Kriterien, Meilensteine und Grenzen unverändert. Ursprung v001: geprüft und geschärft vom Orchestrator mit Skill goal-engine gegen docs/plan (00-11), freigegeben von Nils am 2026-12-03.",
+  "zweck": "Desktop-App (Windows x64, macOS Apple Silicon), die WU-Studierende zur Öffnung einer LPIS-Anmeldung millisekundengenau anmeldet: mehrere Kurse gleichzeitig, Ausweichgruppen, Wartelistenregel; Login selbst im echten WU-Fenster, stiller Re-Login; alles lokal; teilbar mit Freunden.",
+  "ziele": [
+    {
+      "id": "Z1",
+      "text": "Zuverlässig und präzise anmelden (Treffer knapp nach Öffnung, richtige Gruppe, ehrliches Ergebnis)."
+    },
+    {
+      "id": "Z2",
+      "text": "Vertrauenswürdig: kein Passwortzugriff, alles lokal, sanft zu LPIS, Leitplanken L1-L6 eingehalten."
+    },
+    {
+      "id": "Z3",
+      "text": "Für Laien bedienbar: Onboarding, Studienplan-Auswahl, Prüflauf, Trockenlauf, klare Zustände und Alarme."
+    },
+    {
+      "id": "Z4",
+      "text": "Teilbar und wartbar: Installer Windows/Mac, Updates, Notbremse, Diagnose, Portfolio-taugliches Repo."
+    }
+  ],
+  "akzeptanzkriterien": [
+    {
+      "id": "AC-01",
+      "ziel": "Z2",
+      "pflicht": true,
+      "verhalten": "Die Engine löst Anmeldungen nur durch Klick auf den echten anmelden/eintragen-Button einer frisch geladenen Seite aus; nie abmelden/austragen/WLDEL; nie selbst gebaute POSTs.",
+      "pruefweg": [
+        "integration",
+        "review"
+      ],
+      "unterkriterien": [
+        "Fake-LPIS zählt 0 POSTs ohne vorherigen Seitenabruf in allen Szenarien",
+        "Kein Code-Pfad klickt Buttons mit abmelden/austragen (Test + Review)",
+        "Prüfer bestätigt L1-L6",
+        "Fake-LPIS lehnt POSTs mit veraltetem oder fehlendem seed/Zufallsfeld ab und zählt sie; Zähler = 0 in allen Szenarien S01-S26",
+        "Prüfer prüft L1-L6 bei jeder Engine-Änderung ausdrücklich (P-002) und nennt es in der Prüfrückgabe"
+      ]
+    },
+    {
+      "id": "AC-02",
+      "ziel": "Z2",
+      "pflicht": true,
+      "verhalten": "Login nur durch den Nutzer im Login-Fenster mit Host-Anzeige; die App liest keine Login-Felder und speichert keine Passwörter.",
+      "pruefweg": [
+        "review",
+        "nils-probe"
+      ],
+      "unterkriterien": [
+        "Kein Skript wird in Login-Seiten injiziert (Review)",
+        "Nils: Login inkl. 2FA in der App erfolgreich (Protokoll T0-2/T2)"
+      ]
+    },
+    {
+      "id": "AC-03",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Vor jeder Öffnung frischer stiller Login ohne Nutzeraktion, solange die Microsoft-Session gilt; sonst Alarm mindestens 30 min vor der Öffnung.",
+      "pruefweg": [
+        "integration",
+        "nils-probe"
+      ],
+      "unterkriterien": [
+        "Szenarien S14 und S15 grün",
+        "Nils: Neustart + stiller Re-Login auf Windows bestätigt"
+      ]
+    },
+    {
+      "id": "AC-04",
+      "ziel": "Z3",
+      "pflicht": true,
+      "verhalten": "Studienplan-Import liefert Studien, Planpunkte (Typ, Name, Tiefe) und je Gruppe LV-Nummer, Lehrende, frei/gesamt, Warteliste, Status und Öffnungszeit korrekt.",
+      "pruefweg": [
+        "fixture"
+      ],
+      "unterkriterien": [
+        "Alle Fixtures aus T0-2 korrekt geparst",
+        "'bis ...' wird nie als Öffnung gelesen (S24)",
+        "Dynamischer Dropdown-Name wird unterstützt",
+        "Synthetische Fixtures (nach 02_LPIS_Wissensbasis nachgebaut) sind in .meta.json mit \"synthetisch\": true markiert; AC-04 gilt erst als bestanden, wenn alle Parser-Tests zusätzlich auf den im Rundweg bestätigten Fixtures aus T0-2 (D-152) grün sind",
+        "Link-statt-Button-Variante (td.action a) und WLDEL-Formulare werden erkannt"
+      ]
+    },
+    {
+      "id": "AC-05",
+      "ziel": "Z3",
+      "pflicht": true,
+      "verhalten": "Auftragseditor: Gruppen reihen (Maus und Tastatur), Wartelistenregel firstChoice/inOrder/none, Öffnungszeit automatisch oder manuell, Klartext-Zusammenfassung, Validierung ein Auftrag je Planpunkt.",
+      "pruefweg": [
+        "ui",
+        "unit"
+      ],
+      "unterkriterien": [
+        "S19 grün",
+        "UI-Test für Reihen per Tastatur",
+        "Zusammenfassung für alle drei Regeln getestet"
+      ]
+    },
+    {
+      "id": "AC-06",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Treffgenauigkeit: Der Reload kommt bei PC-Uhrfehler bis ±2 s und RTT 20–200 ms 0–60 ms nach dem Sollzeitpunkt (Server-Öffnung + arrivalOffset des Auftrags) an.",
+      "pruefweg": [
+        "integration"
+      ],
+      "unterkriterien": [
+        ">= 95 % von mindestens 40 Läufen über S01-S04 mit arrivalOffset +0,02 s",
+        "Stichprobe mit dem Standard arrivalOffset -2 s (D-348): >= 10 Läufe über S01-S04, gleiche Toleranz relativ zum Sollzeitpunkt (0-60 ms, S03 0-150 ms) in >= 95 %",
+        "S03 (nur Date-Header): 0-150 ms",
+        "S04: Server-Uhr hat Vorrang vor NTP",
+        "Ankunftszeit wird vom Fake-LPIS-Zähler relativ zur Server-Öffnung gemessen (nicht vom Client); Abweichung = Ankunft - arrivalOffset; Messtabelle als Nachweis"
+      ]
+    },
+    {
+      "id": "AC-07",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Gruppenwahl: erste Wunschgruppe mit freiem Platz; bei allen voll gilt die Wartelistenregel.",
+      "pruefweg": [
+        "unit",
+        "integration"
+      ],
+      "unterkriterien": [
+        "S05-S08 grün",
+        "Wartelistenposition wird erkannt und angezeigt"
+      ]
+    },
+    {
+      "id": "AC-08",
+      "ziel": "Z2",
+      "pflicht": true,
+      "verhalten": "Retries und Abbruch: 0,15 s nur in den ersten 2 s, dann 0,5 s, dann 2 s; max. 3 Klicks je Gruppe; NEVER_OPENED nach 30 s gesperrt; Aufgabe nach 120 s; nie zwei Requests gleichzeitig im selben Tab.",
+      "pruefweg": [
+        "integration"
+      ],
+      "unterkriterien": [
+        "S10, S11, S13 grün",
+        "Sanftheits-Zähler: <= 15 Seitenaufrufe je Auftrag in den ersten 10 s, Keepalive >= 120 s",
+        "Sanftheits-Prüfung läuft in jedem Szenario S01-S26 mit",
+        "S12 grün (Warteseite 20 s: wartet, kein Zusatz-Reload)",
+        "Retry-Takt nie schneller als 0,15 s (Parameter-Test)"
+      ]
+    },
+    {
+      "id": "AC-09",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Ergebnisse werden korrekt klassifiziert: Fixplatz, Warteliste (mit Position), bereits angemeldet, nie geöffnet, aufgegeben, unklar; LPIS-Originaltext wird angezeigt.",
+      "pruefweg": [
+        "unit",
+        "fixture",
+        "integration"
+      ],
+      "unterkriterien": [
+        "100 % der Klassifikationsfälle in tests/gemeinsam/klassifikation-faelle.json",
+        "S06, S17 grün",
+        "Unklar löst immer einen Alarm aus",
+        "S20 grün: Layout geändert -> NEEDS_ATTENTION + Alarm, kein Klick (L5)",
+        "S21 grün: JS-Dialog-Text protokolliert, nur erwartete Dialoge bestätigt"
+      ]
+    },
+    {
+      "id": "AC-10",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Mehrere Aufträge (bis 10) laufen parallel in einer Session; Aufträge derselben Öffnung werden innerhalb von 10 ms nacheinander ausgelöst; ein hängender Tab blockiert keinen anderen.",
+      "pruefweg": [
+        "integration"
+      ],
+      "unterkriterien": [
+        "S18 grün mit 5 Aufträgen"
+      ]
+    },
+    {
+      "id": "AC-11",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Session-Störungen während HOLDING und FIRING werden erkannt und behoben (stiller Re-Login, URLs neu auflösen) oder klar alarmiert.",
+      "pruefweg": [
+        "integration"
+      ],
+      "unterkriterien": [
+        "S14, S15, S16 grün"
+      ]
+    },
+    {
+      "id": "AC-12",
+      "ziel": "Z3",
+      "pflicht": true,
+      "verhalten": "Prüflauf gegen echtes LPIS klickt nie und meldet je Auftrag geprüft oder das konkrete Problem (Nummer fehlt, kein Button, keine Öffnungszeit, schon offen, Uhr instabil).",
+      "pruefweg": [
+        "integration",
+        "nils-probe"
+      ],
+      "unterkriterien": [
+        "S25: 0 Klicks/POSTs laut Zähler",
+        "Nils: Prüflauf auf echtem LPIS mit Bericht (T4)"
+      ]
+    },
+    {
+      "id": "AC-13",
+      "ziel": "Z3",
+      "pflicht": true,
+      "verhalten": "Trockenlauf startet den eingebauten Fake-LPIS nur auf 127.0.0.1 und spielt den kompletten Ablauf mit den eigenen Aufträgen durch (Öffnung in 60 s).",
+      "pruefweg": [
+        "e2e-electron"
+      ],
+      "unterkriterien": [
+        "Electron-Rauchtest auf CI Windows und macOS grün",
+        "Modus-Badge sichtbar",
+        "Test belegt: eingebauter Fake-LPIS bindet nur an 127.0.0.1 (zufälliger Port)"
+      ]
+    },
+    {
+      "id": "AC-14",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Während scharf: Standby-Sperre aktiv, Warnung bei Akku < 20 % ohne Netzteil und bei Netzverlust; nach Aufwachen aus Standby Re-Sync, Session-Check und bei verpasster Öffnung sofort feuern mit Hinweis; nach App-Neustart/Absturz dagegen kein automatischer Klick nach verstrichener Öffnung (nur verpasst + Alarm + Angebot Jetzt anmelden).",
+      "pruefweg": [
+        "integration",
+        "review"
+      ],
+      "unterkriterien": [
+        "S22 grün",
+        "S26 grün: nach Neustart vor der Öffnung automatisch wieder scharf; nach verstrichener Öffnung verpasst + Alarm, kein automatischer Klick",
+        "Checkliste in T5-Nachweis"
+      ]
+    },
+    {
+      "id": "AC-15",
+      "ziel": "Z3",
+      "pflicht": true,
+      "verhalten": "Übersicht mit Countdown, Session- und Uhrstatus, Auftragskarten mit allen Zuständen, Live-Protokoll, Ergebnis mit Zeitstrahl; hell und dunkel gleichwertig; Zustand nie nur über Farbe. Verlauf der Läufe mit Ergebnis je Auftrag und LPIS-Originaltext (F-15).",
+      "pruefweg": [
+        "ui",
+        "nils-sichtabnahme"
+      ],
+      "unterkriterien": [
+        "Fotos 1280x800 und 1024x700, hell und dunkel",
+        "Sichtabnahme Entwurf (T3) und Bau (T4) durch Nils"
+      ]
+    },
+    {
+      "id": "AC-16",
+      "ziel": "Z3",
+      "pflicht": true,
+      "verhalten": "OS-Benachrichtigung und Ton bei Ergebnis und Alarm; Alarm holt das Fenster nach vorne und wiederholt den Ton bis zur Bestätigung.",
+      "pruefweg": [
+        "e2e-electron",
+        "nils-probe"
+      ],
+      "unterkriterien": [
+        "Test-Knopf in den Einstellungen funktioniert auf Windows und Mac"
+      ]
+    },
+    {
+      "id": "AC-17",
+      "ziel": "Z2",
+      "pflicht": true,
+      "verhalten": "Datenschutz: keine Telemetrie; Netzverkehr nur zu Allowlist-Hosts; Alle Daten löschen entfernt Store und Browser-Session; Diagnose-Export anonymisiert.",
+      "pruefweg": [
+        "unit",
+        "review"
+      ],
+      "unterkriterien": [
+        "Anonymisierer-Unit-Tests (Name, Matrikelnummer, E-Mail, Session-Pfad)",
+        "Navigations-Allowlist getestet",
+        "Diagnose-Export nur auf Knopfdruck, lokal, optional mit HTML-Snapshots, anonymisiert (F-18)",
+        "\"Von WU abmelden\" leert die Browser-Session (Partition), meldet nie von LVs ab"
+      ]
+    },
+    {
+      "id": "AC-18",
+      "ziel": "Z2",
+      "pflicht": true,
+      "verhalten": "Electron-Härtung: contextIsolation, sandbox, keine nodeIntegration, CSP, Navigations-Allowlist, Permission-Handler lehnt ab, Fuses (RunAsNode aus, NodeOptions aus, Inspect aus, CookieEncryption an, OnlyLoadAppFromAsar, AsarIntegrity), Single-Instance.",
+      "pruefweg": [
+        "statik",
+        "review"
+      ],
+      "unterkriterien": [
+        "Automatische Prüfung der Fuses im gebauten Artefakt (CI)"
+      ]
+    },
+    {
+      "id": "AC-19",
+      "ziel": "Z4",
+      "pflicht": true,
+      "verhalten": "CI baut Installer für Windows (NSIS x64) und macOS (DMG arm64); Windows aktualisiert sich automatisch (beta.1 -> beta.2); Mac zeigt Update-Hinweis mit Download.",
+      "pruefweg": [
+        "ci",
+        "nils-probe"
+      ],
+      "unterkriterien": [
+        "Release-Workflow grün",
+        "Mac-Freund startet die App nach Anleitung",
+        "Auto-Update-Test auf Windows protokolliert"
+      ]
+    },
+    {
+      "id": "AC-20",
+      "ziel": "Z4",
+      "pflicht": true,
+      "verhalten": "notice.json wird beim Start, alle 6 h und vor dem Scharfschalten gelesen; severity block sperrt das Scharfschalten für Versionen unter minVersion; nicht erreichbar wird still ignoriert.",
+      "pruefweg": [
+        "unit",
+        "integration"
+      ],
+      "unterkriterien": [
+        "Fälle info/warn/block/offline getestet"
+      ]
+    },
+    {
+      "id": "AC-21",
+      "ziel": "Z3",
+      "pflicht": true,
+      "verhalten": "Onboarding mit Einwilligung (gespeichert mit Datum/Version) führt einen Laien in <= 5 min zum geladenen Studienplan; Beta-Freunde schaffen Installation bis scharf ohne Hilfe in <= 10 min.",
+      "pruefweg": [
+        "ui",
+        "beta"
+      ],
+      "unterkriterien": [
+        "Beta-Protokoll mit >= 2 Freunden, davon >= 1 Mac"
+      ]
+    },
+    {
+      "id": "AC-22",
+      "ziel": "Z3",
+      "pflicht": true,
+      "verhalten": "Hilfe mit FAQ, Fehlerbehebung und Glossar; jede Fehlermeldung sagt, was los ist und was zu tun ist; alle Texte zentral in texte.ts.",
+      "pruefweg": [
+        "review",
+        "statik"
+      ],
+      "unterkriterien": [
+        "Keine Benutzertexte außerhalb von texte.ts (Prüfskript)"
+      ]
+    },
+    {
+      "id": "AC-23",
+      "ziel": "Z4",
+      "pflicht": true,
+      "verhalten": "Portfolio-taugliches Repo: README als Fallstudie, Architekturbild, ADRs, CI-Badge, CHANGELOG, Screenshots nur mit Demo-Daten.",
+      "pruefweg": [
+        "review"
+      ],
+      "unterkriterien": [
+        "Nils' Abnahme des README"
+      ]
+    },
+    {
+      "id": "AC-24",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Live-Bewährung: ein echtes Anmeldefenster mit Prüflauf und mindestens einem echten Lauf für einen gewollten Kurs; Ergebnis in LPIS gegengeprüft, Timeline exportiert.",
+      "pruefweg": [
+        "nils-probe"
+      ],
+      "unterkriterien": [
+        "evidence/LB-T7-live-<datum>.md",
+        "Alert-Klassen aus dem echten Lauf in synthetische Fixtures übernommen (Rundweg), keine echten Seiteninhalte im Repo"
+      ]
+    },
+    {
+      "id": "AC-25",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Machbarkeit belegt: Baukette (Installer Win/Mac), Erkundung (Login, Re-Login, Session-Dauer, Fixtures) und Engine-Probe (Treffgenauigkeit) mit Nachweisen.",
+      "pruefweg": [
+        "nils-probe",
+        "integration"
+      ],
+      "unterkriterien": [
+        "T0-1: CI grün; Nils startet den Windows-Build über Weg B (offizielles Electron + CI-Bündel), ohne Smart App Control abzuschalten; ein Mac-Nutzer startet den DMG-Build (Gatekeeper-Weg dokumentiert) -> evidence/LB-T0-1-baukette.md",
+        "T0-2: Antworten auf S-01 bis S-10, je belegt oder begründet auf den ersten echten Lauf zurückgestellt (S-05, S-06, S-07, S-10 Öffnungsteil); >= 6 synthetische Fixtures aus >= 4 Seitenarten, deren Struktur im automatischen Rundweg dem anonymen Erkundungsexport entspricht, vom Prüfer bestätigt; keine echten Seiteninhalte im Repo -> evidence/LB-T0-2-erkundung.md",
+        "T0-3: 20 Läufe mit PC-Uhrfehler +-2 s und RTT 20-200 ms, Ankunft 0-60 ms nach Öffnung in >= 95 % (Messtabelle) -> evidence/LB-T0-3-engine-probe.md"
+      ]
+    },
+    {
+      "id": "AC-26",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Jetzt anmelden (F-09): Ist die Anmeldung schon offen (kein ab-Zeitstempel, Button aktiv), bietet der Auftrag Jetzt anmelden an und läuft sofort mit derselben Logik (PREFLIGHT -> FIRING) inkl. Gruppenwahl, Retries und Klassifikation.",
+      "pruefweg": [
+        "integration"
+      ],
+      "unterkriterien": [
+        "S23 grün",
+        "S24 grün (bis-Zeitstempel löst keine Öffnung aus)"
+      ]
+    },
+    {
+      "id": "AC-27",
+      "ziel": "Z4",
+      "pflicht": true,
+      "verhalten": "Codequalität des Kerns: TypeScript strict ohne any in src/core; src/core importiert nichts aus adapters/main/renderer, kein Electron/Playwright/Netz (P-005); Selektoren nur in src/core/lpis, Parameter nur in der zentralen Konfiguration (P-004).",
+      "pruefweg": [
+        "statik",
+        "unit",
+        "ci"
+      ],
+      "unterkriterien": [
+        "Zeilenabdeckung src/core >= 90 %",
+        "Import-Regel-Test in CI grün",
+        "Typprüfung grün, 0 any in src/core (Prüfskript)"
+      ]
+    },
+    {
+      "id": "AC-28",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Robustheit: 50 Trockenläufe mit Störungen (Logout, Warteseite, langsame Antworten, volle Gruppen) ohne Absturz; jeder Lauf endet in einem Terminalzustand.",
+      "pruefweg": [
+        "integration",
+        "e2e-electron"
+      ],
+      "unterkriterien": [
+        "0 Abstürze in 50 Läufen (Nachweis T5)",
+        "Szenarien S14-S22 zusätzlich im Electron-Trockenlauf auf CI grün"
+      ]
+    },
+    {
+      "id": "AC-29",
+      "ziel": "Z1",
+      "pflicht": true,
+      "verhalten": "Fehlerfolgen begrenzt: Absturz eines Job-Tabs wird neu erzeugt und fortgesetzt; unerwartete Ausnahme im Main-Prozess setzt nur den betroffenen Auftrag auf NEEDS_ATTENTION, andere laufen weiter; Beenden während scharf fragt nach, Fensterschließen lässt die App im Tray.",
+      "pruefweg": [
+        "integration",
+        "e2e-electron",
+        "review"
+      ],
+      "unterkriterien": [
+        "Test: Tab-Absturz während HOLDING und FIRING",
+        "Test: Ausnahme in einem JobRunner beeinflusst parallelen Auftrag nicht"
+      ]
+    },
+    {
+      "id": "AC-30",
+      "ziel": "Z1",
+      "pflicht": false,
+      "verhalten": "Prüfungsanmeldung (LVP) über die GP-Seiten mit derselben Engine; Hinweis auf Abmeldefristen.",
+      "pruefweg": [
+        "fixture",
+        "integration"
+      ],
+      "unterkriterien": []
+    },
+    {
+      "id": "AC-31",
+      "ziel": "Z1",
+      "pflicht": false,
+      "verhalten": "Platz-Wächter: nach der Öffnung sanft (>= 30 s, Jitter) beobachten und bei freiem Platz in einer besseren Wunschgruppe anmelden; WU-Regel zur Wartelisten-Stornierung explizit bestätigt.",
+      "pruefweg": [
+        "integration"
+      ],
+      "unterkriterien": []
+    },
+    {
+      "id": "AC-32",
+      "ziel": "Z3",
+      "pflicht": false,
+      "verhalten": "Handy-Push (ntfy mit zufälligem Topic) bei Ergebnis und Alarm, ohne personenbezogene Daten; Test-Knopf.",
+      "pruefweg": [
+        "unit",
+        "nils-probe"
+      ],
+      "unterkriterien": []
+    },
+    {
+      "id": "AC-33",
+      "ziel": "Z1",
+      "pflicht": false,
+      "verhalten": "Race-Erholung: Klick landet auf Warteliste, andere Wunschgruppe frei -> dort anmelden (nach Spike S-07).",
+      "pruefweg": [
+        "integration"
+      ],
+      "unterkriterien": []
+    },
+    {
+      "id": "AC-34",
+      "ziel": "Z3",
+      "pflicht": false,
+      "verhalten": "Kalender-Export (.ics) mit Anmeldestarts und Erinnerung.",
+      "pruefweg": [
+        "unit"
+      ],
+      "unterkriterien": []
+    },
+    {
+      "id": "AC-35",
+      "ziel": "Z3",
+      "pflicht": false,
+      "verhalten": "Englisch als Sprachumschalter.",
+      "pruefweg": [
+        "ui"
+      ],
+      "unterkriterien": []
+    },
+    {
+      "id": "AC-36",
+      "ziel": "Z1",
+      "pflicht": false,
+      "verhalten": "Anmeldung über Nummerneingabe (Wahlfächer) nach Spike S-08.",
+      "pruefweg": [
+        "fixture",
+        "integration"
+      ],
+      "unterkriterien": []
+    }
+  ],
+  "meilensteine": [
+    {
+      "id": "M1",
+      "titel": "Machbarkeit",
+      "etappen": [
+        "T0-1",
+        "T0-2",
+        "T0-3"
+      ],
+      "ac": [
+        "AC-25"
+      ],
+      "abbruch": "Microsoft-Login funktioniert in Electron nicht -> Stufe 2: Plan B (installierter Chrome/Edge per CDP) mit Nils entscheiden. Engine-Probe erreicht < 95 % im 0-60-ms-Fenster nach zwei Korrekturrunden -> Stufe 2."
+    },
+    {
+      "id": "M2",
+      "titel": "Kern und Shell",
+      "etappen": [
+        "T1",
+        "T2"
+      ],
+      "ac": [
+        "AC-01",
+        "AC-03",
+        "AC-04",
+        "AC-06",
+        "AC-07",
+        "AC-08",
+        "AC-09",
+        "AC-10",
+        "AC-11",
+        "AC-13",
+        "AC-18",
+        "AC-26",
+        "AC-27",
+        "AC-29"
+      ],
+      "abbruch": "Treffgenauigkeit unter 95 % nach zwei Korrekturrunden -> eskalieren.",
+      "hinweis": "M2 schließt erst mit den im Rundweg bestätigten Fixtures aus T0-2 (AC-04); T1-Arbeit auf synthetischen Fixtures darf vorher beginnen."
+    },
+    {
+      "id": "M3",
+      "titel": "Produkt",
+      "etappen": [
+        "T3",
+        "T4",
+        "T5"
+      ],
+      "ac": [
+        "AC-02",
+        "AC-05",
+        "AC-12",
+        "AC-14",
+        "AC-15",
+        "AC-16",
+        "AC-17",
+        "AC-20",
+        "AC-22",
+        "AC-28"
+      ],
+      "abbruch": "Sichtabnahme zweimal abgelehnt -> Gestaltungsrichtung mit Nils neu klären."
+    },
+    {
+      "id": "M4",
+      "titel": "Teilen",
+      "etappen": [
+        "T6"
+      ],
+      "ac": [
+        "AC-19",
+        "AC-21",
+        "AC-23"
+      ],
+      "abbruch": "Mac-Installer startet bei Freunden nicht -> Stufe 3: Apple-Signatur (Kosten) mit Nils klären."
+    },
+    {
+      "id": "M5",
+      "titel": "Bewährung und 1.0",
+      "etappen": [
+        "T7",
+        "T8"
+      ],
+      "ac": [
+        "AC-24"
+      ],
+      "abbruch": "Live-Lauf scheitert durch App-Fehler -> Ursache, Fix, nächstes Anmeldefenster."
+    },
+    {
+      "id": "M6",
+      "titel": "Ausbau 1.1",
+      "etappen": [
+        "T9"
+      ],
+      "ac": [
+        "AC-30",
+        "AC-31",
+        "AC-32",
+        "AC-33",
+        "AC-34",
+        "AC-35",
+        "AC-36"
+      ],
+      "abbruch": "-"
+    }
+  ],
+  "nicht_ziele": [
+    "Server, Cloud, Konto beim Entwickler, Weitergabe von Daten an Dritte",
+    "Speichern oder Automatisieren von Passwort/2FA",
+    "Direktschuss, selbst gebaute Requests, Umgehen von Sicherheitsabfragen, Tarnung",
+    "Abmelden/Austragen durch die App",
+    "Dauerfeuer, Mehrfach-Sessions, Headless-Betrieb im Produkt",
+    "SBWL/Spezialisierung über myWU",
+    "Bezahlfunktion, Lizenzschlüssel, öffentliches Marketing",
+    "WU-Logos oder WU-Branding"
+  ],
+  "grenzen": [
+    "Kein Kontakt des Teams mit echtem LPIS, WU-Login oder WU-Zeitserver (P-001)",
+    "Leitplanken L1-L6 sind Pflichtkriterien (P-002)",
+    "Keine personenbezogenen Daten im Repo (P-003)",
+    "Pakete nur aus der freigegebenen Liste (P-007)",
+    "Push, Tags, Releases, Repos, Secrets nur mit Nils' Ja",
+    "Live-Läufe nur durch Nils, echte Klicks nur für gewollte LVs/Prüfungen (P-010)",
+    "Electron-Binary und Installer nur auf CI oder Nils' Windows-Rechner (P-008)",
+    "Kein Fremdcode aus unlizenzierten oder GPL-Repos (P-006)",
+    "Prüfer möglichst bei einem anderen Anbieter als der Entwickler (Grundregel 19)"
+  ],
+  "goal_vorschlag": "/goal Setze Vertrag docs/agenten/zielvertrag-v001.json M1 um. Fertig erst, wenn AC-25 mit allen drei Nachweisen (evidence/LB-T0-1..3) belegt ist und der Prüfer zugestimmt hat. Bei zwei erfolglosen Korrekturrunden: anhalten und eskalieren.",
+  "aenderungen_gegenueber_entwurf": [
+    "AC-01, AC-04, AC-06, AC-08, AC-09, AC-13, AC-17: Unterkriterien geschärft (u. a. S12, S20, S21 jetzt Pflicht, Sanftheit in allen Szenarien, synthetische Fixtures reichen nicht für AC-04)",
+    "AC-14: Standby (sofort nachholen) und Neustart (kein Auto-Klick) klar getrennt, wie 04 §9",
+    "AC-15: Verlauf (F-15) ergänzt; AC-17: Diagnose-Export (F-18) und Von WU abmelden (F-16) ergänzt",
+    "AC-25: Abnahmewerte von T0-1/T0-2/T0-3 aus 08 übernommen",
+    "Neu Pflicht: AC-26 Jetzt anmelden (F-09, S23/S24), AC-27 Kernqualität (Abdeckung >= 90 %, Import-Regel, strict), AC-28 50 Trockenläufe ohne Absturz (01 §8), AC-29 Fehlerfolgen begrenzt (04 §9.1)",
+    "M1: zusätzliches Abbruchkriterium Engine-Probe; Grenzen um P-006, P-008, Regel 19 ergänzt"
+  ],
+  "freigegeben": {
+    "von": "Nils",
+    "datum": "2026-12-03",
+    "weg": "eigenes Orchestrator-Fenster (Rückfragekarte)",
+    "goal": "M1 bestätigt"
+  },
+  "entscheidungen_nils": {
+    "D-001": "Electron + TypeScript + React (Grundform)",
+    "Paketliste": "03 §7.1 unverändert freigegeben",
+    "D-002": "Release-Kanal A: Releases-Repo",
+    "D-003": "Produktname Platzhirsch",
+    "E-079": "AC-06 als Präzisionsprüfung: Ankunft = Öffnung + arrivalOffset, Abweichung 0-60 ms; S01-S04 mit +0,02 s, Stichprobe mit -2 s (Option a, 10.12.2026, D-350)"
+  },
+  "aenderungen_nach_freigabe": [
+    {
+      "datum": "2026-12-05",
+      "entscheidung": "D-152 (E-028, Option 1)",
+      "von": "Nils",
+      "was": "AC-25 T0-1 und T0-2 neu gefasst: Start über Weg B statt Installation (Smart App Control); synthetische, im Rundweg gegen den anonymen Erkundungsexport bestätigte Fixtures statt echter anonymisierter Fixtures (D-093). T0-3, Verhalten und alle übrigen Kriterien unverändert.",
+      "alt": {
+        "T0-1": "T0-1: CI grün; Nils installiert den Windows-Build; ein Mac-Freund startet den DMG-Build (Gatekeeper-Weg dokumentiert) -> evidence/LB-T0-1-baukette.md",
+        "T0-2": "T0-2: Antworten auf S-01 bis S-10 und >= 6 anonymisierte Fixtures im Repo, Anonymisierung vom Prüfer bestätigt -> evidence/LB-T0-2-erkundung.md"
+      }
+    },
+    {
+      "datum": "2026-12-05",
+      "entscheidung": "D-154 (E-029, Option 1, Stufe 2 nach D-153)",
+      "von": "Team nach befristeter Delegation D-153 (Empfehlung Orchestrator); Nils kann widerrufen",
+      "was": "Folgeanpassung zu D-152: AC-04 Unterkriterium 4, M2-Hinweis und AC-24 Unterkriterium 2 verweisen auf im Rundweg bestätigte bzw. synthetische Fixtures statt echter Seiteninhalte (D-093). Übrige Kriterien unverändert.",
+      "alt": {
+        "AC-04 Uk. 4": "Synthetische Fixtures (nach 02_LPIS_Wissensbasis nachgebaut) sind in .meta.json mit \"synthetisch\": true markiert; AC-04 gilt erst als bestanden, wenn alle Parser-Tests zusätzlich auf den echten anonymisierten Fixtures aus T0-2 grün sind",
+        "M2 hinweis": "M2 schließt erst mit echten Fixtures aus T0-2 (AC-04); T1-Arbeit auf synthetischen Fixtures darf vorher beginnen.",
+        "AC-24 Uk. 2": "Neue Fixtures (Alert-Texte) übernommen"
+      }
+    },
+    {
+      "datum": "2026-12-10",
+      "entscheidung": "D-350 (E-079, Option a)",
+      "von": "Nils",
+      "was": "zielvertrag-v002: AC-06 misst die Treffgenauigkeit relativ zum Sollzeitpunkt Server-Öffnung + arrivalOffset des Auftrags (Folge des Standards -2 s, D-348). S01-S04 laufen weiter mit +0,02 s (>= 40 Läufe), dazu eine Stichprobe mit -2 s (>= 10 Läufe, gleiche Toleranz). AC-25 geprüft und unverändert: T0-3 ist die Engine-Probe mit +0,02 s. Übrige Kriterien unverändert.",
+      "alt": {
+        "AC-06": {
+          "verhalten": "Treffgenauigkeit: Der Reload kommt bei PC-Uhrfehler bis +-2 s und RTT 20-200 ms 0-60 ms nach der Öffnung (Server-Uhr) an.",
+          "unterkriterien": [
+            ">= 95 % von mindestens 40 Läufen über S01-S04",
+            "S03 (nur Date-Header): 0-150 ms",
+            "S04: Server-Uhr hat Vorrang vor NTP",
+            "Ankunftszeit wird vom Fake-LPIS-Zähler relativ zur Server-Öffnung gemessen (nicht vom Client), Messtabelle als Nachweis"
+          ]
+        }
+      }
+    }
+  ]
+}
