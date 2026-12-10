@@ -111,7 +111,7 @@ IDs werden im Zielvertrag (`fat-man-vorlagen/zielvertrag-v001.entwurf.json`) als
 
 | Kriterium | Ziel | Prüfweg |
 |---|---|---|
-| Treffgenauigkeit | Der Reload kommt bei PC-Uhrfehler bis ±2 s und RTT 20–200 ms **0–60 ms nach dem Sollzeitpunkt (Server-Öffnung + arrivalOffset des Auftrags)** an (95 % der Läufe; S01–S04 mit +0,02 s, Stichprobe mit −2 s; AC-06, zielvertrag-v002, D-350) | Integrationstest mit Fake-Uhr/Fake-Latenz, Messung am Fake-LPIS-Zähler |
+| Treffgenauigkeit | Der Reload kommt bei PC-Uhrfehler bis ±2 s und RTT 20–200 ms im Zielfenster an (95 % der Läufe): S01–S04 mit `arrivalOffset` +0,02 s **0–60 ms nach der Server-Öffnung** (wie v001); Stichprobe mit −2 s **0–60 ms nach dem Sollzeitpunkt (Server-Öffnung + arrivalOffset)**; S03 jeweils 0–150 ms (AC-06, zielvertrag-v002, D-350, D-353) | Integrationstest mit Fake-Uhr/Fake-Latenz, Messung am Fake-LPIS-Zähler |
 | Gleichzeitigkeit | 5 Aufträge zur selben Sekunde: Abstand der Dispatches ≤ 10 ms | Integrationstest |
 | Robustheit | 0 Abstürze in 50 Trockenläufen mit Störungen (Logout, Warteseite, langsame Antworten, volle Gruppen) | Szenario-Suite |
 | Ehrlichkeit | Ergebnisklassifikation stimmt in 100 % der Fixture-Fälle (Fixplatz/Warteliste/bereits/Fehler) | Unit-Tests mit Rundweg-Fixtures |
