@@ -49,6 +49,11 @@ export interface HookJob {
   readonly id: string;
   readonly sppId: string;
   readonly lv: string;
+  /**
+   * Ankunftsversatz des Auftrags (s). Fehlt = +0,02 s (`arrivalOffsetMax`): AC-06-Serie S01–S04. LB-AC06 (D-350): Die
+   * −2-s-Stichprobe von AC-06 (zielvertrag-v002) setzt ihn ausdrücklich auf den Standard.
+   */
+  readonly arrivalOffset?: number;
 }
 
 export interface RunOptions {
@@ -337,9 +342,9 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
     },
   });
   for (const job of options.jobs) {
-    // D-348 Punkt 6 / D-349: Die Haken messen AC-06 (Ankunft 0–60 ms) und Spin am Anker, darum ausdrücklich +20 ms statt
-    // des Standards −2 s.
-    const added = plan.add({ id: job.id, sppId: job.sppId, groups: [job.lv], waitlist: "firstChoice", arrivalOffset: clockConfig.arrivalOffsetMax });
+    // D-348 Punkt 6 / D-349: Die Haken messen AC-06 (Ankunft 0–60 ms nach dem Sollzeitpunkt) und Spin am Anker, darum
+    // ohne Angabe ausdrücklich +20 ms statt des Standards −2 s; die −2-s-Stichprobe (D-350) setzt `job.arrivalOffset`.
+    const added = plan.add({ id: job.id, sppId: job.sppId, groups: [job.lv], waitlist: "firstChoice", arrivalOffset: job.arrivalOffset ?? clockConfig.arrivalOffsetMax });
     if (!added.ok) throw new Error(`Auftrag ${job.id} abgelehnt`);
   }
   const results = await plan.run().all;

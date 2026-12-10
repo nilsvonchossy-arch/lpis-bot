@@ -81,6 +81,9 @@ export interface ProbeRun {
   readonly scenario: string;
   /** Ankunft der Kurs-Anfragen am Fake relativ zur Öffnung (ms). */
   readonly arrivalsRelativeToOpeningMs: readonly number[];
+  /** LB-AC06 (D-350): Ankunftsversatz der Aufträge (s) und Abweichung des ersten Reloads zum Sollzeitpunkt (ms). */
+  readonly arrivalOffset?: number;
+  readonly firstDeviationFromTargetMs?: number | null;
 }
 
 /**
