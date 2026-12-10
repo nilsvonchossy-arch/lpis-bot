@@ -4,7 +4,7 @@ Projektkennung: `lpis-bot` · angelegt 2026-12-03 aus der Rollenbibliothek v2.0.
 
 Lies beim Start ausdrücklich:
 1. `docs/agenten/projektbrief.md`
-2. den aktuell freigegebenen Zielvertrag `docs/agenten/zielvertrag-vNNN.json` (nur gültig mit `"status": "approved"`; noch keiner → Skill `goal-engine`)
+2. den aktuell freigegebenen Zielvertrag `docs/agenten/zielvertrag-vNNN.json` (nur gültig mit `"status": "approved"`; noch keiner → Skill `goal-engine`). Gültig ist `zielvertrag-v002.json` (AC-06 nach E-079 (a), D-350); v001 liegt unverändert daneben bzw. auf `main`.
 3. den Live-Zustand im Steuerordner `/home/nilsvc/projekte/lpis-bot-control` (`status.md`, `tasks.json`, `decisions.md`, `entscheidungen-offen.md`). Diese Dateien schreibt nur der Taskmanager.
 
 Regelstand: Grundregeln der Bibliothek (in deiner Rollenanweisung) plus projektspezifische Regeln unten. Bestätige gelesene Versionen; fehlt etwas, melde es konkret.
