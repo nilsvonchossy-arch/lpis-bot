@@ -125,7 +125,7 @@ describe("LB-51 Z1 (F1): später erster Anker, vorgezogener Adapterstart", () =>
         return measured;
       },
       current: () => env.clockService.current(openDeadline),
-      fireAt: (opening, sync, url) => env.clockService.fireAt(opening, sync, url),
+      fireAt: (opening, sync, url, arrivalOffset) => env.clockService.fireAt(opening, sync, url, arrivalOffset),
       waitPrecisely: (deadline) => env.clockService.waitPrecisely(deadline),
     };
     const scheduler = new Scheduler({
@@ -178,7 +178,7 @@ function cachedClock(env: ReturnType<typeof environment>, before?: () => Promise
       return measured;
     },
     current: () => env.clockService.current(openDeadline),
-    fireAt: (opening, sync, url) => env.clockService.fireAt(opening, sync, url),
+    fireAt: (opening, sync, url, arrivalOffset) => env.clockService.fireAt(opening, sync, url, arrivalOffset),
     waitPrecisely: (deadline) => env.clockService.waitPrecisely(deadline),
   };
 }

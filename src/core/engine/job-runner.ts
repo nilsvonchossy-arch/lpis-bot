@@ -30,7 +30,7 @@ export interface JobSpec {
   readonly opensAt?: ExactInstant | null;
   /**
    * LB-VORLAUF (D-346): Ankunftsversatz dieses Auftrags in Sekunden relativ zur Öffnung, −3 s … +0,02 s
-   * (`arrivalOffsetRange`). Ohne Angabe gilt `clockConfig.arrivalOffset` (+20 ms). Alle Aufträge einer Öffnung teilen
+   * (`arrivalOffsetRange`). Ohne Angabe gilt `clockConfig.arrivalOffset` (−2 s, D-348). Alle Aufträge einer Öffnung teilen
    * einen Anker (D-128): Der Scheduler lehnt einen abweichenden Wert in derselben bekannten Öffnung laut ab.
    */
   readonly arrivalOffset?: number | null;
@@ -126,7 +126,8 @@ type LoggedOut = Extract<PageSnapshot, { kind: "LOGGED_OUT" }>;
  */
 export function sendTimeOf(anchor: Pick<OpeningAnchor, "start" | "arrivalOffset">): number {
   const arrival = anchor.arrivalOffset;
-  return arrival === undefined || arrival === clockConfig.arrivalOffset ? anchor.start : anchor.start + (arrival - clockConfig.arrivalOffset);
+  const anchorArrival = clockConfig.arrivalOffsetMax;
+  return arrival === undefined || arrival === anchorArrival ? anchor.start : anchor.start + (arrival - anchorArrival);
 }
 
 /** Endzustand aus Feuer-Schleife und Klassifikation der Zielzeile (K7-3, AC-09). */
@@ -1101,7 +1102,7 @@ export async function runJob(spec: JobSpec, deps: JobRunnerDeps): Promise<JobRun
       // übernehmen ihn, auch mit abweichender Uhrschätzung); ab Z.start ist er ohnehin fest. Das Gate liest ihn selbst.
       // D-347 A1/A3: Der Anker bleibt der Standard-Feuerzeitpunkt (bitgenau wie ohne Vorlauf); der Vorlauf verschiebt
       // nur den ersten Reload (`sendTimeOf`), Fenster, Burst, Backoff und Fristen hängen weiter am Anker.
-      fireAt = clockService.fireAt(opensAt, sync, target.url);
+      fireAt = clockService.fireAt(opensAt, sync, target.url, clockConfig.arrivalOffsetMax);
       anchor = binding.fix(fireAt + (deps.fireOffset ?? 0), arrival);
       logger?.log("fire.arrival", { arrivalOffset: arrival, anchorArrivalOffset: anchor.arrivalOffset ?? null, fireAt, anchor: anchor.start, start: sendTimeOf(anchor) });
       if (anchor.arrivalOffset !== undefined && anchor.arrivalOffset !== arrival) {

@@ -10,18 +10,20 @@ import { texts } from "../../src/renderer/texte.js";
 import { validateCommand } from "../../src/shared/ipc-contract.js";
 
 /**
- * LB-VORLAUF (D-346, Nils 09.12.2026, Option c): Standard bleibt +20 ms; `arrivalOffset` je Auftrag −3 s … +20 ms.
+ * LB-VORLAUF (D-348, Nils 09.12.2026, Option a): Standard −2 s wie von Hand; `arrivalOffset` je Auftrag −3 s … +20 ms.
  * Feste Sollwerte aus dem Auftrag, nicht aus der Konfiguration übernommen.
  */
 const contractMin = -3;
-const contractDefault = 0.02;
+const contractDefault = -2;
+const contractMax = 0.02;
 const sync = { offset: 0, trip: 0, uncertainty: 0 };
 
 describe("Bereich und Standard", () => {
-  test("Standard +20 ms (D-346), Bereich −3 s … +20 ms, openingSendLead 3 s", () => {
+  test("Standard −2 s (D-348), Bereich −3 s … +20 ms (eigene Konstante arrivalOffsetMax), openingSendLead 3 s", () => {
     expect(clockConfig.arrivalOffset).toBe(contractDefault);
+    expect(clockConfig.arrivalOffsetMax).toBe(contractMax);
     expect(engineConfig.openingSendLead).toBe(3);
-    expect(arrivalOffsetRange).toEqual({ min: contractMin, max: contractDefault });
+    expect(arrivalOffsetRange).toEqual({ min: contractMin, max: contractMax });
   });
 
   test.each([
@@ -36,6 +38,7 @@ describe("Bereich und Standard", () => {
     expect(jobArrivalOffset(undefined)).toBe(contractDefault);
     expect(jobArrivalOffset(null)).toBe(contractDefault);
     expect(jobArrivalOffset(-2)).toBe(-2);
+    expect(jobArrivalOffset(0.02)).toBe(0.02);
     expect(() => jobArrivalOffset(-3.5)).toThrow(RangeError);
     expect(() => jobArrivalOffset(0.5)).toThrow(RangeError);
   });
@@ -43,6 +46,9 @@ describe("Bereich und Standard", () => {
   test("fireAt nimmt −3 s an (Gegenprobe: mit openingSendLead 1 s würfe schon −2 s), früher wirft", () => {
     expect(fireAt(1000, sync, -3)).toBeCloseTo(997, 9);
     expect(fireAt(1000, sync, -2)).toBeCloseTo(998, 9);
+    expect(fireAt(1000, sync, jobArrivalOffset(undefined))).toBeCloseTo(998, 9);
+    expect(fireAt(1000, sync, contractMax)).toBeCloseTo(1000.02, 9);
+    // Ohne Angabe: Ankunft am Anker, damit eine Hülle ohne Versatz den Anker nicht verschiebt.
     expect(fireAt(1000, sync)).toBeCloseTo(1000.02, 9);
     expect(() => fireAt(1000, sync, -3.001)).toThrow(RangeError);
   });
@@ -67,13 +73,13 @@ describe("Scheduler.add prüft den Vorlauf vor jedem Platz", () => {
   test("gleiche Öffnung, anderer Vorlauf → abgelehnt mit Alarm; gleicher Vorlauf oder andere Öffnung → angenommen", () => {
     const notices: EngineNotice[] = [];
     const s = scheduler(notices);
-    expect(s.add(job("job-1", 2000, -2)).ok).toBe(true);
+    expect(s.add(job("job-1", 2000, 0.02)).ok).toBe(true);
     expect(s.add(job("job-2", 2000))).toEqual({ ok: false, error: { code: "invalid-state", details: "arrival-mismatch" } });
     expect(notices).toContainEqual({ kind: "notify", source: "job", jobId: "job-2", level: "alarm", code: "job.arrival-mismatch" });
-    expect(s.add(job("job-3", 2000, -2)).ok).toBe(true);
+    expect(s.add(job("job-3", 2000, 0.02)).ok).toBe(true);
     expect(s.add(job("job-4", 2060)).ok).toBe(true);
-    // Standard ausdrücklich (0,02) und fehlend sind derselbe Vorlauf.
-    expect(s.add(job("job-5", 2060, 0.02)).ok).toBe(true);
+    // Standard ausdrücklich (−2) und fehlend sind derselbe Vorlauf (D-348).
+    expect(s.add(job("job-5", 2060, -2)).ok).toBe(true);
   });
 });
 
@@ -109,7 +115,10 @@ describe("Oberfläche: Feld „Vorlauf (s)“ unter „Erweitert“", () => {
     // D-347 A2: Grenzen in den Texten stammen aus der Konfiguration (eine Stelle), nicht ein zweites Mal hart.
     expect(texts.app.editor.leadProblems["too-early"]).toContain(`Höchstens ${engineConfig.openingSendLead} Sekunden`);
     expect(texts.app.editor.leadProblems["too-late"]).toContain("−0,02 s (20 ms");
-    expect(texts.app.editor.leadHint).toContain(`bis ${engineConfig.openingSendLead} lädt`);
+    expect(texts.app.editor.leadHint).toContain(`bis ${engineConfig.openingSendLead} Sekunden`);
+    // D-348 Punkt 5: leeres Feld = Standard 2 s, als Platzhalter sichtbar.
+    expect(texts.app.editor.leadPlaceholder).toBe("2");
+    expect(texts.app.editor.leadHint).toContain("Platzhirsch lädt 2 Sekunden vor der Öffnung neu");
   });
 });
 
@@ -137,7 +146,7 @@ describe("IPC-Vertrag und Speicher", () => {
 
 vi.restoreAllMocks();
 
-describe("D-347 A1: Standard bitgenau wie vor LB-VORLAUF (Formeln aus d29008c)", () => {
+describe("D-347/D-348 A1: ausdrücklich +0,02 s bitgenau wie vor LB-VORLAUF (Formeln aus d29008c); Standard −2 s", () => {
   /** d29008c clock-math.ts `fireAt`: opensAt − offset − trip/2 + uncertainty + arrivalOffset (Standard 0,02). */
   const oldFireAt = (opensAt: number, s: { offset: number; trip: number; uncertainty: number }, arrival = 0.02) =>
     opensAt - s.offset - s.trip / 2 + s.uncertainty + arrival;
@@ -154,10 +163,13 @@ describe("D-347 A1: Standard bitgenau wie vor LB-VORLAUF (Formeln aus d29008c)",
     };
   });
 
-  test("Standardauftrag: fireAt ohne arrivalOffset ist bitgenau (Object.is) wie vorher, in 2000 Stichproben", () => {
+  test("Auftrag mit ausdrücklich +0,02 s: fireAt bitgenau (Object.is) wie vorher, in 2000 Stichproben; ohne Angabe −2 s", () => {
     for (const { opensAt, sync: s } of samples) {
-      expect(Object.is(fireAt(opensAt, s), oldFireAt(opensAt, s))).toBe(true);
-      expect(Object.is(fireAt(opensAt, s, undefined), oldFireAt(opensAt, s))).toBe(true);
+      expect(Object.is(fireAt(opensAt, s, 0.02), oldFireAt(opensAt, s))).toBe(true);
+      expect(Object.is(fireAt(opensAt, s, clockConfig.arrivalOffsetMax), oldFireAt(opensAt, s))).toBe(true);
+      expect(Object.is(fireAt(opensAt, s, jobArrivalOffset(0.02)), oldFireAt(opensAt, s))).toBe(true);
+      // Neuer Standardauftrag (ohne Angabe): −2 s.
+      expect(Object.is(fireAt(opensAt, s, jobArrivalOffset(undefined)), oldFireAt(opensAt, s, -2))).toBe(true);
     }
   });
 
@@ -173,7 +185,8 @@ describe("D-347 A1: Standard bitgenau wie vor LB-VORLAUF (Formeln aus d29008c)",
     }
     // Die Stichproben treffen den Bereich, in dem openingSendLead 3 s sonst einen größeren Vorlauf ergäbe.
     expect(capped).toBeGreaterThan(100);
-    // Ohne Freischaltung: fester Standard.
+    // Ohne Freischaltung: +20 ms wie vorher; weder openingSendLead 3 s noch Standard −2 s (D-348) ändern den Modus.
     expect(adaptiveArrivalOffset({ loadTime: 30, rtt: 0.05 })).toBe(0.02);
+    expect(adaptiveArrivalOffset(null, on)).toBe(0.02);
   });
 });

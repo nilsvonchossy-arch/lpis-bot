@@ -108,7 +108,7 @@ describe("FireGate im JobRunner (LB-40b)", () => {
     const clockService: JobClock = {
       measure: () => h.clockService.measure(openDeadline),
       current: () => h.clockService.current(openDeadline),
-      fireAt: (opensAt, sync, url) => h.clockService.fireAt(opensAt, sync, url),
+      fireAt: (opensAt, sync, url, arrivalOffset) => h.clockService.fireAt(opensAt, sync, url, arrivalOffset),
       waitPrecisely: async () => { throw new Error("Spin gestört"); },
     };
     const results = await plan(h, { clockService }).run().all;
@@ -175,7 +175,7 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
     const clockService: JobClock = {
       measure: () => h.clockService.measure(openDeadline),
       current: () => h.clockService.current(openDeadline),
-      fireAt: (opensAt, sync, url) => h.clockService.fireAt(opensAt, sync, url),
+      fireAt: (opensAt, sync, url, arrivalOffset) => h.clockService.fireAt(opensAt, sync, url, arrivalOffset),
       waitPrecisely: async (deadline) => { stop = true; return h.clockService.waitPrecisely(deadline); },
     };
     const report = await runSingle(h, { clockService, stopRequested: () => stop });
@@ -203,7 +203,7 @@ describe("D-128: Öffnungsanker, Zulassung, Session-Generation im echten Ablauf"
       measure: () => h.clockService.measure(openDeadline),
       current: () => h.clockService.current(openDeadline),
       // Auftrag 5 schätzt seine Feuerzeit 300 ms später (abweichende Uhrschätzung).
-      fireAt: (at, sync, url) => h.clockService.fireAt(at, sync, url) + (url.includes("SPP=900005") ? 0.3 : 0),
+      fireAt: (at, sync, url, arrivalOffset) => h.clockService.fireAt(at, sync, url, arrivalOffset) + (url.includes("SPP=900005") ? 0.3 : 0),
       waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
     };
     const scheduler = new Scheduler({
@@ -340,7 +340,7 @@ describe("LB-40b-N3: Zulassung ab dem ersten Load, Generation, Keepalive-Raster,
       const clockService: JobClock = {
         measure: () => h.clockService.measure(openDeadline),
         current: () => h.clockService.current(openDeadline),
-        fireAt: (opensAt, sync, url) => h.clockService.fireAt(opensAt, sync, url),
+        fireAt: (opensAt, sync, url, arrivalOffset) => h.clockService.fireAt(opensAt, sync, url, arrivalOffset),
         waitPrecisely: async () => { throw new Error("Spin gestört"); },
       };
       const scheduler = new Scheduler({

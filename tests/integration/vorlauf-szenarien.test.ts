@@ -7,14 +7,17 @@ import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
 /**
  * LB-VORLAUF (06 §2 S31–S33, 04 §4.4, D-346): ganze Aufträge (JobRunner mit PREFLIGHT, FINAL_SYNC, Feuer-Schleife) gegen
  * den Fake-LPIS mit Öffnungsschlange (`openingLoad`) auf der Fake-Uhr. Der Vorlauf kommt aus `JobSpec.arrivalOffset`
- * (durchgereicht bis fireAt). Jeder Lauf schreibt eine Messzeile `VORLAUF {…}` für die Rückgabe-Tabelle.
+ * (durchgereicht bis fireAt). Seit D-348 laufen S31–S33 mit dem Standard −2 s (ohne Angabe); der Vergleich +20 ms
+ * ist ausdrücklich gesetzt. Jeder Lauf schreibt eine Messzeile `VORLAUF {…}` für die Rückgabe-Tabelle.
  *
  * Hinweis: Die Szenario-Datei `fakelpis/scenarios/S31.json` gehört zu LB-26 (Zeile nur mit Link); die Vorlauf-Szenarien
  * aus 06 §2 stehen deshalb hier als Daten im Test.
  */
 const acLoadLimit = 15;
 const acGiveUpIfLocked = 30;
-const standardArrival = 0.02;
+/** D-348 (Nils 09.12.2026): Standard −2 s; Vergleichswert +20 ms ausdrücklich (`exactArrival`). */
+const standardArrival = -2;
+const exactArrival = 0.02;
 const latency = { normalMs: [20, 20], atOpeningMs: [20, 20], spikeSec: 0 };
 const planPoints: MatrixScenario["planPoints"] = [{
   sppId: "900001", type: "PI", name: "Synthetischer Planpunkt",
@@ -98,8 +101,8 @@ describe("S31 · Vorlauf 2 s unter H-A, hohe Last (06 §2, 04 §4.4)", () => {
   };
 
   test("−2 s: Bot-Request nicht hinter den Hand-Nutzern, Antwort offen, Klick ≤ 40 ms; Vergleich mit +20 ms (Rang, Ergebnis)", async () => {
-    const lead = await run("S31 −2 s", -2, load);
-    const exact = await run("S31 +20 ms", undefined, load);
+    const lead = await run("S31 Standard −2 s", undefined, load);
+    const exact = await run("S31 +20 ms", exactArrival, load);
     // Vorlauf: vor allen Hand-Nutzern eingereiht (Rang 1), offen verarbeitet, Klick unmittelbar nach der Antwort.
     expect(lead.first?.relativeToOpeningMs).toBeLessThan(-1_900);
     expect(lead.row.foreignAhead).toBe(0);
@@ -129,7 +132,7 @@ describe("S32 · Vorlauf 2 s unter H-B (06 §2, 04 §4.4)", () => {
   const load: OpeningLoad = { fromMs: -3_000, toMs: 4_000, waitMs: [31_000, 31_000], decideAt: "arrival" };
 
   test("erste Antwort gesperrt → sofort neu laden, nicht vor 30 s ab der ersten gesperrten Antwort aufgeben, ≤ 15 Aufrufe in 10 s", async () => {
-    const lead = await run("S32 −2 s", -2, load);
+    const lead = await run("S32 Standard −2 s", undefined, load);
     expect(lead.first?.relativeToOpeningMs).toBeLessThan(0);
     expect(lead.first?.decision).toBe("locked");
     expect(lead.row.firstAnswerState).toBe("locked");
@@ -144,7 +147,7 @@ describe("S32 · Vorlauf 2 s unter H-B (06 §2, 04 §4.4)", () => {
     expect(lead.row.gets).toBeLessThanOrEqual(acLoadLimit);
     expectGentle(lead.h, lead.row);
     // Referenz im selben Szenario: +20 ms kommt nach 31 s offen zurück.
-    const exact = await run("S32 +20 ms", undefined, load);
+    const exact = await run("S32 +20 ms", exactArrival, load);
     expect(exact.report.state.phase).toBe("REGISTERED");
     expect(acGiveUpIfLocked).toBe(30);
   });
@@ -155,8 +158,8 @@ describe("S33 · Vorlauf bei wenig Last (06 §2, 04 §4.4)", () => {
   const load: OpeningLoad = { fromMs: -3_000, toMs: 4_000, waitMs: [1_200, 1_200], decideAt: "processing" };
 
   test("Antwort vor der Öffnung gesperrt, der nächste Reload sieht die Öffnung, Verlust gegenüber +20 ms ≤ eine Antwortzeit", async () => {
-    const lead = await run("S33 −2 s", -2, load);
-    const exact = await run("S33 +20 ms", undefined, load);
+    const lead = await run("S33 Standard −2 s", undefined, load);
+    const exact = await run("S33 +20 ms", exactArrival, load);
     const timing = lead.report.fire?.timing;
     expect(timing?.firstAnswerState).toBe("locked");
     expect(lead.first?.responseAtMs).toBeLessThan(lead.h.fake.opensAtMs);
@@ -172,9 +175,9 @@ describe("S33 · Vorlauf bei wenig Last (06 §2, 04 §4.4)", () => {
     expectGentle(exact.h, exact.row);
   });
 
-  test.each([-2, -3])("D-347 A3 ohne Schlange (nur 20 ms RTT), Vorlauf %d s: Antwort sofort gesperrt → 1 Request vor T, nächster am Anker, Verlust ≤ eine Antwortzeit", async (offset) => {
-    const lead = await run(`S33-RTT ${offset} s`, offset, undefined);
-    const exact = await run("S33-RTT +20 ms", undefined, undefined);
+  test.each([undefined, -3])("D-347 A3 ohne Schlange (nur 20 ms RTT), Vorlauf %s s (undefined = Standard −2 s): Antwort sofort gesperrt → 1 Request vor T, nächster am Anker, Verlust ≤ eine Antwortzeit", async (offset) => {
+    const lead = await run(`S33-RTT ${offset ?? "Standard −2"} s`, offset, undefined);
+    const exact = await run("S33-RTT +20 ms", exactArrival, undefined);
     expect(lead.report.state.phase).toBe("REGISTERED");
     expect(exact.report.state.phase).toBe("REGISTERED");
     expect(lead.report.fire?.timing).toMatchObject({ firstAnswerState: "locked", firstAnswerBeforeAnchor: true });
@@ -183,7 +186,7 @@ describe("S33 · Vorlauf bei wenig Last (06 §2, 04 §4.4)", () => {
     expect(lead.gets[1]!.relativeToOpeningMs).toBeCloseTo(exact.gets[0]!.relativeToOpeningMs, 0);
     const loss = (lead.report.fire?.timing?.clickLpis ?? Number.NaN) - (exact.report.fire?.timing?.clickLpis ?? Number.NaN);
     const responseTime = lead.report.fire?.timing?.firstResponseTime ?? Number.NaN;
-    console.log(`VORLAUF ${JSON.stringify({ name: `S33-RTT ${offset} s Verlust`, lossMs: Math.round(loss * 1000), responseMs: Math.round(responseTime * 1000) })}`);
+    console.log(`VORLAUF ${JSON.stringify({ name: `S33-RTT ${offset ?? "Standard −2"} s Verlust`, lossMs: Math.round(loss * 1000), responseMs: Math.round(responseTime * 1000) })}`);
     expect(loss).toBeLessThanOrEqual(responseTime);
     expect(lead.row.navsFirst10sFromSend).toBeLessThanOrEqual(acLoadLimit);
     expectGentle(lead.h, lead.row);
@@ -221,11 +224,8 @@ describe("§4.4 Punkt 7: Session hält bis T+120 s, auch wenn der erste Reload b
   });
 });
 
-describe("D-347 A1 im ganzen Auftrag: ohne arrivalOffset Anker = Standard-fireAt, erster Reload genau am Anker", () => {
-  test.each([
-    ["ohne Angabe", undefined],
-    ["Standard ausdrücklich (+0,02)", 0.02],
-  ] as const)("%s: fire.arrival mit fireAt === anchor === start (Object.is), erster Fire-Load startet am Anker", async (_name, arrivalOffset) => {
+describe("D-347/D-348 A1 im ganzen Auftrag: Anker = fireAt mit +0,02 s, unabhängig vom Vorlauf", () => {
+  async function arrivalOf(arrivalOffset: number | undefined) {
     const h = engineHarness(scenario(undefined));
     const fields: Record<string, unknown>[] = [];
     const logger = { log: (event: string, data?: Readonly<Record<string, unknown>>) => { if (event === "fire.arrival" && data) fields.push({ ...data }); h.logger.log(event, data as never); } };
@@ -233,12 +233,27 @@ describe("D-347 A1 im ganzen Auftrag: ohne arrivalOffset Anker = Standard-fireAt
     const report = await runJob(spec, { clock: h.clock, page: h.page, session: h.session, clockService: h.clockService, sink: h.sink, logger });
     expect(report.state.phase).toBe("REGISTERED");
     expect(fields).toHaveLength(1);
-    const arrival = fields[0]!;
+    return { report, arrival: fields[0]! as { fireAt: number; anchor: number; start: number; arrivalOffset: number } };
+  }
+
+  test("ausdrücklich +0,02 s: fireAt === anchor === start (Object.is), erster Fire-Load am Anker", async () => {
+    const { report, arrival } = await arrivalOf(exactArrival);
     expect(Object.is(arrival.fireAt, arrival.anchor)).toBe(true);
     expect(Object.is(arrival.start, arrival.anchor)).toBe(true);
-    expect(arrival.arrivalOffset).toBe(0.02);
-    expect(report.fire?.timing?.firstSendAt).toBeGreaterThanOrEqual(arrival.anchor as number);
+    expect(arrival.arrivalOffset).toBe(exactArrival);
+    expect(report.fire?.timing?.firstSendAt).toBeGreaterThanOrEqual(arrival.anchor);
     expect(report.fire?.timing?.firstAnswerBeforeAnchor).toBe(false);
     expect(report.fire?.timing?.anchorAt).toBe(arrival.anchor);
+  });
+
+  test("ohne Angabe: Standard −2 s, derselbe Anker (bitgenau), erster Reload 2,02 s davor", async () => {
+    const exact = await arrivalOf(exactArrival);
+    const { report, arrival } = await arrivalOf(undefined);
+    expect(arrival.arrivalOffset).toBe(standardArrival);
+    expect(Object.is(arrival.anchor, exact.arrival.anchor)).toBe(true);
+    expect(arrival.start).toBeCloseTo(arrival.anchor + standardArrival - exactArrival, 9);
+    expect(report.fire?.timing?.arrivalOffset).toBe(standardArrival);
+    expect(report.fire?.timing?.firstSendAt).toBeCloseTo(arrival.start, 2);
+    expect(report.fire?.timing?.firstAnswerBeforeAnchor).toBe(true);
   });
 });

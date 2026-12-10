@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { loadScenario, type MatrixScenario } from "../../fakelpis/scenario.js";
-import { engineConfig } from "../../src/core/config.js";
+import { clockConfig, engineConfig } from "../../src/core/config.js";
 import type { JobClock, JobSpec, JobTimeline } from "../../src/core/engine/job-runner.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
 import type { PageSnapshot } from "../../src/core/lpis/model.js";
@@ -14,7 +14,8 @@ import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
  */
 const latency = { normalMs: [20, 20], atOpeningMs: [20, 20], spikeSec: 0 };
 const scenario = (): MatrixScenario => ({ ...loadScenario("S18"), opensInSec: 900, latency });
-const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
+// D-348 Punkt 6 / D-349: Ankunft ausdrücklich +20 ms (AC-06, Klassifikation Vorbereitung/Feuer nach Zeit), nicht der Standard −2 s.
+const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice", arrivalOffset: clockConfig.arrivalOffsetMax };
 type Harness = ReturnType<typeof engineHarness>;
 
 interface Load { readonly startedAt: number; readonly budget: number; readonly latency: number; readonly aborted: boolean }
@@ -58,7 +59,7 @@ function exhaustingClock(h: Harness, exhaust: boolean): JobClock {
       return measured;
     },
     current: (deadline, signal) => h.clockService.current(deadline, signal),
-    fireAt: (opensAt, sync, fireUrl) => h.clockService.fireAt(opensAt, sync, fireUrl),
+    fireAt: (opensAt, sync, fireUrl, arrivalOffset) => h.clockService.fireAt(opensAt, sync, fireUrl, arrivalOffset),
     waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
     get latest() { return h.clockService.latest; },
   };

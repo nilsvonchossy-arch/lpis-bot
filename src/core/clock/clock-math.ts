@@ -307,12 +307,14 @@ export function driftExceeded(previous: Pick<ClockSync, "offset">, current: Pick
 
 /**
  * Feuerzeitpunkt auf der lokalen Uhr: Öffnung in Serverzeit, minus Offset und Hinweg, plus Unsicherheit und
- * Ankunftsversatz (D-052 (2)(a); Standard `clockConfig.arrivalOffset` = +20 ms, gleich safetyMargin).
+ * Ankunftsversatz (D-052 (2)(a)). Ohne Angabe `arrivalOffsetMax` (+20 ms, Ankunft am Anker): Der Standard je Auftrag
+ * (−2 s, D-348) gilt nur über `jobArrivalOffset`, damit eine Hülle, die den Versatz nicht durchreicht, den Anker nie
+ * still verschiebt.
  */
 export function fireAt(
   opensAt: number,
   { offset, trip, uncertainty }: Pick<ClockSync, "offset" | "trip" | "uncertainty">,
-  arrivalOffset: number = clockConfig.arrivalOffset,
+  arrivalOffset: number = clockConfig.arrivalOffsetMax,
 ): number {
   if (![opensAt, offset, trip, uncertainty].every(Number.isFinite) || trip < 0 || uncertainty < 0) {
     throw new RangeError("Invalid clock values");
@@ -326,12 +328,12 @@ export function fireAt(
 /** Grund, warum ein Vorlauf je Auftrag nicht zulässig ist (LB-VORLAUF, D-346); Texte nur in der Oberfläche (P-004). */
 export type ArrivalOffsetIssue = "invalid" | "too-early" | "too-late";
 
-/** Zulässiger Bereich des Ankunftsversatzes je Auftrag in Sekunden: −openingSendLead (−3 s) bis zum Standard (+20 ms). */
-export const arrivalOffsetRange = { min: -engineConfig.openingSendLead, max: clockConfig.arrivalOffset } as const;
+/** Zulässiger Bereich des Ankunftsversatzes je Auftrag in Sekunden: −openingSendLead (−3 s) bis `arrivalOffsetMax` (+20 ms). */
+export const arrivalOffsetRange = { min: -engineConfig.openingSendLead, max: clockConfig.arrivalOffsetMax } as const;
 
 /**
  * LB-VORLAUF (D-346): Prüft einen Ankunftsversatz je Auftrag. `undefined`/`null` = Standard (zulässig). Früher als
- * −openingSendLead verletzte die Zählfenster-Invariante, später als der Standard verschöbe die Ankunft hinter +20 ms.
+ * −openingSendLead verletzte die Zählfenster-Invariante, später als `arrivalOffsetMax` verschöbe die Ankunft hinter +20 ms.
  */
 export function arrivalOffsetIssue(value: unknown): ArrivalOffsetIssue | null {
   if (value === undefined || value === null) {
@@ -363,7 +365,7 @@ export interface ArrivalSample {
 
 /** Parameter des Ankunftsversatzes (Ausschnitt aus `clockConfig`). */
 export interface ArrivalConfig {
-  readonly arrivalOffset: number;
+  readonly arrivalOffsetMax: number;
   readonly adaptiveArrival: boolean;
   readonly adaptiveThreshold: number;
   readonly adaptiveLeadShare: number;
@@ -372,10 +374,11 @@ export interface ArrivalConfig {
 }
 
 /**
- * Adaptiver Ankunftsversatz (D-052 (2)(b)): ohne Freischaltung oder Messung der feste `arrivalOffset`. Mit
- * Freischaltung und Verarbeitungszeit (Ladezeit − RTT) über der Schwelle ein Vorlauf von
- * min(Anteil × Ladezeit, adaptiveMaxLead, adaptiveSendLead), sonst `arrivalOffset`. Ungültige Messung → fester Wert.
- * D-347 A1: `adaptiveSendLead` (1 s) statt `openingSendLead`, damit der adaptive Pfad bitgenau wie vor LB-VORLAUF bleibt.
+ * Adaptiver Ankunftsversatz (D-052 (2)(b)), eigenständiger Modus neben dem festen Standard: ohne Freischaltung oder
+ * Messung +20 ms (`arrivalOffsetMax`). Mit Freischaltung und Verarbeitungszeit (Ladezeit − RTT) über der Schwelle ein
+ * Vorlauf von min(Anteil × Ladezeit, adaptiveMaxLead, adaptiveSendLead), sonst +20 ms. Ungültige Messung → +20 ms.
+ * D-347/D-349 A1: bitgenau wie vor LB-VORLAUF; weder `openingSendLead` 3 s noch der Standard −2 s (D-348) verändern ihn.
+ * (Sonst lieferte er bei kurzer Verarbeitungszeit mehr Vorlauf als bei langer.) Ihn einzuschalten ist Stufe 2.
  */
 export function adaptiveArrivalOffset(
   sample: ArrivalSample | null,
@@ -384,10 +387,10 @@ export function adaptiveArrivalOffset(
 ): number {
   if (!config.adaptiveArrival || !sample || !Number.isFinite(sample.loadTime) || !Number.isFinite(sample.rtt) ||
     sample.loadTime < 0 || sample.rtt < 0) {
-    return config.arrivalOffset;
+    return config.arrivalOffsetMax;
   }
   if (sample.loadTime - sample.rtt <= config.adaptiveThreshold) {
-    return config.arrivalOffset;
+    return config.arrivalOffsetMax;
   }
   return -Math.min(config.adaptiveLeadShare * sample.loadTime, config.adaptiveMaxLead, sendLead);
 }

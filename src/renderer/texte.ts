@@ -5,8 +5,10 @@ const perOpening = engineConfig.maxJobsPerOpening;
 // LB-VORLAUF (D-347 A2): Grenzen des Vorlaufs nur aus der Konfiguration, hier nur als Text formatiert.
 const decimal = (value: number) => String(value).replace(".", ",");
 const maxLead = decimal(engineConfig.openingSendLead);
-const defaultArrivalMs = Math.round(clockConfig.arrivalOffset * 1000);
-const minLead = decimal(-clockConfig.arrivalOffset);
+/** D-348: Standard-Vorlauf (−arrivalOffset, 2 s) und späteste Ankunft (arrivalOffsetMax, +20 ms). */
+const defaultLead = decimal(-clockConfig.arrivalOffset);
+const latestArrivalMs = Math.round(clockConfig.arrivalOffsetMax * 1000);
+const minLead = decimal(-clockConfig.arrivalOffsetMax).replace("-", "−");
 /** OR-HOST §4: Höchstzahl gleichzeitiger Aufträge, ebenfalls aus der Konfiguration. */
 const parallelJobs = engineConfig.maxParallelJobs;
 
@@ -328,14 +330,15 @@ export const texts = {
       openingFromPage: (time: string) => `Aus LPIS: ${time}`,
       openingMissing: "LPIS zeigt für diesen Planpunkt keine Öffnungszeit.",
       openingManual: "Selbst eintragen (Wiener Zeit)",
-      // LB-VORLAUF (D-346): Vorlauf je Auftrag, Standard leer = 20 ms nach der Öffnung.
+      // LB-VORLAUF (D-348): Vorlauf je Auftrag, leer = Standard 2 s vor der Öffnung (wie von Hand).
       advanced: "Erweitert",
       lead: "Vorlauf (s)",
-      leadHint: `Leer lassen für den Standard: Die Seite kommt ${defaultArrivalMs} ms nach der Öffnung bei LPIS an. Eine Zahl bis ${maxLead} lädt so viele Sekunden vor der Öffnung neu, zum Beispiel 2 wie von Hand. Kommt diese frühe Antwort noch gesperrt zurück, lädt Platzhirsch erst zur Öffnung wieder. Alle Aufträge einer Öffnung brauchen denselben Vorlauf.`,
+      leadPlaceholder: defaultLead,
+      leadHint: `Leer lassen für den Standard: Platzhirsch lädt ${defaultLead} Sekunden vor der Öffnung neu, wie von Hand. Erlaubt sind bis ${maxLead} Sekunden; ${minLead} heißt: Die Seite kommt ${latestArrivalMs} ms nach der Öffnung bei LPIS an. Kommt die frühe Antwort noch gesperrt zurück, lädt Platzhirsch erst zur Öffnung wieder. Alle Aufträge einer Öffnung brauchen denselben Vorlauf.`,
       leadProblems: {
         invalid: "Bitte eine Zahl in Sekunden eintragen, zum Beispiel 2 oder 1,5. Leer lassen für den Standard.",
         "too-early": `Höchstens ${maxLead} Sekunden Vorlauf. Mehr lässt Platzhirsch nicht zu, damit die Seitenaufrufe sanft bleiben.`,
-        "too-late": `Ein negativer Vorlauf ist höchstens ${minLead.replace("-", "−")} s (${defaultArrivalMs} ms nach der Öffnung). Leer lassen für den Standard.`,
+        "too-late": `Ein negativer Vorlauf ist höchstens ${minLead} s (${latestArrivalMs} ms nach der Öffnung). Leer lassen für den Standard.`,
       },
       summaryTitle: "So läuft es ab",
       summaryNone: "Wähle einen Planpunkt und mindestens eine Gruppe.",

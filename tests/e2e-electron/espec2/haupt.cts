@@ -170,7 +170,7 @@ async function run(): Promise<Espec2Result> {
   let error: string | null = null;
   try {
     const report = await runJob(
-      { id: "job-1", sppId: "900001", groups: ["9001", "9002"], waitlist: "firstChoice" },
+      { id: "job-1", sppId: "900001", groups: ["9001", "9002"], waitlist: "firstChoice", arrivalOffset: 0.02 /* D-348 Punkt 6: ausdrücklich +20 ms */ },
       { clock, page, session, clockService, sink, logger, clickMode: "fake", stopSignal: stop.signal },
     );
     phase = report.state.phase;

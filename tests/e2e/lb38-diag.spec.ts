@@ -96,7 +96,7 @@ test("LB-38 S18-Diagnose", async () => {
       },
     });
     for (let index = 1; index <= 5; index++) {
-      plan.add({ id: `job-${index}`, sppId: `90000${index}`, groups: [`900${index}`], waitlist: "firstChoice" });
+      plan.add({ id: `job-${index}`, sppId: `90000${index}`, groups: [`900${index}`], waitlist: "firstChoice", arrivalOffset: 0.02 }); // D-348 Punkt 6: ausdrücklich +20 ms
     }
     loop.enable();
     const gaps: { at: number; ms: number }[] = [];

@@ -337,7 +337,9 @@ export async function runScheduledJobs(options: RunOptions): Promise<RunResult> 
     },
   });
   for (const job of options.jobs) {
-    const added = plan.add({ id: job.id, sppId: job.sppId, groups: [job.lv], waitlist: "firstChoice" });
+    // D-348 Punkt 6 / D-349: Die Haken messen AC-06 (Ankunft 0–60 ms) und Spin am Anker, darum ausdrücklich +20 ms statt
+    // des Standards −2 s.
+    const added = plan.add({ id: job.id, sppId: job.sppId, groups: [job.lv], waitlist: "firstChoice", arrivalOffset: clockConfig.arrivalOffsetMax });
     if (!added.ok) throw new Error(`Auftrag ${job.id} abgelehnt`);
   }
   const results = await plan.run().all;

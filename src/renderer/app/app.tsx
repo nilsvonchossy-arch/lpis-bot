@@ -470,7 +470,7 @@ function Editor({ snapshot, id, actions }: { readonly snapshot: AppSnapshot; rea
       <details className="field advanced" open={leadValue !== "" || undefined}>
         <summary>{t.editor.advanced}</summary>
         <label htmlFor="lead">{t.editor.lead}</label>
-        <input id="lead" type="text" inputMode="decimal" autoComplete="off" value={leadValue} aria-describedby="lead-hint"
+        <input id="lead" type="text" inputMode="decimal" autoComplete="off" value={leadValue} placeholder={t.editor.leadPlaceholder} aria-describedby="lead-hint"
           aria-invalid={!lead.ok && leadShown} onChange={(event) => setLeadValue(event.target.value)} onBlur={() => setLeadShown(true)} />
         <p id="lead-hint" className="muted">{t.editor.leadHint}</p>
         {!lead.ok && leadShown && (

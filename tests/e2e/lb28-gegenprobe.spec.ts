@@ -333,7 +333,7 @@ async function crashDuringSubmit(recreate: boolean) {
     };
     const fresh: Page[] = [];
     const report = await runJob(
-      { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "none" },
+      { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "none", arrivalOffset: 0.02 /* D-348 Punkt 6: ausdrücklich +20 ms */ },
       { clock, page: new PlaywrightPageAdapter(page, undefined, "fake"), session: new SessionManager(sessionPort, sink),
         clockService: new ClockService(clock, transport, clockProbeFor(`${fake.baseUrl}/`), [], undefined, sink), sink,
         logger: { log: (event, fields) => { if (event === "fire.click") events.push(`click ok=${String(fields?.ok)}`); } },

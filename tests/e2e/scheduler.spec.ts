@@ -109,7 +109,7 @@ test(`S18: ${jobCount} Tabs derselben Öffnung → Dispatch-Staffel am Auslösep
       },
     });
     for (const [index, id] of ids.entries()) {
-      plan.add({ id, sppId: scenario.planPoints?.[index]?.sppId ?? "", groups: [scenario.planPoints?.[index]?.groups[0]?.lv ?? ""], waitlist: "firstChoice" });
+      plan.add({ id, sppId: scenario.planPoints?.[index]?.sppId ?? "", groups: [scenario.planPoints?.[index]?.groups[0]?.lv ?? ""], waitlist: "firstChoice", arrivalOffset: 0.02 }); // D-348 Punkt 6: ausdrücklich +20 ms
     }
     const results = await plan.run().all;
     const times = ids.map((id) => dispatch.get(id) ?? Number.NaN);

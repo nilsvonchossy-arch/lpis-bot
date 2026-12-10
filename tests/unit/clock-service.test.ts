@@ -120,7 +120,7 @@ describe("Messziel und Stichproben (K2, D-037 Auflage 2)", () => {
     const clock = new JumpClock();
     const service = new ClockService(clock, transport(clock, { offset: 0, rtt: 0 }), probe);
     const sync = { offset: 0, trip: 0, uncertainty: 0, tripOrigin: probe.origin };
-    expect(service.fireAt(exactInstant(100), sync, "https://lpis.fake.test/kdcs/other/DLVO?SPP=1")).toBeCloseTo(100.02, 9);
+    expect(service.fireAt(exactInstant(100), sync, "https://lpis.fake.test/kdcs/other/DLVO?SPP=1", clockConfig.arrivalOffsetMax)).toBeCloseTo(100.02, 9);
     for (const url of ["https://andere.fake.test/kdcs/abc/DLVO", "https://lpis.fake.test:8443/kdcs/abc/DLVO", "http://lpis.fake.test/kdcs/abc/DLVO", "kein-url"]) {
       expect(() => service.fireAt(exactInstant(100), sync, url)).toThrow(RangeError);
     }
@@ -175,7 +175,10 @@ describe("Präzises Warten (K-8)", () => {
     expect(clock.sleeps).toEqual([20 - clockConfig.spinLead]);
     expect(late).toBeGreaterThanOrEqual(0);
     expect(late).toBeLessThan(0.001);
+    expect(service.fireAt(exactInstant(100), { offset: 0, trip: 0, uncertainty: 0, tripOrigin: probe.origin }, courseUrl, clockConfig.arrivalOffsetMax)).toBeCloseTo(100.02, 9);
+    // D-348: ohne Angabe die Ankunft am Anker (+20 ms), nicht der Standard je Auftrag (der kommt über jobArrivalOffset).
     expect(service.fireAt(exactInstant(100), { offset: 0, trip: 0, uncertainty: 0, tripOrigin: probe.origin }, courseUrl)).toBeCloseTo(100.02, 9);
+    expect(service.fireAt(exactInstant(100), { offset: 0, trip: 0, uncertainty: 0, tripOrigin: probe.origin }, courseUrl, clockConfig.arrivalOffset)).toBeCloseTo(98, 9);
   });
 
   test("weist ungültige Fristen zurück", async () => {

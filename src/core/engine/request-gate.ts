@@ -13,11 +13,11 @@ const unknownClick = { ok: false, error: { code: "invalid-state", details: "clic
 
 /** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
 /**
- * D-347 A3: Zeitraum vor dem Anker, in dem nur ein Vorlauf-Request starten kann: [A − openingSendLead − arrivalOffset, A).
+ * D-347 A3: Zeitraum vor dem Anker, in dem nur ein Vorlauf-Request starten kann: [A − openingSendLead − arrivalOffsetMax, A).
  * Er liegt ganz in Z (Invariante zu ε), Vorbereitungsaufrufe starten dort nie (nur vor Z.start).
  */
 export function earlyWindow(anchor: number): { readonly start: number; readonly end: number } {
-  return { start: anchor - engineConfig.openingSendLead - Math.max(0, clockConfig.arrivalOffset), end: anchor };
+  return { start: anchor - engineConfig.openingSendLead - Math.max(0, clockConfig.arrivalOffsetMax), end: anchor };
 }
 
 export function retryPause(sinceFire: number): number {

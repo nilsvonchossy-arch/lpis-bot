@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { loadScenario, type MatrixScenario } from "../../fakelpis/scenario.js";
-import { engineConfig } from "../../src/core/config.js";
+import { clockConfig, engineConfig } from "../../src/core/config.js";
 import type { JobClock, JobSpec } from "../../src/core/engine/job-runner.js";
 import { Scheduler } from "../../src/core/engine/scheduler.js";
 import { SessionManager } from "../../src/core/engine/session-manager.js";
@@ -19,7 +19,8 @@ import { JumpClock } from "../gemeinsam/jump-clock.js";
  * Die Messung selbst (Probe und Transport mit Restbudget) setzt LB-CLK1 durch; hier wird sie nur zufällig verzögert.
  */
 const latency = { normalMs: [20, 20], atOpeningMs: [20, 20], spikeSec: 0 };
-const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
+// D-348 Punkt 6 / D-349: Ankunft ausdrücklich +20 ms (AC-06, Klassifikation Vorbereitung/Feuer nach Zeit), nicht der Standard −2 s.
+const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice", arrivalOffset: clockConfig.arrivalOffsetMax };
 
 function lcg(seed: number) {
   let state = seed;
@@ -77,7 +78,7 @@ async function runOnce(random: () => number) {
       return measured;
     },
     current: (deadline, signal) => h.clockService.current(deadline, signal),
-    fireAt: (at, sync, url) => h.clockService.fireAt(at, sync, url),
+    fireAt: (at, sync, url, arrivalOffset) => h.clockService.fireAt(at, sync, url, arrivalOffset),
     waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
     get latest() { return h.clockService.latest; },
   };

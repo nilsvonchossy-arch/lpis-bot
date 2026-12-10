@@ -55,7 +55,7 @@ async function run(scenario: Scenario, timeline?: JobTimeline) {
     const report = await runJob(
       // Exakte Öffnung (nicht auf voller Minute): Der Fake zeigt dann „ab hh:mm:ss“, das der Parser laut ablehnt (D-047,
       // LB-35 Z4). Wie in der App kommt der genaue Zeitpunkt deshalb aus dem Auftrag.
-      { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice", ...(exact ? { opensAt: exactInstant(fake.opensAtMs / 1000) } : {}) },
+      { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice", arrivalOffset: 0.02 /* D-348 Punkt 6: ausdrücklich +20 ms */, ...(exact ? { opensAt: exactInstant(fake.opensAtMs / 1000) } : {}) },
       { clock, page: new PlaywrightPageAdapter(page, undefined, "fake"), session, clockService, sink, logger, ...(timeline ? { timeline } : {}) },
     );
     const requests = fake.getRequests().filter((entry) => entry.path.includes("DLVO"));

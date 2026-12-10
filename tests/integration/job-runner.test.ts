@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { engineConfig } from "../../src/core/config.js";
+import { clockConfig, engineConfig } from "../../src/core/config.js";
 import { loadScenario, type MatrixScenario } from "../../fakelpis/scenario.js";
 import { runJob, type JobSpec } from "../../src/core/engine/job-runner.js";
 import { engineHarness } from "../gemeinsam/fake-lpis-engine.js";
@@ -161,7 +161,8 @@ describe("JobRunner gegen den Fake-LPIS (Fake-Uhr, Speicherstreams)", () => {
 });
 
 describe("LB-40c-A A3 (D-115): Keepalive-Header und Sanftheitszähler des Fake", () => {
-  const single: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
+  // D-348 Punkt 6: ausdrücklich +20 ms (Vorbereitungs-GETs werden nach Zeit vor der Öffnung gezählt).
+  const single: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice", arrivalOffset: clockConfig.arrivalOffsetMax };
   const runEvery = async (every: number) => {
     const h = engineHarness(scenario("S01", { opensInSec: 900 }));
     const report = await runJob(single, {

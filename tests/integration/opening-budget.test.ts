@@ -32,7 +32,7 @@ function setup(id: string, delay: number) {
       return sync;
     },
     current: () => h.clockService.current(openDeadline),
-    fireAt: (opensAt, sync, url) => h.clockService.fireAt(opensAt, sync, url),
+    fireAt: (opensAt, sync, url, arrivalOffset) => h.clockService.fireAt(opensAt, sync, url, arrivalOffset),
     waitPrecisely: (deadline) => h.clockService.waitPrecisely(deadline),
   };
   let maxInWindow = 0;

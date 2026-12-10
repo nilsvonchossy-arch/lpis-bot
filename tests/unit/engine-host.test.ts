@@ -963,7 +963,8 @@ describe("LB-VORLAUF (D-346): Vorlauf je Auftrag vom Entwurf bis zum JobSpec", (
 
   test("zwei Aufträge derselben Öffnung mit verschiedenem Vorlauf → der zweite läuft nicht mit, laut (job.arrival-mismatch)", async () => {
     const { host, clock, notices, phaseOf } = setup();
-    const first = await host.invoke("job.create", { draft: { ...draft("900001"), arrivalOffset: -2 } });
+    // D-348: Standard ist −2 s; der erste Auftrag weicht ausdrücklich ab (−1,5 s), der zweite nutzt den Standard.
+    const first = await host.invoke("job.create", { draft: { ...draft("900001"), arrivalOffset: -1.5 } });
     if (!first.ok) throw new Error(first.error.code);
     const second = await created(host, "900002");
     await host.invoke("job.arm", { id: first.value.id });

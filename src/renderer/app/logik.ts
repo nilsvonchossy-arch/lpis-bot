@@ -204,14 +204,14 @@ export function viennaToUnix(local: string): number | null {
   return guess - offsetAt(first);
 }
 
-/** Eingabe „Vorlauf (s)“ im Editor (LB-VORLAUF, D-346): leer = Standard, sonst Ankunftsversatz = −Vorlauf. */
+/** Eingabe „Vorlauf (s)“ im Editor (LB-VORLAUF, D-348): leer = Standard (−2 s), sonst Ankunftsversatz = −Vorlauf. */
 export type LeadInput =
   | { readonly ok: true; readonly arrivalOffset: number | null }
   | { readonly ok: false; readonly issue: ArrivalOffsetIssue };
 
 /**
  * Liest „Vorlauf (s)“: positive Sekunden = so viel vor der Öffnung neu laden (2 = wie von Hand), Komma oder Punkt.
- * Leer = Standard (+20 ms nach der Öffnung). Grenzen prüft der Kern (`arrivalOffsetIssue`), damit es eine Stelle gibt.
+ * Leer = Standard (`clockConfig.arrivalOffset`, 2 s vor der Öffnung). Grenzen prüft der Kern (`arrivalOffsetIssue`), damit es eine Stelle gibt.
  */
 export function parseLead(text: string): LeadInput {
   const normalized = text.trim().replace(",", ".");

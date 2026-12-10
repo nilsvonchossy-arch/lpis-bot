@@ -5,6 +5,7 @@ import { startFakeLpis } from "../../fakelpis/server.js";
 import { PlaywrightPageAdapter } from "../../src/adapters/playwright-page-adapter.js";
 import { clockProbeFor, probeUrl } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
+import { clockConfig } from "../../src/core/config.js";
 import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
 import { deadlineAt, type TimeTransport } from "../../src/core/ports.js";
@@ -139,7 +140,8 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           };
           const service = new ClockService(clock, transport, clockProbeFor(course), ["zeitserver.fake"]);
           const sync = await service.measure(openDeadline);
-          const fireAt = service.fireAt(exactInstant(fake.opensAtMs / 1000), sync, course);
+          // D-348 Punkt 6 / D-349: AC-06 gilt für die Ankunft +20 ms, ausdrücklich (Standard je Auftrag ist −2 s).
+          const fireAt = service.fireAt(exactInstant(fake.opensAtMs / 1000), sync, course, clockConfig.arrivalOffsetMax);
           const before = fake.getRequests().length;
           let spinLate: number | null = null;
           const report = await runFireLoop(

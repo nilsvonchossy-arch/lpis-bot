@@ -1,3 +1,4 @@
+import { clockConfig } from "../../src/core/config.js";
 import { describe, expect, test } from "vitest";
 import {
   clockNeedsAlarm,
@@ -113,7 +114,8 @@ describe("Drift-Check", () => {
 
 describe("Feuerzeitpunkt", () => {
   test.each(cases.fireAt)("$name", ({ opensAt, sync, expected }) => {
-    expect(fireAt(opensAt, sync)).toBeCloseTo(expected, 6);
+    // D-348 Punkt 6: Sollwerte gelten für die Ankunft +20 ms, darum ausdrücklich (Standard ist jetzt −2 s).
+    expect(fireAt(opensAt, sync, clockConfig.arrivalOffsetMax)).toBeCloseTo(expected, 6);
   });
 
   test.each([

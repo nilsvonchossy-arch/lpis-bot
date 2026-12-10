@@ -41,19 +41,19 @@ export function countWindowAround(estimate: number): CountWindow {
  * Abweichung des Ankers von der wahren Öffnung ist 2 × Uhrunsicherheit (Offsetfehler plus aufgeschlagene Unsicherheit,
  * `fireAtFrom`) + safetyMargin; dazu Sendevorlauf (LB-20) und Spin-Vorlauf. Leer heißt erfüllt.
  *
- * D-347 A3: Der Anker ist der Standard-Feuerzeitpunkt (Ankunft +arrivalOffset); ein Vorlauf-Request startet höchstens
- * `openingSendLead + arrivalOffset` vor ihm (Senden bei −3 s statt +0,02 s). Diesen Abstand deckt ε zusätzlich ab:
+ * D-347 A3: Der Anker ist der Feuerzeitpunkt mit Ankunft `arrivalOffsetMax` (+20 ms); ein Vorlauf-Request startet
+ * höchstens `openingSendLead + arrivalOffsetMax` vor ihm (Senden bei −3 s statt +0,02 s). Diesen Abstand deckt ε zusätzlich ab:
  * 2 × 0,5 + 0,02 + 3 + 0,02 + 0,03 = 4,07 s ≤ 4,1 s.
  */
 export function openingUncertaintyProblems(
   config: { readonly openingUncertainty: number; readonly openingSendLead: number } = engineConfig,
   clock: {
     readonly maxWebUncertainty: number; readonly localUncertainty: number; readonly safetyMargin: number; readonly spinLead: number;
-    readonly arrivalOffset?: number;
+    readonly arrivalOffsetMax?: number;
   } = clockConfig,
 ): string[] {
   const clockError = 2 * Math.max(clock.maxWebUncertainty, clock.localUncertainty) + clock.safetyMargin;
-  const sendBeforeAnchor = config.openingSendLead + Math.max(0, clock.arrivalOffset ?? clockConfig.arrivalOffset);
+  const sendBeforeAnchor = config.openingSendLead + Math.max(0, clock.arrivalOffsetMax ?? clockConfig.arrivalOffsetMax);
   const required = clockError + sendBeforeAnchor + clock.spinLead;
   const problems: string[] = [];
   if (!(Number.isFinite(config.openingUncertainty) && config.openingUncertainty >= required)) {

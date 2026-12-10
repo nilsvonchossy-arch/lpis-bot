@@ -20,7 +20,8 @@ import { OPEN, ANY_TIME } from "../gemeinsam/frist.js";
 const openDeadline = deadlineAt(Number.POSITIVE_INFINITY, "measure");
 
 const site = "https://lpis.fake.test";
-const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice" };
+// D-348 Punkt 6: ausdrücklich +20 ms (Zählung der Fire-Loads, Vorbereitung nach Zeit); Standard −2 s eigens getestet.
+const spec: JobSpec = { id: "job-1", sppId: "900001", groups: ["9001"], waitlist: "firstChoice", arrivalOffset: clockConfig.arrivalOffsetMax };
 const timeline = { preflightBefore: 600, keepaliveEvery: 120, finalSyncBefore: 45 };
 
 type Groups = Extract<PageSnapshot, { kind: "GROUPS" }>;

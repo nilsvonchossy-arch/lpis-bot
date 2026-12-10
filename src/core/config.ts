@@ -27,12 +27,18 @@ export const clockConfig = {
   /** NTP-Versuche insgesamt (04 §4.2). */
   ntpAttempts: 4,
   /**
-   * Ankunftsversatz (D-052 (2)(a), LB-20): Soll-Ankunft des Fire-Loads relativ zur Öffnung in Sekunden. Positiv =
-   * nach der Öffnung (Standard +20 ms wie AC-25/04 §4.3, gleich safetyMargin), negativ = Vorlauf (Hypothese H-A).
-   * D-346 (Nils 09.12.2026, Option c): Standard bleibt +20 ms; je Auftrag einstellbar von −openingSendLead (−3 s) bis
-   * zu diesem Wert (`JobSpec.arrivalOffset`, `arrivalOffsetIssue`). Den Standard umzustellen ist Stufe 2.
+   * Ankunftsversatz (D-052 (2)(a), LB-20): Soll-Ankunft des ersten Fire-Loads relativ zur Öffnung in Sekunden.
+   * Positiv = nach der Öffnung, negativ = Vorlauf (Hypothese H-A). D-348 (Nils 09.12.2026, Option a): Standard −2 s wie
+   * von Hand; je Auftrag einstellbar von −openingSendLead (−3 s) bis `arrivalOffsetMax` (`JobSpec.arrivalOffset`,
+   * `arrivalOffsetIssue`). Den Standard umzustellen ist Stufe 2.
    */
-  arrivalOffset: 0.02,
+  arrivalOffset: -2,
+  /**
+   * D-348/D-349: späteste Ankunft je Auftrag (+20 ms, gleich safetyMargin, wie AC-06/AC-25 und 04 §4.3) und zugleich
+   * die Ankunft am Anker A: Dort kommt der zweite Versuch an, wenn die Vorlauf-Antwort vor A gesperrt zurückkam
+   * (D-347 A3). Ein Auftrag mit genau diesem Wert feuert bitgenau wie vor LB-VORLAUF (D-347 A1).
+   */
+  arrivalOffsetMax: 0.02,
   /**
    * Adaptiver Modus (D-052 (2)(b)), Standard aus: Liegt die gemessene Verarbeitungszeit (Ladezeit − RTT) über
    * `adaptiveThreshold`, gilt Vorlauf = min(adaptiveLeadShare × Ladezeit, adaptiveMaxLead, adaptiveSendLead), sonst
