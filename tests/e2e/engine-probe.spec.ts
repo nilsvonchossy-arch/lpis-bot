@@ -19,7 +19,8 @@ const openDeadline = deadlineAt(Number.POSITIVE_INFINITY, "measure");
  * Engine-Probe T0-3 / AC-06 (LB-03b, LB-03c). Nur mit ENGINE_PROBE=1. Echter Loopback zum Fake-LPIS, Server und
  * Client im selben Prozess; die Ankunft misst der Server (`relativeToOpeningMs`).
  * ENGINE_PROBE_SERIES: c (Standard S01–S04, +0,02 s), v (S01–S04 mit dem Standard −2 s: AC-06-Stichprobe nach
- * zielvertrag-v002, D-350; bewertet wird die Abweichung zum Sollzeitpunkt Öffnung + arrivalOffset), a70/a30
+ * zielvertrag-v002, D-350; bewertet wird die Abweichung zum Sollzeitpunkt Öffnung + arrivalOffset; Serie c bleibt bei
+ * 0–60 ms nach der Öffnung, E-080 a, D-353), a70/a30
  * (Hinweganteil bei RTT 200 ms), b30 (Hinweg +30 ms ab der Öffnung), p (Verarbeitungszeit 0–15 ms vor dem Date-Stempel); a/b/p ohne Zeitserver, nur Web-Uhr.
  * ENGINE_PROBE_RUNS: Läufe je Szenario (c) bzw. je Serie.
  */
@@ -78,7 +79,7 @@ interface Row {
   uncertaintyMs: number;
   arrivalMs: number | null;
   arrivalOffsetMs: number;
-  /** AC-06 v002: Ankunft − Sollzeitpunkt (Öffnung + arrivalOffset), ms. */
+  /** AC-06 v002: Ankunft − Sollzeitpunkt (Öffnung + arrivalOffset), ms; bewertet nur in Serie v (E-080 a, D-353). */
   deviationMs: number | null;
   inWindow: boolean;
   window: string;
@@ -171,7 +172,8 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           // Serie b30: Erwartung nur „später, nie vor 0“ (D-037 Auflage 4 b); S03 hat laut Szenario 0–150 ms.
           const upper = series === "b30" ? Infinity : id === "S03" ? 150 : 60;
           const deviation = arrival === null ? null : arrival - arrivalOffset * 1000;
-          // Serie v nach AC-06 v002 relativ zum Sollzeitpunkt; die übrigen Serien wie bisher relativ zur Öffnung.
+          // AC-06 v002 (E-080 a, D-353): Serie v relativ zum Sollzeitpunkt; Serie c (+0,02 s) und die übrigen Serien wie v001
+          // relativ zur Server-Öffnung.
           const measured = lead ? deviation : arrival;
           const gentleness = fake.getGentleness();
           rows.push({

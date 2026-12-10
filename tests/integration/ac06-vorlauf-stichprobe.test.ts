@@ -16,8 +16,8 @@ import { boundGate } from "../gemeinsam/gate.js";
  * AC-06 nach zielvertrag-v002 (E-079 (a), D-350): Präzisionsprüfung relativ zum Sollzeitpunkt
  * Server-Öffnung + arrivalOffset des Auftrags. Diese Datei ist die Stichprobe mit dem Standard −2 s (D-348): ≥ 10 Läufe
  * über S01–S04 mit PC-Uhrfehler bis ±2 s und RTT 20–200 ms auf der Fake-Uhr. Die Ankunft misst der Fake-LPIS-Zähler
- * (`relativeToOpeningMs`), nicht der Client. Toleranz wie bei +0,02 s: 0–60 ms nach dem Sollzeitpunkt (S03 0–150 ms),
- * ≥ 95 % der Läufe, keine Ankunft vor dem Sollzeitpunkt.
+ * (`relativeToOpeningMs`), nicht der Client. Toleranz 0–60 ms nach dem Sollzeitpunkt (S03 0–150 ms), ≥ 95 % der Läufe,
+ * keine Ankunft vor dem Sollzeitpunkt. Die Serie mit +0,02 s misst dagegen ab der Server-Öffnung wie v001 (E-080 a, D-353).
  *
  * Aufbau wie die Engine-Probe (tests/e2e/engine-probe.spec.ts, Serie c): Uhrmessung, Anker mit +0,02 s, erster Reload
  * mit Vorlauf (`sendAt`, D-347 A3), Feuer-Schleife gegen den Fake. Die Serie mit +0,02 s (≥ 40 Läufe) bleibt dort.
