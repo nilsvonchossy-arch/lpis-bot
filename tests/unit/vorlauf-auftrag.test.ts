@@ -190,3 +190,57 @@ describe("D-347/D-348 A1: ausdrücklich +0,02 s bitgenau wie vor LB-VORLAUF (For
     expect(adaptiveArrivalOffset(null, on)).toBe(0.02);
   });
 });
+
+describe("D-349 A1: Standard −2 s schaltet den adaptiven Pfad nicht ein und hebt sein Limit nicht", () => {
+  test("Konfiguration: adaptiv aus, adaptiveMaxLead 2 s und adaptiveSendLead 1 s unverändert", () => {
+    expect(clockConfig.arrivalOffset).toBe(-2);
+    expect(clockConfig.adaptiveArrival).toBe(false);
+    expect(clockConfig.adaptiveMaxLead).toBe(2);
+    expect(clockConfig.adaptiveSendLead).toBe(1);
+  });
+
+  test("ohne Freischaltung: Ergebnis immer +20 ms, auch bei Messwerten, die sonst einen Vorlauf ergäben (kein stilles Einschalten)", () => {
+    for (const loadTime of [0, 0.5, 1.5, 3, 10, 40]) {
+      expect(adaptiveArrivalOffset({ loadTime, rtt: 0.05 })).toBe(clockConfig.arrivalOffsetMax);
+    }
+  });
+
+  test("mit Freischaltung: Vorlauf nie größer als min(adaptiveMaxLead, adaptiveSendLead) = 1 s, also nie der Standard 2 s", () => {
+    const on = { ...clockConfig, adaptiveArrival: true };
+    const cap = Math.min(clockConfig.adaptiveMaxLead, clockConfig.adaptiveSendLead);
+    for (let loadTime = 0; loadTime <= 60; loadTime += 0.25) {
+      const value = adaptiveArrivalOffset({ loadTime, rtt: 0.05 }, on);
+      expect(value).toBeGreaterThanOrEqual(-cap);
+      expect(value).toBeGreaterThan(clockConfig.arrivalOffset);
+    }
+  });
+
+  test("Auftragspfad: Standard kommt nur aus jobArrivalOffset; kein Quellcode außerhalb von clock-math nutzt den adaptiven Modus", async () => {
+    expect(jobArrivalOffset(undefined)).toBe(clockConfig.arrivalOffset);
+    const { readdirSync, readFileSync, statSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) walk(path);
+        else if (/\.(ts|tsx|cts|mts)$/.test(name)) files.push(path);
+      }
+    };
+    walk("src");
+    expect(files.length).toBeGreaterThan(50);
+    const users = files.filter((file) => !file.endsWith(join("clock", "clock-math.ts")) && !file.endsWith("config.ts") &&
+      /adaptiveArrivalOffset|adaptiveArrival\b|adaptiveMaxLead|adaptiveSendLead/.test(readFileSync(file, "utf8")));
+    expect(users).toEqual([]);
+  });
+});
+
+describe("D-349 A2: +0,02 s steht genau einmal in der Konfiguration", () => {
+  test("safetyMargin liest arrivalOffsetMax; die Zahl 0.02 kommt in config.ts nur einmal vor", async () => {
+    expect(clockConfig.safetyMargin).toBe(clockConfig.arrivalOffsetMax);
+    const { readFileSync } = await import("node:fs");
+    const source = readFileSync("src/core/config.ts", "utf8").split("\n").filter((line) => !/^\s*(\*|\/\/|\/\*)/.test(line)).join("\n");
+    expect(source.match(/\b0\.02\b/g)).toHaveLength(1);
+    expect(source).toMatch(/arrivalOffset: -2,\s*\n(?:\s*(?:\/\*\*|\*).*\n)*\s*arrivalOffsetMax: 0\.02,/);
+  });
+});

@@ -33,7 +33,7 @@ export interface StoredJob {
   /** Öffnung in LPIS-Serverzeit (Unix-Sekunden); `null`, wenn keine bekannt ist. */
   readonly opensAt: number | null;
   readonly opensAtSource: "page" | "manual" | null;
-  /** LB-VORLAUF (D-346): eigener Vorlauf in Sekunden; fehlt in älteren Dateien (= Standard +20 ms). */
+  /** LB-VORLAUF (D-348): eigener Vorlauf in Sekunden; fehlt in älteren Dateien (= Standard `clockConfig.arrivalOffset`, −2 s). */
   readonly arrivalOffset?: number | null;
   /** Zeitpunkt des Scharfschaltens (LPIS-Zeit-Schätzung); `null`, wenn nicht scharf. */
   readonly armedAt: number | null;

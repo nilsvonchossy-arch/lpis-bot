@@ -68,7 +68,7 @@ export interface JobView {
   readonly waitlist: WaitlistRule;
   readonly opensAt: number | null;
   readonly opensAtSource: "page" | "manual" | null;
-  /** LB-VORLAUF (D-346): eigener Vorlauf in Sekunden; fehlt = Standard +20 ms. */
+  /** LB-VORLAUF (D-348): eigener Vorlauf in Sekunden; fehlt = Standard `clockConfig.arrivalOffset`, −2 s. */
   readonly arrivalOffset?: number | null;
   readonly phase: JobPhase;
   /** „Jetzt anmelden“ (AC-26) läuft oder lief. */

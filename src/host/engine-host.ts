@@ -98,7 +98,7 @@ interface HostJob {
   waitlist: JobDraft["waitlist"];
   opensAt: number | null;
   opensAtSource: JobView["opensAtSource"];
-  /** LB-VORLAUF (D-346): eigener Vorlauf in Sekunden; `null`/fehlt = Standard +20 ms. */
+  /** LB-VORLAUF (D-348): eigener Vorlauf in Sekunden; `null`/fehlt = Standard `clockConfig.arrivalOffset`, −2 s. */
   arrivalOffset?: number | null;
   armedAt: number | null;
   phase: JobPhase;

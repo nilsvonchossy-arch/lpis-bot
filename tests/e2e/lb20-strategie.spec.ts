@@ -33,7 +33,8 @@ const opensInSec = 30;
 
 type Strategy = { readonly name: string; readonly offset: number | "adaptive" };
 const strategies: readonly Strategy[] = [
-  { name: "exakt+20ms", offset: clockConfig.arrivalOffset },
+  // D-348/D-349: „exakt +20 ms“ ausdrücklich über die Obergrenze, nicht den Standard (seit D-348 −2 s).
+  { name: "exakt+20ms", offset: clockConfig.arrivalOffsetMax },
   { name: "vorlauf-0.5s", offset: -0.5 },
   { name: "vorlauf-1s", offset: -1 },
   { name: "adaptiv", offset: "adaptive" },
@@ -94,7 +95,7 @@ test("LB-20 Strategievergleich gegen die Fake-Öffnungsschlange", async () => {
               let offset: number;
               let measuredLoadMs: number | null = null;
               if (strategy.offset === "adaptive") {
-                await clock.sleepUntil(service.fireAt(opening, sync, course) - 20);
+                await clock.sleepUntil(service.fireAt(opening, sync, course, clockConfig.arrivalOffsetMax) - 20);
                 const t0 = clock.now();
                 const measured = await adapter.loadAndScan(course, fixtureAdmission);
                 const loadTime = clock.now() - t0;

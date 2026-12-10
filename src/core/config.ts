@@ -5,8 +5,6 @@ export const clockConfig = {
   ntpUncertaintyMargin: 0.005,
   maxWebUncertainty: 0.5,
   localUncertainty: 0.5,
-  /** SAFETY_MARGIN (04 §4.3): fester Zuschlag auf fireAt, damit nie vor der Öffnung angekommen wird (D-037 Auflage 3). */
-  safetyMargin: 0.02,
   /**
    * Wirksame Unsicherheit, ab der der Uhrabgleich laut gemeldet wird (U1, D-061 a). Den Alarm bestimmt das Ergebnis,
    * nicht die Quelle einer Warnung: darüber oder bei PC-Uhr Alarm, sonst nur sichtbarer Hinweis.
@@ -30,15 +28,23 @@ export const clockConfig = {
    * Ankunftsversatz (D-052 (2)(a), LB-20): Soll-Ankunft des ersten Fire-Loads relativ zur Öffnung in Sekunden.
    * Positiv = nach der Öffnung, negativ = Vorlauf (Hypothese H-A). D-348 (Nils 09.12.2026, Option a): Standard −2 s wie
    * von Hand; je Auftrag einstellbar von −openingSendLead (−3 s) bis `arrivalOffsetMax` (`JobSpec.arrivalOffset`,
-   * `arrivalOffsetIssue`). Den Standard umzustellen ist Stufe 2.
+   * `arrivalOffsetIssue`). Den Standard umzustellen ist Stufe 2; zuletzt entschieden von Nils in D-348 (ersetzt D-346).
    */
   arrivalOffset: -2,
   /**
-   * D-348/D-349: späteste Ankunft je Auftrag (+20 ms, gleich safetyMargin, wie AC-06/AC-25 und 04 §4.3) und zugleich
-   * die Ankunft am Anker A: Dort kommt der zweite Versuch an, wenn die Vorlauf-Antwort vor A gesperrt zurückkam
-   * (D-347 A3). Ein Auftrag mit genau diesem Wert feuert bitgenau wie vor LB-VORLAUF (D-347 A1).
+   * D-348/D-349 (P-004, einzige Stelle dieser Zahl): späteste Ankunft je Auftrag (+20 ms wie AC-06/AC-25 und 04 §4.3)
+   * und zugleich die Ankunft am Anker A: Dort kommt der zweite Versuch an (Anker + diese Konstante), wenn die
+   * Vorlauf-Antwort vor A gesperrt zurückkam (D-347 A3). Ein Auftrag mit genau diesem Wert feuert bitgenau wie vor
+   * LB-VORLAUF (D-347 A1).
    */
   arrivalOffsetMax: 0.02,
+  /**
+   * SAFETY_MARGIN (04 §4.3): fester Zuschlag auf fireAt, damit nie vor der Öffnung angekommen wird (D-037 Auflage 3).
+   * D-349: derselbe Wert wie `arrivalOffsetMax` und deshalb von dort gelesen, keine zweite gleiche Zahl.
+   */
+  get safetyMargin(): number {
+    return this.arrivalOffsetMax;
+  },
   /**
    * Adaptiver Modus (D-052 (2)(b)), Standard aus: Liegt die gemessene Verarbeitungszeit (Ladezeit − RTT) über
    * `adaptiveThreshold`, gilt Vorlauf = min(adaptiveLeadShare × Ladezeit, adaptiveMaxLead, adaptiveSendLead), sonst
