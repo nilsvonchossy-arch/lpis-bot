@@ -5,6 +5,7 @@ import { clockProbeFor } from "../../src/core/clock/clock-probe.js";
 import { ClockService } from "../../src/core/clock/clock-service.js";
 import { clockConfig } from "../../src/core/config.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
+import { sendTimeOf } from "../../src/core/engine/job-runner.js";
 import { exactInstant } from "../../src/core/lpis/opening.js";
 import { deadlineAt, type Clock, type TimeTransport } from "../../src/core/ports.js";
 import { fixtureAdmission } from "../gemeinsam/admission.js";
@@ -86,9 +87,10 @@ async function probe(run: number, id: (typeof scenarios)[number], index: number)
   const service = new ClockService(clock, transport, clockProbeFor(course), ntpOffsetMs === null ? [] : ["zeitserver.fake"]);
   const sync = await service.measure(openDeadline);
   const opening = exactInstant(h.fake.opensAtMs / 1000);
-  // Anker mit +0,02 s (D-347 A1), erster Reload mit dem Vorlauf des Auftrags (D-347 A3).
+  // Anker mit +0,02 s (D-347 A1), erster Reload mit dem Vorlauf des Auftrags über die Produktivfunktion (D-347 A3,
+  // PR-71 N2): ein Fehler in `sendTimeOf` wird hier rot.
   const fireAt = service.fireAt(opening, sync, course, clockConfig.arrivalOffsetMax);
-  const sendAt = service.fireAt(opening, sync, course, arrivalOffset);
+  const sendAt = sendTimeOf({ start: fireAt, arrivalOffset });
   const before = h.fake.getRequests().length;
   const report = await runFireLoop(
     { target: { url: course, epoch: 0 }, groups: ["9001", "9002"], fireAt, sendAt, arrivalOffset, waitlist: "firstChoice", clockWarnings: sync.warnings },
@@ -139,5 +141,6 @@ describe("AC-06 v002 · Stichprobe Standard −2 s gegen den Fake-LPIS-Zähler (
     expect(rows.every((row) => row.arrivalMs !== null && row.arrivalMs < 0)).toBe(true);
     // Ein Endzustand je Lauf (L5); ohne Last ist die erste Antwort gesperrt, der Reload am Anker trifft die Öffnung.
     for (const row of rows) expect(row.result).toBe("REGISTERED");
-  });
+    // PR-71 N1: 12 Läufe mit Echt-HTTP über Speicherstreams brauchen unter Last mehr als die 5 s von vitest.
+  }, 60_000);
 });
