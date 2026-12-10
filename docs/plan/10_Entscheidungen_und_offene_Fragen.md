@@ -62,7 +62,7 @@
 - Frage war: Mit welchem Vorlauf schickt die App bei echten Läufen den Reload? Details und Begründung: 04 §4.4.
 - Optionen waren: (a) 2 s Vorlauf wie von Hand · (b) 1 s · (c) +20 ms wie bisher · (d) Doppelstrategie (zwei Requests, braucht eine eng begrenzte Ausnahme von L3).
 - **Entscheidung: (a) −2 s, Nils 09.12., D-348.** Standard `arrivalOffset` = −2 s. Je Auftrag von −3 s bis +20 ms einstellbar; (c) +20 ms bleibt als einstellbarer Wert je Auftrag (eigene Konstante `arrivalOffsetMax`). Zuerst hatte Nils (c) gewählt (D-346, 23:15) und das um 23:22 geändert. (d) ist nicht beauftragt; L3 bleibt unverändert. Kommt die Vorlauf-Antwort vor dem Anker gesperrt zurück, folgt der nächste Reload am Anker +20 ms (D-347 A3).
-- Folge für den Vertrag: AC-06 („0–60 ms nach Öffnung“) passt nicht mehr zum Standard → E-079 an Nils (D-349). Bis dahin gelten AC-06-Tests für ausdrücklich +20 ms.
+- Folge für den Vertrag: AC-06 („0–60 ms nach Öffnung“) passte nicht mehr zum Standard → E-079 an Nils (D-349). **Entschieden: E-079 (a), Nils 10.12.2026, D-350:** AC-06 ist Präzisionsprüfung, Ankunft 0–60 ms nach dem Sollzeitpunkt Server-Öffnung + `arrivalOffset`; S01–S04 mit +20 ms, dazu eine Stichprobe mit −2 s (zielvertrag-v002).
 - Nachjustieren erst mit Messwerten aus einem echten Lauf (04 §4.4 Punkt 6, S-11); den Standard umzustellen bleibt Stufe 2.
 
 ## 4. Was Fat Man frei entscheiden darf (Stufe 1, mit `decisions.md`)
