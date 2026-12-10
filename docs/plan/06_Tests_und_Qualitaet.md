@@ -71,9 +71,9 @@ Das optionale `openingLoad` enthält `fromMs` und `toMs` relativ zur Öffnung so
 
 | # | Szenario | Erwartung |
 |---|---|---|
-| S01 | Standard: Erstwahl frei | Fixplatz in Erstwahl, Ankunft 0–60 ms nach Öffnung |
-| S02 | PC-Uhr +2 s / −2 s falsch, NTP verfügbar | Treffer trotzdem 0–60 ms |
-| S03 | NTP blockiert, nur `Date`-Header | Treffer 0–150 ms, Hinweis „Quelle: LPIS-Serveruhr" |
+| S01 | Standard: Erstwahl frei | Fixplatz in Erstwahl, Ankunft 0–60 ms nach Öffnung (Auftrag mit +20 ms; Stichprobe −2 s: 0–60 ms nach dem Sollzeitpunkt Öffnung + `arrivalOffset`, AC-06 v002, D-353) |
+| S02 | PC-Uhr +2 s / −2 s falsch, NTP verfügbar | Treffer trotzdem 0–60 ms (Bezugspunkt wie S01) |
+| S03 | NTP blockiert, nur `Date`-Header | Treffer 0–150 ms (Bezugspunkt wie S01), Hinweis „Quelle: LPIS-Serveruhr" |
 | S04 | Server-Uhr weicht von NTP ab (+350 ms) | Server-Uhr gewinnt (NTP verworfen), Treffer korrekt |
 | S05 | Erstwahl füllt sich in 0,4 s | Zweitwahl wird gebucht |
 | S06 | Alle voll, Regel `firstChoice` | Warteliste Erstwahl, Position erkannt |
