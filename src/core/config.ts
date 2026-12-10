@@ -136,8 +136,9 @@ export const engineConfig = {
   /**
    * ε des Zählfensters Z = [E − ε, E + ε + openingWindow) (LB-51, OR-N3 §1.2). Invariante (`openingUncertaintyProblems`):
    * ε ≥ größte Abweichung des Ankers von der Öffnung (2 × Uhrunsicherheit + safetyMargin) + `openingSendLead` + spinLead.
-   * LB-VORLAUF (D-346): 2 × 0,5 + 0,02 + 3 + 0,03 = 4,05 s, aufgerundet 4,1 s (vorher 3 s bei 1 s Sendevorlauf). So liegt
-   * auch ein Fire-Load mit 3 s Vorlauf bei größtem Uhrfehler in Z; Budget (AC-08) und Burst zählen weiter in Z.
+   * LB-VORLAUF (D-346, D-347 A3): 2 × 0,5 + 0,02 + 3 + 0,02 (Abstand Vorlauf-Request → Anker über `arrivalOffsetMax`)
+   * + 0,03 = 4,07 s, aufgerundet 4,1 s (vorher 3 s bei 1 s Sendevorlauf; gleiche Rechnung wie `openingUncertaintyProblems`).
+   * So liegt auch ein Fire-Load mit 3 s Vorlauf bei größtem Uhrfehler in Z; Budget (AC-08) und Burst zählen weiter in Z.
    */
   openingUncertainty: 4.1,
   /**

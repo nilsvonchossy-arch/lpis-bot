@@ -11,7 +11,6 @@ const burstEnd = engineConfig.retryPauses[0].until;
 const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
 const unknownClick = { ok: false, error: { code: "invalid-state", details: "click-outcome-unknown" } } as const;
 
-/** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
 /**
  * D-347 A3: Zeitraum vor dem Anker, in dem nur ein Vorlauf-Request starten kann: [A − openingSendLead − arrivalOffsetMax, A).
  * Er liegt ganz in Z (Invariante zu ε), Vorbereitungsaufrufe starten dort nie (nur vor Z.start).
@@ -20,6 +19,7 @@ export function earlyWindow(anchor: number): { readonly start: number; readonly 
   return { start: anchor - engineConfig.openingSendLead - Math.max(0, clockConfig.arrivalOffsetMax), end: anchor };
 }
 
+/** Backoff nach Zeit seit fireAt (L3, AC-08); nie unter `minRetryPause`. */
 export function retryPause(sinceFire: number): number {
   const step = engineConfig.retryPauses.find(({ until }) => sinceFire < until);
   return Math.max(step?.pause ?? engineConfig.minRetryPause, engineConfig.minRetryPause);
