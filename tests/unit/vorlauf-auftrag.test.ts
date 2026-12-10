@@ -92,6 +92,9 @@ describe("Oberfläche: Feld „Vorlauf (s)“ unter „Erweitert“", () => {
     ["3", { ok: true, arrivalOffset: -3 }],
     ["0", { ok: true, arrivalOffset: 0 }],
     ["-0,02", { ok: true, arrivalOffset: 0.02 }],
+    // PR-70 H3: typografisches Minus wie im Hinweistext (U+2212).
+    ["\u22120,02", { ok: true, arrivalOffset: 0.02 }],
+    ["\u22121", { ok: false, issue: "too-late" }],
     ["3,1", { ok: false, issue: "too-early" }],
     ["-1", { ok: false, issue: "too-late" }],
     ["zwei", { ok: false, issue: "invalid" }],
@@ -106,6 +109,12 @@ describe("Oberfläche: Feld „Vorlauf (s)“ unter „Erweitert“", () => {
     expect(leadText(-2)).toBe("2");
     expect(leadText(-1.5)).toBe("1,5");
     expect(parseLead(leadText(-2.25))).toEqual({ ok: true, arrivalOffset: -2.25 });
+  });
+
+  test("PR-70 H3: der Wert aus dem Hinweistext (mit U+2212) lässt sich so eingeben", () => {
+    const hinted = /bis \d+ Sekunden; (\S+) heißt/.exec(texts.app.editor.leadHint)?.[1];
+    expect(hinted).toBe("\u22120,02");
+    expect(parseLead(hinted ?? "")).toEqual({ ok: true, arrivalOffset: 0.02 });
   });
 
   test("jede Meldung hat einen verständlichen Text (P-004)", () => {

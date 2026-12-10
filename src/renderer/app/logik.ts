@@ -212,9 +212,10 @@ export type LeadInput =
 /**
  * Liest „Vorlauf (s)“: positive Sekunden = so viel vor der Öffnung neu laden (2 = wie von Hand), Komma oder Punkt.
  * Leer = Standard (`clockConfig.arrivalOffset`, 2 s vor der Öffnung). Grenzen prüft der Kern (`arrivalOffsetIssue`), damit es eine Stelle gibt.
+ * PR-70 H3: Das typografische Minus (U+2212) aus dem Hinweistext gilt wie ASCII „-“ (kopierter Wert „−0,02“).
  */
 export function parseLead(text: string): LeadInput {
-  const normalized = text.trim().replace(",", ".");
+  const normalized = text.trim().replace("\u2212", "-").replace(",", ".");
   if (normalized === "") {
     return { ok: true, arrivalOffset: null };
   }
