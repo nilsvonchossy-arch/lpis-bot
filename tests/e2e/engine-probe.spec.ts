@@ -18,8 +18,9 @@ const openDeadline = deadlineAt(Number.POSITIVE_INFINITY, "measure");
 /**
  * Engine-Probe T0-3 / AC-06 (LB-03b, LB-03c). Nur mit ENGINE_PROBE=1. Echter Loopback zum Fake-LPIS, Server und
  * Client im selben Prozess; die Ankunft misst der Server (`relativeToOpeningMs`).
- * ENGINE_PROBE_SERIES: c (Standard S01–S04), a70/a30 (Hinweganteil bei RTT 200 ms), b30 (Hinweg +30 ms ab der
- * Öffnung), p (Verarbeitungszeit 0–15 ms vor dem Date-Stempel); a/b/p ohne Zeitserver, nur Web-Uhr.
+ * ENGINE_PROBE_SERIES: c (Standard S01–S04, +0,02 s), v (S01–S04 mit dem Standard −2 s: AC-06-Stichprobe nach
+ * zielvertrag-v002, D-350; bewertet wird die Abweichung zum Sollzeitpunkt Öffnung + arrivalOffset), a70/a30
+ * (Hinweganteil bei RTT 200 ms), b30 (Hinweg +30 ms ab der Öffnung), p (Verarbeitungszeit 0–15 ms vor dem Date-Stempel); a/b/p ohne Zeitserver, nur Web-Uhr.
  * ENGINE_PROBE_RUNS: Läufe je Szenario (c) bzw. je Serie.
  */
 const series = process.env.ENGINE_PROBE_SERIES ?? "c";
@@ -28,6 +29,9 @@ const scenarios = ["S01", "S02", "S03", "S04"] as const;
 const rtts = [20, 50, 100, 150, 200];
 const pcErrors = [2000, -2000, 1500, -1200, 700, -400, 0, 1999, -1999, 250];
 const output = process.env.ENGINE_PROBE_OUT ?? "evidence-entwurf/engine-probe-runs.json";
+/** Serie v: Standard −2 s (D-348) mit Vorlauf-Request (D-347 A3); sonst ausdrücklich +0,02 s (D-349). */
+const lead = series === "v";
+const arrivalOffset = lead ? clockConfig.arrivalOffset : clockConfig.arrivalOffsetMax;
 
 interface Plan {
   readonly scenario: (typeof scenarios)[number];
@@ -40,7 +44,7 @@ interface Plan {
 
 function plans(): Plan[] {
   const list: Plan[] = [];
-  if (series === "c") {
+  if (series === "c" || lead) {
     for (let index = 0; index < runsPerScenario; index++) {
       for (const scenario of scenarios) {
         list.push({ scenario, index, rtt: rtts[list.length % rtts.length] ?? 100, forwardShare: 0.5, forwardExtraMsAfterOpening: 0, processing: 0 });
@@ -73,6 +77,9 @@ interface Row {
   warnings: string;
   uncertaintyMs: number;
   arrivalMs: number | null;
+  arrivalOffsetMs: number;
+  /** AC-06 v002: Ankunft − Sollzeitpunkt (Öffnung + arrivalOffset), ms. */
+  deviationMs: number | null;
   inWindow: boolean;
   window: string;
   inFlightAtArrival: number | null;
@@ -120,7 +127,7 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
 
           const clock = new EngineClock({ timeOrigin: performance.timeOrigin + pcErrorMs, now: () => performance.now() });
           // Serien a/b/p prüfen die Web-Uhr (D-037): ohne Zeitserver, sonst überdeckt NTP Asymmetrie und Verarbeitungszeit.
-          const ntpOffsetMs = series !== "c" ? null : base.app?.ntpOffsetMs === undefined ? 0 : base.app.ntpOffsetMs;
+          const ntpOffsetMs = series !== "c" && !lead ? null : base.app?.ntpOffsetMs === undefined ? 0 : base.app.ntpOffsetMs;
           const transport: TimeTransport = {
             async measureHttpDate(probe, limit) {
               const t0 = clock.now();
@@ -140,12 +147,18 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           };
           const service = new ClockService(clock, transport, clockProbeFor(course), ["zeitserver.fake"]);
           const sync = await service.measure(openDeadline);
-          // D-348 Punkt 6 / D-349: AC-06 gilt für die Ankunft +20 ms, ausdrücklich (Standard je Auftrag ist −2 s).
-          const fireAt = service.fireAt(exactInstant(fake.opensAtMs / 1000), sync, course, clockConfig.arrivalOffsetMax);
+          // D-348 Punkt 6 / D-349: Serie c ausdrücklich +20 ms (Standard je Auftrag ist −2 s). Der Anker bleibt immer +20 ms
+          // (D-347 A1); Serie v schickt den ersten Reload mit Vorlauf (`sendAt`, D-347 A3, AC-06 v002 Stichprobe).
+          const opening = exactInstant(fake.opensAtMs / 1000);
+          const fireAt = service.fireAt(opening, sync, course, clockConfig.arrivalOffsetMax);
+          const sendAt = lead ? service.fireAt(opening, sync, course, arrivalOffset) : undefined;
           const before = fake.getRequests().length;
           let spinLate: number | null = null;
           const report = await runFireLoop(
-            { target: { url: course, epoch: 0 }, groups: ["9001", "9002"], fireAt, waitlist: "firstChoice", clockWarnings: sync.warnings },
+            {
+              target: { url: course, epoch: 0 }, groups: ["9001", "9002"], fireAt, waitlist: "firstChoice", clockWarnings: sync.warnings,
+              ...(sendAt === undefined ? {} : { sendAt, arrivalOffset }),
+            },
             boundGate(adapter, clock, { fireAt }).gate,
             clock,
             async (deadline) => {
@@ -157,6 +170,9 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           const arrival = reload ? reload.relativeToOpeningMs : null;
           // Serie b30: Erwartung nur „später, nie vor 0“ (D-037 Auflage 4 b); S03 hat laut Szenario 0–150 ms.
           const upper = series === "b30" ? Infinity : id === "S03" ? 150 : 60;
+          const deviation = arrival === null ? null : arrival - arrivalOffset * 1000;
+          // Serie v nach AC-06 v002 relativ zum Sollzeitpunkt; die übrigen Serien wie bisher relativ zur Öffnung.
+          const measured = lead ? deviation : arrival;
           const gentleness = fake.getGentleness();
           rows.push({
             series, run, scenario: id, pcErrorMs, rttMs: rtt, forwardShare: plan.forwardShare,
@@ -164,7 +180,9 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
             processingMs: reload ? Math.round(reload.processingMs * 10) / 10 : null, source: sync.source, warnings: sync.warnings.join(",") || "–",
             uncertaintyMs: Math.round(sync.uncertainty * 10_000) / 10,
             arrivalMs: arrival === null ? null : Math.round(arrival * 10) / 10,
-            inWindow: arrival !== null && arrival >= 0 && arrival <= upper,
+            arrivalOffsetMs: Math.round(arrivalOffset * 1000),
+            deviationMs: deviation === null ? null : Math.round(deviation * 10) / 10,
+            inWindow: measured !== null && measured >= 0 && measured <= upper,
             window: upper === Infinity ? "≥ 0" : `0–${upper}`,
             inFlightAtArrival: reload?.inFlightAtArrival ?? null,
             result: report.result.kind, loads: report.loads, clicks: report.clicks,
@@ -184,14 +202,19 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
     mkdirSync(output.replace(/\/[^/]*$/, ""), { recursive: true });
     writeFileSync(output, `${JSON.stringify(rows, null, 2)}\n`);
   }
-  const hits = rows.filter((row) => row.inWindow && row.arrivalMs !== null && row.arrivalMs <= 60).length;
+  const measuredOf = (row: Row) => (lead ? row.deviationMs : row.arrivalMs);
+  const hits = rows.filter((row) => {
+    const value = measuredOf(row);
+    return row.inWindow && value !== null && value <= 60;
+  }).length;
   console.log(`Treffer 0–60 ms: ${hits}/${rows.length}`);
   // PR-22 T1 (LB-20 Teil B): Die Spec prüft selbst. Nie vor der Öffnung (jeder Lauf mit gemessener Ankunft ≥ 0 ms);
   // AC-25 T0-3: ≥ 95 % der Läufe in 0–60 ms. Serie b30 erwartet laut D-037 Auflage 4 (b) nur „später, nie < 0“.
   expect(rows.length).toBeGreaterThan(0);
-  const arrivals = rows.map((row) => row.arrivalMs);
+  // Serie v (AC-06 v002): dieselben Prüfungen auf der Abweichung zum Sollzeitpunkt statt auf der Ankunft.
+  const arrivals = rows.map(measuredOf);
   expect(arrivals.every((arrival) => arrival !== null), "jeder Lauf mit gemessener Ankunft").toBe(true);
-  expect(Math.min(...arrivals.map((arrival) => arrival ?? -Infinity)), "min(arrival) ≥ 0").toBeGreaterThanOrEqual(0);
+  expect(Math.min(...arrivals.map((arrival) => arrival ?? -Infinity)), lead ? "min(Abweichung) ≥ 0" : "min(arrival) ≥ 0").toBeGreaterThanOrEqual(0);
   if (series !== "b30") {
     expect(hits / rows.length, `Treffer 0–60 ms ${hits}/${rows.length}`).toBeGreaterThanOrEqual(0.95);
   }
