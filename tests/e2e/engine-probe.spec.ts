@@ -8,6 +8,7 @@ import { ClockService } from "../../src/core/clock/clock-service.js";
 import { clockConfig } from "../../src/core/config.js";
 import { EngineClock } from "../../src/core/clock/engine-clock.js";
 import { runFireLoop } from "../../src/core/engine/fire-loop.js";
+import { sendTimeOf } from "../../src/core/engine/job-runner.js";
 import { deadlineAt, type TimeTransport } from "../../src/core/ports.js";
 import { exactInstant } from "../../src/core/lpis/opening.js";
 import { fixtureAdmission } from "../gemeinsam/admission.js";
@@ -152,7 +153,7 @@ test("Engine-Probe über S01–S04 gegen den Fake-LPIS", async () => {
           // (D-347 A1); Serie v schickt den ersten Reload mit Vorlauf (`sendAt`, D-347 A3, AC-06 v002 Stichprobe).
           const opening = exactInstant(fake.opensAtMs / 1000);
           const fireAt = service.fireAt(opening, sync, course, clockConfig.arrivalOffsetMax);
-          const sendAt = lead ? service.fireAt(opening, sync, course, arrivalOffset) : undefined;
+          const sendAt = lead ? sendTimeOf({ start: fireAt, arrivalOffset }) : undefined;
           const before = fake.getRequests().length;
           let spinLate: number | null = null;
           const report = await runFireLoop(
