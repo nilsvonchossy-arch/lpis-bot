@@ -157,12 +157,12 @@ fireAt = opensAt − offset − trip/2 + uncertainty + SAFETY_MARGIN   // SAFETY
 1. **Arbeitshypothese ist H-A** (⚠️, bis der erste echte Lauf es belegt). Begründung: der einzige direkte Beleg aus der heutigen WU-Praxis; außerdem nutzen die meisten Bots einen Vorlauf (02 §4.2: 0,7–1 s; rafaelmohr: 500–1000 ms nötig).
 2. Unter H-A ist ein Vorlauf **risikoarm**: Bei wenig Last kommt die Antwort schnell gesperrt zurück, und der nächste Reload folgt sofort (kleiner Verlust). Bei hoher Last – genau dann, wenn es zählt – wird der früh eingereihte Request erst nach der Öffnung verarbeitet und kommt offen zurück.
 3. `arrivalOffset` wird **je Auftrag einstellbar** von −3 s bis +20 ms. Dafür steigt `openingSendLead` von 1 s auf 3 s, und die Zählfenster-Invariante wird angepasst (`openingUncertainty` 3 → 4,1 s, `finalSyncBefore` 75 → 77 s; ε deckt auch den Abstand Vorlauf-Request → Anker von bis zu 3,02 s). Der adaptive Modus behält seine Obergrenze 1 s (`adaptiveSendLead`, D-347 A1). Alle Aufträge einer Öffnung teilen einen Anker (D-128); ein abweichender Vorlauf in derselben Öffnung wird laut abgelehnt. Die Sanftheit (L3) bleibt unverändert: ein Request je Kurs in Flight, höchstens 15 Aufrufe in 10 s (AC-08).
-4. **Standard für echte Läufe: entschieden (Nils 09.12.2026, D-346): Option (c), `arrivalOffset` = +20 ms.** Je Auftrag ist ein Vorlauf bis −3 s einstellbar (Feld „Vorlauf (s)“ unter „Erweitert“, leer = +20 ms). Zur Wahl standen:
-   - (a) Vorlauf 2 s wie von Hand: gleiche Startposition wie die schnellsten Hand-Nutzer; danach klickt die App in 20–40 ms statt in mehreren hundert ms.
+4. **Standard für echte Läufe: entschieden (a) −2 s (Nils 09.12.2026, D-348; ersetzt (c) aus D-346): `arrivalOffset` = −2 s wie von Hand.** Je Auftrag einstellbar von −3 s bis +20 ms (Feld „Vorlauf (s)“ unter „Erweitert“; leer = Standard 2 s, als Platzhalter sichtbar). Die späteste Ankunft +20 ms ist eine eigene Konstante (`arrivalOffsetMax`, gleich safetyMargin) und zugleich die Ankunft am Anker (Punkt 5). Ein Auftrag mit ausdrücklich +20 ms feuert bitgenau wie vorher (D-347 A1). AC-06 („0–60 ms nach Öffnung“) gilt bis zur Entscheidung zu E-079 nur für Aufträge mit ausdrücklich +20 ms (D-349). Zur Wahl standen:
+   - (a) **Vorlauf 2 s wie von Hand (gewählt, D-348).** Gleiche Startposition wie die schnellsten Hand-Nutzer; danach klickt die App in 20–40 ms statt in mehreren hundert ms.
    - (b) Vorlauf 1 s (frühere Obergrenze) als Kompromiss.
-   - (c) **+20 ms beibehalten (gewählt).** Nachjustieren erst mit Messwerten aus dem ersten echten Lauf (Punkt 6).
+   - (c) +20 ms (Standard nach D-346, jetzt nur noch als einstellbarer Wert je Auftrag). Nachjustieren erst mit Messwerten aus dem ersten echten Lauf (Punkt 6).
    - (d) Doppelstrategie (ein Reload bei T−2 s und ein zweiter bei T+20 ms in einem zweiten Tab): nicht beauftragt; L3 bleibt unverändert.
-5. **Fällt die erste Antwort gesperrt aus** (Präzisierung D-347 A3/A4, Orchestrator 10.12.2026): Der Anker A bleibt der Standard-Feuerzeitpunkt (+20 ms); der Vorlauf verschiebt nur den ersten Reload. Vor A geht **höchstens ein** Request. Kommt seine Antwort vor A zurück (gesperrt o. Ä.), lädt die App erst am Anker neu, danach normaler Burst/Backoff nach §6. Burst und AC-08 zählen ab dem ersten tatsächlichen Senden. Kommt die Antwort nach A gesperrt, lädt die App sofort neu. `GIVE_UP_IF_LOCKED` zählt ab der ersten gesperrten Antwort **am oder nach dem Anker** (D-052 (1), LB-20); gesperrte Antworten vor der Öffnung zählen nicht – sonst gäbe ein Vorlauf zu früh auf.
+5. **Fällt die erste Antwort gesperrt aus** (Präzisierung D-347 A3/A4, Orchestrator 10.12.2026; mit D-348 der Normalfall): Der Anker A bleibt der Feuerzeitpunkt mit Ankunft +20 ms (`arrivalOffsetMax`); der Vorlauf verschiebt nur den ersten Reload. Vor A geht **höchstens ein** Request. Kommt seine Antwort vor A zurück (gesperrt o. Ä.), lädt die App erst am Anker neu, danach normaler Burst/Backoff nach §6. Burst und AC-08 zählen ab dem ersten tatsächlichen Senden. Kommt die Antwort nach A gesperrt, lädt die App sofort neu. `GIVE_UP_IF_LOCKED` zählt ab der ersten gesperrten Antwort **am oder nach dem Anker** (D-052 (1), LB-20); gesperrte Antworten vor der Öffnung zählen nicht – sonst gäbe ein Vorlauf zu früh auf.
 6. **Messpflicht in jedem echten Lauf** (Timeline §14, Beobachtungslauf; Felder von `fire.finished`): gewählter `arrivalOffset`, Sendezeit (Engine-Uhr und LPIS-Uhr), Anker, Antwortzeit, Zustand der ersten Antwort (offen/gesperrt), erste Antwort vor dem Anker ja/nein, Zeit bis zum Klick, Ergebnis. Gemessen auf der monotonen Engine-Uhr, umgerechnet auf die LPIS-Uhr, angezeigt in Europe/Vienna (P-009). Nach dem ersten Lauf ist damit klar, ob H-A oder H-B gilt; danach wird der Standard nachjustiert (Nachkalibrierung §4.3).
 7. Die Session muss bis T+120 s sicher halten, auch wenn der erste Reload schon bei T−3 s geht (Preflight §5 bleibt bei 10 min).
 8. **Prioritäten:** Die Ankunftsstrategie geht vor weiterem Feinschliff an der Millisekunden-Staffel (AC-10, h6-s18). Die übrigen Kapitel und Abnahmekriterien bleiben unverändert.
@@ -183,7 +183,9 @@ T − 10 min       PREFLIGHT: frischer stiller Login (neuer Session-Pfad), Studi
 T − 10 min…−45 s HOLDING: Keepalive-Reload je Tab alle 120 s (prüft auch: noch eingeloggt?)
 T − 45 s         FINAL_SYNC: letzter Reload + Uhr neu messen + fireAt neu berechnen
 fireAt           FIRING: Reload aller Job-Tabs (innerhalb weniger ms) → scan → Klick
-                 (fireAt folgt der Ankunftsstrategie §4.4: Vorlauf bis T−3 s oder T+20 ms)
+                 (fireAt folgt der Ankunftsstrategie §4.4, entschieden (a), D-348: erster Reload
+                 Standard T−2 s, je Auftrag T−3 s … T+20 ms; kommt die Antwort vor dem Anker
+                 gesperrt zurück, folgt der nächste Reload am Anker T+20 ms)
 fireAt + ≤120 s  Terminalzustand je Job → Benachrichtigung → Zusammenfassung
 ```
 Alle Zeiten sind Parameter (siehe §10). Der Preflight-Zeitpunkt muss so liegen, dass eine 30-min-Session bis zur Öffnung sicher reicht – daher **frischer Login 10 min vorher** statt „Nutzer startet 15–25 min vorher" (das war die Krücke der Skript-Bots).
@@ -304,7 +306,8 @@ function chooseTarget(job, rows, tries) {
 | Parameter | Startwert | Herkunft/Begründung |
 |---|---|---|
 | `SAFETY_MARGIN` | 20 ms | discreteagent, live erfolgreich |
-| `arrivalOffset` | +20 ms (Entscheidung Nils 09.12.2026, D-346); je Auftrag −3 s … +20 ms | §4.4; Nachjustieren erst mit Messwerten |
+| `arrivalOffset` | −2 s (entschieden (a), Nils 09.12.2026, D-348; ersetzt +20 ms aus D-346); je Auftrag −3 s … +20 ms | §4.4; Nachjustieren erst mit Messwerten |
+| `arrivalOffsetMax` | +20 ms (= safetyMargin) | späteste Ankunft je Auftrag und Ankunft am Anker (zweiter Versuch, D-347 A3, D-349) |
 | `openingSendLead` | 3 s (vorher 1 s, §4.4) | Vorlauf bis −3 s zulassen, Sanftheit (L3) unverändert |
 | `PREFLIGHT_BEFORE` | 10 min | frische Session sicher bis Öffnung |
 | `SESSION_HEALTHCHECK_BEFORE` | 30 min | Zeit für manuellen Login, falls nötig |

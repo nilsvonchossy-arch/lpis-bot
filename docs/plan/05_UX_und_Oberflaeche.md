@@ -93,6 +93,7 @@ So läuft es ab:  Um 14:00:00 lade ich die Seite neu und melde dich bei 1569 an.
                                                    [Prüflauf]   [Speichern]   [Scharf schalten ▶]
 ```
 - **Klartext-Zusammenfassung** ist Pflicht (versteht jeder, deckt Fehler auf).
+- Unter „Erweitert“: Feld **„Vorlauf (s)“** (LB-VORLAUF, D-348). Leer = Standard 2 s vor der Öffnung (als Platzhalter „2“ sichtbar), erlaubt bis 3 s; „−0,02“ = Ankunft 20 ms nach der Öffnung. Alle Aufträge einer Öffnung brauchen denselben Vorlauf.
 - Validierungsfehler direkt am Feld („1568 gehört zu einem anderen Planpunkt").
 
 ### 3.5 Übersicht (Dashboard)

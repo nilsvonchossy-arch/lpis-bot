@@ -58,10 +58,11 @@
 | S-10 | Reaktionszeiten von LPIS normal vs. zur Öffnung | Latenzmodell im Fake-LPIS, Sicherheitsmarge | Werte aus discreteagent/rafaelmohr (1–8 s zur Öffnung) annehmen, in T7 messen. Nils von Hand: 10–35 s (D-051) |
 | S-11 | **Prüft LPIS „offen?“ bei Ankunft (H-B) oder beim Abarbeiten (H-A)?** (04 §4.4) | **größter Hebel für den Fixplatz:** Vorlauf wie von Hand oder exakte Ankunft | Arbeitshypothese H-A (Nils' Handerfahrung); im ersten echten Lauf Zustand der ersten Antwort messen und Standard nachjustieren |
 
-### Entschieden: Ankunftsstrategie (Stufe 2, Nils 09.12.2026 23:15, D-346)
+### Entschieden: Ankunftsstrategie (Stufe 2, Nils 09.12.2026 23:22, D-348; ersetzt D-346 von 23:15)
 - Frage war: Mit welchem Vorlauf schickt die App bei echten Läufen den Reload? Details und Begründung: 04 §4.4.
 - Optionen waren: (a) 2 s Vorlauf wie von Hand · (b) 1 s · (c) +20 ms wie bisher · (d) Doppelstrategie (zwei Requests, braucht eine eng begrenzte Ausnahme von L3).
-- **Entscheidung: (c).** Standard bleibt `arrivalOffset` = +20 ms. `arrivalOffset` wird je Auftrag von −3 s bis +20 ms einstellbar gebaut und getestet (S31–S33, `openingSendLead` 3 s). (d) ist nicht beauftragt; L3 bleibt unverändert.
+- **Entscheidung: (a) −2 s, Nils 09.12., D-348.** Standard `arrivalOffset` = −2 s. Je Auftrag von −3 s bis +20 ms einstellbar; (c) +20 ms bleibt als einstellbarer Wert je Auftrag (eigene Konstante `arrivalOffsetMax`). Zuerst hatte Nils (c) gewählt (D-346, 23:15) und das um 23:22 geändert. (d) ist nicht beauftragt; L3 bleibt unverändert. Kommt die Vorlauf-Antwort vor dem Anker gesperrt zurück, folgt der nächste Reload am Anker +20 ms (D-347 A3).
+- Folge für den Vertrag: AC-06 („0–60 ms nach Öffnung“) passt nicht mehr zum Standard → E-079 an Nils (D-349). Bis dahin gelten AC-06-Tests für ausdrücklich +20 ms.
 - Nachjustieren erst mit Messwerten aus einem echten Lauf (04 §4.4 Punkt 6, S-11); den Standard umzustellen bleibt Stufe 2.
 
 ## 4. Was Fat Man frei entscheiden darf (Stufe 1, mit `decisions.md`)
