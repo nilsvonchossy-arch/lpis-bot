@@ -942,7 +942,7 @@ describe("GP37 A5 (UI-3-ANSCHLUSS-N5): Live-Modus – erkundete Signatur ohne Di
 });
 
 describe("LB-VORLAUF (D-346): Vorlauf je Auftrag vom Entwurf bis zum JobSpec", () => {
-  test("Entwurf mit −2 s: Ansicht, Speicher und JobSpec tragen den Wert; ohne Angabe fehlt er (Standard +20 ms)", async () => {
+  test("Entwurf mit ausdrücklich −2 s: Ansicht, Speicher und JobSpec tragen den Wert; ohne Angabe fehlt er (Standard −2 s, D-348)", async () => {
     const { host, clock, writes, events } = setup();
     const reply = await host.invoke("job.create", { draft: { ...draft("900001"), arrivalOffset: -2 } });
     if (!reply.ok) throw new Error(reply.error.code);

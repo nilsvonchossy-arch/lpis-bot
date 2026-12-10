@@ -39,7 +39,7 @@ export interface JobDraft {
   readonly opensAt: number | null;
   /**
    * LB-VORLAUF (D-346): Vorlauf dieses Auftrags in Sekunden relativ zur Öffnung (−3 … +0,02, `arrivalOffsetRange`).
-   * Fehlt oder `null`: Standard +20 ms. Optional, damit ältere Entwürfe gültig bleiben.
+   * Fehlt oder `null`: Standard `clockConfig.arrivalOffset`, −2 s (D-348). Optional, damit ältere Entwürfe gültig bleiben.
    */
   readonly arrivalOffset?: number | null;
 }
