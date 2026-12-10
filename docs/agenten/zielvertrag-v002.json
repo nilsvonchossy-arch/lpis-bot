@@ -3,7 +3,7 @@
   "version": "v002",
   "status": "approved",
   "erstellt": "2026-12-03",
-  "hinweis": "v002 aus v001 (v001 bleibt unverändert liegen). Einzige inhaltliche Änderung: AC-06 wird Präzisionsprüfung relativ zum Sollzeitpunkt Server-Öffnung + arrivalOffset (E-079 Option a, Nils 10.12.2026 16:34 im Taskmanager-Chat, D-350). Alle übrigen Kriterien, Meilensteine und Grenzen unverändert. Ursprung v001: geprüft und geschärft vom Orchestrator mit Skill goal-engine gegen docs/plan (00-11), freigegeben von Nils am 2026-12-03.",
+  "hinweis": "v002 aus v001 (v001 bleibt unverändert liegen). Einzige inhaltliche Änderung: AC-06 wird Präzisionsprüfung relativ zum Sollzeitpunkt Server-Öffnung + arrivalOffset (E-079 Option a, Nils 10.12.2026 16:34 im Taskmanager-Chat, D-350). Präzisiert durch E-080 Option a (Nils 10.12.2026 16:59, D-353): Die Serie mit +0,02 s bleibt bei 0-60 ms nach der Server-Öffnung wie v001; nur die Stichprobe -2 s misst ab dem Sollzeitpunkt. Alle übrigen Kriterien, Meilensteine und Grenzen unverändert. Ursprung v001: geprüft und geschärft vom Orchestrator mit Skill goal-engine gegen docs/plan (00-11), freigegeben von Nils am 2026-12-03.",
   "zweck": "Desktop-App (Windows x64, macOS Apple Silicon), die WU-Studierende zur Öffnung einer LPIS-Anmeldung millisekundengenau anmeldet: mehrere Kurse gleichzeitig, Ausweichgruppen, Wartelistenregel; Login selbst im echten WU-Fenster, stiller Re-Login; alles lokal; teilbar mit Freunden.",
   "ziele": [
     {
@@ -104,16 +104,16 @@
       "id": "AC-06",
       "ziel": "Z1",
       "pflicht": true,
-      "verhalten": "Treffgenauigkeit: Der Reload kommt bei PC-Uhrfehler bis ±2 s und RTT 20–200 ms 0–60 ms nach dem Sollzeitpunkt (Server-Öffnung + arrivalOffset des Auftrags) an.",
+      "verhalten": "Treffgenauigkeit: Der Reload kommt bei PC-Uhrfehler bis ±2 s und RTT 20–200 ms im Zielfenster an. Aufträge mit arrivalOffset +0,02 s: 0–60 ms nach der Server-Öffnung (wie v001). Aufträge mit Vorlauf (Stichprobe mit dem Standard −2 s): 0–60 ms nach dem Sollzeitpunkt (Server-Öffnung + arrivalOffset des Auftrags).",
       "pruefweg": [
         "integration"
       ],
       "unterkriterien": [
-        ">= 95 % von mindestens 40 Läufen über S01-S04 mit arrivalOffset +0,02 s",
-        "Stichprobe mit dem Standard arrivalOffset -2 s (D-348): >= 10 Läufe über S01-S04, gleiche Toleranz relativ zum Sollzeitpunkt (0-60 ms, S03 0-150 ms) in >= 95 %",
-        "S03 (nur Date-Header): 0-150 ms",
+        ">= 95 % von mindestens 40 Läufen über S01-S04 mit arrivalOffset +0,02 s: Ankunft 0-60 ms nach der Server-Öffnung (wie v001)",
+        "Stichprobe mit dem Standard arrivalOffset -2 s (D-348): >= 10 Läufe über S01-S04, Ankunft 0-60 ms nach dem Sollzeitpunkt (Server-Öffnung + arrivalOffset) in >= 95 %",
+        "S03 (nur Date-Header): 0-150 ms, Bezugspunkt je Serie wie oben (+0,02 s: Server-Öffnung; -2 s: Sollzeitpunkt)",
         "S04: Server-Uhr hat Vorrang vor NTP",
-        "Ankunftszeit wird vom Fake-LPIS-Zähler relativ zur Server-Öffnung gemessen (nicht vom Client); Abweichung = Ankunft - arrivalOffset; Messtabelle als Nachweis"
+        "Ankunftszeit wird vom Fake-LPIS-Zähler relativ zur Server-Öffnung gemessen (nicht vom Client); für die Stichprobe -2 s gilt Abweichung = Ankunft - arrivalOffset; Messtabelle als Nachweis"
       ]
     },
     {
@@ -659,7 +659,8 @@
     "Paketliste": "03 §7.1 unverändert freigegeben",
     "D-002": "Release-Kanal A: Releases-Repo",
     "D-003": "Produktname Platzhirsch",
-    "E-079": "AC-06 als Präzisionsprüfung: Ankunft = Öffnung + arrivalOffset, Abweichung 0-60 ms; S01-S04 mit +0,02 s, Stichprobe mit -2 s (Option a, 10.12.2026, D-350)"
+    "E-079": "AC-06 als Präzisionsprüfung: Ankunft = Öffnung + arrivalOffset, Abweichung 0-60 ms; S01-S04 mit +0,02 s, Stichprobe mit -2 s (Option a, 10.12.2026, D-350)",
+    "E-080": "Fenster der Serie +0,02 s bleibt 0-60 ms nach der Server-Öffnung (wie v001, alte Messtabellen gültig); nur die Stichprobe -2 s misst 0-60 ms ab dem Sollzeitpunkt (Option a, 10.12.2026, D-353)"
   },
   "aenderungen_nach_freigabe": [
     {
@@ -685,9 +686,9 @@
     },
     {
       "datum": "2026-12-10",
-      "entscheidung": "D-350 (E-079, Option a)",
+      "entscheidung": "D-350 (E-079, Option a), präzisiert durch D-353 (E-080, Option a)",
       "von": "Nils",
-      "was": "zielvertrag-v002: AC-06 misst die Treffgenauigkeit relativ zum Sollzeitpunkt Server-Öffnung + arrivalOffset des Auftrags (Folge des Standards -2 s, D-348). S01-S04 laufen weiter mit +0,02 s (>= 40 Läufe), dazu eine Stichprobe mit -2 s (>= 10 Läufe, gleiche Toleranz). AC-25 geprüft und unverändert: T0-3 ist die Engine-Probe mit +0,02 s. Übrige Kriterien unverändert.",
+      "was": "zielvertrag-v002: AC-06 wird Präzisionsprüfung (Folge des Standards -2 s, D-348). Serie S01-S04 mit +0,02 s (>= 40 Läufe) unverändert 0-60 ms nach der Server-Öffnung wie v001 (E-080 a, D-353); neu eine Stichprobe mit -2 s (>= 10 Läufe), 0-60 ms (S03 0-150 ms) nach dem Sollzeitpunkt Server-Öffnung + arrivalOffset (E-079 a, D-350). AC-25 geprüft und unverändert: T0-3 ist die Engine-Probe mit +0,02 s. Übrige Kriterien unverändert.",
       "alt": {
         "AC-06": {
           "verhalten": "Treffgenauigkeit: Der Reload kommt bei PC-Uhrfehler bis +-2 s und RTT 20-200 ms 0-60 ms nach der Öffnung (Server-Uhr) an.",
