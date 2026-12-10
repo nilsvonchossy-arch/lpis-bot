@@ -17,7 +17,11 @@ import { OPEN } from "../gemeinsam/frist.js";
  *
  * Gegenproben: NEVER_OPENED ab fireAt statt ab der ersten gesperrten Antwort → „33 s Ladezeit“ rot; gesperrte Antworten
  * vor dem Anker mitzählen (A4) → „−3 s, sofort gesperrt“ rot; zweiter Request vor dem Anker (A3) → ebenda rot.
+ * LB-VORLAUF-N1 (PR-70 N1/N2): Burstbeginn auf `anchor.start` statt auf den ersten Vorlauf-Start (request-gate.ts) →
+ * „Burst nach A: burstLimit − 1“ rot; Warten bis A in der Feuer-Schleife entfernt (fire-loop.ts) → „präzise bis A“ rot.
  */
+const burstLimit = engineConfig.openingLoadBudget - engineConfig.openingLoadReserve;
+const burstEnd = engineConfig.retryPauses[0].until;
 const acLoadLimit = 15;
 const acGiveUpIfLocked = 30;
 const opensAt = 1100;
@@ -35,7 +39,11 @@ const registered = (): Result<PageSnapshot> => ({
 });
 
 /** Seite mit Ladezeit; `isOpen(startedAt, answeredAt, index)` entscheidet, ob die Antwort offen ist. */
-function fire(arrivalOffset: number, loadTime: number, isOpen: (startedAt: number, answeredAt: number, index: number) => boolean) {
+function fire(
+  arrivalOffset: number, loadTime: number, isOpen: (startedAt: number, answeredAt: number, index: number) => boolean,
+  /** Präzises Warten (FireJob.waitPrecisely) als Fabrik über die Testuhr. */
+  waitPrecisely?: (clock: JumpClock) => (deadline: number) => Promise<unknown>,
+) {
   const fireAt = anchorAt;
   const sendAt = opensAt + arrivalOffset;
   const clock = new JumpClock(sendAt - 5, 0);
@@ -62,7 +70,10 @@ function fire(arrivalOffset: number, loadTime: number, isOpen: (startedAt: numbe
   const brake = new SessionBrake();
   const { gate } = boundGate(page, clock, { fireAt, brake: { brake, jobId: "job" } });
   return runFireLoop(
-    { target: course("https://fake/DLVO"), groups: ["9001", "9002"], fireAt, sendAt, waitlist: "firstChoice", lpisOffset, arrivalOffset },
+    {
+      target: course("https://fake/DLVO"), groups: ["9001", "9002"], fireAt, sendAt, waitlist: "firstChoice", lpisOffset, arrivalOffset,
+      ...(waitPrecisely ? { waitPrecisely: waitPrecisely(clock) } : {}),
+    },
     gate, clock, (deadline) => clock.sleepUntil(deadline),
   ).then((report) => ({ report, log, gate, fireAt, sendAt, end: clock.time }));
 }
@@ -123,6 +134,66 @@ describe("§4.4 Punkt 5, D-347 A3/A4: Vorlauf-Request, Warten bis zum Anker, GIV
     await gate.load(course("https://fake/DLVO"), "fire", OPEN);
     expect(starts[0]).toBeCloseTo(opensAt - 3, 9);
     expect(starts[1]!).toBeGreaterThanOrEqual(anchorAt);
+  });
+});
+
+describe("LB-VORLAUF-N1 (PR-70 N1/N2): Burst ab dem ersten Senden, präzises Warten bis zum Anker", () => {
+  test("N1: −2 s, erste Antwort gesperrt → im Burst nach A höchstens burstLimit − 1 Starts, die Zulassung lehnt den nächsten ab", async () => {
+    // Vorlauf-Load bei T−2 s (gesperrt), danach ab A nur Klicks: Absenden wartet nicht auf `nextAt`, also prüft allein die
+    // Zulassung (request-gate.ts, Burst ab dem ersten tatsächlichen Senden, D-347 A3) die Burstgrenze.
+    const clock = new JumpClock(opensAt - 2, 0);
+    const starts: { at: number; kind: string }[] = [];
+    const page: PageAdapter = {
+      loadAndScan: (_url, admit) => viaAdmission(admit, async () => {
+        starts.push({ at: clock.time, kind: "load" });
+        clock.advance(0.05);
+        return { ok: true, value: groups(starts.length, false) } as Result<PageSnapshot>;
+      }),
+      scan: () => Promise.resolve({ ok: true, value: groups(99, false) }),
+      clickAndWait: (_target, admit) => viaAdmission(admit, async () => {
+        starts.push({ at: clock.time, kind: "submit" });
+        clock.advance(0.05);
+        return { ok: true, value: groups(100 + starts.length, false) } as Result<PageSnapshot>;
+      }, "click"),
+    };
+    const { gate } = boundGate(page, clock, { fireAt: anchorAt });
+    const early = await gate.load(course("https://fake/DLVO"), "fire", OPEN);
+    expect(early.ok && early.value.kind).toBe("GROUPS");
+    clock.advance(anchorAt - clock.time);
+    const refusals: string[] = [];
+    for (let attempt = 0; attempt < burstLimit + 2 && clock.time < anchorAt + burstEnd; attempt++) {
+      const result = await gate.submit({ snapshotId: 1, lv: "9001", action: "register" }, 0, OPEN);
+      if (!result.ok) refusals.push(result.error.details ?? result.error.code);
+    }
+    const afterAnchor = starts.filter((entry) => entry.at >= anchorAt && entry.at < anchorAt + burstEnd);
+    expect(starts.filter((entry) => entry.at < anchorAt)).toHaveLength(1);
+    expect(afterAnchor).toHaveLength(burstLimit - 1);
+    expect(refusals[0]).toBe("budget");
+    // AC-08 bleibt: alle Starts in Z ≤ openingLoadBudget.
+    expect(gate.stats.inWindow).toBe(burstLimit);
+  });
+
+  test("N1 im ganzen Feuern: −2 s, alle Antworten im Burst gesperrt → Reloads in [A, A + 2 s) = burstLimit − 1", async () => {
+    const run = await fire(-2, 0.01, (startedAt) => startedAt >= anchorAt + burstEnd);
+    expect(run.report.timing?.firstAnswerState).toBe("locked");
+    expect(run.log.starts.filter((at) => at < anchorAt)).toHaveLength(1);
+    expect(run.log.starts.filter((at) => at >= anchorAt && at < anchorAt + burstEnd)).toHaveLength(burstLimit - 1);
+    expect(run.report.result.kind).toBe("REGISTERED");
+    expectGentle(run);
+  });
+
+  test("N2: nach früher gesperrter Antwort wartet die Feuer-Schleife präzise (waitPrecisely) genau bis A", async () => {
+    const waits: number[] = [];
+    const run = await fire(-2, 0.05, (startedAt) => startedAt >= anchorAt, (clock) => async (deadline) => {
+      waits.push(deadline);
+      await clock.sleepUntil(deadline);
+    });
+    expect(waits).toHaveLength(1);
+    expect(Object.is(waits[0], run.fireAt)).toBe(true);
+    expect(run.report.timing).toMatchObject({ firstAnswerState: "locked", firstAnswerBeforeAnchor: true });
+    expect(run.log.starts[1]).toBeCloseTo(anchorAt, 9);
+    expect(run.report.result.kind).toBe("REGISTERED");
+    expectGentle(run);
   });
 });
 
