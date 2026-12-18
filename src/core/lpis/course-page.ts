@@ -291,6 +291,20 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
     return types.includes("password") && types.some((type) => type === "text" || type === "email");
   };
 
+  // Auch der Planleser prüft diese Merkmale, ohne einen Scan oder ein Klickurteil auszulösen.
+  function sessionPage(root: InspectNode): { kind: "LOGIN_FORM" | "LOGOUT_PAGE" } | null {
+    // OR-SESSION-C §1 b (GP43 F1): nur ein echtes Anmeldeformular – ein <form> mit Passwortfeld **und** Benutzerfeld.
+    if (find(root, (element) => element.localName === "form" && isLoginForm(element))) {
+      return { kind: "LOGIN_FORM" };
+    }
+    // OR-SESSION-C §1 (GP43 F1): Abmelde-/Ablaufseite nur über das bestimmte Merkmal – Überschrift oder LPIS-Statusbereich
+    // (`b3k_alert_content`), nie über den Text des ganzen Dokuments (z. B. zitierter Satz auf einer Hilfeseite).
+    if (find(root, (element) => isStatusArea(element) && logoutPhrase.test(text(element)))) {
+      return { kind: "LOGOUT_PAGE" };
+    }
+    return null;
+  }
+
   const pinnedNodesKey = "__platzhirschScannedNodes";
   const pinnedNodes = (root: InspectNode) =>
     (root as unknown as Record<string, Map<string, InspectElement> | undefined>)[pinnedNodesKey];
@@ -302,15 +316,8 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
       if (/bitte warten/i.test(content)) {
         return { kind: "BUSY" };
       }
-      // OR-SESSION-C §1 b (GP43 F1): nur ein echtes Anmeldeformular – ein <form> mit Passwortfeld **und** Benutzerfeld.
-      if (find(root, (element) => element.localName === "form" && isLoginForm(element))) {
-        return { kind: "LOGIN_FORM" };
-      }
-      // OR-SESSION-C §1 (GP43 F1): Abmelde-/Ablaufseite nur über das bestimmte Merkmal – Überschrift oder LPIS-Statusbereich
-      // (`b3k_alert_content`), nie über den Text des ganzen Dokuments (z. B. zitierter Satz auf einer Hilfeseite).
-      if (find(root, (element) => isStatusArea(element) && logoutPhrase.test(text(element)))) {
-        return { kind: "LOGOUT_PAGE" };
-      }
+      const session = sessionPage(root);
+      if (session) return session;
       const page = /fehler|error/i.test(content) ? "error" : /hinweis|information/i.test(content) ? "info" : null;
       return page === null ? { kind: "NO_TABLE" } : { kind: "NO_TABLE", page };
     }
@@ -406,7 +413,7 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
     return { outcome: "clicked", diff, ...(clickedAtMs === undefined ? {} : { clickedAtMs }) };
   }
 
-  return { scan, stamp, click, readPlanGroups };
+  return { scan, stamp, click, readPlanGroups, sessionPage };
 }
 
 /**

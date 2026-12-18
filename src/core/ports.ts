@@ -1,5 +1,6 @@
 import type { ClockWarning } from "./clock/clock-math.js";
 import type { ClockProbe } from "./clock/clock-probe.js";
+import type { InspectNode } from "./lpis/exploration-projection.js";
 import type { ClickTarget, PageSnapshot } from "./lpis/model.js";
 
 export type Result<T, E = PortError> =
@@ -119,6 +120,12 @@ export interface ClickTiming {
   now(): number;
   awaitingConfirmation(): OperationLimit;
   clicked(at: number): OperationLimit;
+}
+
+/** D-362: Ein Leser je Planabruf und bestätigter Session. Nur Links des gelesenen Plans, keine Bedienung. */
+export interface PlanReader {
+  readPlan(signal?: AbortSignal): Promise<Result<InspectNode>>;
+  readCourse(relativeHref: string, signal?: AbortSignal): Promise<Result<InspectNode>>;
 }
 
 export interface PageAdapter {
