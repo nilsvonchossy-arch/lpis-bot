@@ -301,8 +301,10 @@ describe("D2: installLagProbe zeichnet Verspätungen mit Zeitpunkt auf", () => {
   }).__h6Lag;
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  test("eine Blockade von 120 ms erscheint als Eintrag mit Zeitpunkt in der Blockade; Gesamtmaximum wie bisher", async () => {
+  test("eine Blockade von 120 ms erscheint als Eintrag mit Zeitpunkt in der Blockade; Gesamtmaximum wie bisher", async (ctx) => {
+    const probeStart = performance.now();
     installLagProbe();
+    const waitStart = performance.now();
     await wait(30);
     const blockStart = performance.now();
     while (performance.now() < blockStart + 120) { /* blockiert die Ereignisschleife */ }
@@ -315,9 +317,24 @@ describe("D2: installLagProbe zeichnet Verspätungen mit Zeitpunkt auf", () => {
     const peak = samples.reduce((best, sample) => (sample.lagMs > best.lagMs ? sample : best), { dueMs: 0, lagMs: 0 });
     expect(Math.round(peak.lagMs * 100) / 100).toBe(max);
     expect(peak.dueMs).toBeLessThanOrEqual(blockEnd);
-    expect(peak.dueMs).toBeGreaterThanOrEqual(blockStart - 20);
     expect(lag?.truncated()).toBe(false);
     expect(installLagProbe.toString()).not.toMatch(/eventLoopLimitMs|import|require/);
+
+    // LB-FLAKE-H6 / D-358: Läuft wait(30) mehr als einen Takt zu spät ab, kann der nächste Tick
+    // Verdrängung und Blockade zusammen erfassen. Nur ein größerer, separater Peak davor führt zum Skip.
+    const waitMs = blockStart - waitStart;
+    const delayed = waitMs > 30 + 10;
+    const peakEnd = peak.dueMs + peak.lagMs;
+    expect(peak.dueMs).toBeGreaterThanOrEqual(delayed ? probeStart : blockStart - 20);
+    if (delayed && peakEnd <= blockStart) {
+      const blockSample = samples.find(({ dueMs, lagMs }) =>
+        dueMs >= probeStart && dueMs <= blockEnd && dueMs + lagMs >= blockEnd && lagMs >= 90);
+      if (blockSample && peak.lagMs > blockSample.lagMs) {
+        ctx.skip(`nicht aussagekräftig (Überlast): wait(30) dauerte ${waitMs.toFixed(2)} ms, ` +
+          `Peak vor der Blockade ${peak.lagMs.toFixed(2)} ms, Blockade-Eintrag ${blockSample.lagMs.toFixed(2)} ms`);
+      }
+    }
+    expect(peakEnd).toBeGreaterThanOrEqual(blockEnd);
   });
 });
 
