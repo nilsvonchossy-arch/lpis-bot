@@ -53,6 +53,20 @@ export interface GroupRow {
   readonly ambiguous?: "duplicate-lv";
 }
 
+/** Reine Lesedaten für den Studienplan, ohne Bedienelemente oder Formularinhalte (D-361). */
+export interface CourseGroup extends Pick<GroupRow, "lv" | "free"> {
+  readonly capacity: number | null;
+  readonly waitlist: number | null;
+  readonly waitlistPosition: number | null;
+}
+
+export interface CourseGroups {
+  /** „ab“ und „bis“ in Unix-Sekunden. Eine Frist belegt keine Öffnungszeit. */
+  readonly opensAt: number | null;
+  readonly closesAt: number | null;
+  readonly groups: readonly CourseGroup[];
+}
+
 /** Art des positiv erkannten Dokuments hinter einem Logout-Beleg (OR-SESSION-C §1). */
 export type DocumentEvidence = "login-document" | "logout-document";
 /** Grobe Einordnung einer unerwarteten Seite, ohne URL-Werte (OR-SESSION-C §3, P-003). */

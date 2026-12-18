@@ -1,7 +1,8 @@
+import type { Result } from "../ports.js";
 import { clickSignatures, type ClickMode } from "./click-signatures.js";
 import { createElementJudge, type Candidate } from "./element-facts.js";
 import type { InspectElement, InspectNode } from "./exploration-projection.js";
-import type { ClickAction, ElementFacts, GroupRow, PageSnapshot } from "./model.js";
+import type { ClickAction, CourseGroup, CourseGroups, ElementFacts, GroupRow, PageSnapshot } from "./model.js";
 import { pageOpening } from "./opening.js";
 
 export interface CourseRow extends GroupRow {
@@ -28,6 +29,10 @@ export type CourseScan =
    * abgelaufen“-Seite, jeweils nur ohne Kurstabelle. Ob daraus ein Beleg wird, entscheidet `classifyDocument`.
    */
   | { readonly kind: "LOGIN_FORM" | "LOGOUT_PAGE" };
+
+export interface CourseGroupsError {
+  readonly code: "layout-unknown" | "duplicate-lv" | "conflicting-counts" | "invalid-time";
+}
 
 export interface ClickableElement extends InspectElement {
   click(): void;
@@ -64,20 +69,35 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
   };
 
   /** Wien-Lokalzeit „dd.mm.yyyy hh:mm“ als Unix-Sekunden (P-009). */
-  function viennaToUnix(value: string): number | null {
+  function viennaToUnix(value: string, strict = false): number | null {
     const match = /(\d{1,2})\.(\d{1,2})\.(\d{4}) (\d{1,2}):(\d{2})(?![:.,]\d)/.exec(value);
     if (!match) {
       return null;
     }
     const [, day, month, year, hour, minute] = match.map(Number);
     const guess = Date.UTC(year ?? 0, (month ?? 1) - 1, day, hour, minute);
-    const parts = new Intl.DateTimeFormat("en-US", {
+    const formatter = new Intl.DateTimeFormat("en-US", {
       timeZone: "Europe/Vienna", hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
       hour: "numeric", minute: "numeric",
-    }).formatToParts(guess);
-    const part = (type: string) => Number(parts.find((entry) => entry.type === type)?.value);
-    const shown = Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"));
-    return (guess - (shown - guess)) / 1000;
+    });
+    const localParts = (ms: number) => {
+      const parts = formatter.formatToParts(ms);
+      const part = (type: string) => Number(parts.find((entry) => entry.type === type)?.value);
+      return [part("year"), part("month"), part("day"), part("hour"), part("minute")];
+    };
+    const offset = (ms: number) => {
+      const [y, m, d, h, min] = localParts(ms);
+      return Date.UTC(y, m - 1, d, h, min) - ms;
+    };
+    if (!strict) return (guess - offset(guess)) / 1000;
+    // Planimport: Beide Seiten einer Zeitumstellung prüfen. Lücken, doppelte Ortszeiten und
+    // von Date.UTC normalisierte Kalenderfehler sind keine eindeutigen Zeitpunkte.
+    const dayMs = 86_400_000;
+    const offsets = new Set([offset(guess - dayMs), offset(guess + dayMs)]);
+    const expected = [year, month, day, hour, minute];
+    const valid = [...offsets].map((delta) => guess - delta).filter((ms) =>
+      localParts(ms).every((part, index) => part === expected[index]));
+    return valid.length === 1 ? valid[0] / 1000 : null;
   }
 
   /**
@@ -127,12 +147,19 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
     return status ? { status: text(status) } : {};
   }
 
-  function waitlistPositionFields(row: InspectElement) {
+  function capacityFields(row: InspectElement) {
     const cells = Array.from(row.childNodes).filter((child): child is InspectElement =>
       isElement(child) && child.localName === "td" && classes(child).includes("capacity"));
-    const fields = cells.flatMap((cell) => [cell, ...descendants(cell)]).filter((element) =>
-      /^(?:aktuelle\s+)?wartelistenposition(?:\s*\/\s*anzahl wartelisteneinträge)?\s*(?::|$)/iu
-        .test(element.getAttribute("title")?.trim() ?? ""));
+    return cells.flatMap((cell) => [cell, ...descendants(cell)]);
+  }
+
+  const isSeatCount = (element: InspectElement) => classes(element).some((name) => name.startsWith("capacity_entry"));
+  const isPosition = (title: string) =>
+    /^(?:aktuelle\s+)?wartelistenposition(?:\s*\/\s*anzahl wartelisteneinträge)?\s*(?::|$)/iu
+      .test(title);
+
+  function waitlistPositionFields(row: InspectElement) {
+    const fields = capacityFields(row).filter((element) => isPosition(element.getAttribute("title")?.trim() ?? ""));
     const field = fields.length === 1 ? fields[0] : undefined;
     // Mehrdeutiges oder fehlendes Positionsfeld: laut und weiter, die Auswertung meldet WAITLISTED ohne Position.
     return field ? { waitlistPositionText: text(field), waitlistPositionTitle: field.getAttribute("title") ?? "" } : {};
@@ -162,6 +189,90 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
     }
     walk(root, [], false);
     return byLv;
+  }
+
+  /** Nur die ausdrücklich ausgewiesenen Zahlen übernehmen, auch bei unvollständigen Paaren. */
+  function groupCounts(row: InspectElement) {
+    const count = (value: string) => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+    const pair = (value: string) => {
+      const parts = value.split("/").map((part) => count(part.trim()));
+      return parts.length === 2 ? parts : [null, null];
+    };
+    const fields = capacityFields(row);
+    const seats = fields.filter(isSeatCount);
+    if (seats.length > 1) return null;
+    const [free, capacity] = pair(seats.length ? text(seats[0]) : "");
+    if (free !== null && capacity !== null && free > capacity) return null;
+
+    let waitlist: number | null = null;
+    let waitlistPosition: number | null = null;
+    for (const field of fields) {
+      const title = field.getAttribute("title")?.trim() ?? "";
+      const size = /^anzahl warteliste(?:neinträge)?\s*(?::|$)/iu.test(title);
+      if (!size && !isPosition(title)) continue;
+      const labelledValue = title.includes(":") ? title.slice(title.indexOf(":") + 1).trim() : "";
+      for (const value of [text(field), labelledValue]) {
+        if (!value) continue;
+        // Eine einzelne Zahl im kombinierten Feld lässt sich keiner Seite sicher zuordnen.
+        const [own, total] = size ? [null, count(value)]
+          : value.includes("/") || title.includes("/") ? pair(value) : [count(value), null];
+        if (own !== null && (own < 1 || (waitlistPosition !== null && own !== waitlistPosition))) return null;
+        if (total !== null && waitlist !== null && total !== waitlist) return null;
+        waitlistPosition ??= own;
+        waitlist ??= total;
+      }
+    }
+    if (waitlistPosition !== null && waitlist !== null && waitlistPosition > waitlist) return null;
+    return { free, capacity, waitlist, waitlistPosition };
+  }
+
+  /** D-361: dieselbe LV-Zuordnung wie beim Scan, ohne Token, angeheftete Knoten oder Klickurteil. */
+  function readPlanGroups(root: InspectNode): Result<CourseGroups, CourseGroupsError> {
+    const fail = (code: CourseGroupsError["code"]) => ({ ok: false, error: { code } } as const);
+    const tables = [...descendants(root)].filter((element) => element.localName === "table" && classes(element).includes("b3k-data"));
+    if (tables.length !== 1) return fail("layout-unknown");
+    const sections = Array.from(tables[0].childNodes).filter(isElement);
+    const bodies = sections.filter((child) => child.localName === "tbody");
+    if (!bodies.length || sections.some((child) => child.localName === "tr")) return fail("layout-unknown");
+    const pending = new Set(bodies.flatMap((body) => Array.from(body.childNodes).filter(isElement)));
+    const groups: CourseGroup[] = [];
+    let opensAt: number | null = null;
+    let closesAt: number | null = null;
+    for (const [lv, { courseRow: row, count }] of rows(root)) {
+      if (!row) continue;
+      if (count !== 1) return fail("duplicate-lv");
+      if (!pending.delete(row)) return fail("layout-unknown");
+      // Eine vierstellige Jahreszahl im Semester darf keine fehlende LV ersetzen.
+      const cells = Array.from(row.childNodes).filter(isElement);
+      const ids = cells.filter((cell) => cell.localName === "td" && classes(cell).includes("ver_id"));
+      if (ids.length !== 1) return fail("layout-unknown");
+      const links = [...descendants(ids[0])].filter((element) => element.localName === "a");
+      if (links.length > 1 || text(links[0] ?? ids[0]) !== lv) return fail("layout-unknown");
+      const counts = groupCounts(row);
+      if (!counts) return fail("conflicting-counts");
+      groups.push({ lv, ...counts });
+      for (const cell of cells) {
+        if (cell.localName !== "td" || !classes(cell).includes("action")) continue;
+        for (const stamp of descendants(cell)) {
+          if (!classes(stamp).includes("timestamp")) continue;
+          const value = text(stamp);
+          const kind = /^(ab|bis) \d{1,2}\.\d{1,2}\.\d{4} \d{1,2}:\d{2}$/.exec(value)?.[1];
+          const instant = kind ? viennaToUnix(value, true) : null;
+          if (instant === null) return fail("invalid-time");
+          if (kind === "ab") {
+            if (opensAt !== null && opensAt !== instant) return fail("invalid-time");
+            opensAt = instant;
+          } else {
+            if (closesAt !== null && closesAt !== instant) return fail("invalid-time");
+            closesAt = instant;
+          }
+        }
+      }
+    }
+    // Kein Teilergebnis, wenn auch nur eine Tabellenzeile ohne lesbare LV zurückbleibt.
+    if (pending.size) return fail("layout-unknown");
+    if (opensAt !== null && closesAt !== null && opensAt >= closesAt) return fail("invalid-time");
+    return { ok: true, value: { groups, opensAt, closesAt } };
   }
 
   const logoutPhrase = /^\W*(ihre\s+)?(sitzung\s+(ist\s+)?abgelaufen|session\s+(has\s+)?expired|sie\s+wurden\s+(erfolgreich\s+)?abgemeldet|sie\s+sind\s+(jetzt\s+)?abgemeldet)\b/i;
@@ -215,7 +326,7 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
       if (!row) {
         continue;
       }
-      const capacity = find(row, (element) => classes(element).some((name) => name.startsWith("capacity_entry")));
+      const capacity = find(row, isSeatCount);
       const free = capacity ? /(\d+)\s*\/\s*\d+/.exec(text(capacity))?.[1] : undefined;
       const found = count === 1 ? control(row, lv, forms) : null;
       // Ein weiterer Scan desselben Dokuments darf den geprüften Knoten nicht durch einen neuen ersetzen.
@@ -295,7 +406,7 @@ export function createCourseReader(kit: ReturnType<typeof createElementJudge>, m
     return { outcome: "clicked", diff, ...(clickedAtMs === undefined ? {} : { clickedAtMs }) };
   }
 
-  return { scan, stamp, click };
+  return { scan, stamp, click, readPlanGroups };
 }
 
 /**
