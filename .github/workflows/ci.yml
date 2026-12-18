@@ -12,8 +12,8 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: npm
@@ -31,8 +31,8 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: npm
@@ -54,8 +54,8 @@ jobs:
         os: [windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: npm
@@ -72,7 +72,7 @@ jobs:
       # Fotos des Rauchtests (Startfenster hell/dunkel) direkt nach dem Rauchtest hochladen. Sie entstehen immer, deshalb
       # error. Die Electron-Specs schreiben seit UI-3-ANSCHLUSS in tests/e2e-electron/test-results (eigener outputDir);
       # vorher leerte ihr Lauf test-results/ und die PNGs fehlten (CI 47541565086).
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Platzhirsch-Rauchtest-${{ matrix.os }}
           path: test-results/**/*.png
@@ -94,19 +94,19 @@ jobs:
           H6_MESSORT: ci
       # LB-ESPEC2: Zähler navigation.no-loader-id und Weg E2/E3 (nur Zahlen, P-003). if: always(), damit das Artefakt auch
       # bei roter Spec kommt; ohne if-no-files-found: error, damit ein Upload-Fehler den Spec-Fehler nicht verdeckt (PR-57d).
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: espec2-navigation-zaehler-${{ matrix.os }}
           path: test-results/espec2/*.json
       # Messexport S18 (nur Zahlen und Phasen, P-003): entsteht in jedem vollständigen S18-Lauf, deshalb error.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Platzhirsch-H6-S18-${{ matrix.os }}
           path: evidence-entwurf/h6-s18-electron.json
           if-no-files-found: error
       # Spuren der Electron-Specs: Playwright legt hier nur bei Fehlern Dateien an; im grünen Lauf leer, deshalb warn.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: Platzhirsch-Electron-Specs-${{ matrix.os }}
@@ -117,7 +117,7 @@ jobs:
       - name: App-Bündel zusammenstellen
         if: matrix.os == 'windows-latest'
         run: node scripts/app-bundle.mjs app-bundle
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.os == 'windows-latest'
         with:
           name: Platzhirsch-app-bundle
