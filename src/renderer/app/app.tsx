@@ -502,7 +502,7 @@ function Timeline({ job, steps }: { readonly job: JobView; readonly steps: reado
         {steps.map((step) => <span key={step.kind} className="timeline-dot" style={{ left: `${(step.at / end) * 100}%` }} />)}
       </div>
       <ol className="timeline-list">
-        <li><span className="timeline-time">0 ms</span> {t.result.opening}{job.opensAt !== null && <span className="muted"> · {formatTimeSeconds(job.opensAt)}</span>}</li>
+        <li><span className="timeline-time">{t.result.originTime}</span> {t.result.opening}{job.opensAt !== null && <span className="muted"> · {formatTimeSeconds(job.opensAt)}</span>}</li>
         {steps.map((step) => <li key={step.kind}><span className="timeline-time">{formatRelative(step.at)}</span> {label(step)}</li>)}
       </ol>
       <p className="muted">{t.result.timelineNote}</p>

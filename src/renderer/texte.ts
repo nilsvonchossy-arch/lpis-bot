@@ -35,11 +35,11 @@ const notify = {
   "job.session-ttl-capped": "Die konfigurierte Session-Dauer ist ungültig. Platzhirsch verwendet eine Dauer von höchstens 30 Minuten.",
   "job.early-session-renewal-failed": "Die frühe WU-Anmeldung war nicht erfolgreich. Platzhirsch prüft die Anmeldung vor der Öffnung erneut.",
   "job.clock-measure-truncated": "Die Uhrmessung konnte nicht rechtzeitig abgeschlossen werden. Platzhirsch verwendet verfügbare Messwerte oder die PC-Uhr. Die Auslösung kann ungenauer sein.",
-  "job.opening-full": `Für diese Öffnung laufen schon ${perOpening} Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.`,
+  "job.opening-full": `Für diese Öffnung laufen schon ${perOpening} Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen. Entschärfe einen anderen Auftrag oder wähle eine andere Öffnung.`,
   "opening.window-widened": "Die Uhrmessung hat sich verschoben. Platzhirsch zählt die Seitenaufrufe um die Öffnung vorsichtshalber über ein längeres Fenster.",
   "opening.anchor-estimated": "Die Öffnungszeit ist nur geschätzt, weil keine frische Uhrmessung vorlag. Der Auftrag läuft weiter.",
   "job.attention.load-brake": "Platzhirsch hat die Anmeldungen dieser Öffnung angehalten, weil ungewöhnlich viele Seitenaufrufe entstanden sind. Bitte selbst in LPIS nachsehen.",
-  "job.attention.exception": "Bei diesem Auftrag ist ein unerwarteter Fehler aufgetreten. Andere Aufträge laufen weiter.",
+  "job.attention.exception": "Bei diesem Auftrag ist ein unerwarteter Fehler aufgetreten. Andere Aufträge laufen weiter. Bitte selbst in LPIS nachsehen.",
   "job.tab-recreated": "Der Tab dieses Auftrags wurde neu geöffnet. Der Auftrag läuft weiter.",
   "job.outcome.REGISTERED": "Angemeldet: Fixplatz erhalten.",
   "job.outcome.WAITLISTED": "Auf der Warteliste eingetragen.",
@@ -54,24 +54,24 @@ const notify = {
   "job.missed": "Die Öffnung ist verpasst. Du kannst jetzt selbst „Jetzt anmelden“ wählen.",
   "job.interrupted-while-firing": "Platzhirsch wurde während der Anmeldung beendet. Bitte in LPIS prüfen, ob die Anmeldung geklappt hat.",
   "job.invalid-transition": "Interner Ablauffehler bei diesem Auftrag. Bitte selbst in LPIS nachsehen.",
-  "job.guard-failed": "Der Auftrag kann so nicht starten (Planpunkt, Gruppen, Öffnungszeit oder ein zweiter Auftrag zum selben Planpunkt).",
+  "job.guard-failed": "Der Auftrag kann so nicht starten (Planpunkt, Gruppen, Öffnungszeit oder ein zweiter Auftrag zum selben Planpunkt). Bitte den Auftrag prüfen.",
   "job.session-unavailable": "Keine LPIS-Anmeldung möglich. Dieser Auftrag ist beendet. Bitte über „Login-Fenster öffnen“ anmelden und den Auftrag neu starten.",
   "job.opening-rejected": "Die Öffnungszeit auf der Kursseite hat ein unerwartetes Format. Bitte die Öffnungszeit selbst eintragen.",
   "job.click-refused": "Platzhirsch konnte den Anmeldebutton nicht sicher prüfen. Bitte selbst in LPIS nachsehen.",
   "job.synthetic-signature-live": "Für diese Aktion fehlt eine in LPIS bestätigte Schaltfläche. Der automatische Klick ist gesperrt. Bitte führe die Aktion selbst in LPIS aus.",
   "job.click-synthetic-signature": "Platzhirsch kennt diesen Anmeldebutton bisher nur aus dem Testsystem. Bitte melde dich selbst in LPIS an.",
   // D-250 F5: Rückfrage im Hauptprozess abgebrochen oder Auftrag inzwischen geändert (Entwurfstext, Übernahme durch worker-3).
-  "job.arm-cancelled": "Nicht scharf geschaltet: Die Rückfrage wurde abgebrochen oder der Auftrag hat sich inzwischen geändert.",
+  "job.arm-cancelled": "Nicht scharf geschaltet: Die Rückfrage wurde abgebrochen oder der Auftrag hat sich inzwischen geändert. Bitte den Auftrag prüfen und bei Bedarf erneut scharf schalten.",
   "fire.late-join": "Dieser Auftrag kam zu spät zum gemeinsamen Startpunkt der Öffnung und startet einzeln. Die Reihenfolge der Aufträge ist dadurch nicht garantiert.",
   // LB-VORLAUF (D-346): Vorlauf je Auftrag; alle Aufträge einer Öffnung starten gemeinsam.
   "job.arrival-mismatch": "Für diese Öffnung läuft schon ein Auftrag mit anderem Vorlauf. Alle Aufträge einer Öffnung starten gemeinsam; bitte denselben Vorlauf wählen.",
   "fire.arrival-kept": "Ein anderer Auftrag dieser Öffnung hat einen anderen Vorlauf. Dieser Auftrag startet gemeinsam mit ihm, nicht mit seinem eigenen Vorlauf.",
   "fire.gate-error": "Der gemeinsame Startpunkt der Öffnung ist fehlgeschlagen. Dieser Auftrag hat nichts gesendet. Bitte selbst in LPIS nachsehen.",
   "job.final-sync-unchecked": "Die letzte Prüfung vor der Öffnung kam nicht rechtzeitig zurück. Der Auftrag bleibt scharf und prüft die Seite beim ersten Laden zur Öffnung.",
-  "job.too-late-for-login": "Die LPIS-Anmeldung hätte erst nach dem Ende des Anmeldefensters stattfinden können. Der Auftrag wurde aufgegeben.",
-  "job.recovery-deadline": "Das Anmeldefenster ist abgelaufen, während die LPIS-Anmeldung erneuert wurde. Es ist kein Klick erfolgt.",
+  "job.too-late-for-login": "Die LPIS-Anmeldung hätte erst nach dem Ende des Anmeldefensters stattfinden können. Der Auftrag wurde aufgegeben. Bitte selbst in LPIS nachsehen.",
+  "job.recovery-deadline": "Das Anmeldefenster ist abgelaufen, während die LPIS-Anmeldung erneuert wurde. Es ist kein Klick erfolgt. Bitte selbst in LPIS nachsehen.",
   "job.click-outcome-unknown": "Nach dem Klick kam keine sichere Antwort (z. B. Absturz, Verbindungsfehler oder Abmeldung). Bitte in LPIS prüfen, ob du angemeldet bist.",
-  "session.expired": "Die LPIS-Anmeldung ist abgelaufen.",
+  "session.expired": "Die LPIS-Anmeldung ist abgelaufen. Melde dich bei Bedarf über „Login-Fenster öffnen“ neu an.",
   // UI-G3: Aufträge, die auf eine Anmeldung warten, laufen nach einer Anmeldung im Login-Fenster nicht von selbst weiter.
   "session.login-failed": "Die automatische LPIS-Anmeldung ist fehlgeschlagen. Aufträge, die darauf gewartet haben, sind beendet. Bitte über „Login-Fenster öffnen“ anmelden.",
   "session.interactive-required": "LPIS verlangt eine Anmeldung mit Passwort oder Bestätigung. Bitte über „Login-Fenster öffnen“ anmelden. Aufträge, die darauf warten, laufen danach nicht von selbst weiter.",
@@ -86,9 +86,9 @@ const notify = {
   "session.show-login-window": "Für die LPIS-Anmeldung ist das Login-Fenster nötig. Es öffnet sich über „Login-Fenster öffnen“.",
   "session.hide-login-window": "Bei LPIS angemeldet.",
   "session.data-cleared": "Die gespeicherten Anmeldedaten wurden gelöscht.",
-  "session.invalid-transition": "Interner Ablauffehler bei der LPIS-Anmeldung.",
+  "session.invalid-transition": "Interner Ablauffehler bei der LPIS-Anmeldung. Bitte starte Platzhirsch neu und melde dich erneut an.",
   // D-197 (OR-POST §2): gesperrtes Absenden in einem Kurs-Tab; in FIRING meldet der Host zusätzlich „Klick verhindert“.
-  "session.submit-blocked": "Platzhirsch hat ein Absenden in LPIS gesperrt, das nicht von einem freigegebenen Klick kam. Es wurde nichts gesendet.",
+  "session.submit-blocked": "Platzhirsch hat ein Absenden in LPIS gesperrt, das nicht von einem freigegebenen Klick kam. Es wurde nichts gesendet. Melde dich bei Bedarf selbst in LPIS an.",
 } as const;
 
 /** Auftragsliste (LB-40c-A): Anzeige der Wartelistenposition und Hinweise beim Anlegen bzw. Starten. */
@@ -96,12 +96,12 @@ const jobList = {
   waitlistPosition: (position: number, total: number) => `Warteliste Platz ${position} von ${total}`,
   waitlist: "Warteliste",
   tooClose: "Die Öffnung ist weniger als 60 Sekunden entfernt. Das ist zu knapp, lieber mehrere Minuten vorher starten.",
-  openingFull: `Für diese Öffnung sind schon ${perOpening} Aufträge angelegt. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen.`,
+  openingFull: `Für diese Öffnung sind schon ${perOpening} Aufträge angelegt. Mehr gleichzeitig kann Platzhirsch nicht sekundengenau auslösen. Entschärfe einen anderen Auftrag oder wähle eine andere Öffnung.`,
   /** OR-HOST §4 (LB-40c-A-N4): Ablehnungen beim Anlegen bzw. Starten, nach Fehlercode des Hosts. */
   errors: {
     "opening-running": "Die Aufträge für diese Öffnung laufen schon. Ein neuer Auftrag kann jetzt nicht mehr dazukommen. Lege ihn für eine spätere Öffnung an oder melde dich selbst in LPIS an.",
     "opening-passed": "Diese Öffnung ist schon vorbei. Möglich ist nur noch „Jetzt anmelden“.",
-    "too-many-jobs": `Es laufen schon ${parallelJobs} Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sicher auslösen.`,
+    "too-many-jobs": `Es laufen schon ${parallelJobs} Aufträge. Mehr gleichzeitig kann Platzhirsch nicht sicher auslösen. Entschärfe einen anderen Auftrag oder warte, bis einer fertig ist.`,
   },
 } as const;
 
@@ -109,10 +109,10 @@ export const texts = {
   title: "Platzhirsch",
   clock: {
     warnings: {
-      "local-fallback": "Uhrabgleich fehlgeschlagen: Es gilt die PC-Uhr. Die Anmeldung kann bis zu einer halben Sekunde daneben liegen.",
+      "local-fallback": "Uhrabgleich fehlgeschlagen: Es gilt die PC-Uhr. Die Anmeldung kann bis zu einer halben Sekunde daneben liegen. Bitte prüfe das Netzwerk.",
       "web-inconsistent": "Die LPIS-Serverzeit war widersprüchlich. Der Abgleich ist unsicher, bitte Netzwerk prüfen.",
-      "web-imprecise": "Die LPIS-Serverzeit ließ sich nur ungenau bestimmen. Der Klick kann zu früh kommen.",
-      "clock-drift": "Die PC-Uhr ist instabil: Sie hat sich zwischen zwei Messungen deutlich verstellt.",
+      "web-imprecise": "Die LPIS-Serverzeit ließ sich nur ungenau bestimmen. Der Klick kann zu früh kommen. Bitte prüfe das Netzwerk.",
+      "clock-drift": "Die PC-Uhr ist instabil: Sie hat sich zwischen zwei Messungen deutlich verstellt. Bitte gleiche die Systemuhr ab.",
       "web-clamped": "Die Schätzung der LPIS-Serverzeit lag außerhalb der sicheren Grenzen und wurde angepasst. Der Klick kommt eher etwas später.",
       "web-outliers": "Einzelne Zeitmessungen bei LPIS wichen ab und wurden verworfen.",
       "trip-default": "Die Laufzeit zu LPIS ließ sich nicht messen. Es gilt ein Schätzwert, der Klick kann etwas früher oder später ankommen.",
@@ -136,6 +136,118 @@ export const texts = {
     failed: "Platzhirsch · Login-Seite konnte nicht geladen werden",
   },
   greeting: "Hallo, Platzhirsch!",
+  /**
+   * Hilfe-Inhalte (AC-22) als reine Daten; die Ansicht folgt nach der Sichtabnahme. Nur Aussagen, die die App heute
+   * wirklich einhält (docs/plan/01 §4 und §7, docs/fortschritt.md); Zahlen aus der Konfiguration.
+   */
+  help: {
+    faq: [
+      {
+        frage: "Sieht Platzhirsch mein Passwort?",
+        antwort: "Nein. Du meldest dich selbst im Login-Fenster der WU an. Platzhirsch liest nie ein Passwort und tippt auch keines ein.",
+      },
+      {
+        frage: "Meldet Platzhirsch mich auch von Lehrveranstaltungen ab?",
+        antwort: "Nein. Platzhirsch meldet dich nie ab und trägt dich nirgends aus. Abmelden kannst du dich nur selbst in LPIS.",
+      },
+      {
+        frage: "Meldet Platzhirsch mich auch zu Prüfungen an?",
+        antwort: "Nein. Platzhirsch meldet nur zu Lehrveranstaltungen an. Prüfungen meldest du selbst in LPIS an.",
+      },
+      {
+        frage: "Wann klickt Platzhirsch wirklich in LPIS?",
+        antwort: "Nur für Lehrveranstaltungen, die du wirklich willst: Du legst dafür einen Auftrag an und schaltest ihn scharf, oder du wählst „Jetzt anmelden“. Solange Platzhirsch den Anmeldebutton in LPIS noch nicht bestätigt kennt, bleibt der automatische Klick gesperrt. Platzhirsch wartet dann trotzdem auf die Öffnung und alarmiert dich, damit du dich selbst anmeldest.",
+      },
+      {
+        frage: "Wie lege ich einen Auftrag an?",
+        antwort: "Lade zuerst den Studienplan. Wähle dann „Neuer Auftrag“, einen Planpunkt und deine Gruppen in der Reihenfolge, in der du sie willst. Lege fest, ob du bei vollen Gruppen auf die Warteliste willst, und prüfe die Öffnungszeit. Speichere den Auftrag und schalte ihn scharf.",
+      },
+      {
+        frage: "Was muss bis zur Öffnung laufen?",
+        antwort: "Dein Rechner muss eingeschaltet sein und Platzhirsch muss offen bleiben. Du musst bei der WU angemeldet sein und der Rechner braucht Internet. Schließe am besten das Netzteil an. Öffne LPIS während der Öffnung nicht parallel am Handy.",
+      },
+      {
+        frage: "Kann ich üben, ohne dass etwas an die WU geht?",
+        antwort: "Ja. In den Einstellungen übt der Trockenlauf den ganzen Ablauf gegen einen Übungs-LPIS auf deinem eigenen Rechner. Mit „Alarm testen“ prüfst du, ob du den Alarm hörst und siehst.",
+      },
+      {
+        frage: "Was passiert, wenn kein Platz frei ist?",
+        antwort: "Das hängt von deiner Wartelistenregel ab: Platzhirsch trägt dich auf die Warteliste deiner 1. Wahl ein oder nirgends. Das Ergebnis sagt dir ehrlich, was passiert ist. „Kein Platz“ gilt nie als Erfolg. Prüfe das Ergebnis bei Bedarf in LPIS gegen.",
+      },
+    ],
+    troubleshooting: [
+      {
+        problem: "Die LPIS-Anmeldung ist abgelaufen.",
+        loesung: "Wähle „Login-Fenster öffnen“, melde dich an und schließe das Fenster. Aufträge, die auf die Anmeldung gewartet haben, sind beendet. Starte sie danach neu.",
+      },
+      {
+        problem: "Das Login-Fenster hängt oder wurde angehalten.",
+        loesung: "Schließe das Fenster und öffne es über „Login-Fenster öffnen“ noch einmal. Platzhirsch hält die Anmeldung an, wenn sie die Seiten von WU und Microsoft verlassen will oder lange nichts passiert.",
+      },
+      {
+        problem: "Keine Verbindung zu LPIS.",
+        loesung: "Prüfe dein Netzwerk. Ein scharfer Auftrag bleibt scharf und versucht es beim nächsten Takt erneut. Ist LPIS selbst nicht erreichbar, hilft nur Warten.",
+      },
+      {
+        problem: "Die Uhr ist unsicher oder der Uhrabgleich ist fehlgeschlagen.",
+        loesung: "Prüfe dein Netzwerk und gleiche die Systemuhr ab. Ohne Abgleich gilt die PC-Uhr, dann kann die Anmeldung bis zu einer halben Sekunde daneben liegen.",
+      },
+      {
+        problem: "Die Kursseite sieht anders aus als erwartet oder eine Gruppe fehlt.",
+        loesung: "Sieh selbst in LPIS nach und melde dich bei Bedarf von Hand an. Prüfe danach deinen Auftrag und wähle die Gruppen neu.",
+      },
+      {
+        problem: "Das Ergebnis ist unklar.",
+        loesung: "Öffne LPIS selbst im Browser und sieh unter „Anmeldungen“ nach, ob du angemeldet bist.",
+      },
+    ],
+    glossary: [
+      {
+        begriff: "Planpunkt",
+        erklaerung: "Ein Eintrag in deinem Studienplan, für den du dich anmeldest. Zu einem Planpunkt gehören eine oder mehrere Gruppen. Pro Planpunkt ist nur ein Auftrag erlaubt.",
+      },
+      {
+        begriff: "Gruppe",
+        erklaerung: "Eine Lehrveranstaltung mit eigener LV-Nummer und eigener Platzzahl, bei der du dich anmeldest.",
+      },
+      {
+        begriff: "Auftrag",
+        erklaerung: "Deine Anweisung an Platzhirsch: für welchen Planpunkt, in welcher Reihenfolge der Gruppen, mit welcher Wartelistenregel und zu welcher Öffnungszeit.",
+      },
+      {
+        begriff: "Scharf",
+        erklaerung: "Ein scharfer Auftrag wartet auf die Öffnung und meldet dich dann an. Mit „Entschärfen“ nimmst du ihn zurück.",
+      },
+      {
+        begriff: "Wartelistenregel",
+        erklaerung: "Sie legt fest, was Platzhirsch tut, wenn alle deine Gruppen voll sind: auf die Warteliste deiner 1. Wahl oder keine Warteliste.",
+      },
+      {
+        begriff: "Öffnungszeit",
+        erklaerung: "Der Zeitpunkt, ab dem LPIS die Anmeldung für einen Planpunkt freigibt, in Wiener Zeit. Platzhirsch liest sie aus LPIS. Fehlt sie, trägst du sie selbst ein.",
+      },
+      {
+        begriff: "Vorlauf",
+        erklaerung: `Die Sekunden vor der Öffnung, zu denen Platzhirsch die Seite neu lädt. Leer heißt: Standard von ${defaultLead} Sekunden, wie von Hand. Alle Aufträge einer Öffnung brauchen denselben Vorlauf.`,
+      },
+      {
+        begriff: "Session",
+        erklaerung: "Deine Anmeldung bei LPIS. Sie läuft nach etwa 30 Minuten ab. Platzhirsch versucht vor der Öffnung, sie still zu erneuern. Verlangt LPIS eine Eingabe, meldest du dich über „Login-Fenster öffnen“ an.",
+      },
+      {
+        begriff: "Übungs-LPIS",
+        erklaerung: "Ein Nachbau von LPIS, der nur auf deinem eigenen Rechner (127.0.0.1) läuft. Hier übt der Trockenlauf. Es geht nichts an die WU.",
+      },
+      {
+        begriff: "Trockenlauf",
+        erklaerung: "Ein Übungslauf mit erfundenen Aufträgen gegen den Übungs-LPIS. Du startest ihn in den Einstellungen.",
+      },
+      {
+        begriff: "Prüflauf",
+        erklaerung: "Ein Test gegen das echte LPIS, bei dem Platzhirsch nie klickt. In dieser Fassung gibt es ihn in der App noch nicht.",
+      },
+    ],
+  },
   exploration: {
     title: "LPIS-Erkundung",
     description: "Die App liest Studienplan, LV- und Prüfungsseiten. Den Login führst du selbst durch.",
@@ -160,7 +272,7 @@ export const texts = {
     fileType: "JSON-Bericht",
     working: "Erkundung läuft …",
     results: {
-      error: "Der Schritt ist fehlgeschlagen.",
+      error: "Der Schritt ist fehlgeschlagen. Bitte versuche es noch einmal.",
       "login-closed": "Login-Fenster geschlossen. Beobachtete Hosts wurden erfasst.",
       saved: "Bericht gespeichert.",
       "not-ready": "Diese Prüfung ist noch nicht verfügbar.",
@@ -368,6 +480,7 @@ export const texts = {
       opening: "Öffnung",
       check: "In LPIS gegenprüfen",
       checkNote: "Öffne LPIS selbst im Browser und sieh unter „Anmeldungen“ nach.",
+      originTime: "0 ms",
       unclearAction: "Bitte jetzt selbst in LPIS prüfen, ob du angemeldet bist.",
       noTimeline: "Für diesen Auftrag gibt es keinen Zeitstrahl.",
       timelineMissing: "Den Zeitstrahl liefert Platzhirsch nach dem Anschluss an die Anmelde-Engine. Die Meldungen stehen im Verlauf.",
@@ -413,7 +526,7 @@ export const texts = {
         title: "Protokolldateien",
         text: "Platzhirsch schreibt bei jedem Start eine Protokolldatei, nur mit Ereignisnamen und Kennzahlen, ohne Adressen oder persönliche Daten. Die letzten fünf Dateien bleiben erhalten.",
         open: "Log-Ordner öffnen",
-        failed: "Der Log-Ordner ließ sich nicht öffnen.",
+        failed: "Der Log-Ordner ließ sich nicht öffnen. Bitte versuche es noch einmal.",
       },
     },
     alarm: {
@@ -441,13 +554,13 @@ export const texts = {
         "job.result.no-place": "Kein Platz erhalten. Details in der App.",
         // PR-44 M2: ohne Platzantwort nie „Kein Platz“, sondern „Nicht angemeldet“ mit Grund.
         "job.result.not-registered.stopped": "Nicht angemeldet: Du hast den Auftrag gestoppt.",
-        "job.result.not-registered.recovery-deadline": "Nicht angemeldet: Das Anmeldefenster ist abgelaufen, während die LPIS-Anmeldung erneuert wurde.",
-        "job.result.not-registered.too-late-for-login": "Nicht angemeldet: Für die LPIS-Anmeldung war es zu spät.",
+        "job.result.not-registered.recovery-deadline": "Nicht angemeldet: Das Anmeldefenster ist abgelaufen, während die LPIS-Anmeldung erneuert wurde. Bitte in LPIS nachsehen.",
+        "job.result.not-registered.too-late-for-login": "Nicht angemeldet: Für die LPIS-Anmeldung war es zu spät. Bitte in LPIS nachsehen.",
       // UI-REASON: Wortlaut der Kernmeldung (eine Quelle), ohne LPIS-Inhalte (Sperrbildschirm).
       "job.result.not-registered.network": `Nicht angemeldet. ${notify["job.fire.network"]}`,
       "job.result.not-registered.button-changed": `Nicht angemeldet. ${notify["job.fire.button-changed"]}`,
         "job.result.not-registered.other": "Nicht angemeldet. Den Grund siehst du in der App.",
-        "job.result.gave-up": "Die Gruppe wurde nicht geöffnet. Platzhirsch hat ohne Klick aufgehört.",
+        "job.result.gave-up": "Die Gruppe wurde nicht geöffnet. Platzhirsch hat ohne Klick aufgehört. Bitte in LPIS nachsehen.",
         "job.result.unclear": notify["job.outcome.UNCLEAR"],
         "job.result.missed": "Eine Öffnung ist verpasst. Bitte die App öffnen.",
         "settings.test-alarm": "Das ist ein Testalarm. Wenn du ihn siehst, funktionieren die Benachrichtigungen.",
@@ -456,7 +569,7 @@ export const texts = {
     errors: {
       "invalid-payload": "Die Eingabe war unvollständig. Bitte die Felder prüfen.",
       "unknown-job": "Diesen Auftrag gibt es nicht mehr. Die Übersicht wurde aktualisiert.",
-      "invalid-transition": "Das geht in diesem Zustand nicht.",
+      "invalid-transition": "Das geht in diesem Zustand nicht. Bitte prüfe den Zustand des Auftrags.",
       "guard-failed": "Der Auftrag ist noch nicht vollständig. Bitte die markierten Felder prüfen.",
       "opening-full": `Für diese Öffnung laufen schon ${perOpening} Aufträge. Entschärfe einen anderen oder wähle eine andere Öffnung.`,
       unavailable: "LPIS ist gerade nicht erreichbar. Bitte die Anmeldung prüfen.",

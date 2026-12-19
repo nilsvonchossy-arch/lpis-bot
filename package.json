@@ -12,11 +12,12 @@
     "build": "vite build && tsc -p tsconfig.electron.json",
     "start": "electron .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run && npm run check:no-any",
+    "test": "vitest run && npm run check:no-any && npm run check:texts",
     "test:imports": "vitest run tests/unit/core-imports.test.mjs",
     "test:coverage": "vitest run --coverage",
     "test:electron": "playwright test tests/e2e/electron-smoke.spec.ts",
-    "check:no-any": "node scripts/check-core.mjs"
+    "check:no-any": "node scripts/check-core.mjs",
+    "check:texts": "node scripts/check-texts.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.6.2",
