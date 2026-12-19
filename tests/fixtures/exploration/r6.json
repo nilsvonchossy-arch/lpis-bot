@@ -1,0 +1,216 @@
+{
+  "schemaVersion": 6,
+  "pages": [
+    {
+      "page": "plan",
+      "result": "unavailable"
+    }
+  ],
+  "structures": [],
+  "rejectedStructures": 0,
+  "probes": {},
+  "network": [
+    {
+      "hostClass": "lpis",
+      "allowed": true,
+      "count": 30
+    },
+    {
+      "hostClass": "wu-entry",
+      "allowed": true,
+      "count": 27
+    },
+    {
+      "hostClass": "wu-auth",
+      "allowed": true,
+      "count": 129
+    },
+    {
+      "hostClass": "microsoft-login",
+      "allowed": true,
+      "count": 10
+    },
+    {
+      "hostClass": "microsoft-asset",
+      "allowed": true,
+      "count": 5
+    },
+    {
+      "hostClass": "lpis",
+      "allowed": false,
+      "count": 13
+    }
+  ],
+  "login": {
+    "steps": 91,
+    "trail": [
+      {
+        "hostClass": "lpis",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-entry",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-entry",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-entry",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-entry",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-entry",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-entry",
+        "allowed": true
+      },
+      {
+        "hostClass": "lpis",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-auth",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-auth",
+        "allowed": true
+      },
+      {
+        "hostClass": "microsoft-login",
+        "allowed": true
+      },
+      {
+        "hostClass": "microsoft-login",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-auth",
+        "allowed": true
+      },
+      {
+        "hostClass": "lpis",
+        "allowed": true
+      },
+      {
+        "hostClass": "lpis",
+        "allowed": true
+      },
+      {
+        "hostClass": "lpis",
+        "allowed": true
+      }
+    ],
+    "truncated": true,
+    "outcome": "session-root-failed",
+    "returns": {
+      "count": 1,
+      "shapes": [
+        "session-no-slash"
+      ]
+    },
+    "followups": {
+      "count": 3,
+      "shapes": []
+    },
+    "landing": "post-return",
+    "reads": {
+      "transport": 0,
+      "transportContents": 0,
+      "window": 1,
+      "refused": {
+        "contents": 0,
+        "noContents": 0,
+        "unseen": 1,
+        "window": 0,
+        "overflow": 0
+      }
+    }
+  },
+  "blocked": [
+    {
+      "hostClass": "lpis",
+      "resource": "mainFrame",
+      "method": "unknown",
+      "source": "guard",
+      "lpisPath": "kdcs-other",
+      "kdcsShape": "one-extra",
+      "query": "other",
+      "queryKeys": "1",
+      "queryKeyShape": "short-alpha",
+      "queryValueShape": "digits",
+      "queryForbidden": "no",
+      "sameSession": "no",
+      "otherKind": "n-a",
+      "after": "lpis",
+      "count": 1
+    },
+    {
+      "hostClass": "lpis",
+      "resource": "stylesheet",
+      "method": "GET",
+      "source": "filter",
+      "lpisPath": "other",
+      "kdcsShape": "n-a",
+      "query": "none",
+      "queryKeys": "n-a",
+      "queryKeyShape": "n-a",
+      "queryValueShape": "n-a",
+      "queryForbidden": "n-a",
+      "sameSession": "n-a",
+      "otherKind": "n-a",
+      "after": "lpis",
+      "count": 2
+    },
+    {
+      "hostClass": "lpis",
+      "resource": "image",
+      "method": "GET",
+      "source": "filter",
+      "lpisPath": "other",
+      "kdcsShape": "n-a",
+      "query": "none",
+      "queryKeys": "n-a",
+      "queryKeyShape": "n-a",
+      "queryValueShape": "n-a",
+      "queryForbidden": "n-a",
+      "sameSession": "n-a",
+      "otherKind": "n-a",
+      "after": "none",
+      "count": 3
+    },
+    {
+      "hostClass": "lpis",
+      "resource": "other",
+      "method": "GET",
+      "source": "filter",
+      "lpisPath": "session",
+      "kdcsShape": "n-a",
+      "query": "none",
+      "queryKeys": "n-a",
+      "queryKeyShape": "n-a",
+      "queryValueShape": "n-a",
+      "queryForbidden": "n-a",
+      "sameSession": "n-a",
+      "otherKind": "n-a",
+      "after": "none",
+      "count": 2
+    }
+  ],
+  "blockedTruncated": false,
+  "blockedDropped": [
+    {
+      "hostClass": "lpis",
+      "reason": "checkpoint-old",
+      "count": 5
+    }
+  ]
+}

@@ -1,12 +1,13 @@
 import type { ExplorationPage } from "../shared/exploration.js";
-import { isMicrosoftAssetHost, isMicrosoftLoginHost } from "../shared/navigation-allowlist.js";
+import { isMicrosoftAssetHost, isMicrosoftLoginHost, microsoftFamilyKind } from "../shared/navigation-allowlist.js";
 
 export const lpisEntry = "https://lpis.wu.ac.at/lpis";
 
 const { origin: lpisOrigin, hostname: lpisHost } = new URL(lpisEntry);
-const isAuthHost = (host: string) => host === "bach-id.wu.ac.at" || isMicrosoftLoginHost(host);
+const wuAuthHost = "bach-id.wu.ac.at";
+const isAuthHost = (host: string) => host === wuAuthHost || isMicrosoftLoginHost(host);
 const entryHosts = new Set(["short.wu.ac.at", "bach.wu.ac.at"]);
-const loginResourceTypes = new Set(["stylesheet", "script", "image", "font"]);
+const microsoftFamilyResources = new Set(["xhr", "fetch", "ping", "other"]);
 const sessionPath = /^\/kdcs\/[a-z\d_-]{1,128}\/[a-z\d_-]{1,128}\/$/i; // LB-ERK3 E11: Segmente höchstens 128 Zeichen
 /**
  * LB-46 (OR-ERK1 §1, D-135): Keycloak leitet nach dem Microsoft-Login mit einer OIDC-Query zu LPIS zurück, im Fehlerfall
@@ -519,7 +520,9 @@ export function lpisPathClass(value: string): "lpis" | "lpispd" | "session" | "k
   return "other";
 }
 
-export function canLoadLoginRequest(value: string, method: string, resourceType: string, returnAllowed = false): boolean {
+export function canLoadLoginRequest(
+  value: string, method: string, resourceType: string, returnAllowed = false, loginRunning = true,
+): boolean {
   const url = httpsUrl(value);
   if (!url) {
     return false;
@@ -532,10 +535,18 @@ export function canLoadLoginRequest(value: string, method: string, resourceType:
       (resourceType === "image" && url.pathname === "/favicon.ico" && !url.search)
     );
   }
-  if (entryHosts.has(url.hostname) || isAuthHost(url.hostname)) {
-    return method === "GET" || (method === "POST" && isAuthHost(url.hostname));
+  const { hostname } = url;
+  const frame = resourceType === "mainFrame" || resourceType === "subFrame";
+  const getOrPost = method === "GET" || method === "POST";
+  // D-364: Frames behalten ihre bisherigen Regeln. Nur laufende Logins laden Microsoft-Unterressourcen.
+  if (isMicrosoftLoginHost(hostname)) {
+    return frame ? getOrPost : loginRunning && (getOrPost || method === "HEAD" || method === "OPTIONS");
   }
-  return method === "GET" && loginResourceTypes.has(resourceType) && isMicrosoftAssetHost(url.hostname);
+  if (hostname === wuAuthHost) return getOrPost;
+  if (entryHosts.has(hostname)) return method === "GET";
+  if (frame || !loginRunning) return false;
+  if (isMicrosoftAssetHost(hostname)) return method === "GET";
+  return getOrPost && microsoftFamilyResources.has(resourceType) && microsoftFamilyKind(hostname) !== "none";
 }
 
 export function chromeUserAgent(userAgent: string): string {

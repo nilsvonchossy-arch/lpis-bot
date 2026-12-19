@@ -721,6 +721,50 @@ function expectNoMarkers(surfaces: readonly string[]) {
 }
 const oidcQuery = "state=MARKER-STATE&session_state=MARKER-SESSION-STATE&code=MARKER-CODE&iss=https%3A%2F%2Fbach-id.wu.ac.at%2Frealms%2Fx";
 
+describe("LB-ERK8: Microsoft-Unterressourcen im Electron-Filter", () => {
+  const requests = [
+    ["https://aadcdn.msauth.net/data", "GET", "xhr"],
+    ["https://login.microsoftonline.com/data", "OPTIONS", "xhr"],
+    ["https://device.login.microsoftonline.com/data", "GET", "fetch"],
+    ["https://browser.events.data.microsoft.com/data", "POST", "other"],
+  ] as const;
+  test.each(["Landung", "blocked-redirect", "Schließen"])("nur im Login-Fenster und bis zur Beendigung durch %s", async (end) => {
+    LoginWindow.deferClose = end === "Landung";
+    try {
+      const results: boolean[][] = [];
+      await loginChain(({ send, navigate, contents, close }) => {
+        const check = (id: number) => requests.map(([url, method, resource]) => send(url, method, resource, id));
+        results.push(check(21), check(99));
+        if (end === "Landung") {
+          navigate(root);
+          send(root, "GET", "mainFrame");
+          contents.emit("did-navigate", {}, root, 200);
+        } else if (end === "blocked-redirect") navigate("https://evil.example/");
+        else close();
+        results.push(check(21));
+        if (end === "Landung") LoginWindow.last!.finishClose();
+        if (end === "blocked-redirect") close();
+      });
+      expect(results).toEqual([requests.map(() => true), requests.map(() => false), requests.map(() => false)]);
+    } finally {
+      LoginWindow.deferClose = false;
+    }
+  });
+
+  test("Sperren werden nach exportiertem Host zusammengefasst, Pfad und Query bleiben privat", async () => {
+    const { exported, json } = await loginChain(({ send, close }) => {
+      for (const host of ["a.microsoft.com", "b.microsoft.com", "a.microsoft.com", "privat.beispiel.net", "intern.beispiel.net"]) {
+        send(`https://${host}/PRIVATE?code=MARKER`, "GET", "script");
+      }
+      close();
+    });
+    expect(exported.blocked.map(({ host, count }) => [host, count])).toEqual([
+      ["a.microsoft.com", 2], ["b.microsoft.com", 1], ["beispiel.net", 2],
+    ]);
+    expect(json).not.toMatch(/PRIVATE|MARKER|privat|intern|code=/);
+  });
+});
+
 test("T4/T6 Ende zu Ende: Landung auf dem Session-Pfad mit OIDC-Query (200, ohne 302) schließt, Rundgang mit sauberer Wurzel", async () => {
   const landing = `${root}?${oidcQuery}`;
   const { states, exported, decisions, prevented, read, surfaces } = await loginChain(({ send, navigate, contents }) => {
@@ -729,22 +773,17 @@ test("T4/T6 Ende zu Ende: Landung auf dem Session-Pfad mit OIDC-Query (200, ohne
   });
   expect(prevented).toEqual([]);
   expect(decisions.find(([request]) => request.endsWith(landing))?.[1]).toBe(true);
-  expect(decisions.filter(([, allowed]) => !allowed).map(([request]) => request)).toEqual([
-    "POST xhr https://browser.events.data.microsoft.com/OneCollector/1.0/",
-  ]);
+  expect(decisions).toContainEqual(["POST xhr https://browser.events.data.microsoft.com/OneCollector/1.0/", true]);
+  expect(decisions.every(([, allowed]) => allowed)).toBe(true);
   // Der Rundgang liest nur die saubere Wurzel und Ansichtslinks, nie die Adresse mit OIDC-Query.
   expect(read[0]).toBe(root);
   expect(read.every((url) => !url.includes("MARKER"))).toBe(true);
   expect(states[0].result).toBeUndefined();
-  expect(exported.schemaVersion).toBe(6); // LB-ERK4: Schema v6
+  expect(exported.schemaVersion).toBe(7);
   expect(exported.login.outcome).toBe("session");
   expect(exported.pages).toContainEqual({ page: "plan", result: "captured" });
-  expect(exported.blocked).toEqual([
-    // LB-ERK3 (v5): Quelle filter, Vorschritt microsoft-login.
-    { hostClass: "other", resource: "xhr", method: "POST", source: "filter", lpisPath: "n-a", kdcsShape: "n-a", query: "n-a", ...v6na, otherKind: "ms-family", after: "microsoft-login", count: 1 },
-  ]);
+  expect(exported.blocked).toEqual([]);
   expect(exported.login.trail.at(-1)).toEqual({ hostClass: "lpis", allowed: true });
-  // Nebenanfrage gesperrt → still und weiter (kein Hinweis).
   expect(electron.showMessageBox).not.toHaveBeenCalled();
   expect(foreignWords(exported)).toEqual([]);
   expectNoMarkers(surfaces);
@@ -800,7 +839,7 @@ test("T5/T6: gesperrte Rückleitung (fremder Schlüssel) → sofort sichtbarer H
   expect(exported.login.trail.at(-1)).toEqual({ hostClass: "lpis", allowed: false });
   expect(exported.blocked).toEqual(expect.arrayContaining([
     // LB-ERK3 E13: Guard-Sperre → method unknown, source guard (statt des Messartefakts other).
-    { hostClass: "lpis", resource: "mainFrame", method: "unknown", source: "guard", lpisPath: "lpispd", kdcsShape: "n-a", query: "oidc-plus-other", ...v6na, otherKind: "n-a", after: "wu-auth", count: 1 },
+    { hostClass: "lpis", resource: "mainFrame", method: "unknown", source: "guard", lpisPath: "lpispd", kdcsShape: "n-a", query: "oidc-plus-other", ...v6na, host: "n-a", otherKind: "n-a", after: "wu-auth", count: 1 },
   ]));
   expect(exported.network).toContainEqual({ hostClass: "lpis", allowed: false, count: 1 });
   expect(exported.structures).toEqual([]);
@@ -1075,7 +1114,7 @@ describe("LB-46-N2/OR-ERK2: Lese-Transport und Probe mit Keycloak-Rückleitung",
       expect(exported.probes.silent?.result).toBe("unavailable");
       expect(seen.map(([url]) => url)).not.toContain(back);
       expect(exported.blocked).toEqual([
-        { hostClass: "lpis", resource: "other", method: "GET", source: "filter", lpisPath: "lpis", kdcsShape: "n-a", query: "oidc-only", ...v6na, otherKind: "n-a", after: "none", count: 1 },
+        { hostClass: "lpis", resource: "other", method: "GET", source: "filter", lpisPath: "lpis", kdcsShape: "n-a", query: "oidc-only", ...v6na, host: "n-a", otherKind: "n-a", after: "none", count: 1 },
       ]);
       expect(json).not.toMatch(/MARKER|code=|state=/);
     } finally {
@@ -1179,10 +1218,10 @@ describe("LB-46-N3 (GP7): Login-Endzustand, Lese-Schranke, Diagnose ohne Adresse
     }
   });
 
-  test("F5: refused bekommt nur Auswahlwerte; ungültige Location → feste Fehlermeldung ohne Rohwert", async () => {
+  test("F5: refused bekommt nur die letzten zwei Hostlabels und Auswahlwerte; ungültige Location → feste Fehlermeldung ohne Rohwert", async () => {
     const { createReadTransport } = await loadModule();
     const refused = vi.fn<Parameters<typeof CreateReadTransport>[2]>();
-    const foreign = "https://evil.example/?code=MARKER-CODE";
+    const foreign = "https://evil.beispiel.net/?code=MARKER-CODE";
     const invalid = "https://[MARKER-CODE";
     readNetwork({
       "https://lpis.wu.ac.at/lpis": { status: 302, location: foreign },
@@ -1192,7 +1231,7 @@ describe("LB-46-N3 (GP7): Login-Endzustand, Lese-Schranke, Diagnose ohne Adresse
     const { transport } = createReadTransport(browser, { webContents: {} } as Parameters<typeof CreateReadTransport>[1], refused);
     await expect(transport.request({ url: "https://lpis.wu.ac.at/lpis", method: "GET", redirect: "manual" })).resolves.toEqual({ status: 302, location: foreign });
     expect(refused.mock.calls).toEqual([[
-      { hostClass: "other", resource: "other", method: "GET", source: "filter", lpisPath: "n-a", kdcsShape: "n-a", query: "n-a", ...v6na, otherKind: "none", after: "none" },
+      { hostClass: "other", resource: "other", method: "GET", source: "filter", lpisPath: "n-a", kdcsShape: "n-a", query: "n-a", ...v6na, host: "beispiel.net", otherKind: "none", after: "none" },
     ]]);
     const failure = await transport.request({ url: root, method: "GET", redirect: "manual" }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(Error);
@@ -1284,7 +1323,7 @@ describe("LB-ERK3 (OR-ERK3 §2–§4): OIDC-Rückleitung auf /kdcs/ und feinere 
     });
     expect(allowed).toBe(false);
     expect(kdcsBlocked(exported.blocked)).toEqual([
-      { hostClass: "lpis", resource: "mainFrame", method: "POST", source: "filter", lpisPath: "kdcs-other", kdcsShape: "one-extra", query: "oidc-only", ...v6na, otherKind: "n-a", after: "wu-auth", count: 1 },
+      { hostClass: "lpis", resource: "mainFrame", method: "POST", source: "filter", lpisPath: "kdcs-other", kdcsShape: "one-extra", query: "oidc-only", ...v6na, host: "n-a", otherKind: "n-a", after: "wu-auth", count: 1 },
     ]);
     expect(exported.login.returns.count).toBe(0);
   });
@@ -1537,7 +1576,7 @@ describe("LB-ERK4 (OR-ERK4 §1–§3): LPIS-Weiterleitung nach der Rückleitung,
       expect(await run({ action: "export" })).toMatchObject({ result: "saved" });
       const exported: ExplorationExportV3 = JSON.parse(await readFile(output, "utf8"));
       expect(gaps(exported)).toEqual({});
-      expect(exported.schemaVersion).toBe(6);
+      expect(exported.schemaVersion).toBe(7);
       expect(Object.fromEntries((exported.blockedDropped ?? []).map(({ hostClass, reason, count }) => [hostClass, `${reason}:${count}`])))
         .toEqual(Object.fromEntries(Object.entries(dropped).map(([hostClass, count]) => [hostClass, `checkpoint-old:${count}`])));
     } finally {

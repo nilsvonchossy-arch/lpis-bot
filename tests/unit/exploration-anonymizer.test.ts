@@ -114,12 +114,13 @@ test.each([
 ] as const)("OR-ERK1 §4 Diagnose gesperrter Anfrage %s", (url, method, resourceType, expected) => {
   // LB-ERK3 (v5): Quelle, Form und Vorschritt kommen vom Aufrufer bzw. aus der Form; der v4-Teil bleibt gleich.
   const diagnosis = blockedDiagnosis(url, method, resourceType, { source: "filter", after: "none" });
-  const { source, kdcsShape, after, ...v4 } = diagnosis ?? { source: undefined, kdcsShape: undefined, after: undefined };
+  const { source, kdcsShape, after, host, ...v4 } = diagnosis!;
   expect(v4).toEqual(expected);
   expect({ source, after }).toEqual({ source: "filter", after: "none" });
   expect(kdcsShape).toEqual(expected.lpisPath === "kdcs-other" ? expect.any(String) : "n-a");
-  // Nur Auswahlwerte: kein Host-, Pfad- oder Queryteil der Adresse im Ergebnis.
-  expect(JSON.stringify(diagnosis)).not.toMatch(/wu\.ac\.at|microsoft\.com|microsoftonline|PRIVATE|state=|SPP|OneCollector|sso|device/);
+  // D-364: Nur host darf den öffentlichen Microsoft-Host bzw. die letzten zwei Labels enthalten.
+  expect(host).toBe(expected.hostClass === "lpis" ? "n-a" : new URL(url).hostname);
+  expect(JSON.stringify(v4)).not.toMatch(/wu\.ac\.at|microsoft\.com|microsoftonline|PRIVATE|state=|SPP|OneCollector|sso|device/);
 });
 
 test("LB-46 Diagnose: ungültige Adresse liefert nichts", () => {

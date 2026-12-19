@@ -87,7 +87,7 @@ describe("Diagnose v5 (OR-ERK3 §3)", () => {
   test("E13: Guard → method unknown, source guard; Filter → echte Methode; kdcsShape nur bei kdcs-other; after vom Aufrufer", () => {
     expect(blockedDiagnosis(`${lpis}/kdcs/a/b/c/d?${oidc}`, "unknown", "mainFrame", { source: "guard", after: "wu-auth" })).toEqual({
       hostClass: "lpis", resource: "mainFrame", method: "unknown", source: "guard", lpisPath: "kdcs-other", kdcsShape: "deeper",
-      query: "oidc-only", otherKind: "n-a", after: "wu-auth",
+      query: "oidc-only", otherKind: "n-a", after: "wu-auth", host: "n-a",
     });
     expect(blockedDiagnosis(`${lpis}/kdcs/a/b/start?${oidc}`, "POST", "mainFrame", { source: "filter", after: "wu-auth" }))
       .toMatchObject({ method: "POST", source: "filter", kdcsShape: "one-extra" });

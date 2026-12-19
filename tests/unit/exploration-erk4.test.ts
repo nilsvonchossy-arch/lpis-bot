@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { blockedDiagnosisV6 } from "../../src/main/exploration-anonymizer.js";
+import { blockedDiagnosisV7 } from "../../src/main/exploration-anonymizer.js";
 import {
   canLoadPostReturn, canNavigatePostReturn, isLpisPostReturnRedirect, postReturnRoot, queryDiagnosis, queryHasForbiddenToken,
 } from "../../src/main/exploration-policy.js";
@@ -113,17 +113,17 @@ describe("Query-Diagnose v6 (OR-ERK4 §2), nur Klassen", () => {
     expect(queryHasForbiddenToken("?a=start")).toBe(false);
   });
 
-  test("Diagnose v6: sameSession nur bei kdcs-other; keine Werte, Segmente oder Schlüsselnamen", () => {
+  test("Diagnose ab v6: sameSession nur bei kdcs-other; keine Werte, Segmente oder Schlüsselnamen", () => {
     const session = ["MARKER-I", "MARKER-S"] as const;
-    const same = blockedDiagnosisV6(`${lpis}/kdcs/MARKER-I/MARKER-S/MARKERX?MARKERKEY=MARKERVALUE`, "unknown", "mainFrame",
+    const same = blockedDiagnosisV7(`${lpis}/kdcs/MARKER-I/MARKER-S/MARKERX?MARKERKEY=MARKERVALUE`, "unknown", "mainFrame",
       { source: "guard", after: "lpis", session });
     expect(same).toMatchObject({ sameSession: "yes", query: "other", queryKeys: "1", queryKeyShape: "long-alpha", queryValueShape: "alnum-short" });
     expect(JSON.stringify(same)).not.toMatch(/MARKER|kdcs\//);
-    const other = blockedDiagnosisV6(`${lpis}/kdcs/MARKER-I/OTHER/x`, "GET", "mainFrame", { source: "filter", after: "lpis", session });
+    const other = blockedDiagnosisV7(`${lpis}/kdcs/MARKER-I/OTHER/x`, "GET", "mainFrame", { source: "filter", after: "lpis", session });
     expect(other).toMatchObject({ sameSession: "no", query: "none", queryKeys: "n-a" });
-    const noReturn = blockedDiagnosisV6(`${lpis}/kdcs/MARKER-I/OTHER/x`, "GET", "mainFrame", { source: "filter", after: "lpis" });
+    const noReturn = blockedDiagnosisV7(`${lpis}/kdcs/MARKER-I/OTHER/x`, "GET", "mainFrame", { source: "filter", after: "lpis" });
     expect(noReturn).toMatchObject({ sameSession: "n-a" });
-    expect(blockedDiagnosisV6(`${lpis}/lpis?x=1`, "GET", "mainFrame", { source: "filter", after: "none", session })).toMatchObject({ sameSession: "n-a" });
+    expect(blockedDiagnosisV7(`${lpis}/lpis?x=1`, "GET", "mainFrame", { source: "filter", after: "none", session })).toMatchObject({ sameSession: "n-a" });
   });
 });
 
@@ -134,7 +134,7 @@ describe("G11: Schema v6 geschlossen; v4/v5 weiter gültig", () => {
     sameSession: "yes", otherKind: "n-a", after: "lpis", count: 1,
   } as const;
   const v6: ExplorationExportV6 = {
-    ...emptyExport,
+    ...emptyExport, schemaVersion: 6,
     network: [{ hostClass: "lpis", allowed: false, count: 3 }],
     login: { ...emptyExport.login, landing: "post-return", followups: { count: 1, shapes: ["one-extra"] } },
     blocked: [entry],

@@ -9,10 +9,10 @@ import { structureScript, type CollectedPage } from "../core/lpis/exploration-st
 import { texts } from "../renderer/texte.js";
 import type { ExplorationCommand, ExplorationState, Probe, ProbeResult } from "../shared/exploration.js";
 import {
-  emptyExport, limits, parseExport, parseExportV6, saturate, upgradeV4, upgradeV5, type BlockedRequest, type DroppedReason,
+  emptyExport, limits, parseExport, parseExportV7, saturate, upgradeV4, upgradeV5, upgradeV6, type BlockedRequest, type DroppedReason,
   type ExplorationExportV3, type FollowupShapeClass, type ReadsExport, type HostClass, type ReturnShapeClass,
 } from "../shared/exploration-schema.js";
-import { blockedDiagnosisV6, hostClass, observeProbe, type BlockedContext } from "./exploration-anonymizer.js";
+import { blockedDiagnosisV7, hostClass, observeProbe, type BlockedContext } from "./exploration-anonymizer.js";
 import {
   canLoadLoginRequest, canNavigateLogin, chromeUserAgent, getSessionRoot, isLoginOidcError, isLpisReturnPath, isOidcErrorReturn, isOidcReturn,
   isReadableLpisUrl, lpisEntry, canLoadLoginChain, canNavigateLoginChain, isLpisChainTarget, isLpisLoginChain, loginChainRoot,
@@ -50,7 +50,7 @@ const nonnegative = (value: unknown): value is number => typeof value === "numbe
 class ExportRejected extends Error {}
 
 /**
- * Lädt nur einen gültigen Zwischenstand v3. Alles andere (v1/v2 mit HTML, beschädigt, fremde Felder) wird nicht gelesen
+ * Lädt nur einen gültigen Zwischenstand v4 bis v7. Alles andere (v1/v2 mit HTML, beschädigt, fremde Felder) wird nicht gelesen
  * oder umgerechnet, sondern sofort gelöscht (F6), weil es Seiten-HTML mit Personenbezug enthalten kann.
  */
 async function loadCheckpoint(filename: string): Promise<LoadedCheckpoint> {
@@ -72,12 +72,11 @@ async function loadCheckpoint(filename: string): Promise<LoadedCheckpoint> {
     await rm(filename, { force: true });
     return { discarded: true };
   }
+  const fromV5 = report.value.schemaVersion === 4 ? upgradeV4(report.value) : report.value;
+  const fromV6 = fromV5.schemaVersion === 5 ? upgradeV5(fromV5) : fromV5;
   return {
     discarded: false,
-    // LB-ERK3: ein v4-Zwischenstand (Runde 2) bleibt lesbar und wird in v5 überführt.
-    // LB-ERK4: v4 (über v5) und v5 werden in v6 überführt; nicht übernommene Sperren landen in `blockedDropped`.
-    report: report.value.schemaVersion === 4 ? upgradeV5(upgradeV4(report.value))
-      : report.value.schemaVersion === 5 ? upgradeV5(report.value) : report.value,
+    report: fromV6.schemaVersion === 6 ? upgradeV6(fromV6) : fromV6,
     loginAtMs: nonnegative(stored.loginAtMs) ? stored.loginAtMs : undefined,
     lastPathDigest: typeof stored.lastPathDigest === "string" && /^[a-f\d]{64}$/.test(stored.lastPathDigest)
       ? stored.lastPathDigest : undefined,
@@ -86,7 +85,7 @@ async function loadCheckpoint(filename: string): Promise<LoadedCheckpoint> {
 
 /** Schreibt Export oder Zwischenstand nur nach erfolgreicher Prüfung und nur die geprüfte Kopie (A2). */
 export async function saveJson(filename: string, value: ExplorationExportV3 | Checkpoint): Promise<void> {
-  const report = parseExportV6("schemaVersion" in value ? value : value.report);
+  const report = parseExportV7("schemaVersion" in value ? value : value.report);
   if (!report.ok) throw new ExportRejected();
   const content: ExplorationExportV3 | Checkpoint = "schemaVersion" in value
     ? report.value
@@ -240,7 +239,7 @@ function isKeycloakReturn(from: string, target: string): boolean {
   return URL.parse(from)?.hostname === "bach-id.wu.ac.at" && (isOidcReturn(target) || isOidcErrorReturn(target));
 }
 
-/** Gemeldete verweigerte Weiterleitung: nur Auswahlwerte (GP7 F5), nie die Adresse. */
+/** Verweigerte Weiterleitung (GP7 F5): Auswahlwerte und begrenzter Host (D-364), nie die Adresse. */
 export type RefusedRedirect = Omit<BlockedRequest, "count">;
 
 export function createReadTransport(
@@ -285,7 +284,7 @@ export function createReadTransport(
           ? isLpisLoginChain(resolved.href)
           : canNavigateLogin(resolved.href) || isKeycloakReturn(url, resolved.href));
         if (!known) {
-          const diagnosis = blockedDiagnosisV6(target.href, "GET", "other", { source: "filter", after: "none" });
+          const diagnosis = blockedDiagnosisV7(target.href, "GET", "other", { source: "filter", after: "none" });
           if (diagnosis) refused(diagnosis);
         }
         // Die Probe prüft dieselbe Rohform, bevor sie einen Folge-GET auflöst.
@@ -421,7 +420,7 @@ export function attachExploration(window: BrowserWindow): void {
   const trailHead: TrailStep[] = [];
   const trailTail: TrailStep[] = [];
   let loginTruncated = false;
-  // Gesperrte Anfragen je Kombination aus Auswahlwerten, und wie der letzte Login endete.
+  // Gesperrte Anfragen je Kombination aus Auswahlwerten und Diagnose-Host (D-364), und wie der letzte Login endete.
   const blocked = new Map<string, BlockedRequest>();
   let blockedTruncated = false;
   /** OR-ERK4 §2: Sperren ohne Diagnose-Eintrag je Hostklasse und Grund (Invariante mit `network`). */
@@ -504,7 +503,7 @@ export function attachExploration(window: BrowserWindow): void {
   /** Gesperrte Anfrage: Hostklasse wie bisher zählen, dazu die Diagnose ohne Inhalte (OR-ERK1 §4, OR-ERK3 §3). */
   function recordBlocked(value: string, method: string, resourceType: string, context: BlockedContext): void {
     recordHost(value, false);
-    const diagnosis = blockedDiagnosisV6(value, method, resourceType, { ...context, session: undefined });
+    const diagnosis = blockedDiagnosisV7(value, method, resourceType, { ...context, session: undefined });
     if (diagnosis) {
       rememberBlocked({ ...diagnosis, count: 1 });
       return;
@@ -592,7 +591,7 @@ export function attachExploration(window: BrowserWindow): void {
     const stoppedMain = loginStopped && mainFrame;
     const chainTarget = isLpisChainTarget(details.url);
     const base = !chainTarget && loginRequest && !stoppedMain && resolveLoginLocation(details.url) !== undefined &&
-      canLoadLoginRequest(details.url, details.method, details.resourceType);
+      canLoadLoginRequest(details.url, details.method, details.resourceType, false, loginRunning());
     // OR-ERK5 (D-234): ein Schritt der LPIS-Login-Kette, nur GET-Hauptrahmen des Login-Fensters, solange der Login läuft.
     // Ein POST bleibt gesperrt und wird mit `method POST`, `source filter` gezählt.
     const viaChain = chainTarget && loginRequest && canLoadLoginChain(details.url, details.method, details.resourceType, loginRunning());
@@ -664,7 +663,7 @@ export function attachExploration(window: BrowserWindow): void {
 
   function reportForExport(): ExplorationExportV3 {
     return {
-      schemaVersion: 6, pages: report.pages, structures: report.structures, rejectedStructures: report.rejectedStructures,
+      schemaVersion: 7, pages: report.pages, structures: report.structures, rejectedStructures: report.rejectedStructures,
       probes: report.probes, network: [...network.values()],
       login: {
         steps: loginSteps, trail: [...trailHead, ...trailTail], truncated: loginTruncated,

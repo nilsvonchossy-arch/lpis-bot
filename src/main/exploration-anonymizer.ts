@@ -1,7 +1,7 @@
 import { classify } from "../core/lpis/classify.js";
 import type { AlertObservation, ProbeObservation, ProbeResult } from "../shared/exploration.js";
-import type { BlockedRequest, HostClass, Vocabulary } from "../shared/exploration-schema.js";
-import { isMicrosoftAssetHost, isMicrosoftLoginHost } from "../shared/navigation-allowlist.js";
+import { diagnosticHost, type BlockedRequest, type HostClass, type Vocabulary } from "../shared/exploration-schema.js";
+import { isMicrosoftAssetHost, isMicrosoftLoginHost, microsoftFamilyKind } from "../shared/navigation-allowlist.js";
 import {
   isKnownExplorationHost, kdcsShape, loginReturnQuery, lpisEntry, lpisPathClass, queryDiagnosis, sameKdcsSession,
 } from "./exploration-policy.js";
@@ -110,7 +110,7 @@ export function observeProbe(
 }
 
 /**
- * Hostklasse für den Export v3 (D-093): Der Hostname selbst wird nie gespeichert. Die WU-Einstiegs- und Auth-Hosts
+ * Hostklasse für den Export (D-093). Nur Sperren enthalten ab v7 zusätzlich den begrenzten Host (D-364). Die WU-Einstiegs- und Auth-Hosts
  * spiegeln exploration-policy.ts (dort nicht exportiert, nur lesend genutzt); jeder andere *.wu.ac.at-Host, auch ein
  * Diensthost mit LV-Nummer, ist `wu-other`.
  */
@@ -125,26 +125,9 @@ export function hostClass(hostname: string): HostClass {
   return "other";
 }
 
-/**
- * OR-ERK1 §4: feste Microsoft-Familie für die Diagnose gesperrter Anfragen der Hostklasse `other` (nur als Klasse im
- * Export). Einzige Stelle dieser Liste; sie gibt nichts frei.
- */
-const microsoftFamilySuffixes = [
-  "microsoftonline.com", "microsoft.com", "live.com", "msauth.net", "msftauth.net", "msauthimages.net",
-  "msftauthimages.net", "windows.net", "microsoftazuread-sso.com", "office.com", "msn.com", "azure.com",
-];
 const blockedResources: ReadonlySet<string> = new Set<Vocabulary["blockedResources"][number]>([
   "mainFrame", "subFrame", "script", "stylesheet", "image", "font", "xhr", "fetch",
 ]);
-
-/** Art eines `other`-Hosts: Subdomain eines Microsoft-Login-Hosts, sonst Microsoft-Familie, sonst none. */
-function otherKind(host: string): BlockedRequest["otherKind"] {
-  const labels = host.split(".");
-  for (let index = 1; index < labels.length - 1; index++) {
-    if (isMicrosoftLoginHost(labels.slice(index).join("."))) return "ms-login-subdomain";
-  }
-  return microsoftFamilySuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)) ? "ms-family" : "none";
-}
 
 /** Quelle einer Sperre und Hostklasse des vorigen Hauptschritts (OR-ERK3 §3). */
 export interface BlockedContext {
@@ -155,7 +138,7 @@ export interface BlockedContext {
 }
 
 /**
- * Diagnose einer gesperrten Anfrage (OR-ERK1 §4, OR-ERK3 §3): nur Auswahlwerte, nie Host, Pfad, Query oder Werte.
+ * Diagnose einer gesperrten Anfrage (OR-ERK1 §4, OR-ERK3 §3): ab v7 mit begrenztem Host (D-364), nie Pfad, Query oder Werte.
  * `count` ergänzt der Aufrufer. Unbekannte Ressourcentypen werden `other`; Methode `GET`/`POST`, `unknown` (Quelle
  * kennt sie nicht, z. B. Navigations-Guard), sonst `other`. `kdcsShape` nur bei `lpisPath kdcs-other`. Eine ungültige
  * Adresse liefert nichts.
@@ -169,6 +152,7 @@ export function blockedDiagnosis(
   if (!url?.hostname) return undefined;
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
   const kind = hostClass(host);
+  const otherKind = kind === "other" ? microsoftFamilyKind(host) : "n-a";
   const lpisPath = kind === "lpis" ? lpisPathClass(url.href) : "n-a";
   return {
     hostClass: kind,
@@ -178,8 +162,9 @@ export function blockedDiagnosis(
     lpisPath,
     kdcsShape: lpisPath === "kdcs-other" ? kdcsDiagnosis(url.pathname) : "n-a",
     query: kind === "lpis" ? loginReturnQuery(url.search) : "n-a",
-    otherKind: kind === "other" ? otherKind(host) : "n-a",
+    otherKind,
     after: context.after,
+    host: diagnosticHost(host, kind, otherKind),
   };
 }
 
@@ -220,10 +205,10 @@ export function anonymize(value: string, names: readonly string[] = []): string 
 }
 
 /**
- * Diagnose v6 (OR-ERK4 §2): die v5-Diagnose plus feine Query-Diagnose (nur bei `query other`, nur Klassen, nie
+ * Diagnose v7 (D-364): Host und wie in v6 (OR-ERK4 §2) feine Query-Diagnose (nur bei `query other`, nur Klassen, nie
  * Schlüssel oder Werte) und `sameSession` (nur bei `kdcs-other`, Vergleich mit den Segmenten der Rückleitung).
  */
-export function blockedDiagnosisV6(
+export function blockedDiagnosisV7(
   value: string, method: string, resourceType: string, context: BlockedContext,
 ): Omit<BlockedRequest, "count"> | undefined {
   const base = blockedDiagnosis(value, method, resourceType, context);
@@ -232,10 +217,10 @@ export function blockedDiagnosisV6(
   const fine = base.query === "other"
     ? queryDiagnosis(url.search)
     : { queryKeys: "n-a", queryKeyShape: "n-a", queryValueShape: "n-a", queryForbidden: "n-a" } as const;
-  const { otherKind, after, ...head } = base;
+  const { otherKind, after, host, ...head } = base;
   return {
     ...head, ...fine,
     sameSession: base.lpisPath === "kdcs-other" ? sameKdcsSession(url.href, context.session) : "n-a",
-    otherKind, after,
+    otherKind, after, host,
   };
 }

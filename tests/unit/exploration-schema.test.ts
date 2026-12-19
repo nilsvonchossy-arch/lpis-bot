@@ -75,12 +75,13 @@ function at(root: unknown, path: (string | number)[]): Record<string | number, u
 describe("T1 Schema-Test", () => {
   test("JSON Schema: jedes Objekt hat additionalProperties false und required", () => {
     const objects: unknown[] = [];
-    const visit = (node: unknown) => {
-      if (Array.isArray(node)) node.forEach(visit);
-      else if (typeof node === "object" && node !== null) {
+    const nonEnums: Record<string, unknown> = {};
+    const visit = (node: unknown, path = "$") => {
+      if (typeof node === "object" && node !== null) {
         const record = node as Record<string, unknown>;
         if (record.type === "object") objects.push(record);
-        Object.values(record).forEach(visit);
+        if (record.type === "string" && !Array.isArray(record.enum)) nonEnums[path] = record;
+        for (const [key, child] of Object.entries(record)) visit(child, `${path}.${key}`);
       }
     };
     visit(toJsonSchema());
@@ -88,7 +89,9 @@ describe("T1 Schema-Test", () => {
     for (const schema of objects) {
       expect(schema).toMatchObject({ additionalProperties: false, required: expect.any(Array), properties: expect.any(Object) });
     }
-    expect(JSON.stringify(toJsonSchema())).not.toMatch(/"type":"string"(?!,"enum")/);
+    expect(nonEnums).toEqual({
+      "$.properties.blocked.items.properties.host": { type: "string", maxLength: 253, pattern: /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.source },
+    });
   });
 
   test("gültiges Beispiel wird angenommen und als frische Kopie geliefert", () => {
@@ -291,8 +294,8 @@ describe("T2 Vokabular", () => {
     expect(new Set(Object.values(vocabulary).flat()).size).toBeLessThan(words.length);
   });
 
-  test("exportSpec hat schemaVersion 6 als Konstante (LB-ERK4; v4/v5 bleiben lesbar)", () => {
-    expect(toJsonSchema(exportSpec)).toMatchObject({ properties: { schemaVersion: { const: 6 } } });
+  test("exportSpec hat schemaVersion 7 als Konstante (LB-ERK8; v4–v6 bleiben lesbar)", () => {
+    expect(toJsonSchema(exportSpec)).toMatchObject({ properties: { schemaVersion: { const: 7 } } });
     expect(parseExport({ ...sample, schemaVersion: 2 }).ok).toBe(false);
     expect(parseExport({ ...sample, schemaVersion: 3 }).ok).toBe(false);
   });
@@ -306,7 +309,7 @@ describe("T7 statisch: der Exportpfad importiert den alten Masken- und Anonymize
       names: names.split(",").map((name) => name.trim()).filter(Boolean).filter((name) => !typeOnly && !name.startsWith("type ")),
     }));
   const allowed: Record<string, readonly string[]> = {
-    "./exploration-anonymizer.js": ["hostClass", "observeProbe", "observeAlert", "blockedDiagnosis", "blockedDiagnosisV6"],
+    "./exploration-anonymizer.js": ["hostClass", "observeProbe", "observeAlert", "blockedDiagnosis", "blockedDiagnosisV7"],
     "../core/lpis/exploration-dom.js": [],
     "../core/lpis/exploration-projection.js": [],
   };

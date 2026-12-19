@@ -1,14 +1,17 @@
+import { isMicrosoftAssetHost, isMicrosoftLoginHost, microsoftFamilyKind } from "./navigation-allowlist.js";
+
 /**
  * Geschlossenes Schema des Erkundungsexports (D-093, Skizze LB-33-S, Auflagen OR-LB-33-S A1–A4).
  *
  * Einzige Stelle für Vokabular und Grenzen (P-004, A4): Aus der Spezifikation unten entstehen der TS-Typ (Inferenz),
- * der Validator (`parseExport`, `parseStructure`) und das JSON Schema (`toJsonSchema`). Kein Feld nimmt einen freien
- * String auf; Strings sind immer Enum-Werte, Zahlen immer begrenzte Ganzzahlen.
+ * der Validator (`parseExport`, `parseStructure`) und das JSON Schema (`toJsonSchema`). Außer dem begrenzten Host
+ * einer Sperre (D-364) sind Strings immer Enum-Werte, Zahlen immer begrenzte Ganzzahlen.
  */
 
 // ---------- Kombinatoren ----------
 
 interface EnumSpec<T extends string> { readonly kind: "enum"; readonly values: readonly T[] }
+const hostSpec = { kind: "host", max: 253, pattern: /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/ } as const;
 interface IntSpec { readonly kind: "int"; readonly min: number; readonly max: number; readonly step: number }
 interface BoolSpec { readonly kind: "bool" }
 interface LiteralSpec<T extends number> { readonly kind: "literal"; readonly value: T }
@@ -17,7 +20,7 @@ interface OptionalSpec<S extends Spec> { readonly kind: "optional"; readonly inn
 type Fields = { readonly [key: string]: Spec | OptionalSpec<Spec> };
 interface ObjectSpec<F extends Fields> { readonly kind: "object"; readonly fields: F }
 // Rekursive Spezifikation: Elementtypen werden über Infer<> aufgelöst, nicht über Spec selbst.
-type Spec = EnumSpec<string> | IntSpec | BoolSpec | LiteralSpec<number> | ArraySpec<any> | ObjectSpec<any>;
+type Spec = EnumSpec<string> | typeof hostSpec | IntSpec | BoolSpec | LiteralSpec<number> | ArraySpec<any> | ObjectSpec<any>;
 
 const enumOf = <const T extends string>(values: readonly T[]): EnumSpec<T> => ({ kind: "enum", values });
 const int = (min: number, max: number, step = 1): IntSpec => ({ kind: "int", min, max, step });
@@ -34,6 +37,7 @@ type InferFields<F extends Fields> = Simplify<
 >;
 export type Infer<S> =
   S extends EnumSpec<infer T> ? T :
+  S extends typeof hostSpec ? string :
   S extends IntSpec ? number :
   S extends BoolSpec ? boolean :
   S extends LiteralSpec<infer V> ? V :
@@ -112,7 +116,7 @@ export const vocabulary = {
   /** N2 (D-102): exakter Allowlist-Treffer oder erst nach NFC, trim, lower, Leerraum zusammengefasst. */
   labelMatches: ["exact", "normalized", "none"],
   actionTokenElements: ["text", "span"],
-  /** OR-ERK1 §4: Diagnose gesperrter Anfragen, nur Auswahlwerte (Electron meldet fetch als xhr; `fetch` bleibt reserviert). */
+  /** OR-ERK1 §4: Ressourcentyp gesperrter Anfragen (Electron meldet fetch als xhr; `fetch` bleibt reserviert). */
   blockedResources: ["mainFrame", "subFrame", "script", "stylesheet", "image", "font", "xhr", "fetch", "other"],
   blockedMethods: ["GET", "POST", "other"],
   /** `n-a`, wenn die Hostklasse nicht lpis ist. */
@@ -325,10 +329,10 @@ const blockedRequestV6 = obj({
 });
 
 /**
- * Schema v6 (LB-ERK4): wird geschrieben; Validator geschlossen. Invariante (OR-ERK4 §2): je Hostklasse
+ * Schema v6 (LB-ERK4): bleibt lesbar. Invariante (OR-ERK4 §2): je Hostklasse
  * `Summe(blocked.count) + Summe(blockedDropped.count) == network[allowed:false].count` (unterhalb der Sättigung).
  */
-export const exportSpec = obj({
+export const exportSpecV6 = obj({
   schemaVersion: literal(6),
   pages: arr(obj({ page: enumOf(v.pages), result: enumOf(v.pageResults) }), limits.pages),
   structures: arr(structureSpec, limits.structures),
@@ -371,6 +375,12 @@ export const exportSpec = obj({
   ),
 });
 
+/** D-364: Nur die Sperrliste bekommt in v7 einen Host. Die übrigen Felder und Grenzen bleiben gleich. */
+const blockedRequestV7 = obj({ ...blockedRequestV6.fields, host: hostSpec });
+export const exportSpec = obj({
+  ...exportSpecV6.fields, schemaVersion: literal(7), blocked: arr(blockedRequestV7, limits.blocked),
+});
+
 export type Vocabulary = typeof vocabulary;
 export type Limits = typeof limits;
 export type PageStructure = Infer<typeof structureSpec>;
@@ -382,21 +392,23 @@ export type PrefixClass = Vocabulary["prefixClasses"][number];
 export type LabelClass = Vocabulary["labels"][number];
 export type ExplorationExportV4 = Infer<typeof exportSpecV4>;
 export type ExplorationExportV5 = Infer<typeof exportSpecV5>;
-export type ExplorationExportV6 = Infer<typeof exportSpec>;
-/** Name aus v3 beibehalten, damit Aufrufer nicht doppelt geführt werden; gilt jetzt für v6 (geschriebenes Format). */
-export type ExplorationExportV3 = ExplorationExportV6;
+export type ExplorationExportV6 = Infer<typeof exportSpecV6>;
+export type ExplorationExportV7 = Infer<typeof exportSpec>;
+/** Name aus v3 beibehalten, damit Aufrufer nicht doppelt geführt werden; gilt jetzt für v7 (geschriebenes Format). */
+export type ExplorationExportV3 = ExplorationExportV7;
 /** LB-ERK6-N1: Lese-Zähler eines Laufs (nur Anzahlen). */
 export type ReadsExport = NonNullable<ExplorationExportV6["login"]["reads"]>;
 export type BlockedRequestV4 = Infer<typeof blockedRequest>;
 export type BlockedRequestV5 = Infer<typeof blockedRequestV5>;
-export type BlockedRequest = Infer<typeof blockedRequestV6>;
+export type BlockedRequestV6 = Infer<typeof blockedRequestV6>;
+export type BlockedRequest = Infer<typeof blockedRequestV7>;
 export type DroppedReason = Vocabulary["droppedReasons"][number];
 export type FollowupShapeClass = Vocabulary["followupShapes"][number];
 export type ReturnShapeClass = Vocabulary["returnShapes"][number];
 export type ProbeObservationV3 = Infer<typeof probeObservation>;
 
 export const emptyExport: ExplorationExportV3 = {
-  schemaVersion: 6, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
+  schemaVersion: 7, pages: [], structures: [], rejectedStructures: 0, probes: {}, network: [],
   login: {
     steps: 0, trail: [], truncated: false, returns: { count: 0, shapes: [] }, followups: { count: 0, shapes: [] }, landing: "none",
     reads: { transport: 0, transportContents: 0, transportNotOther: 0, window: 0, refused: { contents: 0, noContents: 0, unseen: 0, window: 0, overflow: 0 } },
@@ -438,8 +450,31 @@ function ownData(value: object, key: string, path: string): unknown {
   return descriptor.value;
 }
 
+function validHost(value: unknown): value is string {
+  return typeof value === "string" && value.length <= hostSpec.max && hostSpec.pattern.test(value);
+}
+
+/** D-364: Derselbe Zuschnitt bei der Erfassung und bei der Prüfung vor dem Schreiben.
+ * Fehlende (Altberichte) und nicht darstellbare Hosts bleiben n-a.
+ */
+export function diagnosticHost(host: string, kind: HostClass, otherKind: BlockedRequest["otherKind"]): string {
+  if (kind === "microsoft-login") return isMicrosoftLoginHost(host) ? host : "n-a";
+  if (kind === "microsoft-asset") return isMicrosoftAssetHost(host) ? host : "n-a";
+  if (kind !== "other" || isMicrosoftLoginHost(host) || isMicrosoftAssetHost(host) ||
+    microsoftFamilyKind(host) !== otherKind) return "n-a";
+  if (otherKind === "none") {
+    // Keine Einzelbezeichner oder IP-Adressen als Domain ausgeben.
+    if (!host.includes(".") || /\.\d+$/.test(host)) return "n-a";
+    host = host.split(".").slice(-2).join(".");
+  }
+  return validHost(host) ? host : "n-a";
+}
+
 function check(spec: Spec, value: unknown, path: string): unknown {
   switch (spec.kind) {
+    case "host":
+      if (!validHost(value)) throw new SchemaViolation(path);
+      return value;
     case "enum":
       if (typeof value !== "string" || !spec.values.includes(value)) throw new SchemaViolation(path);
       return value;
@@ -503,7 +538,9 @@ export const schemaTestAccess = { parse, obj, optional, bool } as const;
 /** Prüft eine Seitenstruktur und liefert eine frische Kopie nur aus Spec-Feldern. */
 export const parseStructure = (value: unknown): ParseResult<PageStructure> => parse(structureSpec, value);
 /** OR-ERK1 §4: Zusatzfelder gesperrter Anfragen passen zur Hostklasse; sonst ist der Eintrag ungültig. */
-function blockedConsistent(entry: BlockedRequestV4 | BlockedRequestV5 | BlockedRequest): boolean {
+type AnyBlockedRequest = BlockedRequestV4 | BlockedRequestV5 | BlockedRequestV6 | BlockedRequest;
+function blockedConsistent(entry: AnyBlockedRequest): boolean {
+  if ("host" in entry && entry.host !== "n-a" && diagnosticHost(entry.host, entry.hostClass, entry.otherKind) !== entry.host) return false;
   const lpis = entry.hostClass === "lpis";
   const other = entry.hostClass === "other";
   // v5 (OR-ERK3 §3): `kdcsShape` genau bei `lpisPath kdcs-other`.
@@ -516,21 +553,22 @@ function blockedConsistent(entry: BlockedRequestV4 | BlockedRequestV5 | BlockedR
   return shape && fine && (entry.lpisPath !== "n-a") === lpis && (entry.query !== "n-a") === lpis && (entry.otherKind !== "n-a") === other;
 }
 
-function checkBlocked<T extends { readonly blocked: readonly (BlockedRequestV4 | BlockedRequestV5 | BlockedRequest)[] }>(result: ParseResult<T>): ParseResult<T> {
+function checkBlocked<T extends { readonly blocked: readonly AnyBlockedRequest[] }>(result: ParseResult<T>): ParseResult<T> {
   if (!result.ok) return result;
   const index = result.value.blocked.findIndex((entry) => !blockedConsistent(entry));
   return index < 0 ? result : { ok: false, path: `$.blocked[${index}]` };
 }
 
 /**
- * Prüft einen Export bzw. Zwischenstand; v6 (geschrieben), v5 (LB-ERK3) oder v4 (LB-46), beide weiter lesbar.
+ * Prüft einen Export bzw. Zwischenstand; v7 (geschrieben), v4 bis v6 weiter lesbar.
  * Geschlossen: fremde Felder, fremde Werte und unpassende Zusatzfelder werden abgelehnt.
  */
-export function parseExport(value: unknown): ParseResult<ExplorationExportV6 | ExplorationExportV5 | ExplorationExportV4> {
+export function parseExport(value: unknown): ParseResult<ExplorationExportV7 | ExplorationExportV6 | ExplorationExportV5 | ExplorationExportV4> {
   const version = plainObject(value) ? Object.getOwnPropertyDescriptor(value, "schemaVersion")?.value : undefined;
   if (version === 4) return checkBlocked(parse(exportSpecV4, value));
   if (version === 5) return checkBlocked(parse(exportSpecV5, value));
-  return parseExportV6(value);
+  if (version === 6) return parseExportV6(value);
+  return parseExportV7(value);
 }
 
 /** Nur v5 (Lesen alter Stände). */
@@ -538,8 +576,13 @@ export function parseExportV5(value: unknown): ParseResult<ExplorationExportV5> 
   return checkBlocked(parse(exportSpecV5, value));
 }
 
-/** Nur v6; läuft vor jedem Schreiben (A2). */
+/** Nur v6 (Lesen alter Stände). */
 export function parseExportV6(value: unknown): ParseResult<ExplorationExportV6> {
+  return checkBlocked(parse(exportSpecV6, value));
+}
+
+/** Nur v7; läuft vor jedem Schreiben (A2). */
+export function parseExportV7(value: unknown): ParseResult<ExplorationExportV7> {
   return checkBlocked(parse(exportSpec, value));
 }
 
@@ -559,6 +602,11 @@ export function blockedInvariantGaps(
   return gaps;
 }
 
+/** v6 kennt keine Hostnamen. Diagnose und Zähler bleiben vollständig erhalten. */
+export function upgradeV6(report: ExplorationExportV6): ExplorationExportV7 {
+  return { ...report, schemaVersion: 7, blocked: report.blocked.map(entry => ({ ...entry, host: "n-a" })) };
+}
+
 /**
  * v5-Zwischenstand in v6 überführen (Runde 3 → Runde 4, OR-ERK4 §2): Einträge mit `query other` lassen sich nicht fein
  * nachdiagnostizieren und werden nicht übernommen; jede Sperre laut `network` ohne übernommenen Eintrag (auch die schon
@@ -566,7 +614,7 @@ export function blockedInvariantGaps(
  * bleiben, damit die Invariante gilt.
  */
 export function upgradeV5(report: ExplorationExportV5): ExplorationExportV6 {
-  const blocked: BlockedRequest[] = report.blocked.filter((entry) => entry.query !== "other").map((entry) => ({
+  const blocked: BlockedRequestV6[] = report.blocked.filter((entry) => entry.query !== "other").map((entry) => ({
     ...entry, queryKeys: "n-a", queryKeyShape: "n-a", queryValueShape: "n-a", queryForbidden: "n-a", sameSession: "n-a",
   }));
   const gaps = blockedInvariantGaps({ network: report.network, blocked });
@@ -605,6 +653,8 @@ type JsonSchema = { readonly [key: string]: unknown };
 
 export function toJsonSchema(spec: Spec = exportSpec): JsonSchema {
   switch (spec.kind) {
+    case "host":
+      return { type: "string", maxLength: spec.max, pattern: spec.pattern.source };
     case "enum":
       return { type: "string", enum: [...spec.values] };
     case "int":
@@ -627,7 +677,7 @@ export function toJsonSchema(spec: Spec = exportSpec): JsonSchema {
   }
 }
 
-/** Alle Wörter, die ein gültiger Export enthalten kann (Schlüssel und Enum-Werte); Grundlage des Vokabeltests T2. */
+/** Alle festen Wörter (Schlüssel und Enum-Werte, ohne Hostnamen); Grundlage des Vokabeltests T2. */
 export function schemaWords(spec: Spec = exportSpec, words = new Set<string>()): ReadonlySet<string> {
   if (spec.kind === "enum") for (const value of spec.values) words.add(value);
   if (spec.kind === "array") schemaWords(spec.item, words);

@@ -12,6 +12,21 @@ export function isMicrosoftAssetHost(host: string): boolean {
   return microsoftAssetHosts.has(host);
 }
 
+/** D-364: Familie für die Sperrdiagnose und ausgewählte Unterressourcen der Erkundung während des Logins.
+ * Keine Freigabe für Navigation. Exakte Login- und Asset-Hosts prüft der Aufrufer zuerst.
+ */
+const microsoftFamilySuffixes = [
+  "microsoftonline.com", "microsoft.com", "live.com", "msauth.net", "msftauth.net", "msauthimages.net",
+  "msftauthimages.net", "windows.net", "microsoftazuread-sso.com", "office.com", "msn.com", "azure.com",
+];
+
+export function microsoftFamilyKind(host: string): "ms-login-subdomain" | "ms-family" | "none" {
+  for (const login of microsoftLoginHosts) {
+    if (host.endsWith(`.${login}`)) return "ms-login-subdomain";
+  }
+  return microsoftFamilySuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)) ? "ms-family" : "none";
+}
+
 export type NavigationKind = "navigation" | "popup" | "resource";
 
 type RefusalReason = "invalid-url" | "unsupported-scheme" | "requires-https" | "userinfo" | "port" | "asset-only" | "untrusted-host";

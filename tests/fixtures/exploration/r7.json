@@ -1,0 +1,228 @@
+{
+  "schemaVersion": 6,
+  "pages": [],
+  "structures": [],
+  "rejectedStructures": 0,
+  "probes": {},
+  "network": [
+    {
+      "hostClass": "lpis",
+      "allowed": true,
+      "count": 2
+    },
+    {
+      "hostClass": "wu-entry",
+      "allowed": true,
+      "count": 3
+    },
+    {
+      "hostClass": "wu-auth",
+      "allowed": true,
+      "count": 24
+    },
+    {
+      "hostClass": "microsoft-login",
+      "allowed": true,
+      "count": 6
+    },
+    {
+      "hostClass": "microsoft-asset",
+      "allowed": true,
+      "count": 23
+    },
+    {
+      "hostClass": "other",
+      "allowed": false,
+      "count": 6
+    },
+    {
+      "hostClass": "microsoft-login",
+      "allowed": false,
+      "count": 1
+    },
+    {
+      "hostClass": "microsoft-asset",
+      "allowed": false,
+      "count": 2
+    }
+  ],
+  "login": {
+    "steps": 11,
+    "trail": [
+      {
+        "hostClass": "lpis",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-entry",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-entry",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-entry",
+        "allowed": true
+      },
+      {
+        "hostClass": "lpis",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-auth",
+        "allowed": true
+      },
+      {
+        "hostClass": "wu-auth",
+        "allowed": true
+      },
+      {
+        "hostClass": "microsoft-login",
+        "allowed": true
+      },
+      {
+        "hostClass": "microsoft-login",
+        "allowed": true
+      },
+      {
+        "hostClass": "microsoft-login",
+        "allowed": true
+      },
+      {
+        "hostClass": "microsoft-login",
+        "allowed": true
+      }
+    ],
+    "truncated": false,
+    "outcome": "idle-timeout",
+    "returns": {
+      "count": 0,
+      "shapes": []
+    },
+    "followups": {
+      "count": 0,
+      "shapes": []
+    },
+    "landing": "none",
+    "reads": {
+      "transport": 0,
+      "transportContents": 0,
+      "transportNotOther": 0,
+      "window": 0,
+      "refused": {
+        "contents": 0,
+        "noContents": 0,
+        "unseen": 0,
+        "window": 0,
+        "overflow": 0
+      }
+    }
+  },
+  "blocked": [
+    {
+      "hostClass": "other",
+      "resource": "xhr",
+      "method": "POST",
+      "source": "filter",
+      "lpisPath": "n-a",
+      "kdcsShape": "n-a",
+      "query": "n-a",
+      "queryKeys": "n-a",
+      "queryKeyShape": "n-a",
+      "queryValueShape": "n-a",
+      "queryForbidden": "n-a",
+      "sameSession": "n-a",
+      "otherKind": "ms-family",
+      "after": "microsoft-login",
+      "count": 2
+    },
+    {
+      "hostClass": "other",
+      "resource": "other",
+      "method": "POST",
+      "source": "filter",
+      "lpisPath": "n-a",
+      "kdcsShape": "n-a",
+      "query": "n-a",
+      "queryKeys": "n-a",
+      "queryKeyShape": "n-a",
+      "queryValueShape": "n-a",
+      "queryForbidden": "n-a",
+      "sameSession": "n-a",
+      "otherKind": "ms-family",
+      "after": "microsoft-login",
+      "count": 3
+    },
+    {
+      "hostClass": "microsoft-login",
+      "resource": "xhr",
+      "method": "other",
+      "source": "filter",
+      "lpisPath": "n-a",
+      "kdcsShape": "n-a",
+      "query": "n-a",
+      "queryKeys": "n-a",
+      "queryKeyShape": "n-a",
+      "queryValueShape": "n-a",
+      "queryForbidden": "n-a",
+      "sameSession": "n-a",
+      "otherKind": "n-a",
+      "after": "microsoft-login",
+      "count": 1
+    },
+    {
+      "hostClass": "microsoft-asset",
+      "resource": "other",
+      "method": "GET",
+      "source": "filter",
+      "lpisPath": "n-a",
+      "kdcsShape": "n-a",
+      "query": "n-a",
+      "queryKeys": "n-a",
+      "queryKeyShape": "n-a",
+      "queryValueShape": "n-a",
+      "queryForbidden": "n-a",
+      "sameSession": "n-a",
+      "otherKind": "n-a",
+      "after": "microsoft-login",
+      "count": 1
+    },
+    {
+      "hostClass": "microsoft-asset",
+      "resource": "xhr",
+      "method": "GET",
+      "source": "filter",
+      "lpisPath": "n-a",
+      "kdcsShape": "n-a",
+      "query": "n-a",
+      "queryKeys": "n-a",
+      "queryKeyShape": "n-a",
+      "queryValueShape": "n-a",
+      "queryForbidden": "n-a",
+      "sameSession": "n-a",
+      "otherKind": "n-a",
+      "after": "microsoft-login",
+      "count": 1
+    },
+    {
+      "hostClass": "other",
+      "resource": "xhr",
+      "method": "GET",
+      "source": "filter",
+      "lpisPath": "n-a",
+      "kdcsShape": "n-a",
+      "query": "n-a",
+      "queryKeys": "n-a",
+      "queryKeyShape": "n-a",
+      "queryValueShape": "n-a",
+      "queryForbidden": "n-a",
+      "sameSession": "n-a",
+      "otherKind": "none",
+      "after": "microsoft-login",
+      "count": 1
+    }
+  ],
+  "blockedTruncated": false,
+  "blockedDropped": []
+}
