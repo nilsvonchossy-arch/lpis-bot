@@ -14,10 +14,14 @@ export function isMicrosoftAssetHost(host: string): boolean {
 
 /** D-364: Familie für die Sperrdiagnose und ausgewählte Unterressourcen der Erkundung während des Logins.
  * Keine Freigabe für Navigation. Exakte Login- und Asset-Hosts prüft der Aufrufer zuerst.
+ * Die letzten fünf Suffixe (Entra-Login und MFA) stammen aus der Microsoft-365-Endpunktliste, IDs 56 und 59,
+ * https://learn.microsoft.com/en-us/microsoft-365/networking/urls-and-ip-address-ranges, abgerufen 19.12.2026.
+ * Bewusst nicht enthalten, weil für den Login nicht belegt: office.net, msocdn.com, o365weve.com, aka.ms.
  */
 const microsoftFamilySuffixes = [
   "microsoftonline.com", "microsoft.com", "live.com", "msauth.net", "msftauth.net", "msauthimages.net",
   "msftauthimages.net", "windows.net", "microsoftazuread-sso.com", "office.com", "msn.com", "azure.com",
+  "microsoftonline-p.com", "microsoftonline-p.net", "msftidentity.com", "phonefactor.net", "msecnd.net",
 ];
 
 export function microsoftFamilyKind(host: string): "ms-login-subdomain" | "ms-family" | "none" {

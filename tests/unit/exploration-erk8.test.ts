@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { blockedDiagnosisV7 } from "../../src/main/exploration-anonymizer.js";
+import { microsoftFamilyKind } from "../../src/shared/navigation-allowlist.js";
 import { canLoadLoginRequest, canNavigateLogin } from "../../src/main/exploration-policy.js";
 import {
   blockedInvariantGaps, emptyExport, parseExport, parseExportV6, parseExportV7, upgradeV6,
@@ -111,4 +112,32 @@ describe("LB-ERK8 – Hostdiagnose und Schema v7", () => {
     expect(parseExportV7(upgraded).ok).toBe(true);
     expect(blockedInvariantGaps(upgraded)).toEqual({});
   });
+});
+
+describe("LB-ERK8b D-364 – Login- und MFA-Domains der Microsoft-Familie", () => {
+  const newHosts = [
+    "login.microsoftonline-p.com", "adminwebservice.microsoftonline-p.net", "device.msftidentity.com",
+    "adnotifications.phonefactor.net", "ajax.aspnetcdn.msecnd.net",
+  ];
+  test.each(newHosts)("%s gilt als ms-family, Diagnose mit exaktem Host, xhr erlaubt", (host) => {
+    expect(microsoftFamilyKind(host)).toBe("ms-family");
+    expect(diagnosis(host)?.host).toBe(host);
+    for (const method of ["GET", "POST"]) {
+      for (const resource of ["xhr", "fetch", "ping", "other"]) expect(load(host, method, resource), resource).toBe(true);
+    }
+  });
+  test.each(newHosts)("%s sperrt Frames, Skripte und Navigation", (host) => {
+    for (const resource of ["mainFrame", "subFrame", "script", "stylesheet", "font", "image", "media", "webSocket"]) {
+      for (const method of ["GET", "POST"]) expect(load(host, method, resource), resource).toBe(false);
+    }
+    for (const main of [true, false]) expect(canNavigateLogin(`https://${host}/`, main)).toBe(false);
+  });
+  test.each(["office.net", "msocdn.com", "o365weve.com", "aka.ms"])("%s bleibt außerhalb der Familie und gesperrt", (host) => {
+    expect(microsoftFamilyKind(host)).toBe("none");
+    for (const resource of ["xhr", "fetch", "ping", "other"]) expect(load(host, "GET", resource), resource).toBe(false);
+  });
+  test.each(["microsoftonline-p.com.evil.example", "phonefactor.net.evil.example", "notmsecnd.net", "xmsftidentity.com"])(
+    "Täuschung %s bleibt gesperrt", (host) => {
+      for (const resource of ["xhr", "fetch", "ping", "other"]) expect(load(host, "GET", resource), resource).toBe(false);
+    });
 });
