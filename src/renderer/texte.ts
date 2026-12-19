@@ -88,7 +88,7 @@ const notify = {
   "session.data-cleared": "Die gespeicherten Anmeldedaten wurden gelöscht.",
   "session.invalid-transition": "Interner Ablauffehler bei der LPIS-Anmeldung. Bitte starte Platzhirsch neu und melde dich erneut an.",
   // D-197 (OR-POST §2): gesperrtes Absenden in einem Kurs-Tab; in FIRING meldet der Host zusätzlich „Klick verhindert“.
-  "session.submit-blocked": "Platzhirsch hat ein Absenden in LPIS gesperrt, das nicht von einem freigegebenen Klick kam. Es wurde nichts gesendet. Melde dich bei Bedarf selbst in LPIS an.",
+  "session.submit-blocked": "Platzhirsch hat ein Absenden in LPIS gesperrt, das nicht von einem freigegebenen Klick kam. Es wurde nichts gesendet. Sieh bei Bedarf selbst in LPIS nach.",
 } as const;
 
 /** Auftragsliste (LB-40c-A): Anzeige der Wartelistenposition und Hinweise beim Anlegen bzw. Starten. */
@@ -232,7 +232,7 @@ export const texts = {
       },
       {
         begriff: "Session",
-        erklaerung: "Deine Anmeldung bei LPIS. Sie läuft nach etwa 30 Minuten ab. Platzhirsch versucht vor der Öffnung, sie still zu erneuern. Verlangt LPIS eine Eingabe, meldest du dich über „Login-Fenster öffnen“ an.",
+        erklaerung: "Deine Anmeldung bei LPIS. Sie läuft nach einiger Zeit ab. Platzhirsch versucht vor der Öffnung, sie still zu erneuern. Verlangt LPIS eine Eingabe, meldest du dich über „Login-Fenster öffnen“ an.",
       },
       {
         begriff: "Übungs-LPIS",
